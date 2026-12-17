@@ -110,6 +110,8 @@ pub struct WindowConfig {
     pub(crate) custom_scale_factor: f64,
     /// Icon for the Window.
     pub(crate) icon: Option<Icon>,
+    #[cfg(target_os = "windows")]
+    pub(crate) taskbar_icon: Option<Icon>,
     /// Application ID for the Window.
     pub(crate) app_id: Option<String>,
     /// Preferred graphics backend for the Window.
@@ -168,6 +170,8 @@ impl WindowConfig {
             resizable: true,
             custom_scale_factor: 1.0,
             icon: None,
+            #[cfg(target_os = "windows")]
+            taskbar_icon: None,
             app_id: None,
             renderer: RendererPreference::default(),
             window_attributes_hook: None,
@@ -266,6 +270,13 @@ impl WindowConfig {
     /// ```
     pub fn with_icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The large icon Windows shows in the taskbar and Alt+Tab; [`Self::with_icon`] sets only the small one there.
+    #[cfg(target_os = "windows")]
+    pub fn with_taskbar_icon(mut self, icon: Icon) -> Self {
+        self.taskbar_icon = Some(icon);
         self
     }
 

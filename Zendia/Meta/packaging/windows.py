@@ -12,12 +12,13 @@ import hashlib
 import shutil
 import struct
 import subprocess
+import sys
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from .app_icon import generate_windows_ico
+from .brand import ICON_ICO, ICON_PNG, INSTALLER_BANNER, INSTALLER_DIALOG
 from .linux import LEGACY_HELPER_NAMES, PackagePaths
 
 DEFAULT_UPDATE_FEED_URL = "https://github.com/Planckify-Labs/zendia-desktop/releases/latest/download/update-feed.json"
@@ -67,15 +68,8 @@ def _msi_version(raw: str) -> str:
     return ".".join(parts[:3])
 
 
-def read_pe_file_version(path: Path) -> str | None:
-    """Extracts the dotted 4-part `VS_FIXEDFILEINFO` file version from a PE32/PE32+ binary, if present.
-
-    Windows Installer's `CostFinalize` compares each MSI `File.Version` entry against existing files on disk
-    *before* `RemoveExistingProducts` runs. Linux `wixl` leaves `File.Version` blank unless `DefaultVersion`
-    is set on `<File>`, which causes Windows Installer to disallow installing unversioned entries over
-    versioned DLLs (e.g. `icuuc78.dll`, `jpeg62.dll`, `sqlite3.dll`) right before `RemoveExistingProducts`
-    deletes them, leaving the upgraded installation missing those DLLs.
-    """
+def _read_pe_resources(path: Path):
+    """`(data, root, rva_to_off, iter_dir)` for the resource tree of a PE32/PE32+ binary, or `None` without one."""
     try:
         data = path.read_bytes()
     except OSError:
@@ -136,6 +130,30 @@ def read_pe_file_version(path: Path) -> str | None:
             entries.append(struct.unpack_from("<II", data, pos))
             pos += 8
         return entries
+
+    return data, rsrc_base, rva_to_off, iter_dir
+
+
+def pe_has_icon(path: Path) -> bool:
+    """Whether Windows has an icon to show for this program (an `RT_GROUP_ICON` resource)."""
+    if (resources := _read_pe_resources(path)) is None:
+        return False
+    _, rsrc_base, _, iter_dir = resources
+    return any(type_id == 14 for type_id, _ in iter_dir(rsrc_base))
+
+
+def read_pe_file_version(path: Path) -> str | None:
+    """Extracts the dotted 4-part `VS_FIXEDFILEINFO` file version from a PE32/PE32+ binary, if present.
+
+    Windows Installer's `CostFinalize` compares each MSI `File.Version` entry against existing files on disk
+    *before* `RemoveExistingProducts` runs. Linux `wixl` leaves `File.Version` blank unless `DefaultVersion`
+    is set on `<File>`, which causes Windows Installer to disallow installing unversioned entries over
+    versioned DLLs (e.g. `icuuc78.dll`, `jpeg62.dll`, `sqlite3.dll`) right before `RemoveExistingProducts`
+    deletes them, leaving the upgraded installation missing those DLLs.
+    """
+    if (resources := _read_pe_resources(path)) is None:
+        return None
+    data, rsrc_base, rva_to_off, iter_dir = resources
 
     # Resource directory tree: Type (RT_VERSION = 16) -> Name -> Language -> DataEntry.
     for type_id, sub1 in iter_dir(rsrc_base):
@@ -229,12 +247,20 @@ def verify_msi_upgrade_integrity(msi_path: Path, stage_dir: Path) -> None:
         raise RuntimeError(f"MSI upgrade integrity check failed for {msi_path}: {'; '.join(details)}")
 
 
+def _install_wizard_bitmaps(output_dir: Path) -> None:
+    """Puts Zendia's pictures where `wixl`, run in `output_dir`, looks for the setup wizard's before its stock ones."""
+    bitmaps = output_dir / "ui" / "bitmaps"
+    bitmaps.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(INSTALLER_BANNER, bitmaps / "bannrbmp.bmp")
+    shutil.copy2(INSTALLER_DIALOG, bitmaps / "dlgbmp.bmp")
+
+
 @dataclass
 class WindowsPackager:
     paths: PackagePaths
     update_feed_url: str = DEFAULT_UPDATE_FEED_URL
 
-    def render_wxs(self, stage_dir: Path, *, icon_path: Path | None = None) -> str:
+    def render_wxs(self, stage_dir: Path, *, icon_path: Path) -> str:
         """Generates a WiX Toolset v4 `.wxs` source file for building `Zendia-<version>-windows-<arch>.msi`."""
         msi_version = _msi_version(self.paths.version)
         wix_arch = "arm64" if self.paths.arch == "aarch64" else "x64"
@@ -242,14 +268,11 @@ class WindowsPackager:
         reg_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.registry.{self.paths.arch}")).upper()
         shortcut_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.shortcuts.{self.paths.arch}")).upper()
 
-        icon_block = ""
-        shortcut_icon_attr = ""
-        if icon_path is not None:
-            icon_block = (
-                f'    <Icon Id="ZendiaIcon.ico" SourceFile="{icon_path}" />\n'
-                '    <Property Id="ARPPRODUCTICON" Value="ZendiaIcon.ico" />\n'
-            )
-            shortcut_icon_attr = '\n                  Icon="ZendiaIcon.ico"'
+        icon_block = (
+            f'    <Icon Id="ZendiaIcon.ico" SourceFile="{icon_path}" />\n'
+            '    <Property Id="ARPPRODUCTICON" Value="ZendiaIcon.ico" />\n'
+        )
+        shortcut_icon_attr = '\n                  Icon="ZendiaIcon.ico"'
 
         return f"""<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -304,12 +327,18 @@ class WindowsPackager:
         <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaHTML\\shell\\open\\command" Type="string" Value='"[INSTALLFOLDER]bin\\zendia.exe" "%1"' />
         <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaURL\\shell\\open\\command" Type="string" Value='"[INSTALLFOLDER]bin\\zendia.exe" "%1"' />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" Name="ApplicationName" Type="string" Value="Zendia" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaHTML\\DefaultIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaURL\\DefaultIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\DefaultIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" Name="ApplicationDescription" Type="string" Value="Zendia Web Browser" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\URLAssociations" Name="http" Type="string" Value="ZendiaURL" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\URLAssociations" Name="https" Type="string" Value="ZendiaURL" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\FileAssociations" Name=".html" Type="string" Value="ZendiaHTML" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\FileAssociations" Name=".htm" Type="string" Value="ZendiaHTML" />
         <RegistryValue Root="HKCU" Key="Software\\RegisteredApplications" Name="Zendia" Type="string" Value="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\AppUserModelId\\Zendia" Name="DisplayName" Type="string" Value="Zendia" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\AppUserModelId\\Zendia" Name="IconUri" Type="string" Value="[INSTALLFOLDER]share\\zendia.png" />
       </Component>
     </ComponentGroup>
 
@@ -349,21 +378,18 @@ class WindowsPackager:
         rtf_path.write_text(license_rtf, encoding="utf-8")
         return rtf_path
 
-    def render_wixl_wxs(self, *, icon_path: Path | None = None, license_rtf: Path | None = None) -> str:
+    def render_wixl_wxs(self, *, icon_path: Path, license_rtf: Path | None = None) -> str:
         """Generates a WiX v3 `.wxs` manifest with a step-by-step setup wizard compatible with Linux `wixl --ext ui`."""
         msi_version = _msi_version(self.paths.version)
         wix_arch = "arm64" if self.paths.arch == "aarch64" else "x64"
         reg_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.registry.{self.paths.arch}")).upper()
         shortcut_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.shortcuts.{self.paths.arch}")).upper()
 
-        icon_block = ""
-        shortcut_icon_attr = ""
-        if icon_path is not None:
-            icon_block = (
-                f'    <Icon Id="ZendiaIcon.ico" SourceFile="{icon_path}" />\n'
-                '    <Property Id="ARPPRODUCTICON" Value="ZendiaIcon.ico" />\n'
-            )
-            shortcut_icon_attr = '\n                    Icon="ZendiaIcon.ico"'
+        icon_block = (
+            f'    <Icon Id="ZendiaIcon.ico" SourceFile="{icon_path}" />\n'
+            '    <Property Id="ARPPRODUCTICON" Value="ZendiaIcon.ico" />\n'
+        )
+        shortcut_icon_attr = '\n                    Icon="ZendiaIcon.ico"'
 
         license_text_control = (
             f'          <Text SourceFile="{license_rtf}" />\n'
@@ -425,12 +451,18 @@ class WindowsPackager:
         <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaHTML\\shell\\open\\command" Type="string" Value='"[INSTALLFOLDER]bin\\zendia.exe" "%1"' />
         <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaURL\\shell\\open\\command" Type="string" Value='"[INSTALLFOLDER]bin\\zendia.exe" "%1"' />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" Name="ApplicationName" Type="string" Value="Zendia" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaHTML\\DefaultIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\ZendiaURL\\DefaultIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\DefaultIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
+        <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]bin\\zendia.exe,0" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" Name="ApplicationDescription" Type="string" Value="Zendia Web Browser" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\URLAssociations" Name="http" Type="string" Value="ZendiaURL" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\URLAssociations" Name="https" Type="string" Value="ZendiaURL" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\FileAssociations" Name=".html" Type="string" Value="ZendiaHTML" />
         <RegistryValue Root="HKCU" Key="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\FileAssociations" Name=".htm" Type="string" Value="ZendiaHTML" />
         <RegistryValue Root="HKCU" Key="Software\\RegisteredApplications" Name="Zendia" Type="string" Value="Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\AppUserModelId\\Zendia" Name="DisplayName" Type="string" Value="Zendia" />
+        <RegistryValue Root="HKCU" Key="Software\\Classes\\AppUserModelId\\Zendia" Name="IconUri" Type="string" Value="[INSTALLFOLDER]share\\zendia.png" />
       </Component>
     </DirectoryRef>
 
@@ -609,8 +641,17 @@ class WindowsPackager:
                     shutil.copy2(candidate, cacert_dst)
                     break
         (lagom_share / "zendia-version").write_text(f"{self.paths.version}\n", encoding="utf-8")
+        shutil.copy2(ICON_PNG, stage_dir / "share" / "zendia.png")
 
-        icon_path = generate_windows_ico(self.paths.mascot_data_path, output_dir / "zendia.ico")
+        if unbranded := [exe.name for exe in sorted(bin_dir.glob("*.exe")) if not pe_has_icon(exe)]:
+            print(
+                f"warning: no Zendia icon in {', '.join(unbranded)}. Build the engine with "
+                "Meta/windows-identity.cmake and Zendia's programs for an MSVC target.",
+                file=sys.stderr,
+            )
+
+        icon_path = output_dir / "zendia.ico"
+        shutil.copy2(ICON_ICO, icon_path)
         wxs_text = self.render_wxs(stage_dir, icon_path=icon_path)
         # Validate XML well-formedness on every host OS.
         ET.fromstring(wxs_text)
@@ -639,6 +680,7 @@ class WindowsPackager:
                 )
             elif wixl and wixl_heat:
                 license_rtf = self._write_license_rtf(output_dir)
+                _install_wizard_bitmaps(output_dir)
                 wixl_wxs = output_dir / "zendia-installer-wixl.wxs"
                 wixl_text = self.render_wixl_wxs(icon_path=icon_path, license_rtf=license_rtf)
                 ET.fromstring(wixl_text)

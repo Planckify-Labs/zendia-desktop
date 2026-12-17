@@ -152,7 +152,7 @@ pub fn run_startup_profile_picker(config_root: PathBuf, data_root: PathBuf) -> O
     let chosen: Arc<Mutex<Option<ProfileEntry>>> = Arc::new(Mutex::new(None));
     let chosen_app = Arc::clone(&chosen);
 
-    let window = WindowConfig::new_app(StartupProfilePickerApp {
+    let window = crate::ui::identity::window_config(StartupProfilePickerApp {
         config_root,
         data_root,
         chosen: chosen_app,

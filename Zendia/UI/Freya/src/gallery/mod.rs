@@ -47,7 +47,7 @@ pub fn launch_gallery(options: GalleryLaunchOptions) {
     let height = options.window_height as f64;
     launch(
         crate::ui::liquid_glass::with_glass_fonts(LaunchConfig::new()).with_window(
-            WindowConfig::new_app(GalleryApp { options })
+            crate::ui::identity::window_config(GalleryApp { options })
                 .with_title("Zendia UI Gallery")
                 .with_size(width, height),
         ),

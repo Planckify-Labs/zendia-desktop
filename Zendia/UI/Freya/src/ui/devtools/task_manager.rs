@@ -44,7 +44,7 @@ impl TaskManagerWindowHost {
         spawn_global(async move {
             let app = TaskManagerOsWindowApp { core };
             let glass = crate::ui::chrome::window_glass_enabled();
-            let config = WindowConfig::new_app(app)
+            let config = crate::ui::identity::window_config(app)
                 .with_transparency(glass)
                 .with_background(if glass { Color::TRANSPARENT } else { Color::WHITE })
                 .with_title("Task Manager — Zendia")

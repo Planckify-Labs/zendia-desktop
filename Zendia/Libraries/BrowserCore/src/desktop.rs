@@ -8,8 +8,17 @@
 
 use crate::downloads::scheduler::{WhenDone, on_calendar};
 
-/// The desktop entry docks know Zendia by.
-pub const DESKTOP_ENTRY: &str = "zendia.desktop";
+/// The name Zendia's desktop entry and icon are installed under: what a window's application id, a notification and
+/// a dock entry have to say for the desktop to find the icon. A Flatpak's are named after the package.
+pub fn app_id() -> String {
+    app_id_for(std::env::var("FLATPAK_ID").ok())
+}
+
+fn app_id_for(flatpak_id: Option<String>) -> String {
+    flatpak_id
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| "zendia".to_owned())
+}
 
 /// Work for the session bus.
 #[cfg(target_os = "linux")]
@@ -149,7 +158,7 @@ pub fn taskbar_progress(progress: Option<f32>, running: u32) {
                 "/com/zendia/Downloads",
                 "com.canonical.Unity.LauncherEntry",
                 "Update",
-                &(format!("application://{DESKTOP_ENTRY}"), props),
+                &(format!("application://{}.desktop", app_id()), props),
             );
         }));
     }
@@ -287,6 +296,13 @@ pub fn look_up_in_dictionary(term: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_id_names_the_installed_desktop_entry() {
+        assert_eq!(app_id_for(None), "zendia");
+        assert_eq!(app_id_for(Some(String::new())), "zendia");
+        assert_eq!(app_id_for(Some("com.planckify.zendia".into())), "com.planckify.zendia");
+    }
 
     #[test]
     fn dictionary_lookup_url_percent_encodes_terms() {

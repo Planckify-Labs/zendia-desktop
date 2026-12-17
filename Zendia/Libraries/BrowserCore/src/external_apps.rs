@@ -125,7 +125,7 @@ pub fn launch(app: &ExternalApp, url: &str) -> bool {
 /// Whether a desktop entry id names Zendia.
 fn is_zendia_entry(id: &str) -> bool {
     let id = id.to_ascii_lowercase();
-    id == crate::desktop::DESKTOP_ENTRY || id.starts_with("zendia")
+    id == format!("{}.desktop", crate::desktop::app_id()) || id.starts_with("zendia")
 }
 
 /// The `.desktop` file of `id` in the XDG data directories.

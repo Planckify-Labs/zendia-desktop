@@ -309,6 +309,11 @@ impl AppWindow {
             use winit::platform::wayland::WindowAttributesExtWayland;
             window_attributes = window_attributes.with_name(&app_id, &app_id);
         }
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            window_attributes = window_attributes.with_taskbar_icon(window_config.taskbar_icon.take());
+        }
         if let Some(window_attributes_hook) = window_config.window_attributes_hook.take() {
             window_attributes = window_attributes_hook(window_attributes, active_event_loop);
         }

@@ -14,9 +14,10 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .app_icon import write_ico_from_pngs
+from .app_icon import render_zendia_icon_svg, write_ico_from_pngs
+from .brand import ICNS_ENTRIES, ICON_ICNS, ICON_ICO, ICON_SVG, INSTALLER_BANNER, INSTALLER_DIALOG, MASCOT_DATA
 from .linux import PackagePaths
-from .windows import WindowsPackager, read_pe_file_version
+from .windows import WindowsPackager, read_pe_file_version, pe_has_icon
 
 
 def _make_minimal_pe64_with_version(major: int, minor: int, build: int, rev: int) -> bytes:
@@ -197,6 +198,38 @@ class WindowsPackagingTests(unittest.TestCase):
             self.assertEqual((w1, h1), (16, 16))
             self.assertEqual((w2, h2), (0, 0))  # 256px is encoded as 0 in ICO directory entries.
 
+    def test_pe_has_icon_reads_the_resource_types(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "a.exe"
+            program.write_bytes(_make_minimal_pe64_with_version(1, 2, 3, 4))
+            self.assertFalse(pe_has_icon(program))
+            # The same tree with its one type changed from `RT_VERSION` to `RT_GROUP_ICON`.
+            raw = bytearray(program.read_bytes())
+            struct.pack_into("<I", raw, 0x200 + 16, 14)
+            program.write_bytes(bytes(raw))
+            self.assertTrue(pe_has_icon(program))
+            program.write_bytes(b"MZ-not-a-program")
+            self.assertFalse(pe_has_icon(program))
+
+    def test_committed_brand_icon_matches_the_emblem(self) -> None:
+        # Run `packaging/brand.py` after changing the emblem.
+        self.assertEqual(ICON_SVG.read_text(encoding="utf-8"), render_zendia_icon_svg(MASCOT_DATA))
+        raw = ICON_ICO.read_bytes()
+        _, ico_type, count = struct.unpack_from("<HHH", raw, 0)
+        sizes = {struct.unpack_from("<B", raw, 6 + 16 * index)[0] or 256 for index in range(count)}
+        self.assertEqual(ico_type, 1)
+        self.assertLessEqual({16, 32, 48, 256}, sizes)
+
+        icns = ICON_ICNS.read_bytes()
+        self.assertEqual((icns[:4], struct.unpack(">I", icns[4:8])[0]), (b"icns", len(icns)))
+        offset, entries = 8, []
+        while offset < len(icns):
+            code, length = icns[offset : offset + 4], struct.unpack_from(">I", icns, offset + 4)[0]
+            # A PNG's width is the first field of its header chunk.
+            entries.append((code, struct.unpack_from(">I", icns, offset + 8 + 16)[0]))
+            offset += length
+        self.assertEqual(tuple(entries), ICNS_ENTRIES)
+
     def test_build_msi_with_wixl_on_linux(self) -> None:
         if not (shutil.which("wixl") and shutil.which("wixl-heat")):
             self.skipTest("wixl / wixl-heat not installed")
@@ -212,6 +245,25 @@ class WindowsPackagingTests(unittest.TestCase):
             # Real MSI Compound File Binary magic header expected by `updater.rs`.
             self.assertEqual(msi.read_bytes()[:8], b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
             if shutil.which("msiinfo"):
+                # The wizard shows Zendia's pictures, not `wixl`'s stock ones.
+                for binary, expected in (
+                    ("Binary.WixUI_Bmp_Banner", INSTALLER_BANNER),
+                    ("Binary.WixUI_Bmp_Dialog", INSTALLER_DIALOG),
+                ):
+                    embedded = subprocess.check_output(["msiinfo", "extract", str(msi), binary])
+                    self.assertEqual(embedded, expected.read_bytes(), binary)
+
+                registry = subprocess.check_output(["msiinfo", "export", str(msi), "Registry"], text=True)
+                for key in (
+                    "Classes\\ZendiaHTML\\DefaultIcon",
+                    "Classes\\ZendiaURL\\DefaultIcon",
+                    "StartMenuInternet\\Zendia\\DefaultIcon",
+                    "ApplicationIcon",
+                    "AppUserModelId\\Zendia",
+                    "IconUri",
+                ):
+                    self.assertIn(key, registry)
+
                 def export_table(table: str) -> list[dict[str, str]]:
                     out = subprocess.check_output(["msiinfo", "export", str(msi), table], text=True)
                     lines = out.splitlines()

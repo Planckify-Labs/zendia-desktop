@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .brand import ICON_ICNS
 from .linux import PackagePaths
 
 DEFAULT_UPDATE_FEED_URL = "https://github.com/Planckify-Labs/zendia-desktop/releases/latest/download/update-feed.json"
@@ -98,6 +99,8 @@ class MacOsPackager:
         frameworks_dir = contents_dir / "Frameworks"
         for d in (macos_dir, resources_dir, frameworks_dir):
             d.mkdir(parents=True, exist_ok=True)
+
+        shutil.copy2(ICON_ICNS, resources_dir / "zendia.icns")
 
         # Write Info.plist & entitlements
         info_plist = contents_dir / "Info.plist"

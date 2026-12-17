@@ -314,13 +314,13 @@ pub fn build_freedesktop_notify_args(
     FreedesktopNotifyArgs {
         app_name: "Zendia".to_string(),
         replaces_id: replaces_daemon_id,
-        app_icon: "zendia".to_string(),
+        app_icon: crate::desktop::app_id(),
         summary,
         body,
         actions,
         urgency: if sticky { URGENCY_CRITICAL } else { URGENCY_NORMAL },
         suppress_sound,
-        desktop_entry: "zendia".to_string(),
+        desktop_entry: crate::desktop::app_id(),
         image_data,
         expire_timeout,
     }

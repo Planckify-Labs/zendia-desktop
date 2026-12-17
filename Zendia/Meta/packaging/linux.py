@@ -955,7 +955,7 @@ class LinuxPackager(PlatformPackager):
         desktop_name = f"{APP_ID}.desktop"
         desktop_path = fp_dir / desktop_name
         desktop_path.write_text(
-            render_desktop_entry(exec_command="zendia", icon_name=APP_ID, startup_wm_class="zendia"),
+            render_desktop_entry(exec_command="zendia", icon_name=APP_ID, startup_wm_class=APP_ID),
             encoding="utf-8",
         )
         validate_desktop_file(desktop_path)

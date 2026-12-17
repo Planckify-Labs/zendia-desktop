@@ -189,7 +189,7 @@ impl PipWindowHost {
                 latest_frame,
                 frame_rx: rx,
             };
-            let config = WindowConfig::new_app(app)
+            let config = crate::ui::identity::window_config(app)
                 .with_title("Picture-in-Picture")
                 .with_decorations(false)
                 .with_transparency(true)

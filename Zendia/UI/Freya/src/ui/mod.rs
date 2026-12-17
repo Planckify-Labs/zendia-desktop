@@ -13,6 +13,7 @@ pub mod devtools;
 pub mod dnd;
 pub mod downloads;
 pub mod extensions;
+pub mod identity;
 pub mod import;
 pub mod kit;
 pub mod library;

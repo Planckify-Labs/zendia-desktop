@@ -11,7 +11,6 @@ import re
 import shutil
 import struct
 import subprocess
-import tempfile
 from pathlib import Path
 
 ICON_SIZES: tuple[int, ...] = (16, 32, 48, 64, 128, 256, 512)
@@ -73,13 +72,48 @@ def _points_attr(points: list[tuple[float, float]]) -> str:
     return " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
 
 
-def render_zendia_icon_svg(mascot_data_path: Path) -> str:
-    """Renders Zendia's 1024x1024 scalable application icon SVG from `mascot_data.rs`."""
+def render_emblem(mascot_data_path: Path, colors: tuple[str, ...] = RING_COLORS, seam: str = SEAM_COLOR) -> list[str]:
+    """The Living Emblem's SVG elements in `mascot_data.rs` coordinates: six cells, the head and its two eyes."""
     source = mascot_data_path.read_text(encoding="utf-8")
     cells = [_parse_polygon(source, f"N_CELL_{i}") for i in range(6)]
     head = _parse_polygon(source, "N_HEAD")
     eyes = _parse_normal_eyes(source)
 
+    parts: list[str] = []
+    for idx, poly in enumerate(cells):
+        color = colors[idx]
+        parts.append(
+            f'    <polygon points="{_points_attr(poly)}" fill="{color}" '
+            f'stroke="{seam}" stroke-width="24" stroke-linejoin="round"/>'
+        )
+
+    parts.append(
+        f'    <polygon points="{_points_attr(head)}" fill="{colors[0]}" '
+        f'stroke="{seam}" stroke-width="24" stroke-linejoin="round"/>'
+    )
+
+    for x0, y0, x1, y1, sw in eyes:
+        parts.append(
+            f'    <line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" '
+            f'stroke="{seam}" stroke-width="{sw:.1f}" stroke-linecap="round"/>'
+        )
+    return parts
+
+
+def emblem_bounds(mascot_data_path: Path) -> tuple[float, float, float, float]:
+    """`(x, y, width, height)` of the emblem, including half of its seam stroke."""
+    source = mascot_data_path.read_text(encoding="utf-8")
+    names = [f"N_CELL_{i}" for i in range(6)] + ["N_HEAD"]
+    points = [point for name in names for point in _parse_polygon(source, name)]
+    left = min(x for x, _ in points) - 12
+    top = min(y for _, y in points) - 12
+    right = max(x for x, _ in points) + 12
+    bottom = max(y for _, y in points) + 12
+    return left, top, right - left, bottom - top
+
+
+def render_zendia_icon_svg(mascot_data_path: Path) -> str:
+    """Renders Zendia's 1024x1024 scalable application icon SVG from `mascot_data.rs`."""
     parts: list[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">',
@@ -101,23 +135,7 @@ def render_zendia_icon_svg(mascot_data_path: Path) -> str:
         '  <g transform="translate(102, 102) scale(0.80)">',
     ]
 
-    for idx, poly in enumerate(cells):
-        color = RING_COLORS[idx]
-        parts.append(
-            f'    <polygon points="{_points_attr(poly)}" fill="{color}" '
-            f'stroke="{SEAM_COLOR}" stroke-width="24" stroke-linejoin="round"/>'
-        )
-
-    parts.append(
-        f'    <polygon points="{_points_attr(head)}" fill="{RING_COLORS[0]}" '
-        f'stroke="{SEAM_COLOR}" stroke-width="24" stroke-linejoin="round"/>'
-    )
-
-    for x0, y0, x1, y1, sw in eyes:
-        parts.append(
-            f'    <line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" '
-            f'stroke="{SEAM_COLOR}" stroke-width="{sw:.1f}" stroke-linecap="round"/>'
-        )
+    parts.extend(render_emblem(mascot_data_path))
 
     parts.extend(
         [
@@ -187,22 +205,3 @@ def write_ico_from_pngs(png_by_size: dict[int, Path], ico_path: Path) -> Path:
         offset += len(data)
     ico_path.write_bytes(header + b"".join(dir_chunks) + b"".join(img_chunks))
     return ico_path
-
-
-def generate_windows_ico(mascot_data_path: Path, ico_path: Path) -> Path | None:
-    """Generates a multi-size Windows `.ico` from `mascot_data.rs`, or returns `None` if no SVG rasterizer exists."""
-    if not mascot_data_path.is_file():
-        return None
-    if not any(shutil.which(tool) for tool in ("resvg", "rsvg-convert", "magick")):
-        return None
-    svg_text = render_zendia_icon_svg(mascot_data_path)
-    with tempfile.TemporaryDirectory(prefix="zendia-ico-") as tmp:
-        tmp_dir = Path(tmp)
-        svg_path = tmp_dir / "zendia.svg"
-        svg_path.write_text(svg_text, encoding="utf-8")
-        pngs: dict[int, Path] = {}
-        for size in (16, 32, 48, 64, 128, 256):
-            png = tmp_dir / f"zendia-{size}.png"
-            rasterize_svg_to_png(svg_path, png, size)
-            pngs[size] = png
-        return write_ico_from_pngs(pngs, ico_path)

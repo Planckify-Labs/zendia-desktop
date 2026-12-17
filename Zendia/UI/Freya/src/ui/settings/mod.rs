@@ -141,7 +141,7 @@ impl SettingsWindowHost {
                 group_tx_slot: Arc::clone(&group_tx_on_close),
             };
             let glass = crate::ui::chrome::window_glass_enabled();
-            let config = WindowConfig::new_app(app)
+            let config = crate::ui::identity::window_config(app)
                 // See-through, so the window is glass over the desktop as the main window is.
                 .with_transparency(glass)
                 .with_background(if glass { Color::TRANSPARENT } else { Color::WHITE })
