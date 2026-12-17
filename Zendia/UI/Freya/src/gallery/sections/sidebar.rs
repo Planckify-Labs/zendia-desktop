@@ -19,7 +19,7 @@ use freya::prelude::*;
 use std::sync::Arc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{
-    SIDEBAR_DEFAULT_WIDTH, SidebarSide, SpaceId, TabId, TabKind, TabMoveTarget, ToolbarLayout,
+    FolderId, SIDEBAR_DEFAULT_WIDTH, SidebarSide, SpaceId, TabId, TabKind, TabMoveTarget, ToolbarLayout,
 };
 use zendia_browser_core::stub::sample_update_notification;
 use zendia_module_api::ui::UiTone;
@@ -69,6 +69,14 @@ fn configure_sidebar_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar
             stub.replace_model(model);
             if let Some(state) = sidebar_state {
                 state.start_tab_rename(TabId(9), "Releases — Zendia".to_string());
+            }
+        }
+        "collapsed-rename" => {
+            // The rail draws no rename field, so the floating box takes it.
+            model.layout.sidebar_expanded = false;
+            stub.replace_model(model);
+            if let Some(state) = sidebar_state {
+                state.start_folder_rename(FolderId(2), "Engine".to_string());
             }
         }
         "space-work" => {

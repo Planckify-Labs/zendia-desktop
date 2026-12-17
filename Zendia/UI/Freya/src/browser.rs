@@ -1069,6 +1069,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                         revealed.set(next);
                     }
                 }
+                ViewRequest::FolderSearch { folder_id } => {
+                    sidebar_state.start_folder_search(*folder_id);
+                }
                 ViewRequest::FolderRename { folder_id } => {
                     if let Some(folder) = stub_core.model().folder(*folder_id) {
                         sidebar_state.start_folder_rename(*folder_id, folder.name.clone());
@@ -2372,7 +2375,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             }
             let library_space_renaming = library_state.is_open() && library_spaces_state.is_renaming();
             if !address_bar_state.is_open()
-                && !sidebar_state.is_renaming()
+                && !sidebar_state.takes_typing()
                 && !library_space_renaming
                 && !menu_state.has_open_overlay()
                 && crate::ui::library::nav::handle_library_key_down(&e, &core, &library_state)
@@ -2380,7 +2383,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 return;
             }
             if !address_bar_state.is_open()
-                && !sidebar_state.is_renaming()
+                && !sidebar_state.takes_typing()
                 && !library_space_renaming
                 && !dock_state.captures_text_input()
                 && crate::ui::vim::handle_focus_key_down(&e, &core)
@@ -2407,7 +2410,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             }
             if address_bar_state.is_open()
                 || find_bar.is_open()
-                || sidebar_state.is_renaming()
+                || sidebar_state.takes_typing()
                 || library_space_renaming
                 || menu_state.has_open_overlay()
                 || devtools_modals.is_any_open()

@@ -1072,6 +1072,8 @@ pub enum ViewRequest {
     TranslationPanelOpen { tab_id: TabId, auto_opened: bool },
     /// Close the address-bar full-page translation panel.
     TranslationPanelClose,
+    /// Search the tabs of one folder, in the list that opens beside its header.
+    FolderSearch { folder_id: FolderId },
 }
 
 /// Returned when the core's event bus has been dropped.

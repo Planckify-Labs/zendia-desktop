@@ -502,7 +502,7 @@ impl Component for ToolbarItemView {
 
         let footer_target = FocusTarget::SidebarFooter(self.item.id.clone());
         let toolbar_target = FocusTarget::ToolbarItem(self.item.id.clone());
-        let (focus_border, explorer_footer_focused, footer_hint_badge) = {
+        let (focus_border, explorer_footer_focused, key_pointed, footer_hint_badge) = {
             let base = if focus() == Focus::Keyboard {
                 Border::new()
                     .width(1.5)
@@ -524,7 +524,8 @@ impl Component for ToolbarItemView {
             };
             let hint = hint_badge_for_corner(&model, &toolbar_target, &theme)
                 .or_else(|| hint_badge_for_corner(&model, &footer_target, &theme));
-            (final_border, is_ex_foot, hint)
+            let key_pointed = is_ex_foot || is_toolbar_cursor(&model, self.item.id.as_str());
+            (final_border, is_ex_foot, key_pointed, hint)
         };
 
         let a11y_label = dynamic_tooltip
@@ -648,6 +649,7 @@ impl Component for ToolbarItemView {
                 .beside(self.beside_tooltip)
                 .maybe_shortcut(tooltip_shortcut)
                 .enabled(tooltip_enabled)
+                .pointed(key_pointed)
                 .child(pill_with_dot)
                 .into_element();
         }
@@ -906,6 +908,7 @@ impl Component for ToolbarItemView {
             .beside(self.beside_tooltip)
             .maybe_shortcut(tooltip_shortcut)
             .enabled(tooltip_enabled)
+            .pointed(key_pointed)
             .child(wrapped)
             .into_element()
     }

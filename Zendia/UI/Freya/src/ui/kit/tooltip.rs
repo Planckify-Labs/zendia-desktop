@@ -66,6 +66,20 @@ pub fn estimate_tooltip_size(text: &str, shortcut: Option<&str>) -> (f32, f32) {
     (width, height)
 }
 
+/// Context: an area tooltips must not cover, such as an open popover. Controls inside it keep their own tooltips.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TooltipKeepClear(pub State<Option<AnchorRect>>);
+
+/// Whether a `card` sized tooltip of the control at `anchor` would land on `area` from outside it.
+fn tooltip_covers(area: AnchorRect, anchor: AnchorRect, card: AnchorRect) -> bool {
+    let center = (anchor.x + anchor.width * 0.5, anchor.y + anchor.height * 0.5);
+    let own = (area.x..=area.x + area.width).contains(&center.0) && (area.y..=area.y + area.height).contains(&center.1);
+    !own && card.x < area.x + area.width
+        && area.x < card.x + card.width
+        && card.y < area.y + area.height
+        && area.y < card.y + card.height
+}
+
 /// Wraps a control and displays a delayed floating tooltip (with optional shortcut hint) on pointer hover.
 ///
 /// The tooltip floats at [`TOOLTIP_OVERLAY_LEVEL`], clamps inside window bounds, flips above controls near the bottom
@@ -77,6 +91,8 @@ pub struct KitTooltip {
     shortcut: Option<String>,
     delay: Duration,
     enabled: bool,
+    /// The keyboard cursor rests on the control.
+    pointed: bool,
     fill_width: bool,
     /// Places the tooltip horizontally beside the control (like sidebar popovers) instead of below/above it.
     beside: bool,
@@ -103,6 +119,7 @@ impl KitTooltip {
             shortcut: None,
             delay: motion::TOOLTIP_DELAY,
             enabled: true,
+            pointed: false,
             fill_width: false,
             beside: false,
             children: Vec::new(),
@@ -141,6 +158,12 @@ impl KitTooltip {
         self
     }
 
+    /// Shows the tooltip as if hovered while a keyboard cursor rests on the control.
+    pub fn pointed(mut self, pointed: bool) -> Self {
+        self.pointed = pointed;
+        self
+    }
+
     /// Sizes the tooltip wrapper to [`Size::fill()`] horizontally (required when wrapping full-width rows or tiles).
     pub fn fill_width(mut self, fill: bool) -> Self {
         self.fill_width = fill;
@@ -168,6 +191,22 @@ impl Component for KitTooltip {
             shown.set(false);
         }
 
+        let delay = self.delay;
+        use_side_effect_with_deps(&(self.pointed && self.enabled), move |&pointed| {
+            if let Some(handle) = delay_task.write().take() {
+                handle.cancel();
+            }
+            if pointed {
+                let task = spawn(async move {
+                    timer(delay).await;
+                    shown.set_if_modified(true);
+                });
+                delay_task.set(Some(task));
+            } else {
+                shown.set_if_modified(false);
+            }
+        });
+
         let visible_target = self.enabled && *shown.read();
         let fade = use_animation_with_dependencies(&visible_target, move |conf, open| {
             conf.on_creation(OnCreation::Finish);
@@ -180,14 +219,15 @@ impl Component for KitTooltip {
         });
 
         let opacity = fade.get().value().clamp(0.0, 1.0);
-        let delay = self.delay;
         let enabled = self.enabled;
 
         let (label_text, derived_shortcut) = split_tooltip_shortcut(&self.text);
         let shortcut = self.shortcut.as_deref().or(derived_shortcut);
 
+        let keep_clear = use_hook(try_consume_context::<TooltipKeepClear>);
+
         let popup = (opacity > 0.01 && !label_text.is_empty()).then(|| {
-            (*anchor.read()).map(|rect_anchor| {
+            (*anchor.read()).and_then(|rect_anchor| {
                 let root_size = *Platform::get().current_window().root_size.read();
                 let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
                 let est = estimate_tooltip_size(label_text, shortcut);
@@ -224,6 +264,26 @@ impl Component for KitTooltip {
                     (sx, sy, align, 0.0, 3.0)
                 };
 
+                let card_x = if h_align == Alignment::Start {
+                    slot_x
+                } else if h_align == Alignment::End {
+                    slot_x + slot_w - est.0
+                } else {
+                    slot_x + (slot_w - est.0) * 0.5
+                };
+                let card = AnchorRect {
+                    x: card_x,
+                    y: slot_y,
+                    width: est.0,
+                    height: est.1,
+                };
+                if let Some(TooltipKeepClear(area)) = keep_clear
+                    && let Some(area) = *area.read()
+                    && tooltip_covers(area, rect_anchor, card)
+                {
+                    return None;
+                }
+
                 // Small liquid glass (LiquidGlassEverywhere.md): it materializes rather than fading, flips light and
                 // dark with what's behind it, and its text (taking the glass's colour) flips with it.
                 let text_el = if shortcut.is_none() && (est.1 > 30.0 || label_text.contains('\n')) {
@@ -241,45 +301,47 @@ impl Component for KitTooltip {
                         .max_lines(1)
                 };
 
-                rect()
-                    .layer(Layer::OverlayLevel(TOOLTIP_OVERLAY_LEVEL))
-                    .position(
-                        Position::new_global()
-                            .left(slot_x + (1.0 - opacity) * enter_dx)
-                            .top(slot_y + (1.0 - opacity) * enter_dy),
-                    )
-                    .width(Size::px(slot_w))
-                    .cross_align(h_align)
-                    .interactive(Interactive::No)
-                    .child(
-                        Glass::new()
-                            .variant(GlassVariant::Regular)
-                            .corner_radius(8.0)
-                            .presence(opacity)
-                            .padding(Gaps::new(5.0, 9.0, 5.0, 9.0))
-                            .child(
-                                rect()
-                                    .max_width(Size::px(slot_w - 18.0))
-                                    .spacing(7.0)
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .child(text_el)
-                                    .maybe_child(shortcut.map(|sc| {
-                                        rect()
-                                            .padding(Gaps::new(1.0, 5.0, 1.0, 5.0))
-                                            .corner_radius(CornerRadius::new_all(4.0))
-                                            .background(Color::from_argb(40, 128, 128, 136))
-                                            .child(
-                                                label()
-                                                    .text(sc.to_string())
-                                                    .font_size(11.0)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .opacity(0.75)
-                                                    .max_lines(1),
-                                            )
-                                    })),
-                            ),
-                    )
+                Some(
+                    rect()
+                        .layer(Layer::OverlayLevel(TOOLTIP_OVERLAY_LEVEL))
+                        .position(
+                            Position::new_global()
+                                .left(slot_x + (1.0 - opacity) * enter_dx)
+                                .top(slot_y + (1.0 - opacity) * enter_dy),
+                        )
+                        .width(Size::px(slot_w))
+                        .cross_align(h_align)
+                        .interactive(Interactive::No)
+                        .child(
+                            Glass::new()
+                                .variant(GlassVariant::Regular)
+                                .corner_radius(8.0)
+                                .presence(opacity)
+                                .padding(Gaps::new(5.0, 9.0, 5.0, 9.0))
+                                .child(
+                                    rect()
+                                        .max_width(Size::px(slot_w - 18.0))
+                                        .spacing(7.0)
+                                        .direction(Direction::Horizontal)
+                                        .cross_align(Alignment::center())
+                                        .child(text_el)
+                                        .maybe_child(shortcut.map(|sc| {
+                                            rect()
+                                                .padding(Gaps::new(1.0, 5.0, 1.0, 5.0))
+                                                .corner_radius(CornerRadius::new_all(4.0))
+                                                .background(Color::from_argb(40, 128, 128, 136))
+                                                .child(
+                                                    label()
+                                                        .text(sc.to_string())
+                                                        .font_size(11.0)
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .opacity(0.75)
+                                                        .max_lines(1),
+                                                )
+                                        })),
+                                ),
+                        ),
+                )
             })
         });
 
@@ -323,6 +385,17 @@ impl Component for KitTooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tooltip_covers_only_from_outside_the_kept_area() {
+        let rect = |x, y, width, height| AnchorRect { x, y, width, height };
+        let popover = rect(100.0, 100.0, 200.0, 200.0);
+        let rail_row = rect(320.0, 150.0, 38.0, 36.0);
+        assert!(tooltip_covers(popover, rail_row, rect(250.0, 190.0, 100.0, 28.0)));
+        assert!(!tooltip_covers(popover, rail_row, rect(320.0, 190.0, 100.0, 28.0)));
+        let own_tile = rect(120.0, 150.0, 56.0, 46.0);
+        assert!(!tooltip_covers(popover, own_tile, rect(120.0, 200.0, 100.0, 28.0)));
+    }
 
     #[test]
     fn split_tooltip_shortcut_extracts_trailing_shortcut_only() {

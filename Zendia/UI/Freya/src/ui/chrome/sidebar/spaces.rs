@@ -9,15 +9,18 @@
 
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::chrome::menus::{open_space_context_menu, try_use_menu_state};
+use crate::ui::chrome::sidebar::rename::{RenameTarget, commit_rename};
 use crate::ui::chrome::sidebar::state::try_use_sidebar_state;
 use crate::ui::chrome::sidebar::tab_row::InlineRenameField;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
+use crate::ui::vim::explorer::{apply_explorer_border, is_explorer_cursor};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::focus::FocusTarget;
 use zendia_browser_core::model::{Space, SpaceId};
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
@@ -229,16 +232,7 @@ impl Component for SpaceHeader {
                 placeholder: "Space name",
                 on_commit: EventHandler::new({
                     let core = core.clone();
-                    move |text: String| {
-                        state.cancel_rename();
-                        let trimmed = text.trim().to_string();
-                        if !trimmed.is_empty() {
-                            core.invoke_or_log(Command::SpaceRename {
-                                space_id: id,
-                                name: trimmed,
-                            });
-                        }
-                    }
+                    move |text: String| commit_rename(&core, state, RenameTarget::Space(id), text)
                 }),
                 on_cancel: EventHandler::new(move |_| {
                     state.cancel_rename();
@@ -344,10 +338,15 @@ impl Component for SpaceSwitcher {
         let active_space = self.active_space;
         let compact = self.compact;
         let count = self.spaces.len();
-        let active_index = self
-            .spaces
-            .iter()
-            .position(|space| Some(space.id) == active_space)
+        // When the spaces don't all fit, the shown ones follow the explorer cursor, else the active space.
+        let cursor_space = {
+            let model = core.model().read();
+            self.spaces
+                .iter()
+                .position(|space| is_explorer_cursor(&model, &FocusTarget::Space(space.id)))
+        };
+        let active_index = cursor_space
+            .or_else(|| self.spaces.iter().position(|space| Some(space.id) == active_space))
             .unwrap_or(0);
 
         // NB: The collapsed sidebar stacks the switcher above its foot buttons, so it gets a height budget the same way
@@ -778,9 +777,19 @@ impl Component for SpaceSwitcherButton {
         };
         let rendered_opacity = opacity_anim.get().value().clamp(0.15, 1.0);
 
+        let focus_target = FocusTarget::Space(space_id);
+        let (focus_border, key_pointed) = {
+            let model = core.model().read();
+            (
+                apply_explorer_border(focus_border, &model, &focus_target, &theme),
+                is_explorer_cursor(&model, &focus_target),
+            )
+        };
+
         KitTooltip::new(self.space.name.clone())
             .beside(self.vertical)
             .enabled(!reorder_active)
+            .pointed(key_pointed)
             .child(
                 rect()
                     .a11y_id(a11y_id)
@@ -798,6 +807,10 @@ impl Component for SpaceSwitcherButton {
                     .on_sized({
                         let drag_ctx = drag_ctx.clone();
                         move |e: Event<SizedEventData>| {
+                            if let Some(state) = sidebar_state {
+                                let rect = crate::ui::chrome::menus::AnchorRect::from_area(e.area);
+                                state.set_space_anchor(space_id, rect);
+                            }
                             if let Some(ref dnd) = drag_ctx {
                                 dnd.register_space_icon(space_id, crate::ui::dnd::RectBounds::from_area(e.area));
                             }

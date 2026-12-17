@@ -14,6 +14,7 @@ pub mod folder;
 pub mod media_controls;
 pub mod notification;
 pub mod pinned_separator;
+pub mod rename;
 pub mod sharing_card;
 pub mod spaces;
 pub mod split_group;
@@ -1726,6 +1727,7 @@ impl Component for SidebarFrame {
                 .child(sidebar_body)
                 .child(bottom_bar)
                 .maybe_child(drag_overlay)
+                .child(rename::FloatingRename)
         } else if self.floating_compact {
             let expanded_inner = rect()
                 .width(Size::fill())
@@ -1774,6 +1776,7 @@ impl Component for SidebarFrame {
                 .maybe_child(top_overflow_popover)
                 .maybe_child(overflow_popover)
                 .maybe_child(drag_overlay)
+                .child(rename::FloatingRename)
         } else {
             outer
                 .padding(Gaps::new(top_pad, pad_right, pad, pad_left))
@@ -1811,6 +1814,7 @@ impl Component for SidebarFrame {
                 .maybe_child(top_overflow_popover)
                 .maybe_child(overflow_popover)
                 .maybe_child(drag_overlay)
+                .child(rename::FloatingRename)
         }
     }
 }

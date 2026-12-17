@@ -447,8 +447,7 @@ impl Component for WindowShell {
             s.renaming_tab.read().is_some() || s.renaming_folder.read().is_some() || s.renaming_space.read().is_some()
         });
         let sidebar_dragging = sidebar_state.is_some_and(|s| s.drag_state.read().is_some());
-        let sidebar_popover_open =
-            sidebar_state.is_some_and(|s| *s.essentials_popup_open.read() || s.open_folder_popup.read().is_some());
+        let sidebar_popover_open = sidebar_state.is_some_and(|s| s.flyout.read().is_some());
         let dnd_active = drag_ctx.as_ref().is_some_and(|d| d.is_active());
 
         // Anchored sidebar/toolbar popups, renames, and drags force the surface open; context menus only keep an

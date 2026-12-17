@@ -10,6 +10,7 @@
 //! [`zendia_browser_core`].
 
 use crate::ui::chrome::menus::AnchorRect;
+use crate::ui::kit::TooltipKeepClear;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, motion};
 use freya::prelude::*;
 use std::collections::HashMap;
@@ -68,6 +69,18 @@ pub struct FolderDrag {
     pub pointer_y: f32,
     /// Where releasing now would put it; `None` where it cannot go (into itself, too deep).
     pub drop: Option<FolderDrop>,
+}
+
+/// A popover that floats out of the sidebar. Only one is up at a time: opening another takes its place, so their
+/// glass never stacks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SidebarFlyout {
+    /// The collapsed sidebar's Essentials grid, opened by a click or the explorer.
+    Essentials,
+    /// A folder's searchable tabs list, opened by resting the pointer on its header.
+    Folder(FolderId),
+    /// The floating rename box, for an item whose row draws no field.
+    Rename,
 }
 
 /// View-local state shared across sidebar components for inline renaming, selection, hover, and drag reordering.
@@ -131,13 +144,39 @@ pub struct SidebarViewState {
     pub tab_anchors: State<HashMap<TabId, AnchorRect>>,
     /// Measured bounds of sidebar folder headers for anchoring `m` context menus (`EXP-11`).
     pub folder_anchors: State<HashMap<FolderId, AnchorRect>>,
-    /// True while the collapsed sidebar's Essentials grid popover is open (keeps compact sidebar revealed).
-    pub essentials_popup_open: State<bool>,
-    /// Folder currently showing its hover tabs popover (keeps compact sidebar revealed).
-    pub open_folder_popup: State<Option<FolderId>>,
+    /// Rename fields mounted in rows; with none, a pending rename goes to the floating box.
+    pub inline_rename_fields: State<u32>,
+    /// Measured bounds of the space switcher's buttons, for the rename box to stand beside.
+    pub space_anchors: State<HashMap<SpaceId, AnchorRect>>,
+    /// Folder whose tab list search has the keyboard.
+    pub folder_search: State<Option<FolderId>>,
+    /// The flyout that is up, if any (keeps compact sidebar revealed).
+    pub flyout: State<Option<SidebarFlyout>>,
+    /// Where that flyout is drawn, so tooltips from the rail don't land on it.
+    pub flyout_area: TooltipKeepClear,
 }
 
 impl SidebarViewState {
+    /// Makes `flyout` the one that is up; whichever held that place closes itself.
+    pub fn claim_flyout(&self, flyout: SidebarFlyout) {
+        let mut current = self.flyout;
+        if *current.peek() != Some(flyout) {
+            current.set(Some(flyout));
+            let mut area = self.flyout_area.0;
+            area.set_if_modified(None);
+        }
+    }
+
+    /// Gives the place up, if `flyout` still holds it.
+    pub fn release_flyout(&self, flyout: SidebarFlyout) {
+        let mut current = self.flyout;
+        if *current.peek() == Some(flyout) {
+            current.set(None);
+            let mut area = self.flyout_area.0;
+            area.set_if_modified(None);
+        }
+    }
+
     pub fn set_tab_anchor(&self, tab_id: TabId, rect: AnchorRect) {
         let mut anchors = self.tab_anchors;
         if anchors.peek().get(&tab_id).copied() != Some(rect) {
@@ -147,6 +186,17 @@ impl SidebarViewState {
 
     pub fn tab_anchor(&self, tab_id: TabId) -> Option<AnchorRect> {
         self.tab_anchors.peek().get(&tab_id).copied()
+    }
+
+    pub fn set_space_anchor(&self, space_id: SpaceId, rect: AnchorRect) {
+        let mut anchors = self.space_anchors;
+        if anchors.peek().get(&space_id).copied() != Some(rect) {
+            anchors.write().insert(space_id, rect);
+        }
+    }
+
+    pub fn space_anchor(&self, space_id: SpaceId) -> Option<AnchorRect> {
+        self.space_anchors.peek().get(&space_id).copied()
     }
 
     pub fn set_folder_anchor(&self, folder_id: FolderId, rect: AnchorRect) {
@@ -200,6 +250,24 @@ impl SidebarViewState {
         self.renaming_tab.peek().is_some()
             || self.renaming_folder.peek().is_some()
             || self.renaming_space.peek().is_some()
+    }
+
+    /// Whether a sidebar field has the keyboard, so vim keys and browser shortcuts stand aside.
+    pub fn takes_typing(&self) -> bool {
+        self.is_renaming() || self.folder_search.peek().is_some()
+    }
+
+    pub fn start_folder_search(&self, folder_id: FolderId) {
+        let mut search = self.folder_search;
+        search.set_if_modified(Some(folder_id));
+    }
+
+    /// Gives the keyboard back, if `folder_id`'s search still has it.
+    pub fn end_folder_search(&self, folder_id: FolderId) {
+        let mut search = self.folder_search;
+        if *search.peek() == Some(folder_id) {
+            search.set(None);
+        }
     }
 
     /// Cancels any active inline tab, folder, or space rename without invoking a core command.
@@ -346,10 +414,12 @@ impl SidebarViewState {
         flash.set_if_modified(false);
         let mut ignore = self.compact_ignore_next_hover;
         ignore.set_if_modified(false);
-        let mut ess_pop = self.essentials_popup_open;
-        ess_pop.set_if_modified(false);
-        let mut fld_pop = self.open_folder_popup;
-        fld_pop.set_if_modified(None);
+        let mut folder_search = self.folder_search;
+        folder_search.set_if_modified(None);
+        let mut flyout = self.flyout;
+        flyout.set_if_modified(None);
+        let mut flyout_area = self.flyout_area.0;
+        flyout_area.set_if_modified(None);
     }
 
     /// Commits (or cancels) a finished sidebar tab drag: detach out of bounds, split over the page area,
@@ -681,8 +751,12 @@ pub fn use_provide_sidebar_state() -> SidebarViewState {
     let compact_flash_seq = use_state(|| 0u64);
     let tab_anchors = use_state(HashMap::<TabId, AnchorRect>::new);
     let folder_anchors = use_state(HashMap::<FolderId, AnchorRect>::new);
-    let essentials_popup_open = use_state(|| false);
-    let open_folder_popup = use_state(|| None::<FolderId>);
+    let inline_rename_fields = use_state(|| 0u32);
+    let space_anchors = use_state(HashMap::<SpaceId, AnchorRect>::new);
+    let folder_search = use_state(|| None::<FolderId>);
+    let flyout = use_state(|| None::<SidebarFlyout>);
+    let flyout_area = TooltipKeepClear(use_state(|| None::<AnchorRect>));
+    use_provide_context(|| flyout_area);
 
     use_provide_context(|| SidebarViewState {
         renaming_tab,
@@ -718,8 +792,11 @@ pub fn use_provide_sidebar_state() -> SidebarViewState {
         compact_flash_seq,
         tab_anchors,
         folder_anchors,
-        essentials_popup_open,
-        open_folder_popup,
+        inline_rename_fields,
+        space_anchors,
+        folder_search,
+        flyout,
+        flyout_area,
     })
 }
 

@@ -433,6 +433,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 label: "Collapsed Sidebar",
                 description: "Collapsed icon-only sidebar showing essentials, pinned tabs, folders, normal tabs, and space switcher.",
             },
+            GalleryStateSpec {
+                id: "collapsed-rename",
+                label: "Collapsed Rename",
+                description: "Renaming a folder in the icon-only sidebar: the floating name box beside the rail.",
+            },
         ],
     },
     GallerySectionSpec {

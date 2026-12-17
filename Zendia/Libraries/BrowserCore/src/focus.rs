@@ -11,7 +11,9 @@
 //! and split-pane landing rules.
 
 use crate::contributions::{ContributionId, ToolbarArea, ToolbarItem};
-use crate::model::{BrowserModel, FolderId, SidebarSide, SplitDirection, SplitGroup, SplitGroupId, TabId, TabKind};
+use crate::model::{
+    BrowserModel, FolderId, SidebarSide, SpaceId, SplitDirection, SplitGroup, SplitGroupId, TabId, TabKind,
+};
 use crate::split::{self, DropZone, PaneRect};
 
 /// Zendia's hint-label alphabet (matches `ZendiaPicker.sys.mjs`: `j` and `k` are omitted because they move cursors).
@@ -35,6 +37,8 @@ pub enum FocusTarget {
     Tab(TabId),
     SplitGroup(SplitGroupId),
     SidebarFooter(ContributionId),
+    /// A button of the sidebar's space switcher, reached by section jumps.
+    Space(SpaceId),
     ToolbarItem(ContributionId),
     Pane(TabId),
 }
@@ -307,6 +311,15 @@ impl FocusState {
         matches!(self.cursor, Some(FocusTarget::SidebarFooter(_)))
     }
 
+    pub fn on_spaces(&self) -> bool {
+        matches!(self.cursor, Some(FocusTarget::Space(_)))
+    }
+
+    /// Whether the cursor is below the tab rows, on the space switcher or the footer buttons.
+    pub fn below_rows(&self) -> bool {
+        self.on_footer() || self.on_spaces()
+    }
+
     /// Recomputes `selection` as the ordered union of `picked` and any active `visual_anchor` range (`EXP-14`).
     pub fn sync_selection(&mut self, rows: &[FocusTarget]) {
         self.picked.retain(|item| rows.contains(item));
@@ -316,7 +329,9 @@ impl FocusState {
             self.visual_anchor = None;
         }
         let range = match (&self.visual_anchor, &self.cursor) {
-            (Some(anchor), Some(cursor)) if !matches!(cursor, FocusTarget::SidebarFooter(_)) => {
+            (Some(anchor), Some(cursor))
+                if !matches!(cursor, FocusTarget::SidebarFooter(_) | FocusTarget::Space(_)) =>
+            {
                 visual_range(rows, anchor, cursor)
             }
             _ => Vec::new(),
@@ -448,6 +463,14 @@ pub fn explorer_targets(model: &BrowserModel) -> Vec<FocusTarget> {
     out
 }
 
+/// The space switcher's buttons, which the sidebar shows once there is more than one space.
+pub fn explorer_space_targets(model: &BrowserModel) -> Vec<FocusTarget> {
+    if model.spaces.len() < 2 {
+        return Vec::new();
+    }
+    model.spaces.iter().map(|space| FocusTarget::Space(space.id)).collect()
+}
+
 /// Ordered sidebar footer buttons (`#zen-sidebar-foot-buttons`) in visual left-to-right order (`EXP-04`).
 pub fn explorer_footer_targets(model: &BrowserModel) -> Vec<FocusTarget> {
     let mut foot_items: Vec<&ToolbarItem> = model
@@ -457,7 +480,8 @@ pub fn explorer_footer_targets(model: &BrowserModel) -> Vec<FocusTarget> {
         .filter(|item| item.visible && model.layout.toolbar_area_of(item) == Some(ToolbarArea::SidebarBottom))
         .collect();
     foot_items.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
-    if model.layout.sidebar_side == SidebarSide::Right && foot_items.len() > 1 {
+    // The icon rail stacks the buttons top to bottom in their own order; only the expanded foot row is mirrored.
+    if model.layout.sidebar_expanded && model.layout.sidebar_side == SidebarSide::Right && foot_items.len() > 1 {
         // Right sidebar reverses `#zen-sidebar-foot-buttons`: `[+] [Chat] [Agents] ... [Library]`.
         let first = foot_items.remove(0);
         foot_items.reverse();

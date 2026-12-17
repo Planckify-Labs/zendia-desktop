@@ -25,6 +25,14 @@ impl StubBackend {
             ChromeAction::ExplorerFoldToggle => self.handle_explorer_fold(None),
             ChromeAction::ExplorerFoldOpen => self.handle_explorer_fold(Some(false)),
             ChromeAction::ExplorerFoldClose => self.handle_explorer_fold(Some(true)),
+            ChromeAction::ExplorerSectionNext => self.handle_explorer_section(true),
+            ChromeAction::ExplorerSectionPrevious => self.handle_explorer_section(false),
+            ChromeAction::ExplorerSearchFolder => {
+                if let Some(folder_id) = self.explorer_listed_folder() {
+                    self.request_view(ViewRequest::FolderSearch { folder_id });
+                }
+                Ok(())
+            }
             ChromeAction::ExplorerFind => {
                 self.handle_explorer_close()?;
                 self.request_view(ViewRequest::AddressBarOpen {
@@ -185,7 +193,7 @@ impl StubBackend {
                 .unwrap_or(HALF_PAGE_STEP);
             let mult = count.unwrap_or(1).clamp(1, 1000) as isize;
             let delta = if down { half * mult } else { -(half * mult) };
-            let cur = if state.model.focus.on_footer() {
+            let cur = if state.model.focus.below_rows() {
                 if down {
                     return Ok(());
                 }
@@ -304,6 +312,27 @@ impl StubBackend {
         Ok(())
     }
 
+    /// The folder under the explorer cursor, when its header offers a list of tabs: closed, or in the icon rail.
+    fn explorer_listed_folder(&self) -> Option<FolderId> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let model = &state.model;
+        if model.focus.surface != Some(FocusSurface::Explorer) {
+            return None;
+        }
+        let Some(FocusTarget::Folder(folder_id)) = model.focus.cursor else {
+            return None;
+        };
+        let folder = model.folder(folder_id)?;
+        if !folder.collapsed && model.layout.sidebar_expanded {
+            return None;
+        }
+        let has_tabs = model
+            .tabs
+            .iter()
+            .any(|tab| std::iter::successors(tab.folder_id, |id| model.folder_parent(*id)).any(|id| id == folder_id));
+        has_tabs.then_some(folder_id)
+    }
+
     fn handle_explorer_add_folder(&self) -> CommandResult {
         let folder_id = self.create_folder(None, None, None, None)?;
         let (new_folder_id, updated_focus) = {
@@ -351,6 +380,10 @@ impl StubBackend {
         self.publish_focus(self.model().focus);
         match target {
             Some(FocusTarget::Folder(folder_id)) => self.handle_folder_start_rename(folder_id),
+            Some(FocusTarget::Space(space_id)) => {
+                self.request_view(ViewRequest::SpaceRename { space_id });
+                Ok(())
+            }
             Some(FocusTarget::PinnedTab(tab_id) | FocusTarget::Tab(tab_id)) => self.handle_tab_start_rename(tab_id),
             Some(FocusTarget::SplitGroup(gid)) => {
                 let tab_id = {
@@ -897,6 +930,165 @@ mod tests {
         core.invoke(Command::FocusHintInput { key: last_entry.label }).unwrap();
         assert_eq!(core.model().input_mode, InputMode::Toolbar);
         assert_eq!(core.model().focus.cursor, Some(last_entry.target));
+    }
+
+    #[test]
+    fn search_folder_needs_a_listed_folder_and_keeps_the_explorer() {
+        let core = StubBackend::new();
+        core.invoke(Command::VimSetEnabled { enabled: true }).unwrap();
+        core.invoke(Command::ExplorerOpen).unwrap();
+        core.invoke(Command::from_name_and_args("explorer.add_folder", &[]).unwrap())
+            .unwrap();
+        let Some(FocusTarget::Folder(folder_id)) = core.model().focus.cursor else {
+            panic!("the cursor rests on the new folder");
+        };
+        let tab_id = core.model().active_tab.expect("an active tab");
+        core.invoke(Command::TabMoveToFolder {
+            tab_id: Some(tab_id),
+            folder_id: Some(folder_id),
+        })
+        .unwrap();
+        if !core.model().folder(folder_id).unwrap().collapsed {
+            core.invoke(Command::FolderToggleCollapsed { folder_id }).unwrap();
+        }
+
+        let sub = core.subscribe();
+        core.invoke(Command::from_name_and_args("explorer.search_folder", &[]).unwrap())
+            .unwrap();
+        let requests: Vec<_> = std::iter::from_fn(|| sub.try_recv().ok())
+            .filter_map(|event| match event {
+                Event::ViewRequested { request, .. } => Some(request),
+                _ => None,
+            })
+            .collect();
+        assert!(matches!(requests.as_slice(), [ViewRequest::FolderSearch { folder_id: id }] if *id == folder_id));
+        assert_eq!(core.model().input_mode, InputMode::Explorer);
+
+        // Off a folder there is nothing to search.
+        core.invoke(Command::ExplorerMove {
+            direction: focus::FocusDirection::Last,
+            count: None,
+        })
+        .unwrap();
+        core.invoke(Command::from_name_and_args("explorer.search_folder", &[]).unwrap())
+            .unwrap();
+        assert!(std::iter::from_fn(|| sub.try_recv().ok()).all(|event| !matches!(
+            event,
+            Event::ViewRequested {
+                request: ViewRequest::FolderSearch { .. },
+                ..
+            }
+        )));
+        assert_eq!(core.model().input_mode, InputMode::Explorer);
+    }
+
+    #[test]
+    fn section_jumps_walk_the_sidebar_and_leave_row_movement_alone() {
+        let core = StubBackend::new();
+        core.invoke(Command::VimSetEnabled { enabled: true }).unwrap();
+        core.invoke(Command::SpaceCreate {
+            name: Some("Work".to_string()),
+            icon: None,
+        })
+        .unwrap();
+        core.invoke(Command::ExplorerOpen).unwrap();
+        let jump = |name: &str| {
+            core.invoke(Command::from_name_and_args(name, &[]).unwrap()).unwrap();
+            core.model().focus.cursor.expect("a cursor")
+        };
+        let step = |direction| {
+            core.invoke(Command::ExplorerMove { direction, count: None }).unwrap();
+            core.model().focus.cursor.expect("a cursor")
+        };
+
+        let row = core.model().focus.cursor.expect("a row");
+        assert!(matches!(jump("explorer.section_next"), FocusTarget::Space(_)));
+        assert!(matches!(jump("explorer.section_next"), FocusTarget::SidebarFooter(_)));
+        // The last section stays put.
+        assert!(matches!(jump("explorer.section_next"), FocusTarget::SidebarFooter(_)));
+        assert!(matches!(jump("explorer.section_previous"), FocusTarget::Space(_)));
+        assert_eq!(jump("explorer.section_previous"), row);
+
+        // `j` off the last row still goes straight to the footer, not through the spaces.
+        step(focus::FocusDirection::Last);
+        assert!(matches!(
+            step(focus::FocusDirection::Next),
+            FocusTarget::SidebarFooter(_)
+        ));
+
+        // `k` off the first space goes back up to the rows.
+        jump("explorer.section_previous");
+        assert!(matches!(step(focus::FocusDirection::Previous), FocusTarget::Tab(_)));
+
+        // Within the spaces `j`/`k` step between them, and `<CR>` switches.
+        let first = jump("explorer.section_next");
+        let second = step(focus::FocusDirection::Next);
+        assert_ne!(first, second);
+        assert_eq!(step(focus::FocusDirection::Previous), first);
+        step(focus::FocusDirection::Next);
+        let FocusTarget::Space(space_id) = second else {
+            panic!("on a space, not {second:?}");
+        };
+        core.invoke(Command::ExplorerActivate).unwrap();
+        assert_eq!(core.model().active_space, Some(space_id));
+    }
+
+    #[test]
+    fn icon_rail_footer_is_walked_top_to_bottom_with_j_and_k() {
+        let core = StubBackend::new();
+        core.invoke(Command::VimSetEnabled { enabled: true }).unwrap();
+        for command in [Command::SidebarToggleExpanded, Command::ExplorerOpen] {
+            core.invoke(command).unwrap();
+        }
+        assert!(!core.model().layout.sidebar_expanded);
+        let footer = focus::explorer_footer_targets(&core.model());
+        assert!(footer.len() > 1);
+        let step = |direction| {
+            core.invoke(Command::ExplorerMove { direction, count: None }).unwrap();
+            core.model().focus.cursor.expect("a cursor")
+        };
+
+        step(focus::FocusDirection::Last);
+        // Down the rail every button in turn, stopping at the bottom one.
+        for button in &footer {
+            assert_eq!(step(focus::FocusDirection::Next), *button);
+        }
+        assert_eq!(step(focus::FocusDirection::Next), footer[footer.len() - 1]);
+        // And back up, then off the top to the rows; `j` comes in at the top again.
+        for button in footer.iter().rev().skip(1) {
+            assert_eq!(step(focus::FocusDirection::Previous), *button);
+        }
+        assert!(matches!(step(focus::FocusDirection::Previous), FocusTarget::Tab(_)));
+        assert_eq!(step(focus::FocusDirection::Next), footer[0]);
+    }
+
+    #[test]
+    fn rename_on_a_space_button_asks_to_rename_that_space() {
+        let core = StubBackend::new();
+        core.invoke(Command::VimSetEnabled { enabled: true }).unwrap();
+        core.invoke(Command::SpaceCreate {
+            name: Some("Work".to_string()),
+            icon: None,
+        })
+        .unwrap();
+        core.invoke(Command::ExplorerOpen).unwrap();
+        core.invoke(Command::from_name_and_args("explorer.section_next", &[]).unwrap())
+            .unwrap();
+        let Some(FocusTarget::Space(space_id)) = core.model().focus.cursor else {
+            panic!("the cursor rests on a space");
+        };
+
+        let sub = core.subscribe();
+        core.invoke(Command::from_name_and_args("explorer.rename", &[]).unwrap())
+            .unwrap();
+        assert!(std::iter::from_fn(|| sub.try_recv().ok()).any(|event| matches!(
+            event,
+            Event::ViewRequested {
+                request: ViewRequest::SpaceRename { space_id: id },
+                ..
+            } if id == space_id
+        )));
+        assert_eq!(core.model().input_mode, InputMode::Explorer);
     }
 
     #[test]

@@ -3035,6 +3035,24 @@ description = "Jump"
 
 [[bindings]]
 mode = "e"
+keys = "<C-j>"
+command = "explorer.section_next"
+description = "Next Section"
+
+[[bindings]]
+mode = "e"
+keys = "<C-k>"
+command = "explorer.section_previous"
+description = "Previous Section"
+
+[[bindings]]
+mode = "e"
+keys = "i"
+command = "explorer.search_folder"
+description = "Search Folder"
+
+[[bindings]]
+mode = "e"
 keys = "/"
 command = "explorer.find"
 description = "Find Tab"

@@ -66,5 +66,5 @@ pub use text_field::{
     TextField, TextFocusTracker, delete_line_back_range, delete_word_back_range, is_text_editing_key,
     try_use_text_focus, use_provide_text_focus,
 };
-pub use tooltip::{KitTooltip, estimate_tooltip_size, split_tooltip_shortcut};
+pub use tooltip::{KitTooltip, TooltipKeepClear, estimate_tooltip_size, split_tooltip_shortcut};
 pub use transitions::{FadeTransition, SlideDirection, SlideTransition};

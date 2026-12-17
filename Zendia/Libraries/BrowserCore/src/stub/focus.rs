@@ -87,7 +87,7 @@ impl StubBackend {
                 let idx = rows.iter().position(|r| r == &row).unwrap_or(0);
                 state.model.focus.cursor = Some(row);
                 state.model.focus.cursor_index = idx;
-            } else if !state.model.focus.on_footer() {
+            } else if !state.model.focus.below_rows() {
                 clamp_explorer_cursor(&mut state, &rows);
             }
             sync_essentials_popover_for_cursor(&mut state);
@@ -114,7 +114,7 @@ impl StubBackend {
                 state.model.focus.essentials_popover_open = false;
             }
             let rows = focus::explorer_targets(&state.model);
-            if !state.model.focus.on_footer() {
+            if !state.model.focus.below_rows() {
                 clamp_explorer_cursor(&mut state, &rows);
             }
             sync_essentials_popover_for_cursor(&mut state);
@@ -151,7 +151,7 @@ impl StubBackend {
                 state.model.focus.cursor = Some(FocusTarget::EssentialsButton);
             }
             let rows = focus::explorer_targets(&state.model);
-            if !state.model.focus.on_footer() {
+            if !state.model.focus.below_rows() {
                 clamp_explorer_cursor(&mut state, &rows);
             }
             state.model.focus.sync_selection(&rows);
@@ -316,7 +316,7 @@ impl StubBackend {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.model.focus.surface == Some(FocusSurface::Explorer)
                 && direction == FocusDirection::Into
-                && !state.model.focus.on_footer()
+                && !state.model.focus.below_rows()
             {
                 if matches!(state.model.focus.cursor, Some(FocusTarget::EssentialsButton))
                     && !state.model.layout.sidebar_expanded
@@ -346,7 +346,9 @@ impl StubBackend {
             let foot = focus::explorer_footer_targets(&state.model);
             let mut updated_folder = None;
 
-            if state.model.focus.on_footer() {
+            if state.model.focus.on_spaces() {
+                move_along_spaces(&mut state, direction, step_n, count, &rows, &foot);
+            } else if state.model.focus.on_footer() {
                 let cur_fi = state
                     .model
                     .focus
@@ -355,7 +357,19 @@ impl StubBackend {
                     .and_then(|c| foot.iter().position(|f| f == c))
                     .unwrap_or(state.model.focus.footer_index)
                     .min(foot.len().saturating_sub(1));
+                // In the icon rail the buttons are stacked, so `j`/`k` walk them as they do rows.
+                let stacked = !state.model.layout.sidebar_expanded;
                 match direction {
+                    FocusDirection::Previous if stacked && cur_fi > 0 => {
+                        let next_fi = cur_fi.saturating_sub(step_n);
+                        state.model.focus.footer_index = next_fi;
+                        state.model.focus.cursor = foot.get(next_fi).cloned();
+                    }
+                    FocusDirection::Next if stacked && !foot.is_empty() => {
+                        let next_fi = (cur_fi + step_n).min(foot.len() - 1);
+                        state.model.focus.footer_index = next_fi;
+                        state.model.focus.cursor = Some(foot[next_fi].clone());
+                    }
                     FocusDirection::Previous => {
                         if !rows.is_empty() {
                             let idx =
@@ -414,7 +428,7 @@ impl StubBackend {
                     FocusDirection::Next => {
                         if idx + step_n >= rows.len() && state.model.focus.visual_anchor.is_none() && !foot.is_empty() {
                             state.model.focus.cursor_index = rows.len() - 1;
-                            let fi = state.model.focus.footer_index.min(foot.len() - 1);
+                            let fi = footer_entry(&state.model, foot.len());
                             state.model.focus.footer_index = fi;
                             state.model.focus.cursor = Some(foot[fi].clone());
                         } else {
@@ -508,7 +522,7 @@ impl StubBackend {
         }
         let focus = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.model.focus.surface != Some(FocusSurface::Explorer) || state.model.focus.on_footer() {
+            if state.model.focus.surface != Some(FocusSurface::Explorer) || state.model.focus.below_rows() {
                 return Ok(());
             }
             let Some(cursor) = state.model.focus.cursor.clone() else {
@@ -634,6 +648,7 @@ impl StubBackend {
                 self.publish_focus(focus);
                 Ok(())
             }
+            FocusTarget::Space(space_id) => crate::BrowserCore::invoke(self, Command::SpaceSwitch { space_id }),
             FocusTarget::SidebarFooter(item_id) => {
                 if item_id.as_str() == "builtin.new_tab" {
                     if close_on_tab {
@@ -1168,6 +1183,145 @@ pub(super) fn first_or_active_essential(model: &crate::model::BrowserModel) -> O
         return Some(FocusTarget::Essential(active_id));
     }
     essentials.first().map(|tab| FocusTarget::Essential(tab.id))
+}
+
+/// Which of `count` footer buttons the cursor arrives on: coming down the icon rail it is the top one, and along the
+/// expanded foot row it is the one last left.
+fn footer_entry(model: &crate::model::BrowserModel, count: usize) -> usize {
+    if model.layout.sidebar_expanded {
+        model.focus.footer_index.min(count.saturating_sub(1))
+    } else {
+        0
+    }
+}
+
+/// `j`/`k` and `h`/`l` step through the space switcher; off its ends the cursor goes to the rows above or the footer.
+fn move_along_spaces(
+    state: &mut StubState,
+    direction: FocusDirection,
+    step: usize,
+    count: Option<u32>,
+    rows: &[FocusTarget],
+    foot: &[FocusTarget],
+) {
+    let spaces = focus::explorer_space_targets(&state.model);
+    let at = state
+        .model
+        .focus
+        .cursor
+        .as_ref()
+        .and_then(|c| spaces.iter().position(|s| s == c))
+        .unwrap_or(0);
+    let last = spaces.len().saturating_sub(1);
+    let row = |number: Option<u32>, fallback: usize| {
+        number.map_or(fallback, |n| (n.saturating_sub(1) as usize).min(fallback))
+    };
+    let target = match direction {
+        FocusDirection::Next if at + step > last && !foot.is_empty() => {
+            let entry = footer_entry(&state.model, foot.len());
+            state.model.focus.footer_index = entry;
+            foot.get(entry).cloned()
+        }
+        FocusDirection::Next | FocusDirection::Into => spaces.get((at + step).min(last)).cloned(),
+        FocusDirection::Previous if at < step && !rows.is_empty() => {
+            state.model.focus.cursor_index = rows.len() - 1;
+            rows.last().cloned()
+        }
+        FocusDirection::Previous | FocusDirection::Out => spaces.get(at.saturating_sub(step)).cloned(),
+        FocusDirection::First if !rows.is_empty() => {
+            let index = count.map_or(0, |n| (n.saturating_sub(1) as usize).min(rows.len() - 1));
+            state.model.focus.cursor_index = index;
+            rows.get(index).cloned()
+        }
+        FocusDirection::Last if !rows.is_empty() => {
+            let index = row(count, rows.len() - 1);
+            state.model.focus.cursor_index = index;
+            rows.get(index).cloned()
+        }
+        FocusDirection::First | FocusDirection::Last => None,
+    };
+    if target.is_some() {
+        state.model.focus.cursor = target;
+    }
+}
+
+/// The four stretches of the sidebar that `<C-j>` and `<C-k>` jump between, top to bottom, each as its targets and the
+/// one a jump lands on.
+fn explorer_sections(state: &StubState) -> [(Vec<FocusTarget>, Option<FocusTarget>); 4] {
+    let model = &state.model;
+    let (essentials, rows): (Vec<_>, Vec<_>) = focus::explorer_targets(model)
+        .into_iter()
+        .partition(|t| matches!(t, FocusTarget::EssentialsButton | FocusTarget::Essential(_)));
+    let spaces = focus::explorer_space_targets(model);
+    let foot = focus::explorer_footer_targets(model);
+
+    // Each lands where you most likely want to be: the active tab or space, the footer button you left.
+    let active_in = |targets: &[FocusTarget]| {
+        let active = model.active_tab.and_then(|id| focus::explorer_row_for_tab(model, id));
+        active
+            .filter(|row| targets.contains(row))
+            .or_else(|| targets.first().cloned())
+    };
+    let essential = if model.layout.sidebar_expanded {
+        active_in(&essentials)
+    } else {
+        essentials.first().cloned()
+    };
+    let row = active_in(&rows);
+    let space = model
+        .active_space
+        .map(FocusTarget::Space)
+        .filter(|s| spaces.contains(s))
+        .or_else(|| spaces.first().cloned());
+    let button = foot.get(footer_entry(model, foot.len())).cloned();
+    [(essentials, essential), (rows, row), (spaces, space), (foot, button)]
+}
+
+impl StubBackend {
+    /// `<C-j>` / `<C-k>`: the cursor jumps to the next or previous section, stopping at the first and last.
+    pub(super) fn handle_explorer_section(&self, forward: bool) -> CommandResult {
+        let focus = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.focus.surface != Some(FocusSurface::Explorer) {
+                return Ok(());
+            }
+            let sections = explorer_sections(&state);
+            let Some(current) = state.model.focus.cursor.clone() else {
+                return Ok(());
+            };
+            let at = sections
+                .iter()
+                .position(|(targets, _)| targets.contains(&current))
+                .unwrap_or(1);
+            let landing = |(_, landing): &(Vec<FocusTarget>, Option<FocusTarget>)| landing.clone();
+            let next = if forward {
+                sections.iter().skip(at + 1).find_map(landing)
+            } else {
+                sections.iter().take(at).rev().find_map(landing)
+            };
+            let Some(next) = next else {
+                return Ok(());
+            };
+            let foot = focus::explorer_footer_targets(&state.model);
+            if let Some(index) = foot.iter().position(|f| *f == next) {
+                state.model.focus.footer_index = index;
+            }
+            state.model.focus.cursor = Some(next);
+            state.model.focus.hints = None;
+            sync_essentials_popover_for_cursor(&mut state);
+            // Leaving the Essentials popover drops its tiles, so the row is numbered afterwards.
+            let rows = focus::explorer_targets(&state.model);
+            if let Some(ref cur) = state.model.focus.cursor
+                && let Some(pos) = rows.iter().position(|r| r == cur)
+            {
+                state.model.focus.cursor_index = pos;
+            }
+            state.model.focus.sync_selection(&rows);
+            state.model.focus.clone()
+        };
+        self.publish_focus(focus);
+        Ok(())
+    }
 }
 
 pub(super) fn sync_essentials_popover_for_cursor(state: &mut StubState) {

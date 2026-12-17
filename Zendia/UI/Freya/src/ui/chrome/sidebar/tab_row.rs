@@ -11,13 +11,14 @@ use crate::ui::chrome::fade_text::FadeText;
 use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
 use crate::ui::chrome::menus::{open_tab_context_menu, open_tab_context_menu_for_tabs, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
+use crate::ui::chrome::sidebar::rename::{RenameTarget, commit_rename, use_inline_rename_presence};
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, Spinner, TextField, use_interactive_feedback};
 use crate::ui::liquid_glass::GlassVariant;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
-use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
+use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border, is_explorer_cursor};
 use crate::ui::vim::hints::hint_badge_for_row;
 use freya::animation::*;
 use freya::engine::prelude as sk;
@@ -607,6 +608,7 @@ impl Component for VerticalTabRow {
         let row_opacity = enter_opacity * if is_being_dragged { 0.42 } else { 1.0 };
         let row_scale = enter_scale * feedback.scale() * rename_pulse.get().value();
 
+        let key_pointed = is_explorer_cursor(&core.model().read(), &focus_target);
         let title = self.tab.display_title();
         let tooltip_label = if !self.tab.url.is_empty() && self.tab.url != "about:blank" {
             format!("{title}\n{}", self.tab.url)
@@ -754,6 +756,7 @@ impl Component for VerticalTabRow {
                     KitTooltip::new(tooltip_label)
                         .beside(true)
                         .enabled(tooltip_enabled)
+                        .pointed(key_pointed)
                         .child(styled_tile),
                 )
                 .into_element();
@@ -925,14 +928,7 @@ impl Component for VerticalTabRow {
                 placeholder: "Tab title",
                 on_commit: EventHandler::new({
                     let core = core.clone();
-                    move |text: String| {
-                        state.cancel_rename();
-                        state.trigger_rename_pulse(tab_id);
-                        core.invoke_or_log(Command::TabRename {
-                            tab_id: Some(tab_id),
-                            title: text,
-                        });
-                    }
+                    move |text: String| commit_rename(&core, state, RenameTarget::Tab(tab_id), text)
                 }),
                 on_cancel: EventHandler::new(move |_| {
                     state.cancel_rename();
@@ -1093,6 +1089,7 @@ impl Component for VerticalTabRow {
             .child(
                 KitTooltip::new(tooltip_label)
                     .enabled(tooltip_enabled)
+                    .pointed(key_pointed)
                     .child(styled_row),
             )
             .into_element()
@@ -1316,6 +1313,7 @@ impl Component for InlineRenameField {
         let theme = use_theme();
         let palette = ChromePalette::for_theme(&theme);
         let a11y_id = use_hook(AccessibilityId::new_unique);
+        use_inline_rename_presence();
 
         let draft = self.draft;
         let on_commit_submit = self.on_commit.clone();

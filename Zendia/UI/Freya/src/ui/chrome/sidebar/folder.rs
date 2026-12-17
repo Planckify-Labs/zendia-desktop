@@ -16,7 +16,8 @@
 use crate::ui::chrome::layout::{ChromePalette, TAB_ROW_GAP, TAB_ROW_HEIGHT, TAB_ROW_RADIUS};
 use crate::ui::chrome::menus::{AnchorRect, open_folder_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
-use crate::ui::chrome::sidebar::state::{FolderDrag, FolderDrop, try_use_sidebar_state};
+use crate::ui::chrome::sidebar::rename::{RenameTarget, commit_rename};
+use crate::ui::chrome::sidebar::state::{FolderDrag, FolderDrop, SidebarFlyout, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::{DropIndicatorBar, InlineRenameField, VerticalTabRow};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::icon_set::{
@@ -24,9 +25,11 @@ use crate::ui::kit::icon_set::{
 };
 use crate::ui::kit::icons::use_increase_contrast;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KitTooltip, TextField};
+use crate::ui::kit::{Icon, IconSize, KeyLabel, KitTooltip, TextField, scroll_item_into_view};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
-use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border};
+use crate::ui::vim::explorer::{
+    apply_explorer_background, apply_explorer_border, is_explorer_active, is_explorer_cursor,
+};
 use crate::ui::vim::hints::hint_badge_for_row;
 use freya::animation::*;
 use freya::engine::prelude as sk;
@@ -730,10 +733,7 @@ impl Component for FolderHeaderRow {
                     dnd.unregister_folder(folder_id_for_drop);
                 }
                 if let Some(state) = sidebar_state {
-                    let mut open_fld = state.open_folder_popup;
-                    if *open_fld.peek() == Some(folder_id_for_drop) {
-                        open_fld.set(None);
-                    }
+                    state.release_flyout(SidebarFlyout::Folder(folder_id_for_drop));
                 }
             }
         });
@@ -760,6 +760,12 @@ impl Component for FolderHeaderRow {
         let is_renaming = sidebar_state.is_some_and(|s| *s.renaming_folder.read() == Some(folder_id));
 
         if ((!folder_collapsed && !self.collapsed_sidebar) || is_renaming || tab_count == 0) && *popup_open.peek() {
+            popup_open.set(false);
+        }
+        // Another flyout took the place.
+        if popup_open()
+            && sidebar_state.is_some_and(|s| s.flyout.read().is_some_and(|f| f != SidebarFlyout::Folder(folder_id)))
+        {
             popup_open.set(false);
         }
 
@@ -953,6 +959,51 @@ impl Component for FolderHeaderRow {
             )
         };
 
+        // The explorer cursor resting on the folder opens its tabs, as resting the pointer does.
+        let key_pointed = {
+            let model = core.model().read();
+            is_explorer_cursor(&model, &FocusTarget::Folder(folder_id))
+        } && (folder_collapsed || self.collapsed_sidebar)
+            && tab_count > 0
+            && !sidebar_state.is_some_and(|s| s.is_renaming())
+            && !menu_state.is_some_and(|m| m.context_menu.read().is_some());
+        use_side_effect_with_deps(&key_pointed, move |&pointed| {
+            let seq = popup_seq.peek().wrapping_add(1);
+            popup_seq.set(seq);
+            if pointed {
+                spawn(async move {
+                    timer(FOLDER_POPUP_HOVER_DELAY).await;
+                    if *popup_seq.peek() == seq {
+                        if let Some(state) = sidebar_state {
+                            state.claim_flyout(SidebarFlyout::Folder(folder_id));
+                        }
+                        search_query.set(String::new());
+                        popup_open.set_if_modified(true);
+                    }
+                });
+            } else if !*hovered.peek() && !*popup_hovered.peek() {
+                popup_open.set_if_modified(false);
+            }
+        });
+
+        // `i` on the folder, or a click in the list's search, opens the list at once and keeps it up while typing.
+        let searching = sidebar_state.is_some_and(|s| *s.folder_search.read() == Some(folder_id));
+        use_side_effect_with_deps(&(searching, key_pointed), move |&(searching, key_pointed)| {
+            if searching {
+                let seq = popup_seq.peek().wrapping_add(1);
+                popup_seq.set(seq);
+                if let Some(state) = sidebar_state {
+                    state.claim_flyout(SidebarFlyout::Folder(folder_id));
+                }
+                if !*popup_open.peek() {
+                    search_query.set(String::new());
+                    popup_open.set(true);
+                }
+            } else if !key_pointed && !*hovered.peek() && !*popup_hovered.peek() {
+                popup_open.set_if_modified(false);
+            }
+        });
+
         // FLD-02 & FLD-03: Custom emoji/SVG icon when set, else animated 300ms skewX(±16deg) folder icon with active dots.
         let folder_icon = AnimatedFolderIcon {
             custom_icon: self.folder.icon.clone(),
@@ -1002,7 +1053,12 @@ impl Component for FolderHeaderRow {
                 popup_seq.set(seq);
                 spawn(async move {
                     timer(FOLDER_POPUP_HOVER_DELAY).await;
-                    if *popup_seq.peek() == seq && *hovered.peek() {
+                    let menu_open = menu_state.is_some_and(|m| m.context_menu.peek().is_some());
+                    let typing = sidebar_state.is_some_and(|s| s.takes_typing());
+                    if *popup_seq.peek() == seq && *hovered.peek() && !menu_open && !typing {
+                        if let Some(state) = sidebar_state {
+                            state.claim_flyout(SidebarFlyout::Folder(folder_id));
+                        }
                         search_query.set(String::new());
                         popup_open.set_if_modified(true);
                     }
@@ -1031,7 +1087,8 @@ impl Component for FolderHeaderRow {
             popup_seq.set(seq);
             spawn(async move {
                 timer(FOLDER_POPUP_LEAVE_GRACE).await;
-                if *popup_seq.peek() == seq && !*hovered.peek() && !*popup_hovered.peek() {
+                let searching = sidebar_state.is_some_and(|s| *s.folder_search.peek() == Some(folder_id));
+                if *popup_seq.peek() == seq && !*hovered.peek() && !*popup_hovered.peek() && !searching {
                     popup_open.set_if_modified(false);
                 }
             });
@@ -1041,16 +1098,12 @@ impl Component for FolderHeaderRow {
         // sidebar mode, and on every folder with tabs in collapsed icon-only sidebar mode.
         // Kept mounted while it closes, so its glass dematerializes (it pops in when it opens).
         let tabs_popup_shown = popup_open() && (folder_collapsed || self.collapsed_sidebar) && tab_count > 0;
-        if let Some(state) = sidebar_state {
-            let mut open_fld = state.open_folder_popup;
-            if tabs_popup_shown {
-                open_fld.set_if_modified(Some(folder_id));
-            } else if *open_fld.peek() == Some(folder_id) {
-                open_fld.set(None);
-            }
+        if !tabs_popup_shown && let Some(state) = sidebar_state {
+            state.release_flyout(SidebarFlyout::Folder(folder_id));
         }
         let tabs_popup_mounted = crate::ui::kit::liquid::use_glass_linger(tabs_popup_shown);
         let tabs_popup = tabs_popup_mounted.then(|| FolderTabsPopup {
+            folder_id,
             shown: tabs_popup_shown,
             tabs: self.deep_tabs.clone(),
             active_tab: self.active_tab,
@@ -1188,16 +1241,7 @@ impl Component for FolderHeaderRow {
                 placeholder: "Folder name",
                 on_commit: EventHandler::new({
                     let core = core.clone();
-                    move |text: String| {
-                        state.cancel_rename();
-                        let trimmed = text.trim().to_string();
-                        if !trimmed.is_empty() {
-                            core.invoke_or_log(Command::FolderRename {
-                                folder_id,
-                                name: trimmed,
-                            });
-                        }
-                    }
+                    move |text: String| commit_rename(&core, state, RenameTarget::Folder(folder_id), text)
                 }),
                 on_cancel: EventHandler::new(move |_| {
                     state.cancel_rename();
@@ -1394,6 +1438,7 @@ impl Component for AnimatedFolderIcon {
 /// FLD-01: 250px searchable hover popup listing all tabs inside a collapsed folder (`#zen-folder-tabs-popup`).
 #[derive(Clone, PartialEq)]
 struct FolderTabsPopup {
+    folder_id: FolderId,
     shown: bool,
     tabs: Vec<Tab>,
     active_tab: Option<TabId>,
@@ -1411,6 +1456,12 @@ impl Component for FolderTabsPopup {
         let theme = use_theme();
         let palette = ChromePalette::for_theme(&theme);
         let search_a11y = use_hook(AccessibilityId::new_unique);
+        let sidebar_state = try_use_sidebar_state();
+        let folder_id = self.folder_id;
+        let searching = self.shown && sidebar_state.is_some_and(|s| *s.folder_search.read() == Some(folder_id));
+        // The row `Enter` opens, moved with the arrows while searching.
+        let mut selected = use_state(|| 0usize);
+        let mut scroll = use_scroll_controller(ScrollConfig::default);
 
         let query_text = self.query.read().trim().to_ascii_lowercase();
         let filtered: Vec<&Tab> = self
@@ -1433,6 +1484,26 @@ impl Component for FolderTabsPopup {
         };
         let popup_h = 37.0 + list_h;
         let est_h = popup_h;
+        let cursor = (*selected.read()).min(filtered.len().saturating_sub(1));
+        let found: Vec<TabId> = filtered.iter().map(|tab| tab.id).collect();
+        let content_h = filtered.len() as f32 * 42.0 + 6.0;
+
+        use_side_effect_with_deps(&query_text, move |_| selected.set_if_modified(0));
+        use_side_effect_with_deps(&(cursor, searching), move |&(cursor, searching)| {
+            if searching {
+                scroll_item_into_view(&mut scroll, 4.0 + cursor as f32 * 42.0, 40.0, list_h, content_h);
+            }
+        });
+        use_side_effect_with_deps(&self.shown, move |&shown| {
+            if !shown && let Some(state) = sidebar_state {
+                state.end_folder_search(folder_id);
+            }
+        });
+        use_drop(move || {
+            if let Some(state) = sidebar_state {
+                state.end_folder_search(folder_id);
+            }
+        });
         // Prefer placing beside the sidebar folder row when space allows.
         let anchor_right = self.anchor.x + self.anchor.width;
         let side_x = if anchor_right + 10.0 + FOLDER_POPUP_WIDTH <= win_w - 8.0 {
@@ -1443,6 +1514,17 @@ impl Component for FolderTabsPopup {
             self.anchor.x.clamp(8.0, (win_w - FOLDER_POPUP_WIDTH - 8.0).max(8.0))
         };
         let side_y = self.anchor.y.clamp(8.0, (win_h - est_h - 8.0).max(8.0));
+        if self.shown
+            && let Some(state) = sidebar_state
+        {
+            let mut keep_clear = state.flyout_area.0;
+            keep_clear.set_if_modified(Some(AnchorRect {
+                x: side_x,
+                y: side_y,
+                width: FOLDER_POPUP_WIDTH,
+                height: popup_h,
+            }));
+        }
 
         let mut popup_open = self.popup_open;
         let mut popup_hovered = self.popup_hovered;
@@ -1465,9 +1547,15 @@ impl Component for FolderTabsPopup {
                     .into_element(),
             ]
         } else {
+            let ring = theme.color(if core.model().read().vim_mode_enabled {
+                ThemeRole::ModeExplorer
+            } else {
+                ThemeRole::Accent
+            });
             filtered
                 .into_iter()
-                .map(|tab| {
+                .enumerate()
+                .map(|(row, tab)| {
                     let tab_id = tab.id;
                     let is_active = active_tab == Some(tab_id);
                     let click_core = core.clone();
@@ -1487,6 +1575,11 @@ impl Component for FolderTabsPopup {
                             palette.tab_selected_bg
                         } else {
                             Color::TRANSPARENT
+                        })
+                        .border(if searching && row == cursor {
+                            Border::new().width(2.0).alignment(BorderAlignment::Inner).fill(ring)
+                        } else {
+                            Border::new().width(0.0).fill(Color::TRANSPARENT)
                         })
                         .cursor(CursorIcon::Pointer)
                         .on_press(move |e: Event<PressEventData>| {
@@ -1522,6 +1615,99 @@ impl Component for FolderTabsPopup {
                 .collect()
         };
 
+        let open_core = core.clone();
+        let dismiss_core = core.clone();
+        let mut query = self.query;
+        let search_field: Element = if searching && let Some(state) = sidebar_state {
+            let on_key = move |e: Event<KeyboardEventData>| {
+                e.stop_propagation();
+                let ctrl = e.modifiers.contains(Modifiers::CONTROL);
+                let step = match &e.key {
+                    Key::Named(NamedKey::ArrowDown) => 1,
+                    Key::Named(NamedKey::ArrowUp) => -1,
+                    Key::Named(NamedKey::Tab) if e.modifiers.contains(Modifiers::SHIFT) => -1,
+                    Key::Named(NamedKey::Tab) => 1,
+                    Key::Character(c) if ctrl && (c.eq_ignore_ascii_case("n") || c.eq_ignore_ascii_case("j")) => 1,
+                    Key::Character(c) if ctrl && (c.eq_ignore_ascii_case("p") || c.eq_ignore_ascii_case("k")) => -1,
+                    Key::Named(NamedKey::Escape) => {
+                        e.prevent_default();
+                        query.set(String::new());
+                        state.end_folder_search(folder_id);
+                        return false;
+                    }
+                    Key::Named(NamedKey::Enter) => {
+                        e.prevent_default();
+                        // The rows as typed by now, which the list may not have redrawn yet.
+                        if let Some(tab_id) = found.get(cursor).copied() {
+                            state.end_folder_search(folder_id);
+                            popup_open.set(false);
+                            let in_explorer = is_explorer_active(&open_core.model().peek());
+                            if in_explorer {
+                                open_core.invoke_or_log(Command::ExplorerClose);
+                            }
+                            open_core.invoke_or_log(Command::TabActivate { tab_id });
+                        }
+                        return false;
+                    }
+                    _ => return true,
+                };
+                e.prevent_default();
+                if !found.is_empty() {
+                    let next = (cursor as isize + step).rem_euclid(found.len() as isize);
+                    selected.set(next as usize);
+                }
+                false
+            };
+            TextField::new(self.query)
+                .a11y_id(search_a11y)
+                .auto_focus(true)
+                .placeholder("Search tabs...")
+                .width(Size::flex(1.0))
+                .color(palette.text)
+                .placeholder_color(palette.text_muted)
+                .on_pre_key_down(on_key)
+                .on_blur(move |_| state.end_folder_search(folder_id))
+                .into_element()
+        } else {
+            let typed = self.query.read().clone();
+            let key_hint = {
+                let model = core.model().read();
+                is_explorer_cursor(&model, &FocusTarget::Folder(folder_id))
+            };
+            rect()
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt("Search tabs")
+                .width(Size::flex(1.0))
+                .height(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .cursor(CursorIcon::Text)
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    if let Some(state) = sidebar_state {
+                        state.start_folder_search(folder_id);
+                    }
+                })
+                .child(
+                    label()
+                        .width(Size::flex(1.0))
+                        .color(if typed.is_empty() {
+                            palette.text_muted
+                        } else {
+                            palette.text
+                        })
+                        .text(if typed.is_empty() {
+                            "Search tabs...".to_string()
+                        } else {
+                            typed
+                        })
+                        .max_lines(1),
+                )
+                .maybe_child(key_hint.then(|| KeyLabel::new("i")))
+                .into_element()
+        };
+
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_global().left(side_x).top(side_y))
@@ -1541,6 +1727,9 @@ impl Component for FolderTabsPopup {
                             .on_pointer_over(move |_| popup_hovered.set_if_modified(true))
                             .on_pointer_out(move |_| {
                                 popup_hovered.set_if_modified(false);
+                                if searching {
+                                    return;
+                                }
                                 let seq = popup_seq.peek().wrapping_add(1);
                                 popup_seq.set(seq);
                                 spawn(async move {
@@ -1552,7 +1741,10 @@ impl Component for FolderTabsPopup {
                             })
                             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                             .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                                if matches!(e.key, Key::Named(NamedKey::Escape)) {
+                                // The explorer closes the list by moving off the folder, and a search field takes
+                                // its own `Escape` first.
+                                let held = searching || is_explorer_active(&dismiss_core.model().peek());
+                                if !held && matches!(e.key, Key::Named(NamedKey::Escape)) {
                                     popup_open.set_if_modified(false);
                                 }
                             })
@@ -1566,14 +1758,7 @@ impl Component for FolderTabsPopup {
                                     .content(Content::Flex)
                                     .cross_align(Alignment::center())
                                     .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
-                                    .child(
-                                        TextField::new(self.query)
-                                            .a11y_id(search_a11y)
-                                            .placeholder("Search tabs...")
-                                            .width(Size::flex(1.0))
-                                            .color(palette.text)
-                                            .placeholder_color(palette.text_muted),
-                                    ),
+                                    .child(search_field),
                             )
                             .child(
                                 rect()
@@ -1582,13 +1767,16 @@ impl Component for FolderTabsPopup {
                                     .background(palette.divider),
                             )
                             .child(
-                                ScrollView::new().width(Size::fill()).height(Size::px(list_h)).child(
-                                    rect()
-                                        .width(Size::fill())
-                                        .padding(Gaps::new_all(4.0))
-                                        .spacing(2.0)
-                                        .children(rows),
-                                ),
+                                ScrollView::new_controlled(scroll)
+                                    .width(Size::fill())
+                                    .height(Size::px(list_h))
+                                    .child(
+                                        rect()
+                                            .width(Size::fill())
+                                            .padding(Gaps::new_all(4.0))
+                                            .spacing(2.0)
+                                            .children(rows),
+                                    ),
                             ),
                     ),
             )

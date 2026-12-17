@@ -19,6 +19,11 @@ pub fn is_explorer_active(model: &BrowserModel) -> bool {
     model.vim_mode_enabled && model.input_mode == InputMode::Explorer
 }
 
+/// Whether the explorer cursor rests on `target`, which then shows what resting the pointer on it would.
+pub fn is_explorer_cursor(model: &BrowserModel, target: &FocusTarget) -> bool {
+    is_explorer_active(model) && model.focus.is_cursor(target)
+}
+
 /// Applies the explorer cursor (blue) or selection (purple) ring over `base` when `target` is focused or selected.
 pub fn apply_explorer_border(
     base: Border,
