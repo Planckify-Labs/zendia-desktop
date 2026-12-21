@@ -6525,6 +6525,8 @@ impl BrowserCore for StubBackend {
             | Command::LoginDropdownMove { .. }
             | Command::LoginDropdownPick { .. }
             | Command::LoginDropdownClose
+            | Command::LoginGeneratePassword { .. }
+            | Command::LoginFillSaved { .. }
             | Command::PasswordsSetPrimary { .. }
             | Command::PasswordsUnlock { .. }) => self.handle_passwords_command(command),
             command @ (Command::AutofillPromptAnswer { .. }
@@ -9453,6 +9455,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         print_dialog: None,
         toolbar_customizer_open: false,
         login_dropdown: None,
+        focused_login_fields: BTreeMap::new(),
         private_tabs: Default::default(),
         autofill_addresses: Vec::new(),
         autofill_cards: Vec::new(),

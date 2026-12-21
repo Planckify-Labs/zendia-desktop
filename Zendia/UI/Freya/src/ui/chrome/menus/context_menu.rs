@@ -171,6 +171,8 @@ fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
             "ctx.image.open" => Some("image"),
             "ctx.media.open" => Some("video"),
             "ctx.image.copy_address" => Some("copy"),
+            "ctx.password.menu" => Some("passwords"),
+            "ctx.password.unlock" => Some("lock"),
             id if id.ends_with(".ask.language") => Some("languages"),
             id if id.ends_with(".ask.hint") => Some("info"),
             _ => None,
@@ -211,6 +213,8 @@ fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
         "navigation.forward" => "forward",
         "navigation.reload" => "reload",
         "page.look_up" => "search",
+        "login.generate_password" | "login.fill_saved" => "key",
+        "passwords.open" => "passwords",
         "media.toggle_fullscreen" => "fullscreen",
         "media.toggle_pip" => "picture-in-picture",
         "zendia.page.ask.translate" | "zendia.tab.ask.translate" => "translate",
@@ -648,9 +652,13 @@ impl Component for ContextMenuCard {
                             stack.push(first);
                         } else {
                             let mut effective_args = item.command_args.clone();
-                            if (e.modifiers.contains(Modifiers::SHIFT) || *shift_held.peek())
-                                && (item.command == "webchat.ask" || item.command == "webchat.ask_all")
-                            {
+                            let shift_now =
+                                crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id())
+                                    .map_or_else(
+                                        || e.modifiers.contains(Modifiers::SHIFT) || *shift_held.peek(),
+                                        |mods| mods.contains(Modifiers::SHIFT),
+                                    );
+                            if shift_now && (item.command == "webchat.ask" || item.command == "webchat.ask_all") {
                                 effective_args.retain(|(k, _)| k != "send");
                                 effective_args.push(("send".to_string(), "false".to_string()));
                             }
@@ -972,7 +980,10 @@ impl Component for ContextMenuLevelCard {
                             }
                         } else {
                             let mut effective_args = item_args.clone();
-                            if *shift_for_press.peek() && (item_cmd == "webchat.ask" || item_cmd == "webchat.ask_all") {
+                            let shift_now =
+                                crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id())
+                                    .map_or_else(|| *shift_for_press.peek(), |mods| mods.contains(Modifiers::SHIFT));
+                            if shift_now && (item_cmd == "webchat.ask" || item_cmd == "webchat.ask_all") {
                                 effective_args.retain(|(k, _)| k != "send");
                                 effective_args.push(("send".to_string(), "false".to_string()));
                             }

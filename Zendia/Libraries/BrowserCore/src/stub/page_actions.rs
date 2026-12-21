@@ -270,10 +270,12 @@ impl StubBackend {
                 field_ref,
                 username_ref,
                 password_ref,
+                confirm_ref,
                 field_box,
                 value,
                 password_rules,
                 max_length,
+                context_menu,
             } => self.on_login_field_focus(
                 tab_id,
                 origin,
@@ -281,6 +283,7 @@ impl StubBackend {
                 field_ref,
                 username_ref,
                 password_ref,
+                confirm_ref,
                 (
                     field_box.x.round() as i32,
                     field_box.y.round() as i32,
@@ -290,8 +293,10 @@ impl StubBackend {
                 value,
                 password_rules,
                 max_length,
+                context_menu,
             ),
             AutomationResponse::LoginFieldBlur => self.on_login_field_blur(tab_id),
+            AutomationResponse::LoginContextClear => self.on_login_context_clear(tab_id),
             AutomationResponse::FieldAnchorChanged { field_ref, field_box } => self.on_field_anchor_changed(
                 tab_id,
                 field_ref,

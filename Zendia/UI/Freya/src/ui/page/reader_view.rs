@@ -597,7 +597,12 @@ impl Component for ReaderView {
                 e.prevent_default();
                 return;
             }
-            if *ctrl_held.peek() {
+            let ctrl_or_meta = crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id())
+                .map_or_else(
+                    || *ctrl_held.peek(),
+                    |mods| mods.intersects(Modifiers::CONTROL | Modifiers::META),
+                );
+            if ctrl_or_meta {
                 e.stop_propagation();
                 let mut guard = last_wheel_for_cb.borrow_mut();
                 let now = Instant::now();
@@ -690,7 +695,8 @@ impl Component for ReaderView {
                 }
             })
             .on_global_key_up(move |e: Event<KeyboardEventData>| {
-                if !e.modifiers.intersects(Modifiers::CONTROL | Modifiers::META) {
+                let mods = crate::input::modifiers_after_key(false, &e.key, e.modifiers);
+                if !mods.intersects(Modifiers::CONTROL | Modifiers::META) {
                     ctrl_held.set_if_modified(false);
                 }
             })

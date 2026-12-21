@@ -1194,6 +1194,21 @@ pub enum DropdownFooter {
     None,
 }
 
+/// The login field currently focused or right-clicked in a tab, for context-menu actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FocusedLoginField {
+    pub origin: String,
+    pub role: String,
+    pub field_ref: u64,
+    pub username_ref: u64,
+    pub password_ref: u64,
+    pub confirm_ref: u64,
+    pub password_rules: String,
+    pub max_length: u32,
+    /// Saved logins matching `origin`: `(guid, display_label)`.
+    pub matching_logins: Vec<(String, String)>,
+}
+
 /// The list under a focused login field: saved logins, a generated password, and Manage Passwords.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoginDropdown {
@@ -1207,6 +1222,8 @@ pub struct LoginDropdown {
     pub field_ref: u64,
     pub username_ref: u64,
     pub password_ref: u64,
+    /// Optional confirmation password field alongside a new-password field.
+    pub confirm_ref: u64,
     /// The field is for a new password (sign-up or change).
     pub new_password: bool,
     pub footer: DropdownFooter,

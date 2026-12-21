@@ -301,6 +301,12 @@ pub enum PluginEvent<'a> {
         display_id: u32,
         refresh_rate_fps: f64,
     },
+
+    /// A window's keyboard modifier state changed (including compositor-grabbed shortcuts and focus loss).
+    ModifiersChanged {
+        window: &'a Window,
+        modifiers: Modifiers,
+    },
 }
 
 /// Skeleton for Freya plugins.

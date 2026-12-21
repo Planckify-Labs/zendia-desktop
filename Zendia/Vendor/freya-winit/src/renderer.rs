@@ -1494,6 +1494,13 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
                 WindowEvent::ModifiersChanged(modifiers) => {
                     app.modifiers_state = modifiers.state();
+                    self.plugins.send(
+                        PluginEvent::ModifiersChanged {
+                            window: &app.window,
+                            modifiers: winit_mappings::map_winit_modifiers(app.modifiers_state),
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
                 }
                 WindowEvent::Focused(is_focused) => {
                     app.platform.is_app_focused.set_if_modified(is_focused);
@@ -1503,22 +1510,38 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             &mut self.plugins,
                             &self.proxy,
                         );
-                    }
-
-                    // Window switches (e.g. Alt+Tab) swallow key releases, so release held keys on focus loss.
-                    if !is_focused && !app.pressed_keys.is_empty() {
-                        let modifiers = winit_mappings::map_winit_modifiers(app.modifiers_state);
-                        let platform_events: Vec<_> = app
-                            .pressed_keys
-                            .drain(..)
-                            .map(|(key, code)| PlatformEvent::Keyboard {
-                                name: KeyboardEventName::KeyUp,
-                                key,
-                                code,
-                                modifiers,
-                            })
-                            .collect();
-                        app.queue_platform_events(platform_events);
+                        self.plugins.send(
+                            PluginEvent::ModifiersChanged {
+                                window: &app.window,
+                                modifiers: winit_mappings::map_winit_modifiers(app.modifiers_state),
+                            },
+                            PluginHandle::new(&self.proxy),
+                        );
+                    } else {
+                        // Window switches (e.g. Alt+Tab, Super+workspace) swallow key, modifier, and mouse
+                        // releases, so reset them unconditionally on focus loss.
+                        app.mouse_state = ElementState::Released;
+                        app.modifiers_state = winit::keyboard::ModifiersState::default();
+                        self.plugins.send(
+                            PluginEvent::ModifiersChanged {
+                                window: &app.window,
+                                modifiers: keyboard_types::Modifiers::empty(),
+                            },
+                            PluginHandle::new(&self.proxy),
+                        );
+                        if !app.pressed_keys.is_empty() {
+                            let platform_events: Vec<_> = app
+                                .pressed_keys
+                                .drain(..)
+                                .map(|(key, code)| PlatformEvent::Keyboard {
+                                    name: KeyboardEventName::KeyUp,
+                                    key,
+                                    code,
+                                    modifiers: keyboard_types::Modifiers::empty(),
+                                })
+                                .collect();
+                            app.queue_platform_events(platform_events);
+                        }
                     }
                 }
                 WindowEvent::RedrawRequested => {

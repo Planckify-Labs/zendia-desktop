@@ -53,10 +53,8 @@ public:
         return true;
     }
 
-    virtual bool may_fetch_without_cors(Fetch::Infrastructure::Request const& request, URL::Origin const& origin) override
+    virtual bool may_fetch_without_cors(Fetch::Infrastructure::Request const& request, URL::Origin const&) override
     {
-        if (!Internals::ExtensionBridge::is_extension_origin(origin))
-            return false;
         auto settings = request_settings(request);
         if (!settings)
             return false;

@@ -324,8 +324,11 @@ impl Component for VerticalTabRow {
                 return;
             }
             if let Some(state) = sidebar_state {
-                let ctrl = *state.ctrl_held.peek();
-                let shift = *state.shift_held.peek();
+                let (ctrl, shift) =
+                    match crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id()) {
+                        Some(mods) => (mods.contains(Modifiers::CONTROL), mods.contains(Modifiers::SHIFT)),
+                        None => (*state.ctrl_held.peek(), *state.shift_held.peek()),
+                    };
                 if ctrl {
                     let active_tab = activate_core.model().peek().active_tab;
                     state.toggle_tab_selection(tab_id, active_tab);

@@ -419,6 +419,11 @@ impl ExtensionHost for ServerHost {
             return;
         }
 
+        if function == "host.runtime.connectNative" || function == "host.runtime.sendNativeMessage" {
+            reply(Err(ApiError::runtime("Specified native messaging host not found.")));
+            return;
+        }
+
         reply(Err(ApiError::new(
             ErrorKind::NotAvailable,
             format!("{} is not implemented yet in Zendia", call.function),

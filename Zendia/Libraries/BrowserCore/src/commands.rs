@@ -306,6 +306,15 @@ pub enum Command {
         index: Option<usize>,
     },
     LoginDropdownClose,
+    /// Generates and fills a strong password into the tab's focused/right-clicked password form.
+    LoginGeneratePassword {
+        tab_id: Option<TabId>,
+    },
+    /// Fills a saved login chosen from the context menu into the tab's focused/right-clicked form.
+    LoginFillSaved {
+        tab_id: Option<TabId>,
+        guid: String,
+    },
     /// Sets, changes or removes the primary password (`current` is needed when one is set).
     PasswordsSetPrimary {
         current: Option<String>,
@@ -2598,6 +2607,8 @@ impl Command {
             Self::LoginDropdownMove { .. } => "login.dropdown.move",
             Self::LoginDropdownPick { .. } => "login.dropdown.pick",
             Self::LoginDropdownClose => "login.dropdown.close",
+            Self::LoginGeneratePassword { .. } => "login.generate_password",
+            Self::LoginFillSaved { .. } => "login.fill_saved",
             Self::PasswordsSetPrimary { .. } => "passwords.set_primary",
             Self::PasswordsUnlock { .. } => "passwords.unlock",
             Self::NotificationClick { .. } => "notification.click",
@@ -3480,6 +3491,13 @@ impl Command {
                 index: parse_optional_u64_arg(name, args, "index")?.map(|i| i as usize),
             }),
             "login.dropdown.close" => Ok(Self::LoginDropdownClose),
+            "login.generate_password" => Ok(Self::LoginGeneratePassword {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "login.fill_saved" => Ok(Self::LoginFillSaved {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+                guid: parse_required_string_arg(name, args, "guid")?,
+            }),
             "passwords.set_primary" => Ok(Self::PasswordsSetPrimary {
                 current: find_arg(args, "current").map(str::to_string),
                 new: find_arg(args, "new").map(str::to_string).filter(|v| !v.is_empty()),
@@ -6663,6 +6681,21 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             title: "Close Saved Logins".to_string(),
             description: "Close the list of logins under a field".to_string(),
             arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "login.generate_password".to_string(),
+            title: "Use a Generated Password".to_string(),
+            description: "Generate and fill a strong password into the active password form".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab")],
+        },
+        CommandDescriptor {
+            name: "login.fill_saved".to_string(),
+            title: "Fill Saved Login".to_string(),
+            description: "Fill a saved login into the active login form".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Tab"),
+                ArgumentSchema::new("guid", ArgumentType::String, true, "Login GUID"),
+            ],
         },
         CommandDescriptor {
             name: "passwords.set_primary".to_string(),

@@ -393,6 +393,7 @@ fn render_closed_windows_menu_state(theme: &crate::ui::theme::ResolvedTheme, key
             has_navigation: true,
             has_image_bitmap: false,
             image_mime_type: None,
+            password_context: None,
             media: None,
             can_navigate_back: true,
             can_navigate_forward: false,

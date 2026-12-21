@@ -484,6 +484,10 @@ impl Component for PageArea {
         }
         if *last_active.peek() != active_tab {
             last_active.set(active_tab);
+            let mut media_hovered = media_button_hovered;
+            media_hovered.set_if_modified(false);
+            let mut pip_hovered = pip_toggle_hovered;
+            pip_hovered.set_if_modified(false);
         }
         if *last_space.peek() != active_space {
             last_space.set(active_space);
@@ -884,6 +888,7 @@ impl Component for PageArea {
                         protected: h.protected,
                         page_dark: h.page_dark,
                         corner: h.corner.clone().unwrap_or_else(|| "top-right".into()),
+                        area_width: size.0,
                         area_height: size.1,
                         lookup,
                         feedback,

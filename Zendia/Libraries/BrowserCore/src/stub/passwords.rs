@@ -12,8 +12,8 @@ use crate::download_prefs::SecretStore;
 use crate::events::Event;
 use crate::model::TabId;
 use crate::passwords::{
-    self, CaptureDecision, Login, LoginDropdown, LoginDropdownEntry, LoginMatch, Logins, LoginsError, LoginsKey,
-    PasswordPrompt, PasswordPromptAction, PasswordPromptKind, PasswordRules, SubmittedLogin,
+    self, CaptureDecision, FocusedLoginField, Login, LoginDropdown, LoginDropdownEntry, LoginMatch, Logins,
+    LoginsError, LoginsKey, PasswordPrompt, PasswordPromptAction, PasswordPromptKind, PasswordRules, SubmittedLogin,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -307,6 +307,7 @@ impl StubBackend {
                     Some(AutomationRequest::LoginFill {
                         username_ref: form.username_ref,
                         password_ref: form.password_ref,
+                        confirm_ref: 0,
                         username: Some(login.username.clone()),
                         password: Some(login.password.clone()),
                         overwrite: false,
@@ -498,25 +499,56 @@ impl StubBackend {
 
     /// The tab began loading a page: a folded prompt older than Firefox's 10 seconds goes, an open one stays.
     pub(super) fn on_login_page_change(&self, tab_id: TabId) {
-        let removed = {
+        let (removed, had_focused) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.logins_runtime.forms.remove(&tab_id);
             state.logins_runtime.generated.remove(&tab_id);
+            let had_focused = state.model.focused_login_fields.remove(&tab_id).is_some();
             let stale = state.model.password_prompts.get(&tab_id).is_some_and(|prompt| {
                 !prompt.open && passwords::now_millis() - prompt.created_at_millis > passwords::PROMPT_KEEP_MILLIS
             });
             if stale {
                 state.model.password_prompts.remove(&tab_id);
             }
-            stale
+            (stale, had_focused)
         };
+        if had_focused {
+            self.bus
+                .publish(Event::FocusedLoginFieldChanged { tab_id, field: None });
+        }
         if removed {
             self.bus.publish(Event::PasswordPromptChanged { tab_id, prompt: None });
         }
         self.close_login_dropdown_of(tab_id);
     }
 
-    /// A login field took focus: offer the saved logins, or a generated password for a new one.
+    fn set_focused_login_field(&self, tab_id: TabId, field: Option<FocusedLoginField>) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let changed = match &field {
+                Some(f) => {
+                    if state.model.focused_login_fields.get(&tab_id) == Some(f) {
+                        false
+                    } else {
+                        state.model.focused_login_fields.insert(tab_id, f.clone());
+                        true
+                    }
+                }
+                None => state.model.focused_login_fields.remove(&tab_id).is_some(),
+            };
+            if !changed {
+                return;
+            }
+        }
+        self.bus.publish(Event::FocusedLoginFieldChanged { tab_id, field });
+    }
+
+    pub(super) fn on_login_context_clear(&self, tab_id: TabId) {
+        self.set_focused_login_field(tab_id, None);
+        self.close_login_dropdown_of(tab_id);
+    }
+
+    /// A login field took focus or was right-clicked: offer saved logins or a generated password for a new one.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn on_login_field_focus(
         &self,
@@ -526,18 +558,43 @@ impl StubBackend {
         field_ref: u64,
         username_ref: u64,
         password_ref: u64,
+        confirm_ref: u64,
         anchor: (i32, i32, i32, i32),
         value: String,
         rules: String,
         max_length: u32,
+        context_menu: bool,
     ) {
-        let dropdown = {
+        let base = |host: &str| self.base_domain(host);
+        let (focused, dropdown) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let new_password = role == "new_password";
+            let resolved_password_ref = if new_password && password_ref == 0 {
+                field_ref
+            } else {
+                password_ref
+            };
             if state.logins_runtime.key.is_none() {
                 let locked = state.model.logins_locked;
                 state.logins_runtime.next_seq += 1;
                 let seq = state.logins_runtime.next_seq;
                 drop(state);
+                let focused = FocusedLoginField {
+                    origin,
+                    role: role.clone(),
+                    field_ref,
+                    username_ref,
+                    password_ref: resolved_password_ref,
+                    confirm_ref,
+                    password_rules: rules,
+                    max_length,
+                    matching_logins: Vec::new(),
+                };
+                self.set_focused_login_field(tab_id, Some(focused));
+                if context_menu {
+                    self.close_login_dropdown_of(tab_id);
+                    return;
+                }
                 if locked && role != "new_password" {
                     self.set_login_dropdown(Some(LoginDropdown {
                         tab_id,
@@ -547,7 +604,8 @@ impl StubBackend {
                         anchor,
                         field_ref,
                         username_ref,
-                        password_ref,
+                        password_ref: resolved_password_ref,
+                        confirm_ref: 0,
                         new_password: false,
                         footer: passwords::DropdownFooter::None,
                         field_name: String::new(),
@@ -555,10 +613,9 @@ impl StubBackend {
                 }
                 return;
             }
-            let new_password = role == "new_password";
             let generate = state.model.settings.passwords_generate;
             let logins = state.logins_runtime.logins.logins.clone();
-            let generated = if new_password && generate && value.is_empty() {
+            let generated = if !context_menu && new_password && generate && value.is_empty() {
                 let password = state
                     .logins_runtime
                     .generated
@@ -575,29 +632,56 @@ impl StubBackend {
             state.logins_runtime.next_seq += 1;
             let seq = state.logins_runtime.next_seq;
             drop(state);
-            let base = |host: &str| self.base_domain(host);
-            let mut entries: Vec<LoginDropdownEntry> = if new_password {
-                Vec::new()
-            } else {
-                let typed = value.trim().to_lowercase();
-                passwords::logins_for(&logins, &origin, None, &base)
-                    .into_iter()
-                    // NB: In the username field, what is typed narrows the list, as Firefox's autocomplete does.
-                    .filter(|(login, _)| role != "username" || login.username.to_lowercase().starts_with(&typed))
-                    .map(|(login, how)| LoginDropdownEntry::Login {
-                        guid: login.guid.clone(),
-                        username: login.username.clone(),
-                        from: (how != LoginMatch::Exact).then(|| login.display_host()),
-                    })
-                    .collect()
+            let matching_all = passwords::logins_for(&logins, &origin, None, &base);
+            let matching_logins = matching_all
+                .iter()
+                .map(|(login, how)| {
+                    let user = if login.username.is_empty() {
+                        "No username".to_string()
+                    } else {
+                        login.username.clone()
+                    };
+                    let label = if *how != LoginMatch::Exact {
+                        format!("{user} ({})", login.display_host())
+                    } else {
+                        user
+                    };
+                    (login.guid.clone(), label)
+                })
+                .collect();
+            let focused = FocusedLoginField {
+                origin: origin.clone(),
+                role: role.clone(),
+                field_ref,
+                username_ref,
+                password_ref: resolved_password_ref,
+                confirm_ref,
+                password_rules: rules,
+                max_length,
+                matching_logins,
             };
-            if let Some(password) = generated {
-                entries.push(LoginDropdownEntry::Generated { password });
-            }
-            if entries.is_empty() {
-                None
+            if context_menu {
+                (focused, None)
             } else {
-                Some(LoginDropdown {
+                let mut entries: Vec<LoginDropdownEntry> = if new_password {
+                    Vec::new()
+                } else {
+                    let typed = value.trim().to_lowercase();
+                    matching_all
+                        .into_iter()
+                        // NB: In the username field, what is typed narrows the list, as Firefox's autocomplete does.
+                        .filter(|(login, _)| role != "username" || login.username.to_lowercase().starts_with(&typed))
+                        .map(|(login, how)| LoginDropdownEntry::Login {
+                            guid: login.guid.clone(),
+                            username: login.username.clone(),
+                            from: (how != LoginMatch::Exact).then(|| login.display_host()),
+                        })
+                        .collect()
+                };
+                if let Some(password) = generated {
+                    entries.push(LoginDropdownEntry::Generated { password });
+                }
+                let dropdown = (!entries.is_empty()).then_some(LoginDropdown {
                     tab_id,
                     seq,
                     entries,
@@ -605,13 +689,16 @@ impl StubBackend {
                     anchor,
                     field_ref,
                     username_ref,
-                    password_ref: if new_password { field_ref } else { password_ref },
+                    password_ref: resolved_password_ref,
+                    confirm_ref,
                     new_password,
                     footer: passwords::DropdownFooter::ManagePasswords,
                     field_name: String::new(),
-                })
+                });
+                (focused, dropdown)
             }
         };
+        self.set_focused_login_field(tab_id, Some(focused));
         self.set_login_dropdown(dropdown);
     }
 
@@ -797,6 +884,8 @@ impl StubBackend {
                 self.set_login_dropdown(None);
                 Ok(())
             }
+            Command::LoginGeneratePassword { tab_id } => self.generate_password_for_tab(tab_id),
+            Command::LoginFillSaved { tab_id, guid } => self.fill_saved_login_for_tab(tab_id, &guid),
             Command::PasswordsSetPrimary { current, new } => self.set_primary_password(current, new),
             Command::PasswordsUnlock { password } => self.unlock_logins(&password),
             other => Err(CommandError::UnknownCommand(other.name().to_string())),
@@ -935,81 +1024,194 @@ impl StubBackend {
                 });
             }
             LoginDropdownEntry::Login { guid, .. } => {
-                let login = {
-                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state
-                        .logins_runtime
-                        .logins
-                        .logins
-                        .iter()
-                        .find(|l| l.guid == *guid)
-                        .cloned()
-                };
-                let Some(login) = login else {
+                let Some(req) = self.fill_saved_login_request(guid, dropdown.username_ref, dropdown.password_ref)
+                else {
                     return Ok(());
                 };
-                let now = passwords::now_millis();
-                let used = login.guid.clone();
-                let _ = self.change_logins(|logins| {
-                    if let Some(login) = logins.logins.iter_mut().find(|l| l.guid == used) {
-                        login.time_last_used = now;
-                        login.times_used += 1;
-                    }
-                });
-                AutomationRequest::LoginFill {
-                    username_ref: dropdown.username_ref,
-                    password_ref: dropdown.password_ref,
-                    username: Some(login.username),
-                    password: Some(login.password),
-                    overwrite: true,
-                    confirm: false,
-                }
+                req
             }
-            LoginDropdownEntry::Generated { password } => {
-                // A generated password is saved at once, so it is never lost (Firefox's `generatedPasswordFilled`).
-                let (origin, username) = {
-                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    let origin = state
-                        .model
-                        .tab(tab_id)
-                        .and_then(|tab| passwords::origin_of(&tab.url))
-                        .unwrap_or_default();
-                    let username = state
+            LoginDropdownEntry::Generated { password } => self.apply_generated_password(
+                tab_id,
+                "",
+                dropdown.field_ref,
+                dropdown.username_ref,
+                dropdown.password_ref,
+                dropdown.confirm_ref,
+                password.clone(),
+            ),
+        };
+        match self.current_tab_source() {
+            Some(source) => source.run_automation(tab_id, request),
+            None => Ok(()),
+        }
+    }
+
+    fn fill_saved_login_request(
+        &self,
+        guid: &str,
+        username_ref: u64,
+        password_ref: u64,
+    ) -> Option<AutomationRequest> {
+        let login = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state
+                .logins_runtime
+                .logins
+                .logins
+                .iter()
+                .find(|l| l.guid == guid)
+                .cloned()
+        }?;
+        let now = passwords::now_millis();
+        let used = login.guid.clone();
+        let _ = self.change_logins(|logins| {
+            if let Some(login) = logins.logins.iter_mut().find(|l| l.guid == used) {
+                login.time_last_used = now;
+                login.times_used += 1;
+            }
+        });
+        Some(AutomationRequest::LoginFill {
+            username_ref,
+            password_ref,
+            confirm_ref: 0,
+            username: Some(login.username),
+            password: Some(login.password),
+            overwrite: true,
+            confirm: false,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_generated_password(
+        &self,
+        tab_id: TabId,
+        origin_hint: &str,
+        field_ref: u64,
+        username_ref: u64,
+        password_ref: u64,
+        confirm_ref: u64,
+        password: String,
+    ) -> AutomationRequest {
+        // A generated password is saved best-effort at once (Firefox's `generatedPasswordFilled`), without aborting fill
+        // if storage is unavailable or read-only.
+        let (origin, username, has_key) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let origin = state
+                .model
+                .tab(tab_id)
+                .and_then(|tab| passwords::origin_of(&tab.url))
+                .or_else(|| passwords::origin_of(origin_hint))
+                .unwrap_or_default();
+            let username = state
+                .logins_runtime
+                .forms
+                .get(&tab_id)
+                .and_then(|(_, forms)| {
+                    forms.iter().find(|form| {
+                        (password_ref != 0 && form.new_password_ref == password_ref)
+                            || (field_ref != 0 && (form.new_password_ref == field_ref || form.password_ref == field_ref))
+                            || (username_ref != 0 && form.username_ref == username_ref)
+                    })
+                })
+                .map(|form| form.username_value.clone())
+                .filter(|u| !u.is_empty())
+                .or_else(|| {
+                    let site = passwords::host_of(&origin).map(|host| self.base_domain(&host))?;
+                    state
                         .logins_runtime
-                        .forms
+                        .username_steps
                         .get(&tab_id)
-                        .and_then(|(_, forms)| {
-                            forms
-                                .iter()
-                                .find(|form| form.new_password_ref == dropdown.field_ref)
-                                .map(|form| form.username_value.clone())
-                        })
-                        .unwrap_or_default();
-                    (origin, username)
-                };
-                if !origin.is_empty() {
-                    let now = passwords::now_millis();
-                    let password_saved = password.clone();
-                    self.change_logins(|logins| {
-                        logins.logins.push(new_login(origin, username, password_saved, now));
-                    })?;
-                    self.toast("Password saved");
-                }
-                self.state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .logins_runtime
-                    .generated
-                    .remove(&tab_id);
-                AutomationRequest::LoginFill {
-                    username_ref: 0,
-                    password_ref: dropdown.field_ref,
-                    username: None,
-                    password: Some(password.clone()),
-                    overwrite: true,
-                    confirm: true,
-                }
+                        .filter(|(step_site, _, at)| *step_site == site && at.elapsed() <= USERNAME_STEP_KEEP)
+                        .map(|(_, user, _)| user.clone())
+                })
+                .unwrap_or_default();
+            (origin, username, state.logins_runtime.key.is_some())
+        };
+        if !origin.is_empty() && has_key {
+            let now = passwords::now_millis();
+            let password_saved = password.clone();
+            if self
+                .change_logins(|logins| {
+                    logins.logins.push(new_login(origin, username, password_saved, now));
+                })
+                .is_ok()
+            {
+                self.toast("Password saved");
             }
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .logins_runtime
+            .generated
+            .remove(&tab_id);
+        let fill_password_ref = if password_ref != 0 { password_ref } else { field_ref };
+        let fill_confirm_ref = if confirm_ref != fill_password_ref { confirm_ref } else { 0 };
+        AutomationRequest::LoginFill {
+            username_ref: 0,
+            password_ref: fill_password_ref,
+            confirm_ref: fill_confirm_ref,
+            username: None,
+            password: Some(password),
+            overwrite: true,
+            confirm: true,
+        }
+    }
+
+    fn generate_password_for_tab(&self, tab_id: Option<TabId>) -> CommandResult {
+        let tab_id = self.resolve_prompt_tab(tab_id, "login.generate_password")?;
+        self.close_login_dropdown_of(tab_id);
+        let (focused, password) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let Some(focused) = state.model.focused_login_fields.get(&tab_id).cloned() else {
+                return Ok(());
+            };
+            let password = state
+                .logins_runtime
+                .generated
+                .entry(tab_id)
+                .or_insert_with(|| {
+                    let rules = PasswordRules::parse(&focused.password_rules);
+                    passwords::generate_password(
+                        &rules,
+                        (focused.max_length > 0).then_some(focused.max_length as usize),
+                    )
+                })
+                .clone();
+            (focused, password)
+        };
+        let request = self.apply_generated_password(
+            tab_id,
+            &focused.origin,
+            focused.field_ref,
+            focused.username_ref,
+            focused.password_ref,
+            focused.confirm_ref,
+            password,
+        );
+        match self.current_tab_source() {
+            Some(source) => source.run_automation(tab_id, request),
+            None => Ok(()),
+        }
+    }
+
+    fn fill_saved_login_for_tab(&self, tab_id: Option<TabId>, guid: &str) -> CommandResult {
+        let tab_id = self.resolve_prompt_tab(tab_id, "login.fill_saved")?;
+        self.close_login_dropdown_of(tab_id);
+        let focused = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.focused_login_fields.get(&tab_id).cloned()
+        };
+        let Some(focused) = focused else {
+            return Ok(());
+        };
+        let password_ref = if focused.password_ref != 0 {
+            focused.password_ref
+        } else {
+            focused.field_ref
+        };
+        let Some(request) = self.fill_saved_login_request(guid, focused.username_ref, password_ref) else {
+            return Ok(());
         };
         match self.current_tab_source() {
             Some(source) => source.run_automation(tab_id, request),
@@ -1076,11 +1278,18 @@ impl StubBackend {
 
     /// The tab closed.
     pub(super) fn forget_tab_logins(&self, tab_id: TabId) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let runtime = &mut state.logins_runtime;
-        runtime.forms.remove(&tab_id);
-        runtime.username_steps.remove(&tab_id);
-        runtime.generated.remove(&tab_id);
+        let had_focused = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let runtime = &mut state.logins_runtime;
+            runtime.forms.remove(&tab_id);
+            runtime.username_steps.remove(&tab_id);
+            runtime.generated.remove(&tab_id);
+            state.model.focused_login_fields.remove(&tab_id).is_some()
+        };
+        if had_focused {
+            self.bus
+                .publish(Event::FocusedLoginFieldChanged { tab_id, field: None });
+        }
     }
 }
 
@@ -1270,10 +1479,12 @@ mod tests {
             1,
             1,
             2,
+            0,
             (0, 0, 100, 20),
             String::new(),
             String::new(),
             0,
+            false,
         );
         let dropdown = core.model().login_dropdown.clone().unwrap();
         assert_eq!(dropdown.anchor, (0, 0, 100, 20));
@@ -1297,10 +1508,12 @@ mod tests {
             3,
             1,
             3,
+            0,
             (0, 0, 100, 20),
             String::new(),
             "minlength: 20".into(),
             0,
+            false,
         );
         let dropdown = core.model().login_dropdown.clone().unwrap();
         match &dropdown.entries[0] {
@@ -1378,6 +1591,129 @@ mod tests {
         // Private tabs never return credentials.
         core.state.lock().unwrap().model.private_tabs.insert(tab);
         assert_eq!(core.feed_credentials_request(tab, "credentials.get", get_details), "{}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn generated_password_fills_confirm_field_and_works_when_context_menu_triggered_or_store_locked() {
+        #[derive(Default)]
+        struct CaptureAutomation(Mutex<Vec<AutomationRequest>>);
+        impl crate::tab_source::TabSource for CaptureAutomation {
+            fn new_tab(&self, _: Option<&str>, _: Option<TabId>, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn close_tab(&self, _: TabId, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn activate_tab(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn navigate_back(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn navigate_forward(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn reload(&self, _: TabId, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn stop_loading(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn load_url(&self, _: TabId, _: &str) -> CommandResult {
+                Ok(())
+            }
+            fn run_automation(&self, _: TabId, request: AutomationRequest) -> CommandResult {
+                self.0.lock().unwrap().push(request);
+                Ok(())
+            }
+        }
+
+        let (core, path, _) = core_with_logins();
+        let src = Arc::new(CaptureAutomation::default());
+        core.attach_tab_source(Arc::clone(&src) as Arc<dyn crate::tab_source::TabSource>);
+        let tab = core.model().tabs[0].id;
+        core.feed_tab_updated(
+            tab,
+            crate::tab_source::TabUpdate {
+                url: Some("https://accounts.example.org/signup".into()),
+                ..Default::default()
+            },
+        );
+        core.on_login_username_step(tab, "https://accounts.example.org".into(), "ada@example.org".into());
+
+        // Focus confirm field (ref 20) while fresh field (ref 10) is empty: password_ref stays 10, confirm_ref is 20.
+        core.on_login_field_focus(
+            tab,
+            "https://accounts.example.org".into(),
+            "new_password".into(),
+            20,
+            0,
+            10,
+            20,
+            (0, 0, 100, 20),
+            String::new(),
+            String::new(),
+            0,
+            false,
+        );
+        core.invoke(Command::LoginDropdownPick { index: Some(0) }).unwrap();
+        let sent_req = src.0.lock().unwrap().pop().unwrap();
+        match sent_req {
+            AutomationRequest::LoginFill {
+                password_ref,
+                confirm_ref,
+                password: Some(pw),
+                confirm: true,
+                overwrite: true,
+                ..
+            } => {
+                assert_eq!(password_ref, 10);
+                assert_eq!(confirm_ref, 20);
+                assert!(!pw.is_empty());
+            }
+            other => panic!("expected LoginFill, got {other:?}"),
+        }
+        assert_eq!(core.model().logins[0].username, "ada@example.org");
+
+        // Context-menu right-click updates focused_login_fields without opening dropdown, and LoginGeneratePassword fills
+        // even when no disk store is writable/unlocked.
+        let bare = StubBackend::new();
+        let bare_src = Arc::new(CaptureAutomation::default());
+        bare.attach_tab_source(Arc::clone(&bare_src) as Arc<dyn crate::tab_source::TabSource>);
+        let bare_tab = bare.model().tabs[0].id;
+        bare.on_login_field_focus(
+            bare_tab,
+            "https://accounts.example.org".into(),
+            "new_password".into(),
+            10,
+            0,
+            10,
+            20,
+            (0, 0, 100, 20),
+            String::new(),
+            String::new(),
+            0,
+            true,
+        );
+        assert!(bare.model().login_dropdown.is_none());
+        assert!(bare.model().focused_login_fields.contains_key(&bare_tab));
+        bare.invoke(Command::LoginGeneratePassword { tab_id: Some(bare_tab) }).unwrap();
+        let bare_req = bare_src.0.lock().unwrap().pop().unwrap();
+        match bare_req {
+            AutomationRequest::LoginFill {
+                password_ref,
+                confirm_ref,
+                password: Some(pw),
+                confirm: true,
+                ..
+            } => {
+                assert_eq!(password_ref, 10);
+                assert_eq!(confirm_ref, 20);
+                assert!(!pw.is_empty());
+            }
+            other => panic!("expected LoginFill, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

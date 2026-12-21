@@ -8955,10 +8955,13 @@
   }
 
   function agentSetNativeValue(element, text) {
+    const doc = element.ownerDocument || document;
+    const view = doc.defaultView || window;
     try {
-      if (typeof InputEvent === "function") {
+      const InputEv = (view && view.InputEvent) || (typeof InputEvent === "function" ? InputEvent : null);
+      if (typeof InputEv === "function") {
         element.dispatchEvent(
-          new InputEvent("beforeinput", {
+          new InputEv("beforeinput", {
             bubbles: true,
             cancelable: true,
             composed: true,
@@ -8970,8 +8973,8 @@
     } catch (_) {}
     const proto =
       element.localName === "textarea"
-        ? window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype
-        : window.HTMLInputElement && window.HTMLInputElement.prototype;
+        ? view && view.HTMLTextAreaElement && view.HTMLTextAreaElement.prototype
+        : view && view.HTMLInputElement && view.HTMLInputElement.prototype;
     const desc = proto && Object.getOwnPropertyDescriptor(proto, "value");
     if (desc && typeof desc.set === "function") {
       desc.set.call(element, text);
@@ -10444,9 +10447,114 @@
     return groups;
   }
 
+  const loginSeenPasswords = new WeakSet();
+
+  function loginIsPasswordField(input) {
+    if (!input || input.localName !== "input") return false;
+    const attrType = (input.getAttribute("type") || "").toLowerCase();
+    const propType = (input.type || "").toLowerCase();
+    if (attrType === "password" || propType === "password") {
+      loginSeenPasswords.add(input);
+      return true;
+    }
+    return (
+      loginSeenPasswords.has(input) &&
+      !/^(email|search|tel|url|number|hidden|checkbox|radio|submit|button|reset|file|date|time|month|week|datetime-local|color|range)$/.test(
+        propType || attrType
+      ) &&
+      !/\b(username|email|one-time-code)\b/i.test(loginAutocomplete(input))
+    );
+  }
+
+  function loginLabelText(input) {
+    const parts = [];
+    try {
+      const doc = input.ownerDocument || document;
+      if (input.labels && input.labels.length) {
+        for (const label of input.labels) parts.push(label.textContent || "");
+      } else if (input.id && doc.querySelectorAll) {
+        for (const label of doc.querySelectorAll("label[for]")) {
+          if (label.getAttribute("for") === input.id) parts.push(label.textContent || "");
+        }
+      }
+      const parentLabel = input.closest ? input.closest("label") : null;
+      if (parentLabel) parts.push(parentLabel.textContent || "");
+      const labelledBy = input.getAttribute("aria-labelledby") || "";
+      if (labelledBy && doc.getElementById) {
+        for (const id of labelledBy.trim().split(/\s+/)) {
+          const ref = id && doc.getElementById(id);
+          if (ref) parts.push(ref.textContent || "");
+        }
+      }
+    } catch (_) {}
+    return parts.join(" ").trim();
+  }
+
+  function loginFieldHints(input) {
+    if (!input) return "";
+    return [
+      input.name || "",
+      input.id || "",
+      input.getAttribute("placeholder") || "",
+      input.getAttribute("aria-label") || "",
+      input.getAttribute("data-testid") || "",
+      loginLabelText(input),
+    ]
+      .join(" ")
+      .toLowerCase();
+  }
+
+  function loginIsConfirmPasswordHint(input) {
+    return /\b(confirm|repeat|re-?type|re-?enter|verify|again|match)\b|pw2|pass(word)?_?2|confirm_?pass|pass(word)?_?confirm|repeat_?pass/i.test(
+      loginFieldHints(input)
+    );
+  }
+
+  function loginIsOldPasswordHint(input) {
+    return /\b(current|old|existing|previous)\b|cur_?pass|old_?pass|current_?pass/i.test(loginFieldHints(input));
+  }
+
+  function loginIsNewPasswordHint(input) {
+    return /\b(new|create|choose|desired)\b|new_?pass|set_?pass/i.test(loginFieldHints(input));
+  }
+
+  function loginFormLooksLikeSignup(owner, described) {
+    const snippets = [];
+    const scope =
+      (owner && owner.localName === "form" && owner) ||
+      (described && described.passwords[0] && described.passwords[0].closest && described.passwords[0].closest("main,section,dialog,[role=dialog]")) ||
+      owner;
+    if (scope) {
+      if (scope.getAttribute) {
+        snippets.push(
+          scope.getAttribute("id") || "",
+          scope.getAttribute("name") || "",
+          scope.getAttribute("action") || "",
+          scope.getAttribute("data-testid") || ""
+        );
+      }
+      if (scope.querySelectorAll) {
+        for (const el of scope.querySelectorAll("h1, h2, h3, legend, [role=heading], button, input[type=submit], [role=button]")) {
+          const text = el.localName === "input" ? el.value || "" : el.textContent || "";
+          if (text) snippets.push(text);
+        }
+      }
+    }
+    try {
+      snippets.push(location.pathname || "", location.search || "");
+    } catch (_) {}
+    const combined = snippets.join(" ");
+    if (/\b(change\s+(your\s+)?password|update\s+(your\s+)?password)\b|change[-_]?password|update[-_]?password/i.test(combined)) {
+      return false;
+    }
+    return /\b(create\s+(your\s+|an?\s+)?(account|password)|sign\s*up|register|join(\s+now)?|reset(\s+your)?\s+password|set\s+(your\s+|a\s+)?password|choose\s+(a\s+)?password|new\s+password)\b|create[-_]?account|sign[-_]?up|register|reset[-_]?password|set[-_]?password/i.test(
+      combined
+    );
+  }
+
   function loginDescribe(group, owner) {
     const inputs = group.filter(loginUsable);
-    const passwords = inputs.filter((i) => (i.getAttribute("type") || "").toLowerCase() === "password").slice(0, 3);
+    const passwords = inputs.filter(loginIsPasswordField).slice(0, 3);
     let username = inputs.find((i) => loginIsTextField(i) && /\busername\b/.test(loginAutocomplete(i))) || null;
     if (!username && passwords.length) {
       const all = Array.from(group);
@@ -10474,35 +10582,73 @@
     return { username, passwords, usernameOnly: false };
   }
 
-  function loginRoles(described) {
+  function loginRoles(described, owner = null) {
     const passwords = described.passwords;
     const isNew = (i) => /new-password/.test(loginAutocomplete(i));
     const isCurrent = (i) => /current-password/.test(loginAutocomplete(i));
     let current = null;
     let fresh = null;
+    let confirm = null;
     const markedNew = passwords.find(isNew);
     if (markedNew) {
-      // The page says which is the new one; a confirmation field after it is new too, a field before it the old.
-      fresh = markedNew;
-      current = passwords.find(isCurrent) || passwords.find((p) => p !== markedNew && !isNew(p) && passwords.indexOf(p) < passwords.indexOf(markedNew)) || null;
+      const freshIdx = passwords.indexOf(markedNew);
+      if (
+        passwords.length === 2 &&
+        freshIdx === 1 &&
+        !isCurrent(passwords[0]) &&
+        (loginIsConfirmPasswordHint(passwords[1]) ||
+          (!loginIsOldPasswordHint(passwords[0]) && loginFormLooksLikeSignup(owner, described)))
+      ) {
+        fresh = passwords[0];
+        confirm = passwords[1];
+      } else {
+        // The page says which is the new one; a field after it is confirmation, a field before it the old password.
+        fresh = markedNew;
+        confirm = passwords.find((p, idx) => idx > freshIdx && !isCurrent(p)) || null;
+        current =
+          passwords.find(isCurrent) ||
+          passwords.find((p, idx) => p !== markedNew && p !== confirm && !isNew(p) && idx < freshIdx) ||
+          null;
+      }
     } else if (passwords.length === 1) {
       current = passwords[0];
     } else if (passwords.length >= 2) {
       const marked = passwords.find(isCurrent);
       if (marked) {
         current = marked;
-        fresh = passwords.find((p) => p !== marked) || null;
+        const curIdx = passwords.indexOf(marked);
+        const after = passwords.filter((p, idx) => idx > curIdx && !isCurrent(p));
+        fresh = after[0] || passwords.find((p) => p !== marked) || null;
+        confirm = after[1] || null;
       } else if (passwords.length === 3) {
         current = passwords[0];
         fresh = passwords[1];
-      } else if (passwords[0].value && passwords[0].value === passwords[1].value) {
-        fresh = passwords[0];
+        confirm = passwords[2];
       } else {
-        current = passwords[0];
-        fresh = passwords[1];
+        const p0 = passwords[0];
+        const p1 = passwords[1];
+        if (loginIsOldPasswordHint(p0) && !loginIsConfirmPasswordHint(p1)) {
+          current = p0;
+          fresh = p1;
+        } else if (loginIsConfirmPasswordHint(p1) && !loginIsOldPasswordHint(p0)) {
+          fresh = p0;
+          confirm = p1;
+        } else if (loginIsNewPasswordHint(p1) && !loginIsNewPasswordHint(p0)) {
+          current = p0;
+          fresh = p1;
+        } else if (loginIsNewPasswordHint(p0)) {
+          fresh = p0;
+          confirm = p1;
+        } else if (loginFormLooksLikeSignup(owner, described) || Boolean(described.username) || (p0.value && p0.value === p1.value)) {
+          fresh = p0;
+          confirm = p1;
+        } else {
+          current = p0;
+          fresh = p1;
+        }
       }
     }
-    return { current, fresh };
+    return { current, fresh, confirm };
   }
 
   function loginActionOrigin(owner) {
@@ -10521,7 +10667,7 @@
     for (const [owner, group] of loginGroups()) {
       const described = loginDescribe(group, owner);
       if (!described || described.usernameOnly) continue;
-      const roles = loginRoles(described);
+      const roles = loginRoles(described, owner);
       const password = roles.current || roles.fresh;
       forms.push({
         username_ref: described.username ? loginRef(described.username) : 0,
@@ -10547,8 +10693,8 @@
       if (value) postEvent({ kind: "login_username_submitted", origin: location.origin, username: value });
       return;
     }
-    const roles = loginRoles(described);
-    const password = roles.fresh || roles.current;
+    const roles = loginRoles(described, owner);
+    const password = (roles.fresh && roles.fresh.value ? roles.fresh : roles.confirm && roles.confirm.value ? roles.confirm : null) || roles.fresh || roles.current;
     if (!password || !password.value) return;
     const report = {
       kind: "login_submitted",
@@ -10590,9 +10736,9 @@
     if (!found) return null;
     const described = loginDescribe(found.group, found.owner);
     if (!described || described.usernameOnly) return null;
-    const roles = loginRoles(described);
+    const roles = loginRoles(described, found.owner);
     if (element === described.username) return "username";
-    if (element === roles.fresh) return "new_password";
+    if (element === roles.fresh || element === roles.confirm) return "new_password";
     if (described.passwords.includes(element)) return "password";
     return null;
   }
@@ -10701,27 +10847,45 @@
     }
   }
 
-  function loginOnFocus(event) {
-    const element = event.composedPath ? event.composedPath()[0] : event.target;
+  function loginPostFocus(element, contextMenu) {
     const role = loginFieldRole(element);
-    if (!role) return;
+    if (!role) return false;
     const found = loginGroupOf(element);
     const described = loginDescribe(found.group, found.owner);
-    const roles = loginRoles(described);
+    const roles = loginRoles(described, found.owner);
     const box = loginBox(element);
-    trackDropdownField(element, box);
+    // Avoid auto-popping the generated-password dropdown on confirmation focus when the new password is already typed,
+    // while still recording FocusedLoginField so right-click menu actions work on either field.
+    const silentFocus =
+      !!contextMenu || (element === roles.confirm && roles.fresh && Boolean(roles.fresh.value));
+    if (!silentFocus) trackDropdownField(element, box);
+    const primaryPassword = role === "new_password" ? roles.fresh || roles.confirm : roles.current || roles.fresh;
+    const confirmTarget =
+      roles.confirm && roles.confirm !== primaryPassword
+        ? roles.confirm
+        : roles.fresh && element === roles.confirm
+          ? null
+          : roles.confirm;
     postEvent({
       kind: "login_field_focus",
       origin: location.origin,
       role,
       field_ref: loginRef(element),
       username_ref: described.username ? loginRef(described.username) : 0,
-      password_ref: roles.current || roles.fresh ? loginRef(roles.current || roles.fresh) : 0,
+      password_ref: primaryPassword ? loginRef(primaryPassword) : 0,
+      confirm_ref: confirmTarget ? loginRef(confirmTarget) : 0,
       box,
       value: element.value || "",
       password_rules: roles.fresh ? roles.fresh.getAttribute("passwordrules") || "" : "",
       max_length: roles.fresh && roles.fresh.maxLength > 0 ? roles.fresh.maxLength : 0,
+      context_menu: silentFocus,
     });
+    return true;
+  }
+
+  function loginOnFocus(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    loginPostFocus(element, false);
   }
 
   function loginOnBlur(event) {
@@ -10744,6 +10908,16 @@
   function loginWatch(doc) {
     doc.addEventListener("focusin", loginOnFocus, true);
     doc.addEventListener("focusout", loginOnBlur, true);
+    doc.addEventListener(
+      "contextmenu",
+      (event) => {
+        const element = event.composedPath ? event.composedPath()[0] : event.target;
+        if (!loginPostFocus(element, true)) {
+          postEvent({ kind: "login_context_clear" });
+        }
+      },
+      true
+    );
     doc.addEventListener(
       "submit",
       (event) => {
@@ -10968,18 +11142,40 @@
       agentSetNativeValue(element, value);
     };
     const username = request.username_ref ? loginElement(request.username_ref) : null;
-    const password = request.password_ref ? loginElement(request.password_ref) : null;
+    let password = request.password_ref ? loginElement(request.password_ref) : null;
+    if (!password && typeof request.password === "string") {
+      const active = deepActiveElement();
+      if (active && active.localName === "input" && loginIsPasswordField(active)) {
+        password = active;
+      }
+    }
     if (username && typeof request.username === "string" && (request.overwrite || !username.value)) {
       fill(username, request.username);
     }
     if (password && typeof request.password === "string") fill(password, request.password);
     // A generated password goes in its confirmation field too.
-    if (password && request.confirm && typeof request.password === "string") {
-      const found = loginGroupOf(password);
-      const confirm = found
-        ? found.group.find((i) => i !== password && (i.getAttribute("type") || "").toLowerCase() === "password" && !i.value)
-        : null;
-      if (confirm) fill(confirm, request.password);
+    if (request.confirm && typeof request.password === "string") {
+      let confirm = request.confirm_ref ? loginElement(request.confirm_ref) : null;
+      if (!confirm && password) {
+        const found = loginGroupOf(password);
+        if (found) {
+          const described = loginDescribe(found.group, found.owner);
+          const roles = loginRoles(described, found.owner);
+          if (roles.confirm && roles.confirm !== password) {
+            confirm = roles.confirm;
+          } else if (roles.fresh && roles.fresh !== password && !roles.fresh.value) {
+            confirm = roles.fresh;
+          } else {
+            const idx = described.passwords.indexOf(password);
+            if (idx >= 0) {
+              confirm = described.passwords.slice(idx + 1).find((i) => !i.value) || null;
+            }
+          }
+        }
+      }
+      if (confirm && confirm !== password && (request.overwrite || !confirm.value)) {
+        fill(confirm, request.password);
+      }
     }
     return { kind: "ok" };
   }

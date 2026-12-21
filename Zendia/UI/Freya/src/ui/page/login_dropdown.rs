@@ -295,6 +295,8 @@ impl Component for LoginDropdownLayer {
             .position(Position::new_absolute().left(left).top(layout.top))
             .layer(Layer::Relative(9))
             .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .on_mouse_up(|e: Event<MouseEventData>| e.stop_propagation())
+            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
             .child(
                 PopupPresence::inline(open).child(
                     surface_glass(12.0).child(
@@ -403,6 +405,8 @@ impl Component for DropdownRow {
             .a11y_alt(title.clone())
             .on_pointer_over(fb.on_pointer_over())
             .on_pointer_out(fb.on_pointer_out())
+            .on_pointer_down(fb.on_pointer_down())
+            .on_global_pointer_up(fb.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 on_pick.call(());

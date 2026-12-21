@@ -349,6 +349,7 @@ impl StubBackend {
                     field_ref: focused.field.field_ref,
                     username_ref: 0,
                     password_ref: 0,
+                    confirm_ref: 0,
                     new_password: false,
                     footer,
                     field_name: focused.field.field_name.clone(),

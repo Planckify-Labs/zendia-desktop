@@ -494,6 +494,24 @@ impl PageSurfaceTracker {
         };
         *count = count.saturating_sub(1);
         if *count == 0 {
+            if let Some(pressed) = self.mouse_states.get(&view_id).map(MouseState::pressed_buttons) {
+                let (local, screen) = if let Some((v, pos, screen)) = &self.last_move
+                    && *v == view_id
+                {
+                    (pos.clone(), screen.clone())
+                } else {
+                    (
+                        Web_DevicePixelPoint { x: 0, y: 0 },
+                        Web_DevicePixelPoint { x: 0, y: 0 },
+                    )
+                };
+                for button in pressed {
+                    self.send_mouse_up(view_id, local.clone(), screen.clone(), button);
+                }
+            }
+            if self.last_move.as_ref().is_some_and(|(v, _, _)| *v == view_id) {
+                self.last_move = None;
+            }
             self.mounted_counts.remove(&view_id);
             self.rects.remove(&view_id);
             if self.focused_view == Some(view_id) {
@@ -647,6 +665,89 @@ impl PageSurfaceTracker {
         let mut event = self.mouse_for(view_id).up(position, screen_position, button);
         event.locked_pointer_movement = locked_pointer_movement;
         self.sink.enqueue_mouse_event(view_id, 0, event);
+    }
+
+    /// Clears a trailing right-button press when a context menu opens over `view_id` and swallows the release.
+    pub fn clear_button_for_context_menu(&mut self, view_id: u64) {
+        if let Some(mouse) = self.mouse_states.get_mut(&view_id) {
+            mouse.clear_button(WebMouseButton::Secondary);
+        }
+    }
+
+    /// Sends a synthetic `MouseUp` to any surface that still thinks `button` is held down when a global release lands
+    /// outside the surface or after an overlay consumed `on_mouse_up`.
+    pub fn release_orphaned_button(&mut self, button: WebMouseButton, global_pos: CursorPoint, dpr: f64) {
+        if button == WebMouseButton::None {
+            return;
+        }
+        let stuck_views: Vec<u64> = self
+            .mouse_states
+            .iter()
+            .filter_map(|(&view_id, mouse)| mouse.has_button(button).then_some(view_id))
+            .collect();
+        for view_id in stuck_views {
+            let (local, screen) = if let Some(rect) = self.rects.get(&view_id) {
+                let eff_dpr = if rect.device_pixel_ratio > 0.0 {
+                    rect.device_pixel_ratio
+                } else {
+                    dpr
+                };
+                (
+                    Web_DevicePixelPoint {
+                        x: ((global_pos.x - rect.x as f64) * eff_dpr).round() as i32,
+                        y: ((global_pos.y - rect.y as f64) * eff_dpr).round() as i32,
+                    },
+                    Web_DevicePixelPoint {
+                        x: (global_pos.x * eff_dpr).round() as i32,
+                        y: (global_pos.y * eff_dpr).round() as i32,
+                    },
+                )
+            } else if let Some((v, pos, screen)) = &self.last_move
+                && *v == view_id
+            {
+                (pos.clone(), screen.clone())
+            } else {
+                (
+                    Web_DevicePixelPoint {
+                        x: (global_pos.x * dpr).round() as i32,
+                        y: (global_pos.y * dpr).round() as i32,
+                    },
+                    Web_DevicePixelPoint {
+                        x: (global_pos.x * dpr).round() as i32,
+                        y: (global_pos.y * dpr).round() as i32,
+                    },
+                )
+            };
+            self.send_mouse_up(view_id, local, screen, button);
+        }
+    }
+
+    /// Releases any mouse buttons still marked pressed across all surfaces when the OS window loses focus
+    /// mid-drag (e.g. Alt+Tab or Super+workspace swallowing the OS button release).
+    pub fn release_all_pressed_buttons(&mut self) {
+        let stuck: Vec<(u64, Vec<WebMouseButton>)> = self
+            .mouse_states
+            .iter()
+            .filter_map(|(&view_id, mouse)| {
+                let buttons = mouse.pressed_buttons();
+                (!buttons.is_empty()).then_some((view_id, buttons))
+            })
+            .collect();
+        for (view_id, buttons) in stuck {
+            let (local, screen) = if let Some((v, pos, screen)) = &self.last_move
+                && *v == view_id
+            {
+                (pos.clone(), screen.clone())
+            } else {
+                (
+                    Web_DevicePixelPoint { x: 0, y: 0 },
+                    Web_DevicePixelPoint { x: 0, y: 0 },
+                )
+            };
+            for button in buttons {
+                self.send_mouse_up(view_id, local.clone(), screen.clone(), button);
+            }
+        }
     }
 
     pub fn send_mouse_move(
@@ -1081,6 +1182,52 @@ impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
     }
 }
 
+thread_local! {
+    static OS_WINDOW_TRACKERS: RefCell<HashMap<freya::winit::window::WindowId, std::rc::Weak<RefCell<PageSurfaceTracker>>>> =
+        RefCell::new(HashMap::new());
+    static OS_WINDOW_MODIFIERS: RefCell<HashMap<freya::winit::window::WindowId, Modifiers>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Applies an authoritative OS modifier state update from `freya-winit` (`WindowEvent::ModifiersChanged` or focus
+/// transitions) directly to the matching window's [`PageSurfaceTracker`] on the UI thread.
+pub fn update_os_window_modifiers(os_window_id: freya::winit::window::WindowId, modifiers: Modifiers) {
+    let mapped = crate::input::key_modifiers(modifiers);
+    OS_WINDOW_MODIFIERS.with(|map| {
+        map.borrow_mut().insert(os_window_id, modifiers);
+    });
+    OS_WINDOW_TRACKERS.with(|map| {
+        let mut map = map.borrow_mut();
+        if let Some(weak) = map.get(&os_window_id) {
+            if let Some(tracker) = weak.upgrade() {
+                tracker.borrow_mut().set_modifiers(mapped);
+            } else {
+                map.remove(&os_window_id);
+            }
+        }
+    });
+}
+
+/// Removes stored OS modifier/tracker entries when an OS window closes.
+pub fn unregister_os_window_modifiers(os_window_id: freya::winit::window::WindowId) {
+    OS_WINDOW_MODIFIERS.with(|map| {
+        map.borrow_mut().remove(&os_window_id);
+    });
+    OS_WINDOW_TRACKERS.with(|map| {
+        map.borrow_mut().remove(&os_window_id);
+    });
+}
+
+/// Returns the latest authoritative OS modifier flags reported by `freya-winit` for `os_window_id`, if any.
+pub fn current_os_window_modifiers(os_window_id: freya::winit::window::WindowId) -> Option<Modifiers> {
+    OS_WINDOW_MODIFIERS.with(|map| map.borrow().get(&os_window_id).copied())
+}
+
+/// Returns `true` when `freya-winit` has reported authoritative `ModifiersChanged` updates for `os_window_id`.
+pub fn has_os_window_modifiers(os_window_id: freya::winit::window::WindowId) -> bool {
+    current_os_window_modifiers(os_window_id).is_some()
+}
+
 /// Freya context shared by all [`PageSurface`](crate::ui::page::PageSurface) instances and the Hub message handler.
 #[derive(Clone)]
 pub struct PageSurfaceContext {
@@ -1106,16 +1253,30 @@ impl PageSurfaceContext {
         self.focus_coord.set_window_id(window_id);
     }
 
-    /// Associates this surface context with the OS [`winit::window::WindowId`] so page IME overrides and
-    /// spliced AccessKit page trees target the right OS window.
+    /// Associates this surface context with the OS [`winit::window::WindowId`] so page IME overrides,
+    /// authoritative OS modifier updates, and spliced AccessKit page trees target the right OS window.
     pub fn set_os_window_id(&self, os_window_id: freya::winit::window::WindowId) {
         *self.focus_coord.os_window_id.borrow_mut() = Some(os_window_id);
+        OS_WINDOW_TRACKERS.with(|map| {
+            map.borrow_mut()
+                .insert(os_window_id, Rc::downgrade(&self.focus_coord.tracker));
+        });
+        if let Some(modifiers) = current_os_window_modifiers(os_window_id) {
+            self.focus_coord
+                .tracker
+                .borrow_mut()
+                .set_modifiers(crate::input::key_modifiers(modifiers));
+        }
         let mounted: Vec<u64> = self.focus_coord.surface_a11y.borrow().keys().copied().collect();
         for view_id in mounted {
             record_view_os_window(view_id, os_window_id);
             self.sync_view_page_cursor(view_id);
         }
         self.sync_window_page_ime();
+    }
+
+    pub fn os_window_id(&self) -> Option<freya::winit::window::WindowId> {
+        *self.focus_coord.os_window_id.borrow()
     }
 
     /// Pushes `view_id`'s current cursor icon directly to `freya-winit` without dirtying Freya VirtualDom state
@@ -1636,5 +1797,108 @@ mod tests {
         assert_eq!(tracker.on_drag_event_finished(7, 7, Web_DragEvent_Type::Drop), None);
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn context_menu_and_global_release_and_unmount_never_leave_mouse_buttons_stuck() {
+        let sink = Rc::new(MockHubSink::default());
+        let mut tracker = PageSurfaceTracker::new(Rc::clone(&sink) as Rc<dyn PageHubSink>);
+
+        tracker.mount_surface(10);
+        let _ = tracker.set_surface_rect(
+            10,
+            SurfaceRect {
+                x: 100.0,
+                y: 50.0,
+                width: 800.0,
+                height: 600.0,
+                device_pixel_ratio: 2.0,
+            },
+        );
+        let _ = sink.take_calls();
+
+        // Right-click opens context menu before releasing: clearing resets Secondary in MouseState.
+        tracker.send_mouse_down(
+            10,
+            Web_DevicePixelPoint { x: 20, y: 20 },
+            Web_DevicePixelPoint { x: 220, y: 120 },
+            WebMouseButton::Secondary,
+        );
+        assert!(tracker.mouse_states[&10].has_button(WebMouseButton::Secondary));
+        tracker.clear_button_for_context_menu(10);
+        assert!(!tracker.mouse_states[&10].has_button(WebMouseButton::Secondary));
+        let _ = sink.take_calls();
+
+        // Primary down followed by release swallowed by chrome/overlay: global release emits MouseUp.
+        tracker.send_mouse_down(
+            10,
+            Web_DevicePixelPoint { x: 40, y: 40 },
+            Web_DevicePixelPoint { x: 240, y: 140 },
+            WebMouseButton::Primary,
+        );
+        let _ = sink.take_calls();
+        tracker.release_orphaned_button(WebMouseButton::Primary, CursorPoint::new(10.0, 20.0), 1.0);
+        assert!(!tracker.mouse_states[&10].has_button(WebMouseButton::Primary));
+        assert_eq!(sink.take_calls(), vec!["mouse:10:-180,-60"]);
+
+        // Switching tabs while a button is held releases it at the last pointer position before hiding the surface.
+        tracker.send_mouse_move(
+            10,
+            Web_DevicePixelPoint { x: 40, y: 40 },
+            Web_DevicePixelPoint { x: 240, y: 140 },
+        );
+        tracker.send_mouse_down(
+            10,
+            Web_DevicePixelPoint { x: 40, y: 40 },
+            Web_DevicePixelPoint { x: 240, y: 140 },
+            WebMouseButton::Primary,
+        );
+        let _ = sink.take_calls();
+        tracker.unmount_surface(10);
+        assert!(!tracker.mouse_states[&10].has_button(WebMouseButton::Primary));
+        assert_eq!(sink.take_calls(), vec!["mouse:10:40,40", "visible:10:false"]);
+    }
+
+    #[test]
+    fn os_window_modifiers_sync_clears_stuck_meta_without_key_up() {
+        let sink = Rc::new(MockHubSink::default());
+        let tracker = Rc::new(RefCell::new(PageSurfaceTracker::new(
+            Rc::clone(&sink) as Rc<dyn PageHubSink>,
+        )));
+        let wid = freya::winit::window::WindowId::dummy();
+        OS_WINDOW_TRACKERS.with(|map| {
+            map.borrow_mut().insert(wid, Rc::downgrade(&tracker));
+        });
+
+        update_os_window_modifiers(wid, Modifiers::META);
+        assert!(has_os_window_modifiers(wid));
+        assert_eq!(current_os_window_modifiers(wid), Some(Modifiers::META));
+        assert!(tracker.borrow().has_ctrl_or_meta());
+
+        // Compositor-grabbed Super shortcut releases Meta via ModifiersChanged(empty) without a KeyUp event.
+        update_os_window_modifiers(wid, Modifiers::empty());
+        assert_eq!(current_os_window_modifiers(wid), Some(Modifiers::empty()));
+        assert!(!tracker.borrow().has_ctrl_or_meta());
+
+        // Window blur mid-drag releases held mouse buttons without leaving them stuck.
+        tracker.borrow_mut().mount_surface(10);
+        tracker.borrow_mut().send_mouse_move(
+            10,
+            Web_DevicePixelPoint { x: 50, y: 60 },
+            Web_DevicePixelPoint { x: 150, y: 160 },
+        );
+        tracker.borrow_mut().send_mouse_down(
+            10,
+            Web_DevicePixelPoint { x: 50, y: 60 },
+            Web_DevicePixelPoint { x: 150, y: 160 },
+            WebMouseButton::Primary,
+        );
+        let _ = sink.take_calls();
+        tracker.borrow_mut().release_all_pressed_buttons();
+        assert!(!tracker.borrow().mouse_states[&10].has_button(WebMouseButton::Primary));
+        assert_eq!(sink.take_calls(), vec!["mouse:10:50,60"]);
+
+        unregister_os_window_modifiers(wid);
+        assert!(!has_os_window_modifiers(wid));
     }
 }

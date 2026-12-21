@@ -115,7 +115,14 @@ pub fn open_hub_context_menu(
     let tab = model.tab_by_view_id(view_id);
     let tab_id = tab.map(|t| t.id).or(Some(TabId(view_id)));
 
-    let surface_rect = page_ctx.tracker().borrow().surface_rect(view_id);
+    let surface_rect = {
+        let mut tracker = page_ctx.tracker().borrow_mut();
+        tracker.clear_button_for_context_menu(view_id);
+        tracker.surface_rect(view_id)
+    };
+    if model.login_dropdown.as_ref().is_some_and(|d| Some(d.tab_id) == tab_id) {
+        let _ = core.invoke(zendia_browser_core::commands::Command::LoginDropdownClose);
+    }
     let window_pos = match surface_rect {
         Some(rect) => {
             let dpr = rect.device_pixel_ratio.max(0.5) as f32;
@@ -145,6 +152,27 @@ pub fn open_hub_context_menu(
         is_picture_in_picture: m.is_picture_in_picture,
         can_enter_picture_in_picture: m.can_enter_picture_in_picture,
     });
+
+    let password_context = request
+        .is_editable
+        .then(|| {
+            let tid = tab_id?;
+            let focused = model.focused_login_fields.get(&tid)?;
+            Some(zendia_browser_core::menus::PasswordContextMenuInfo {
+                origin: focused.origin.clone(),
+                role: focused.role.clone(),
+                is_locked: model.logins_locked,
+                can_generate_password: model.settings.passwords_generate
+                    && !model.logins_locked
+                    && matches!(focused.role.as_str(), "new_password" | "password"),
+                matching_logins: if model.logins_locked {
+                    Vec::new()
+                } else {
+                    focused.matching_logins.clone()
+                },
+            })
+        })
+        .flatten();
 
     let core_request = PageContextMenuRequest {
         tab_id,
@@ -206,6 +234,7 @@ pub fn open_hub_context_menu(
             .image_mime_type
             .as_ref()
             .map(|m| m.as_str().unwrap_or_default().to_string()),
+        password_context,
         media,
         can_navigate_back: tab.is_some_and(|t| t.can_navigate_back),
         can_navigate_forward: tab.is_some_and(|t| t.can_navigate_forward),

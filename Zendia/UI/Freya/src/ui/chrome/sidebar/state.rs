@@ -647,7 +647,9 @@ impl SidebarViewState {
     ///
     /// Returns `true` when Alt is held and the event was consumed (preventing page or sidebar scrolling).
     pub fn handle_alt_space_scroll(&self, e: &Event<WheelEventData>, core: &crate::ui::core_view::CoreView) -> bool {
-        if !*self.alt_held.peek() {
+        let alt_held = crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id())
+            .map_or_else(|| *self.alt_held.peek(), |mods| mods.contains(Modifiers::ALT));
+        if !alt_held {
             return false;
         }
         let can_switch = {

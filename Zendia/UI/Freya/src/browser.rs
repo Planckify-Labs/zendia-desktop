@@ -743,6 +743,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             for view_id in agent_ui_views.destroy_all() {
                 page_ctx.remove_closed_view(view_id);
             }
+            if let Some(os_wid) = page_ctx.os_window_id() {
+                crate::ui::page::surface_store::unregister_os_window_modifiers(os_wid);
+            }
             crate::ui::page::gestures::unregister_window_pinch_handler(window_id);
             rt.unregister_window(window_id);
         }
@@ -2002,10 +2005,18 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         Platform::get().set_window_title(Platform::window_id(), desired_os_title);
     }
 
-    // NB: Mouse events carry no modifiers, so each page surface's mouse events take those of the last key event.
+    // NB: Mouse events carry no modifiers; prefer live OS `ModifiersChanged` updates from `freya-winit` so
+    //     compositor-grabbed shortcuts (e.g. Super+workspace) or buffered `KeyUp` events can never leave `Mod_Super`
+    //     or other modifiers stuck, falling back to key events only in environments without OS modifier updates.
     let track_modifiers = {
         let page_ctx = page_ctx.clone();
         move |is_down: bool, e: &KeyboardEventData| {
+            if page_ctx
+                .os_window_id()
+                .is_some_and(crate::ui::page::surface_store::has_os_window_modifiers)
+            {
+                return;
+            }
             let modifiers = input::modifiers_after_key(is_down, &e.key, e.modifiers);
             page_ctx
                 .tracker()
@@ -2194,6 +2205,11 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         let next_gen = kb_lock_esc_gen.peek().wrapping_add(1);
         kb_lock_esc_gen.set(next_gen);
         page_gestures.cancel_active_swipe();
+        {
+            let mut tracker = page_ctx.tracker().borrow_mut();
+            tracker.set_modifiers(hub_protocol::Web_UIEvents_KeyModifier::Mod_None);
+            tracker.release_all_pressed_buttons();
+        }
         stub_core.on_window_blur_for_fullscreen();
     }
     prev_app_focused.set_if_modified(app_focused_now);

@@ -308,6 +308,11 @@ pub enum Event {
     LoginDropdownChanged {
         dropdown: Option<crate::passwords::LoginDropdown>,
     },
+    /// The focused or right-clicked login field for a tab changed (`None` when cleared).
+    FocusedLoginFieldChanged {
+        tab_id: TabId,
+        field: Option<crate::passwords::FocusedLoginField>,
+    },
     /// A tab's page dialog opened, changed (a prompt's text, a picker's value) or closed (`None`).
     PageDialogChanged {
         tab_id: TabId,

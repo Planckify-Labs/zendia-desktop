@@ -2945,6 +2945,7 @@ pub struct PageContextMenuRequest {
     pub has_navigation: bool,
     pub has_image_bitmap: bool,
     pub image_mime_type: Option<String>,
+    pub password_context: Option<PasswordContextMenuInfo>,
     pub media: Option<MediaMenuContext>,
     pub can_navigate_back: bool,
     pub can_navigate_forward: bool,
@@ -2965,6 +2966,18 @@ pub struct PageContextMenuRequest {
     pub sync_signed_in: bool,
     /// Send-Tab-capable remote devices `(device_id, device_name, icon_name)`.
     pub sync_devices: Vec<(String, String, String)>,
+}
+
+/// Saved-login & password-generation context when right-clicking a login/password field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordContextMenuInfo {
+    pub origin: String,
+    /// `"username"`, `"password"`, or `"new_password"`.
+    pub role: String,
+    pub is_locked: bool,
+    pub can_generate_password: bool,
+    /// Saved logins matching the field's origin: `(guid, label)`.
+    pub matching_logins: Vec<(String, String)>,
 }
 
 fn is_sendable_sync_url(url: &str) -> bool {
@@ -3176,6 +3189,59 @@ fn add_link_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenu
             &request.sync_devices,
         );
         items.push(send_sub);
+    }
+}
+
+fn add_password_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenuRequest) {
+    if !request.is_editable {
+        return;
+    }
+    let Some(pw) = request.password_context.as_ref() else {
+        return;
+    };
+    let mut added = false;
+    if pw.can_generate_password {
+        items.push(with_optional_tab(
+            ResolvedMenuItem::action(
+                "ctx.password.generate",
+                "Use a Generated Password",
+                "login.generate_password",
+            ),
+            request.tab_id,
+        ));
+        added = true;
+    }
+    let mut children = Vec::new();
+    if pw.is_locked {
+        children.push(
+            ResolvedMenuItem::action("ctx.password.unlock", "Unlock Passwords…", "settings.open")
+                .with_arg("group", "passwords"),
+        );
+    } else {
+        for (idx, (guid, label)) in pw.matching_logins.iter().take(15).enumerate() {
+            children.push(with_optional_tab(
+                ResolvedMenuItem::action(format!("ctx.password.fill.{idx}"), label.clone(), "login.fill_saved")
+                    .with_arg("guid", guid.clone()),
+                request.tab_id,
+            ));
+        }
+        if !pw.matching_logins.is_empty() {
+            children.push(ResolvedMenuItem::separator("ctx.password.menu.sep"));
+        }
+        children.push(ResolvedMenuItem::action(
+            "ctx.password.manage",
+            "Manage Passwords",
+            "passwords.open",
+        ));
+    }
+    if !children.is_empty() {
+        let mut sub = ResolvedMenuItem::action("ctx.password.menu", "Passwords", "").with_kind(MenuEntryKind::Submenu);
+        sub.children = children;
+        items.push(sub);
+        added = true;
+    }
+    if added {
+        items.push(ResolvedMenuItem::separator("ctx.password.sep"));
     }
 }
 
@@ -4229,6 +4295,7 @@ fn build_plain_page_items(
         ));
     }
     items.push(ResolvedMenuItem::separator("ctx.page.sep2"));
+    add_password_actions(items, request);
     add_text_edit_actions(items, request, request.selected_text.is_some());
     add_spell_check_toggle_and_languages(items, request);
     items.push(ResolvedMenuItem::separator("ctx.page.sep3"));
@@ -4971,5 +5038,51 @@ mod tests {
         // The download manager's group has it in normal windows; the image group keeps it where that group is hidden.
         assert_eq!(count(false), 1);
         assert_eq!(count(true), 1);
+    }
+
+    #[test]
+    fn editable_password_field_context_menu_includes_generate_saved_and_unlock_states() {
+        let unlocked = PageContextMenuRequest {
+            tab_id: Some(TabId(2)),
+            kind: PageContextMenuKind::Page,
+            is_editable: true,
+            password_context: Some(PasswordContextMenuInfo {
+                origin: "https://accounts.example.org".into(),
+                role: "new_password".into(),
+                is_locked: false,
+                can_generate_password: true,
+                matching_logins: vec![("g1".into(), "ada@example.org".into())],
+            }),
+            ..PageContextMenuRequest::default()
+        };
+        let items = build_page_context_menu(&unlocked, &[], None);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.id.as_str() == "ctx.password.generate" && i.command == "login.generate_password")
+        );
+        let sub = items.iter().find(|i| i.id.as_str() == "ctx.password.menu").unwrap();
+        assert!(sub.is_submenu());
+        assert!(sub.children.iter().any(|c| c.command == "login.fill_saved"));
+        assert!(sub.children.iter().any(|c| c.command == "passwords.open"));
+
+        let locked = PageContextMenuRequest {
+            tab_id: Some(TabId(2)),
+            kind: PageContextMenuKind::Page,
+            is_editable: true,
+            password_context: Some(PasswordContextMenuInfo {
+                origin: "https://accounts.example.org".into(),
+                role: "password".into(),
+                is_locked: true,
+                can_generate_password: false,
+                matching_logins: Vec::new(),
+            }),
+            ..PageContextMenuRequest::default()
+        };
+        let locked_items = build_page_context_menu(&locked, &[], None);
+        assert!(!locked_items.iter().any(|i| i.id.as_str() == "ctx.password.generate"));
+        let locked_sub = locked_items.iter().find(|i| i.id.as_str() == "ctx.password.menu").unwrap();
+        assert_eq!(locked_sub.children[0].id.as_str(), "ctx.password.unlock");
+        assert_eq!(locked_sub.children[0].command, "settings.open");
     }
 }

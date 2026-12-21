@@ -51,6 +51,24 @@ impl Component for DocumentPipSurface {
         let theme = use_theme();
         let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
         let mouse = use_hook(|| Rc::new(RefCell::new(MouseState::default())));
+        let mut prev_focused = use_state(|| true);
+        let app_focused = *Platform::get().current_window().is_app_focused.read();
+        if *prev_focused.peek() && !app_focused {
+            let mut state = mouse.borrow_mut();
+            state.modifiers = hub_protocol::Web_UIEvents_KeyModifier::Mod_None;
+            let pressed = state.pressed_buttons();
+            let zero = Web_DevicePixelPoint { x: 0, y: 0 };
+            for button in pressed {
+                let event = state.up(zero.clone(), zero.clone(), button);
+                post_mouse(self.pip_view_id, event);
+            }
+        }
+        prev_focused.set_if_modified(app_focused);
+        fn sync_mouse_modifiers(state: &mut MouseState) {
+            let mods = crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id())
+                .unwrap_or_default();
+            state.modifiers = input::key_modifiers(mods);
+        }
         let mut hovered = use_state(|| false);
         let mut reveal = use_spring_spec(0.0, glass_motion::MORPH_OPEN);
         let mut reveal_target = use_state(|| false);
@@ -78,7 +96,9 @@ impl Component for DocumentPipSurface {
                     view_id,
                     has_system_focus: true,
                 });
-                let event = mouse.borrow_mut().down(
+                let mut state = mouse.borrow_mut();
+                sync_mouse_modifiers(&mut state);
+                let event = state.down(
                     device_point(e.element_location, dpr),
                     device_point(e.global_location, dpr),
                     input::mouse_button(button),
@@ -91,7 +111,9 @@ impl Component for DocumentPipSurface {
             move |e: Event<MouseEventData>| {
                 let Some(button) = e.button else { return };
                 let dpr = *Platform::get().current_window().scale_factor.peek();
-                let event = mouse.borrow_mut().up(
+                let mut state = mouse.borrow_mut();
+                sync_mouse_modifiers(&mut state);
+                let event = state.up(
                     device_point(e.element_location, dpr),
                     device_point(e.global_location, dpr),
                     input::mouse_button(button),
@@ -106,7 +128,9 @@ impl Component for DocumentPipSurface {
                     hovered.set(true);
                 }
                 let dpr = *Platform::get().current_window().scale_factor.peek();
-                let event = mouse.borrow().moved(
+                let mut state = mouse.borrow_mut();
+                sync_mouse_modifiers(&mut state);
+                let event = state.moved(
                     device_point(e.element_location, dpr),
                     device_point(e.global_location, dpr),
                 );
@@ -117,7 +141,9 @@ impl Component for DocumentPipSurface {
             let mouse = Rc::clone(&mouse);
             move |_: Event<PointerEventData>| {
                 hovered.set(false);
-                let event = mouse.borrow_mut().left();
+                let mut state = mouse.borrow_mut();
+                sync_mouse_modifiers(&mut state);
+                let event = state.left();
                 post_mouse(view_id, event);
             }
         };
@@ -125,7 +151,9 @@ impl Component for DocumentPipSurface {
             let mouse = Rc::clone(&mouse);
             move |e: Event<WheelEventData>| {
                 let dpr = *Platform::get().current_window().scale_factor.peek();
-                let event = mouse.borrow().wheel(
+                let mut state = mouse.borrow_mut();
+                sync_mouse_modifiers(&mut state);
+                let event = state.wheel(
                     device_point(e.element_location, dpr),
                     device_point(e.global_location, dpr),
                     e.delta_x,

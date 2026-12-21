@@ -587,6 +587,9 @@ fn main() {
             .with_display_metadata_handler(|_window_id, display_id, refresh_rate_fps| {
                 zendia::runtime::notify_display_metadata(display_id, refresh_rate_fps);
             })
+            .with_modifiers_handler(|window_id, modifiers| {
+                zendia::ui::page::surface_store::update_os_window_modifiers(window_id, modifiers);
+            })
             .with_window(browser::primary_window_config()),
     );
 

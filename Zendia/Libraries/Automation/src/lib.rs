@@ -434,6 +434,8 @@ pub enum AutomationRequest {
         #[serde(default)]
         password_ref: u64,
         #[serde(default)]
+        confirm_ref: u64,
+        #[serde(default)]
         username: Option<String>,
         #[serde(default)]
         password: Option<String>,
@@ -1013,6 +1015,8 @@ pub enum AutomationResponse {
         username_ref: u64,
         #[serde(default)]
         password_ref: u64,
+        #[serde(default)]
+        confirm_ref: u64,
         #[serde(rename = "box")]
         field_box: ViewportRect,
         #[serde(default)]
@@ -1021,9 +1025,13 @@ pub enum AutomationResponse {
         password_rules: String,
         #[serde(default)]
         max_length: u32,
+        #[serde(default)]
+        context_menu: bool,
     },
     /// Unsolicited: the login field lost focus.
     LoginFieldBlur,
+    /// Unsolicited: a non-login element received a context menu request.
+    LoginContextClear,
     /// Unsolicited: a form field other than a login's took focus, with the other fields of its form.
     FieldFocus {
         origin: String,

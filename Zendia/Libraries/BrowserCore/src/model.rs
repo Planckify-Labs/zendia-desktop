@@ -1322,6 +1322,8 @@ pub struct BrowserModel {
     pub passkey_prompts: BTreeMap<TabId, crate::passkeys::PasskeyPrompt>,
     /// The list under the focused login field (or form field: addresses, cards, form history).
     pub login_dropdown: Option<crate::passwords::LoginDropdown>,
+    /// The login field currently focused or right-clicked per tab, for password context-menu actions.
+    pub focused_login_fields: BTreeMap<TabId, crate::passwords::FocusedLoginField>,
     /// Tabs of private windows: their visits, logins and sessions are never kept.
     pub private_tabs: std::collections::BTreeSet<TabId>,
     /// Saved addresses.
@@ -2547,6 +2549,7 @@ impl BrowserModel {
                 if self.login_dropdown.as_ref().is_some_and(|d| d.tab_id == *tab_id) {
                     self.login_dropdown = None;
                 }
+                self.focused_login_fields.remove(tab_id);
                 self.driving_tabs.remove(tab_id);
                 self.active_conversations.remove(tab_id);
                 for tabs in self.conversation_tabs.values_mut() {
@@ -3112,6 +3115,16 @@ impl BrowserModel {
                 self.login_dropdown = dropdown.clone();
                 true
             }
+            Event::FocusedLoginFieldChanged { tab_id, field } => match field {
+                Some(field) => {
+                    if self.focused_login_fields.get(tab_id) == Some(field) {
+                        return false;
+                    }
+                    self.focused_login_fields.insert(*tab_id, field.clone());
+                    true
+                }
+                None => self.focused_login_fields.remove(tab_id).is_some(),
+            },
             Event::PageDialogChanged { tab_id, dialog } => {
                 match dialog {
                     // NB: Panels' pages (web chat) have dialogs too, under their view's id.

@@ -544,6 +544,27 @@ impl MouseState {
         self.event(Web_MouseEvent_Type::MouseUp, position, screen_position, button)
     }
 
+    pub fn has_button(&self, button: WebMouseButton) -> bool {
+        button != WebMouseButton::None && self.buttons.contains(button)
+    }
+
+    pub fn clear_button(&mut self, button: WebMouseButton) {
+        self.buttons = self.buttons & !button;
+    }
+
+    pub fn pressed_buttons(&self) -> Vec<WebMouseButton> {
+        [
+            WebMouseButton::Primary,
+            WebMouseButton::Secondary,
+            WebMouseButton::Middle,
+            WebMouseButton::Backward,
+            WebMouseButton::Forward,
+        ]
+        .into_iter()
+        .filter(|&button| self.buttons.contains(button))
+        .collect()
+    }
+
     pub fn moved(&self, position: Web_DevicePixelPoint, screen_position: Web_DevicePixelPoint) -> Web_MouseEvent {
         self.event(
             Web_MouseEvent_Type::MouseMove,

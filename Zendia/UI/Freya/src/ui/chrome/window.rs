@@ -1609,6 +1609,16 @@ impl Component for WindowShell {
         let drag_page_up = page_ctx.clone();
         let sidebar_up = crate::ui::chrome::sidebar::try_use_sidebar_state();
         let on_global_pointer_up = move |e: Event<PointerEventData>| {
+            if let (Some(btn), Some(page_ctx)) = (e.button(), drag_page_up.as_ref()) {
+                let mapped = crate::input::mouse_button(btn);
+                if mapped != hub_protocol::Web_UIEvents_MouseButton::None {
+                    let dpr = *Platform::get().current_window().scale_factor.peek();
+                    page_ctx
+                        .tracker()
+                        .borrow_mut()
+                        .release_orphaned_button(mapped, e.global_location(), dpr);
+                }
+            }
             if e.button() == Some(MouseButton::Right) {
                 return;
             }

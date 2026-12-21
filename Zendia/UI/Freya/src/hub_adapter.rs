@@ -2704,8 +2704,8 @@ impl HubTabAdapter {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(new_view_id, tab_id);
-            self.core.set_tab_view_id(tab_id, Some(new_view_id));
             self.set_up_view(new_view_id, !is_private);
+            self.core.set_tab_view_id(tab_id, Some(new_view_id));
             self.record_capabilities(new_view_id, &created.state);
             // Restore sessionStorage & mute state first (matching Ladybird `UI/Qt/Tab.cpp::ensure_loaded`),
             // then restore session history or fall back to loading the preserved URL directly.

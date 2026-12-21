@@ -764,6 +764,37 @@ impl LaunchConfig {
         self.with_plugin(DisplayMetadataPlugin(handler))
     }
 
+    /// Register a callback notified whenever a window's authoritative OS modifier state changes
+    /// (`WindowEvent::ModifiersChanged` or cleared on focus loss).
+    pub fn with_modifiers_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(WindowId, keyboard_types::Modifiers) + 'static,
+    {
+        struct ModifiersPlugin<F>(F);
+
+        impl<F> FreyaPlugin for ModifiersPlugin<F>
+        where
+            F: FnMut(WindowId, keyboard_types::Modifiers) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.modifiers_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::ModifiersChanged { window, modifiers } = *event
+                {
+                    (self.0)(window.id(), modifiers);
+                }
+            }
+        }
+
+        self.with_plugin(ModifiersPlugin(handler))
+    }
+
     /// Embed a font.
     pub fn with_font(
         mut self,

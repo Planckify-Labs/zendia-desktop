@@ -42,6 +42,8 @@ pub struct MediaButton {
     pub page_dark: Option<bool>,
     /// The corner free of the page's own buttons: `top-right`, `top-left`, `bottom-right` or `bottom-left`.
     pub corner: String,
+    /// The page area's width (a right corner is placed from the right so the wrapper never stretches across the video).
+    pub area_width: f32,
     /// The page area's height (a bottom corner is placed from the bottom).
     pub area_height: f32,
     pub lookup: Option<ButtonLookup>,
@@ -160,7 +162,11 @@ impl Component for MediaButton {
         };
         let has_menu = !picks.is_empty();
 
-        let pill = Glass::new()
+        let pill = rect()
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
+            .child(
+                Glass::new()
             .corners(Corners::Capsule)
             .variant(GlassVariant::Default)
             .flips(true)
@@ -184,36 +190,49 @@ impl Component for MediaButton {
                 has_menu,
                 menu_open,
                 hovered,
-            });
+            }),
+            );
 
         let menu = (show_menu_mounted && has_menu).then(|| {
             let picks_for_menu = picks.clone();
             let core_for_menu = core.clone();
-            rect().layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL)).child(
-                surface_glass(MENU_RADIUS)
-                    .shown(is_menu_open)
-                    .width(Size::px(MENU_WIDTH))
-                    .child(QualityMenuBody {
-                        picks: picks_for_menu,
-                        menu_open,
-                        on_pick: EventHandler::new(move |pick_id: String| {
-                            core_for_menu.invoke_or_log(Command::DownloadVideoButtonPick { pick: pick_id });
+            rect()
+                .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                .interactive(if is_menu_open {
+                    Interactive::Yes
+                } else {
+                    Interactive::No
+                })
+                .on_pointer_over(move |_| hovered.set_if_modified(true))
+                .on_pointer_out(move |_| hovered.set_if_modified(false))
+                .child(
+                    surface_glass(MENU_RADIUS)
+                        .shown(is_menu_open)
+                        .width(Size::px(MENU_WIDTH))
+                        .child(QualityMenuBody {
+                            picks: picks_for_menu,
+                            menu_open,
+                            on_pick: EventHandler::new(move |pick_id: String| {
+                                core_for_menu.invoke_or_log(Command::DownloadVideoButtonPick { pick: pick_id });
+                            }),
                         }),
-                    }),
-            )
+                )
         });
 
-        let position = if at_bottom {
-            Position::new_absolute()
+        let position = match (at_left, at_bottom) {
+            (true, true) => Position::new_absolute()
                 .left(vx + INSET)
-                .bottom((self.area_height - (vy + vh) + INSET).max(0.0))
-        } else {
-            Position::new_absolute().left(vx + INSET).top(vy + INSET)
+                .bottom((self.area_height - (vy + vh) + INSET).max(0.0)),
+            (false, true) => Position::new_absolute()
+                .right((self.area_width - (vx + vw) + INSET).max(0.0))
+                .bottom((self.area_height - (vy + vh) + INSET).max(0.0)),
+            (true, false) => Position::new_absolute().left(vx + INSET).top(vy + INSET),
+            (false, false) => Position::new_absolute()
+                .right((self.area_width - (vx + vw) + INSET).max(0.0))
+                .top(vy + INSET),
         };
         let align = if at_left { Alignment::Start } else { Alignment::End };
         let mut stack = rect()
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
                 if *menu_open.peek() && e.key == Key::Named(NamedKey::Escape) {
                     menu_open.set(false);
@@ -230,7 +249,7 @@ impl Component for MediaButton {
         rect()
             .layer(Layer::OverlayLevel(CHROME_OVERLAY_LEVEL))
             .position(position)
-            .width(Size::px((vw - 2.0 * INSET).max(0.0)))
+            .max_width(Size::px((vw - 2.0 * INSET).max(0.0)))
             .cross_align(align)
             .child(stack)
     }
