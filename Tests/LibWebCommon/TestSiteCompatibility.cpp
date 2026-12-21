@@ -222,3 +222,37 @@ TEST_CASE(invalid_rules_are_rejected)
     )"sv)));
     EXPECT(old_format.is_error());
 }
+
+TEST_CASE(as_firefox_applies_to_mozilla_sync_origins_only)
+{
+    auto data = TRY_OR_FAIL(Web::SiteCompatibilityData::from_json(MUST(JsonValue::from_string(R"([
+        {
+            "origins": [
+                "https://accounts.firefox.com",
+                "https://api.accounts.firefox.com",
+                "https://oauth.accounts.firefox.com",
+                "https://profile.accounts.firefox.com",
+                "https://token.services.mozilla.com"
+            ],
+            "user_agent": ["as_Firefox"]
+        }
+    ])"sv))));
+
+    for (auto url : {
+             "https://accounts.firefox.com"sv,
+             "https://api.accounts.firefox.com"sv,
+             "https://oauth.accounts.firefox.com"sv,
+             "https://profile.accounts.firefox.com"sv,
+             "https://token.services.mozilla.com"sv,
+         }) {
+        auto target = origin(url);
+        auto ua = data.user_agent_for(target, target, default_user_agent);
+        EXPECT(ua.contains("Firefox/"sv));
+        EXPECT(ua.contains("Gecko/"sv));
+        EXPECT(!ua.contains("Chrome/"sv));
+        EXPECT(!ua.contains("Ladybird/"sv));
+    }
+
+    auto other = origin("https://example.com"sv);
+    EXPECT_EQ(data.user_agent_for(other, other, default_user_agent), default_user_agent);
+}

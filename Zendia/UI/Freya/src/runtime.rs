@@ -620,6 +620,7 @@ impl BrowserRuntime {
         let sync_adapter = SyncAdapter::new(
             Arc::clone(&stub),
             Arc::clone(&adapter),
+            Arc::clone(&ext),
             Arc::clone(&secrets),
             sync_dir,
             startup().data_directory.join("Extensions"),

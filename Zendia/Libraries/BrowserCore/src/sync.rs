@@ -122,6 +122,10 @@ pub struct SyncIdIndex {
     #[serde(default)]
     pub deleted_form_guids: BTreeSet<String>,
 
+    /// Removed Firefox AMO add-on IDs awaiting tombstone upload.
+    #[serde(default)]
+    pub deleted_extension_ids: BTreeSet<String>,
+
     /// Zen Spaces Sync stable IDs mapped from local numeric IDs.
     #[serde(default)]
     pub space_uuids: BTreeMap<u64, String>,
@@ -287,6 +291,14 @@ impl SyncIdIndex {
         }
     }
 
+    pub fn mark_extension_deleted(&mut self, id: &str) {
+        self.deleted_extension_ids.insert(id.to_string());
+    }
+
+    pub fn unmark_extension_deleted(&mut self, id: &str) {
+        self.deleted_extension_ids.remove(id);
+    }
+
     pub fn clear_uploaded(&mut self, delta: &SyncRemoteDelta) {
         for g in &delta.uploaded_bookmark_guids {
             self.bookmark_changes.remove(g);
@@ -312,6 +324,30 @@ impl SyncIdIndex {
             self.form_changes.remove(g);
             self.deleted_form_guids.remove(g);
         }
+    }
+}
+
+/// Returns whether an installed extension comes from the Chrome Web Store (which does not sync via Mozilla Sync).
+pub fn is_chrome_web_store_extension(ext: &crate::modules::ExtensionInfo) -> bool {
+    if ext.is_system {
+        return false;
+    }
+    match ext.store.as_deref() {
+        Some("chrome") => true,
+        Some("firefox") => false,
+        _ => ext.id.0.len() == 32 && ext.id.0.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+    }
+}
+
+/// Returns whether an installed extension comes from addons.mozilla.org (syncable via Firefox Sync `addons`).
+pub fn is_amo_syncable_extension(ext: &crate::modules::ExtensionInfo) -> bool {
+    if ext.is_system {
+        return false;
+    }
+    match ext.store.as_deref() {
+        Some("firefox") => true,
+        Some("chrome") => false,
+        _ => ext.id.0.contains('@') || (ext.id.0.starts_with('{') && ext.id.0.ends_with('}')),
     }
 }
 

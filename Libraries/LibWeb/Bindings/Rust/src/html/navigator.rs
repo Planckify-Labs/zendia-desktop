@@ -278,16 +278,16 @@ pub(crate) fn product(_: &CppInterface, _: &mut CallContext) -> WebIdlResult<Utf
     Ok(navigator_mixins::product())
 }
 
-pub(crate) fn product_sub(_: &CppInterface, _: &mut CallContext) -> WebIdlResult<Utf16String> {
-    Ok(navigator_mixins::product_sub())
+pub(crate) fn product_sub(this: &CppInterface, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    Ok(navigator_mixins::product_sub(&settings_of(this)))
 }
 
 pub(crate) fn user_agent(this: &CppInterface, _: &mut CallContext) -> WebIdlResult<Utf16String> {
     Ok(navigator_mixins::user_agent(&settings_of(this)))
 }
 
-pub(crate) fn vendor(_: &CppInterface, _: &mut CallContext) -> WebIdlResult<Utf16String> {
-    Ok(navigator_mixins::vendor())
+pub(crate) fn vendor(this: &CppInterface, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    Ok(navigator_mixins::vendor(&settings_of(this)))
 }
 
 pub(crate) fn vendor_sub(_: &CppInterface, _: &mut CallContext) -> WebIdlResult<Utf16String> {

@@ -1209,19 +1209,38 @@ impl StubBackend {
             }
             Command::ExtensionSetEnabled { extension_id, enabled } => {
                 if let Some(source) = self.current_extension_source() {
-                    return source.set_enabled(&extension_id, enabled);
+                    let res = source.set_enabled(&extension_id, enabled);
+                    if res.is_ok() {
+                        let is_amo = {
+                            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                            state
+                                .model
+                                .extensions
+                                .iter()
+                                .find(|e| e.id == extension_id)
+                                .is_some_and(crate::sync::is_amo_syncable_extension)
+                        };
+                        if is_amo {
+                            self.notify_sync_local_change("addons");
+                        }
+                    }
+                    return res;
                 }
-                let (extensions, contributions) = {
+                let (extensions, contributions, is_amo) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let Some(ext) = state.model.extensions.iter_mut().find(|e| e.id == extension_id) else {
                         return Err(CommandError::Failed(format!("unknown extension `{}`", extension_id.0)));
                     };
                     ext.enabled = enabled;
+                    let is_amo = crate::sync::is_amo_syncable_extension(ext);
                     sync_module_contributions(&mut state.model);
-                    (state.model.extensions.clone(), state.model.contributions.clone())
+                    (state.model.extensions.clone(), state.model.contributions.clone(), is_amo)
                 };
                 self.bus.publish(Event::ExtensionsChanged { extensions });
                 self.bus.publish(Event::ContributionsChanged { contributions });
+                if is_amo {
+                    self.notify_sync_local_change("addons");
+                }
                 Ok(())
             }
             Command::ExtensionSetToolbarPinned { extension_id, pinned } => {
@@ -1294,8 +1313,24 @@ impl StubBackend {
             Command::ExtensionUninstall { extension_id, report } => {
                 // Ask the store for the report page before the extension is gone.
                 let report_url = report.then(|| self.extension_report_url(&extension_id)).flatten();
+                let was_amo = {
+                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state
+                        .model
+                        .extensions
+                        .iter()
+                        .find(|e| e.id == extension_id)
+                        .is_some_and(crate::sync::is_amo_syncable_extension)
+                };
                 if let Some(source) = self.current_extension_source() {
                     source.remove_confirmed(&extension_id)?;
+                    if was_amo {
+                        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.sync_ids.mark_extension_deleted(&extension_id.0);
+                        Self::save_sync_ids_locked(&state);
+                        drop(state);
+                        self.notify_sync_local_change("addons");
+                    }
                 } else {
                     self.handle_settings_or_module_command(Command::ExtensionRemove {
                         extension_id: extension_id.clone(),
@@ -1337,32 +1372,52 @@ impl StubBackend {
             },
             Command::ExtensionRemove { extension_id } => {
                 if let Some(source) = self.current_extension_source() {
-                    let removed_ublock = {
+                    let (removed_ublock, was_amo) = {
                         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                         let was_ublock = state
                             .model
                             .extensions
                             .iter()
                             .any(|e| e.id == extension_id && is_ublock_extension(&e.id.0, &e.name));
+                        let was_amo = state
+                            .model
+                            .extensions
+                            .iter()
+                            .find(|e| e.id == extension_id)
+                            .is_some_and(crate::sync::is_amo_syncable_extension);
                         if was_ublock {
                             state.model.shield_enabled = false;
                             state.model.onboarding.choices.shield_enabled = false;
                         }
-                        was_ublock
+                        if was_amo {
+                            state.sync_ids.mark_extension_deleted(&extension_id.0);
+                            Self::save_sync_ids_locked(&state);
+                        }
+                        (was_ublock, was_amo)
                     };
                     // Removing uBlock turns the Shield off and keeps it off (saved), as the old Zendia did.
                     if removed_ublock {
                         self.bus.publish(Event::ShieldChanged { enabled: false });
                     }
-                    return source.remove(&extension_id);
+                    let res = source.remove(&extension_id);
+                    if res.is_ok() && was_amo {
+                        self.notify_sync_local_change("addons");
+                    }
+                    return res;
                 }
-                let (extensions, contributions, removed_ublock) = {
+                let (extensions, contributions, removed_ublock, was_amo) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let was_ublock = state
                         .model
                         .extensions
                         .iter()
                         .any(|e| e.id == extension_id && is_ublock_extension(&e.id.0, &e.name));
+                    let was_amo = state
+                        .model
+                        .extensions
+                        .iter()
+                        .find(|e| e.id == extension_id)
+                        .is_some_and(crate::sync::is_amo_syncable_extension);
                     let before = state.model.extensions.len();
                     state.model.extensions.retain(|e| e.id != extension_id);
                     if state.model.extensions.len() == before {
@@ -1372,17 +1427,25 @@ impl StubBackend {
                         state.model.shield_enabled = false;
                         state.model.onboarding.choices.shield_enabled = false;
                     }
+                    if was_amo {
+                        state.sync_ids.mark_extension_deleted(&extension_id.0);
+                        Self::save_sync_ids_locked(&state);
+                    }
                     sync_module_contributions(&mut state.model);
                     (
                         state.model.extensions.clone(),
                         state.model.contributions.clone(),
                         was_ublock,
+                        was_amo,
                     )
                 };
                 self.bus.publish(Event::ExtensionsChanged { extensions });
                 self.bus.publish(Event::ContributionsChanged { contributions });
                 if removed_ublock {
                     self.bus.publish(Event::ShieldChanged { enabled: false });
+                }
+                if was_amo {
+                    self.notify_sync_local_change("addons");
                 }
                 Ok(())
             }

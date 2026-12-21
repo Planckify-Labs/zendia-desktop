@@ -6,8 +6,10 @@
 
 //! Supervision, OS keyring brokering, and IPC adapter for the sandboxed `zendia-sync-server` process.
 
+use crate::extensions::ExtensionAdapter;
 use crate::hub_adapter::HubTabAdapter;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -16,15 +18,22 @@ use std::time::{Duration, Instant};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
 use zendia_browser_core::download_prefs::SecretStore;
+use zendia_browser_core::extension_source::ExtensionSource;
 use zendia_browser_core::model::ServiceStatus;
+use zendia_browser_core::modules::ExtensionId;
 use zendia_browser_core::settings::SettingsGroupId;
 use zendia_browser_core::stub::StubBackend;
-use zendia_browser_core::sync::{SyncEndpoints, SyncEnginesConfig, SyncedWebExtStorage};
+use zendia_browser_core::sync::{
+    SyncEndpoints, SyncEnginesConfig, SyncExtensionSource, SyncedExtension, SyncedWebExtStorage,
+    is_chrome_web_store_extension,
+};
 use zendia_browser_core::sync_source::SyncSource;
 use zendia_service::{Frame, ServiceConnection, find_service_executable, spawn_service, verify_service_handshake};
 use zendia_sync_protocol::{CoreToSync, FXA_WEBCHANNEL_ID, SYNC_PROTOCOL_VERSION, SYNC_SERVICE_NAME, SyncToCore};
 
 const SYNC_BIN_NAME: &str = "zendia-sync-server";
+const MAX_AMO_METADATA_BYTES: usize = 1024 * 1024;
+const MAX_AMO_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// UI-thread supervision events emitted by [`SyncAdapter`].
 #[derive(Debug)]
@@ -45,6 +54,7 @@ struct LiveSyncService {
 pub struct SyncAdapter {
     core: Arc<StubBackend>,
     hub_adapter: Arc<HubTabAdapter>,
+    extensions: Arc<ExtensionAdapter>,
     secrets: Arc<dyn SecretStore>,
     state_dir: PathBuf,
     extensions_dir: PathBuf,
@@ -55,12 +65,17 @@ pub struct SyncAdapter {
     /// Itself, for the account's push messages, which arrive on the push service's thread.
     me: std::sync::Weak<SyncAdapter>,
     account_push_connected: std::sync::atomic::AtomicBool,
+    /// AMO add-on IDs currently being installed or already attempted this session from Sync.
+    synced_addon_attempts: Arc<Mutex<HashSet<String>>>,
+    /// Ensures the Chrome Web Store non-sync notice is shown once per session when Chrome extensions are present.
+    warned_chrome_extensions: std::sync::atomic::AtomicBool,
 }
 
 impl SyncAdapter {
     pub fn new(
         core: Arc<StubBackend>,
         hub_adapter: Arc<HubTabAdapter>,
+        extensions: Arc<ExtensionAdapter>,
         secrets: Arc<dyn SecretStore>,
         state_dir: PathBuf,
         extensions_dir: PathBuf,
@@ -69,6 +84,7 @@ impl SyncAdapter {
         Arc::new_cyclic(|me| Self {
             core,
             hub_adapter,
+            extensions,
             secrets,
             state_dir,
             extensions_dir,
@@ -84,6 +100,8 @@ impl SyncAdapter {
             }),
             me: me.clone(),
             account_push_connected: std::sync::atomic::AtomicBool::new(false),
+            synced_addon_attempts: Arc::new(Mutex::new(HashSet::new())),
+            warned_chrome_extensions: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -349,6 +367,7 @@ impl SyncAdapter {
                 let _ = self.core.invoke(Command::SyncedTabsOpen);
             }
             SyncToCore::RequestLocalSnapshot { request_id, .. } => {
+                self.maybe_notify_unsynced_chrome_extensions();
                 let webext = read_webext_sync_storage(&self.extensions_dir);
                 let snapshot = self.core.build_sync_local_snapshot(webext);
                 let _ = self.send_cmd(CoreToSync::ProvideLocalSnapshot {
@@ -360,7 +379,11 @@ impl SyncAdapter {
                 if !delta.upsert_webext_storage.is_empty() {
                     write_webext_sync_storage(&self.extensions_dir, &delta.upsert_webext_storage);
                 }
+                let missing_amo_addons = self.collect_missing_amo_addons(&delta.upsert_extensions);
                 self.core.apply_sync_remote_delta(*delta);
+                if !missing_amo_addons.is_empty() {
+                    self.install_synced_amo_addons(missing_amo_addons);
+                }
             }
             SyncToCore::IncomingTabs {
                 tabs,
@@ -413,6 +436,89 @@ impl SyncAdapter {
                 });
             }
         }
+    }
+
+    fn maybe_notify_unsynced_chrome_extensions(&self) {
+        let model = self.core.model();
+        if !model.sync.sync_enabled || !model.sync.engines.addons {
+            return;
+        }
+        let chrome_count = model
+            .extensions
+            .iter()
+            .filter(|ext| is_chrome_web_store_extension(ext))
+            .count();
+        drop(model);
+        if chrome_count == 0 {
+            return;
+        }
+        if self
+            .warned_chrome_extensions
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let message = if chrome_count == 1 {
+            "1 extension installed from the Chrome Web Store will not be synced (only Firefox Add-ons sync)."
+                .to_string()
+        } else {
+            format!(
+                "{chrome_count} extensions installed from the Chrome Web Store will not be synced (only Firefox Add-ons sync)."
+            )
+        };
+        let _ = self.core.invoke(Command::ToastShow {
+            message,
+            action_label: None,
+            action_command: None,
+            timeout_ms: Some(6000),
+        });
+    }
+
+    fn collect_missing_amo_addons(&self, upserts: &[SyncedExtension]) -> Vec<SyncedExtension> {
+        if upserts.is_empty() {
+            return Vec::new();
+        }
+        let installed_ids: HashSet<String> = self
+            .core
+            .model()
+            .extensions
+            .iter()
+            .map(|e| e.id.0.clone())
+            .collect();
+        let mut attempts = self.synced_addon_attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut missing = Vec::new();
+        for ext in upserts {
+            if ext.source != SyncExtensionSource::Amo || ext.id.is_empty() {
+                continue;
+            }
+            if installed_ids.contains(&ext.id) || attempts.contains(&ext.id) {
+                continue;
+            }
+            attempts.insert(ext.id.clone());
+            missing.push(ext.clone());
+        }
+        missing
+    }
+
+    fn install_synced_amo_addons(&self, addons: Vec<SyncedExtension>) {
+        if !self.extensions.is_connected() {
+            // Allow retrying on the next sync cycle once ExtensionServer connects.
+            let mut attempts = self.synced_addon_attempts.lock().unwrap_or_else(|e| e.into_inner());
+            for ext in &addons {
+                attempts.remove(&ext.id);
+            }
+            return;
+        }
+        let extensions = Arc::clone(&self.extensions);
+        let _ = std::thread::Builder::new()
+            .name("zendia-sync-addons".into())
+            .spawn(move || {
+                for ext in addons {
+                    if let Err(err) = install_one_amo_addon(&extensions, &ext) {
+                        eprintln!("zendia: failed to install synced AMO add-on `{}`: {err}", ext.id);
+                    }
+                }
+            });
     }
 
     fn open_url_in_non_private_window(&self, url: String, activate: bool) {
@@ -480,6 +586,7 @@ impl SyncSource for SyncAdapter {
     }
 
     fn sync_now(&self, reason: &str) -> CommandResult {
+        self.maybe_notify_unsynced_chrome_extensions();
         let webext = read_webext_sync_storage(&self.extensions_dir);
         let snapshot = self.core.build_sync_local_snapshot(webext);
         self.send_cmd(CoreToSync::SyncNow {
@@ -619,4 +726,61 @@ fn write_webext_sync_storage(extensions_dir: &Path, items: &[SyncedWebExtStorage
             let _ = fs::rename(&tmp, &target);
         }
     }
+}
+
+fn percent_encode_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Resolves a synced Firefox add-on ID via AMO API v5, downloads its signed `.xpi` from `addons.mozilla.org`,
+/// installs it via `ExtensionServer`, and applies its synced enabled state.
+fn install_one_amo_addon(extensions: &ExtensionAdapter, ext: &SyncedExtension) -> Result<(), String> {
+    let api_url = format!(
+        "https://addons.mozilla.org/api/v5/addons/addon/{}/",
+        percent_encode_path_segment(&ext.id)
+    );
+    let meta_resp = zendia_site_security::fetch::fetch(&api_url, MAX_AMO_METADATA_BYTES)?;
+    let meta: Value =
+        serde_json::from_slice(&meta_resp.bytes).map_err(|e| format!("invalid AMO metadata JSON: {e}"))?;
+    let file_url = meta
+        .pointer("/current_version/file/url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "AMO metadata missing current_version.file.url".to_string())?;
+    let parsed_url = url::Url::parse(file_url).map_err(|e| format!("invalid AMO download URL: {e}"))?;
+    if parsed_url.scheme() != "https" || parsed_url.host_str() != Some("addons.mozilla.org") {
+        return Err(format!("refusing non-AMO package URL: {file_url}"));
+    }
+
+    let pkg = zendia_site_security::fetch::fetch(file_url, MAX_AMO_PACKAGE_BYTES)?;
+    let tmp_path = std::env::temp_dir().join(format!(
+        "zendia-sync-addon-{}-{}.xpi",
+        std::process::id(),
+        sanitize_ext_component(&ext.id)
+    ));
+    fs::write(&tmp_path, &pkg.bytes).map_err(|e| format!("cannot write {}: {e}", tmp_path.display()))?;
+    let install_res = extensions.install_from_path(&tmp_path.to_string_lossy());
+    let _ = fs::remove_file(&tmp_path);
+
+    let info = install_res.map_err(|e| e.to_string())?;
+    let installed_id = info.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    if installed_id != ext.id {
+        let _ = extensions.remove_confirmed(&ExtensionId(installed_id.clone()));
+        return Err(format!(
+            "installed package id `{installed_id}` did not match synced add-on `{}`",
+            ext.id
+        ));
+    }
+    if !ext.enabled {
+        let _ = extensions.set_enabled(&ExtensionId(installed_id), false);
+    }
+    eprintln!("zendia: installed synced AMO add-on `{}`", ext.id);
+    Ok(())
 }

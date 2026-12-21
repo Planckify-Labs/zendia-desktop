@@ -173,13 +173,13 @@ static String remove_product(StringView user_agent, StringView name)
 static StringView firefox_user_agent()
 {
 #if defined(AK_OS_MACOS) || defined(AK_OS_IOS)
-    return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:156.0) Gecko/20100101 Firefox/156.0"sv;
+    return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0"sv;
 #elif defined(AK_OS_ANDROID)
-    return "Mozilla/5.0 (Android 13; Mobile; rv:156.0) Gecko/156.0 Firefox/156.0"sv;
+    return "Mozilla/5.0 (Android 13; Mobile; rv:160.0) Gecko/160.0 Firefox/160.0"sv;
 #elif defined(AK_OS_WINDOWS)
-    return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:156.0) Gecko/20100101 Firefox/156.0"sv;
+    return "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0"sv;
 #else
-    return "Mozilla/5.0 (X11; Linux x86_64; rv:156.0) Gecko/20100101 Firefox/156.0"sv;
+    return "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"sv;
 #endif
 }
 

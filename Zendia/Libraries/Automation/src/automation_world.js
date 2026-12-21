@@ -10106,9 +10106,8 @@
         try {
           if (!webChannelConfig) return;
           if (String(window.location.origin) !== webChannelConfig.allowedOrigin) return;
-          // Firefox WebChannelChild requires stringified JSON detail from content.
-          if (typeof ev.detail !== "string") return;
-          const envelope = JSON.parse(ev.detail);
+          // Firefox Desktop sends stringified JSON detail; accept object detail as a defensive fallback.
+          const envelope = typeof ev.detail === "string" ? JSON.parse(ev.detail) : ev.detail;
           if (!envelope || typeof envelope !== "object") return;
           if (String(envelope.id || "") !== webChannelConfig.channelId) return;
           const msg = envelope.message;
@@ -10132,7 +10131,8 @@
     if (String(window.location.origin) !== String(allowedOrigin)) return;
     try {
       const message = JSON.parse(messageJson);
-      const detail = { id: String(channelId), message };
+      // Match Firefox Desktop by passing stringified JSON detail (primitive string avoids cross-world cloning).
+      const detail = JSON.stringify({ id: String(channelId), message });
       window.dispatchEvent(new CustomEvent("WebChannelMessageToContent", { detail }));
     } catch (_) {}
   }

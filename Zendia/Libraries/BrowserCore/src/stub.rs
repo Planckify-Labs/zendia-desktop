@@ -1314,8 +1314,30 @@ impl StubBackend {
         extensions: Vec<crate::modules::ExtensionInfo>,
         commands: Vec<crate::modules::ExtensionCommand>,
     ) {
-        let (extensions_out, commands_out, contributions) = {
+        let (extensions_out, commands_out, contributions, amo_changed) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let prev_amo: Vec<(String, bool)> = state
+                .model
+                .extensions
+                .iter()
+                .filter(|e| crate::sync::is_amo_syncable_extension(e))
+                .map(|e| (e.id.0.clone(), e.enabled))
+                .collect();
+            let had_prev = !state.model.extensions.is_empty();
+            for ext in &extensions {
+                if crate::sync::is_amo_syncable_extension(ext) {
+                    state.sync_ids.unmark_extension_deleted(&ext.id.0);
+                }
+            }
+            let next_amo: Vec<(String, bool)> = extensions
+                .iter()
+                .filter(|e| crate::sync::is_amo_syncable_extension(e))
+                .map(|e| (e.id.0.clone(), e.enabled))
+                .collect();
+            let amo_changed = had_prev && prev_amo != next_amo;
+            if amo_changed {
+                Self::save_sync_ids_locked(&state);
+            }
             state.model.extensions = extensions;
             state.model.extension_commands = commands;
             settings_modules::sync_module_contributions(&mut state.model);
@@ -1323,6 +1345,7 @@ impl StubBackend {
                 state.model.extensions.clone(),
                 state.model.extension_commands.clone(),
                 state.model.contributions.clone(),
+                amo_changed,
             )
         };
         self.bus.publish(Event::ExtensionsChanged {
@@ -1331,6 +1354,9 @@ impl StubBackend {
         self.bus
             .publish(Event::ExtensionCommandsChanged { commands: commands_out });
         self.bus.publish(Event::ContributionsChanged { contributions });
+        if amo_changed {
+            self.notify_sync_local_change("addons");
+        }
     }
 
     /// Updates or clears the active modal consent prompt requested by `ExtensionServer`.

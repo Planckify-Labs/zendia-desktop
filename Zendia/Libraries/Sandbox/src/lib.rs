@@ -422,7 +422,13 @@ mod linux {
                 for sys_exec in ["/usr", "/lib", "/lib64", "/bin"] {
                     add_path_with(Path::new(sys_exec), false, true);
                 }
-                for sys_ro in ["/etc", "/dev/urandom", "/proc/self"] {
+                for sys_ro in [
+                    "/etc",
+                    "/dev/urandom",
+                    "/proc/self",
+                    "/run/systemd/resolve",
+                    "/run/NetworkManager",
+                ] {
                     add_path(Path::new(sys_ro), false);
                 }
                 // Helpers are installed here (after their signatures and digests are checked) and run from here.
@@ -439,7 +445,16 @@ mod linux {
                 download_dirs,
                 state_dir,
             } => {
-                for sys_ro in ["/usr", "/lib", "/lib64", "/etc", "/dev/urandom", "/proc/self"] {
+                for sys_ro in [
+                    "/usr",
+                    "/lib",
+                    "/lib64",
+                    "/etc",
+                    "/dev/urandom",
+                    "/proc/self",
+                    "/run/systemd/resolve",
+                    "/run/NetworkManager",
+                ] {
                     add_path(Path::new(sys_ro), false);
                 }
                 add_path(state_dir, true);
@@ -449,7 +464,16 @@ mod linux {
                 }
             }
             SandboxProfile::SyncServer { state_dir } => {
-                for sys_ro in ["/usr", "/lib", "/lib64", "/etc", "/dev/urandom", "/proc/self"] {
+                for sys_ro in [
+                    "/usr",
+                    "/lib",
+                    "/lib64",
+                    "/etc",
+                    "/dev/urandom",
+                    "/proc/self",
+                    "/run/systemd/resolve",
+                    "/run/NetworkManager",
+                ] {
                     add_path(Path::new(sys_ro), false);
                 }
                 add_path(Path::new("/dev/null"), true);

@@ -24,6 +24,38 @@ use zendia_sync_protocol::{
     SyncDeviceType, SyncEndpoints, SyncEnginesConfig, sanitize_device_name,
 };
 
+/// Standard Firefox Desktop User-Agent string used for FxA API requests (matching old Zendia's Firefox 160.0).
+pub fn firefox_desktop_user_agent() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"
+    }
+}
+
+/// Firefox Sync 1.5 User-Agent string matching `services/sync/modules/util.sys.mjs` (`Utils.userAgent`).
+pub fn firefox_sync_user_agent() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Firefox/160.0 (Windows NT 10.0; Win64; x64) FxSync/1.162.0.20260101000000.desktop"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Firefox/160.0 (Intel Mac OS X 10.15) FxSync/1.162.0.20260101000000.desktop"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "Firefox/160.0 (Linux x86_64) FxSync/1.162.0.20260101000000.desktop"
+    }
+}
+
 /// OAuth access token TTL requested for Sync (`FxAccountsCommon.sys.mjs`: 6 hours).
 pub const OAUTH_TOKEN_FOR_SYNC_TTL_SECS: u64 = 21_600;
 /// Profile cache freshness threshold (2 minutes).
@@ -341,12 +373,102 @@ pub struct OAuthTokenResponse {
     pub access_token: String,
     #[serde(default)]
     pub refresh_token: Option<String>,
+    #[allow(dead_code)]
     #[serde(default)]
     pub scope: Option<String>,
     #[serde(default)]
     pub expires_in: Option<u64>,
     #[serde(default)]
     pub keys_jwe: Option<String>,
+}
+
+/// Account verification status returned by `GET <auth_url>/recovery_email/status`.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RecoveryEmailStatus {
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(rename = "emailVerified", default)]
+    pub email_verified: Option<bool>,
+    #[serde(rename = "sessionVerified", default)]
+    pub session_verified: Option<bool>,
+}
+
+impl RecoveryEmailStatus {
+    /// Returns whether both the email and session are verified on Mozilla's FxA server.
+    pub fn is_verified(&self) -> bool {
+        self.verified && self.email_verified.unwrap_or(true) && self.session_verified.unwrap_or(true)
+    }
+}
+
+/// Sends a Hawk-authenticated request to the FxA auth server, retrying once if FxA reports `errno: 111`
+/// (`Invalid timestamp`) with a `serverTime` correction.
+async fn send_fxa_hawk_request(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    url: &Url,
+    session_token: &str,
+    body: Option<Vec<u8>>,
+) -> Result<(StatusCode, Vec<u8>)> {
+    let hawk = derive_fxa_session_hawk(session_token)?;
+    let mut ts = now_unix_secs();
+
+    for attempt in 0..2 {
+        let payload_ref = body.as_deref().map(|b| (b, "application/json"));
+        let auth = hawk.authorization_header(method.as_str(), url, payload_ref, ts, None)?;
+        let mut req = http
+            .request(method.clone(), url.clone())
+            .header("Authorization", auth);
+        if let Some(ref bytes) = body {
+            req = req
+                .header("Content-Type", "application/json")
+                .body(bytes.clone());
+        }
+        let resp = req
+            .send()
+            .await
+            .with_context(|| format!("FxA {} {} request failed", method, url.path()))?;
+        let status = resp.status();
+        let resp_bytes = resp
+            .bytes()
+            .await
+            .with_context(|| format!("read FxA {} {} body", method, url.path()))?
+            .to_vec();
+
+        if status == StatusCode::UNAUTHORIZED
+            && attempt == 0
+            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&resp_bytes)
+            && val.get("errno").and_then(|v| v.as_u64()) == Some(111)
+            && let Some(server_time) = val.get("serverTime").and_then(|v| v.as_u64())
+        {
+            ts = server_time;
+            continue;
+        }
+        return Ok((status, resp_bytes));
+    }
+    unreachable!("Hawk retry loop always returns on attempt 1")
+}
+
+/// Checks whether the signed-in session's email is verified (`GET <auth_url>/recovery_email/status`, Hawk
+/// `sessionToken`), matching `FxAccountsClient.recoveryEmailStatus`.
+pub async fn fetch_recovery_email_status(
+    http: &reqwest::Client,
+    endpoints: &SyncEndpoints,
+    session_token: &str,
+) -> Result<RecoveryEmailStatus> {
+    let url = Url::parse(&format!(
+        "{}/recovery_email/status",
+        endpoints.auth_url.trim_end_matches('/')
+    ))
+    .context("invalid /recovery_email/status URL")?;
+    let (status, body) = send_fxa_hawk_request(http, reqwest::Method::GET, &url, session_token, None).await?;
+    if status == StatusCode::UNAUTHORIZED {
+        bail!("session_rejected_401");
+    }
+    if !status.is_success() {
+        let txt = String::from_utf8_lossy(&body);
+        bail!("FxA /recovery_email/status returned {status}: {txt}");
+    }
+    serde_json::from_slice(&body).context("parse /recovery_email/status JSON")
 }
 
 /// Completes the OAuth authorization_code exchange (`POST <auth_url>/oauth/token` with Hawk `sessionToken`), decrypts
@@ -368,29 +490,12 @@ pub async fn complete_oauth_code_exchange(
         "code_verifier": flow.code_verifier,
     });
     let body_bytes = serde_json::to_vec(&body_json)?;
-    let hawk = derive_fxa_session_hawk(session_token)?;
-    let auth = hawk.authorization_header(
-        "POST",
-        &token_url,
-        Some((&body_bytes, "application/json")),
-        now_unix_secs(),
-        None,
-    )?;
-
-    let resp = http
-        .post(token_url)
-        .header("Authorization", auth)
-        .header("Content-Type", "application/json")
-        .body(body_bytes)
-        .send()
-        .await
-        .context("FxA /oauth/token request failed")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+    let (status, body) =
+        send_fxa_hawk_request(http, reqwest::Method::POST, &token_url, session_token, Some(body_bytes)).await?;
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(&body);
         bail!("FxA /oauth/token returned {status}: {text}");
     }
-    let body = resp.bytes().await.context("read /oauth/token body")?;
     let token_resp: OAuthTokenResponse = serde_json::from_slice(&body).context("invalid /oauth/token JSON")?;
 
     // Firefox desktop revokes refresh_token right away and mints short-lived tokens via sessionToken.
@@ -401,7 +506,7 @@ pub async fn complete_oauth_code_exchange(
             .header("Content-Type", "application/json")
             .body(serde_json::to_vec(&serde_json::json!({
                 "client_id": endpoints.client_id,
-                "token": refresh,
+                "refresh_token": refresh,
             }))?)
             .send()
             .await;
@@ -438,32 +543,15 @@ pub async fn mint_scoped_access_token(
         "scope": scope,
         "ttl": ttl_secs,
     }))?;
-    let hawk = derive_fxa_session_hawk(session_token)?;
-    let auth = hawk.authorization_header(
-        "POST",
-        &token_url,
-        Some((&body_bytes, "application/json")),
-        now_unix_secs(),
-        None,
-    )?;
-
-    let resp = http
-        .post(token_url)
-        .header("Authorization", auth)
-        .header("Content-Type", "application/json")
-        .body(body_bytes)
-        .send()
-        .await
-        .context("FxA fxa-credentials token request failed")?;
-    if resp.status() == StatusCode::UNAUTHORIZED {
+    let (status, body) =
+        send_fxa_hawk_request(http, reqwest::Method::POST, &token_url, session_token, Some(body_bytes)).await?;
+    if status == StatusCode::UNAUTHORIZED {
         bail!("session_rejected_401");
     }
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(&body);
         bail!("FxA fxa-credentials /oauth/token returned {status}: {text}");
     }
-    let body = resp.bytes().await.context("read /oauth/token body")?;
     let parsed: OAuthTokenResponse = serde_json::from_slice(&body).context("parse /oauth/token response")?;
     let ttl = parsed.expires_in.unwrap_or(ttl_secs);
     Ok(CachedAccessToken {
@@ -601,32 +689,15 @@ pub async fn register_device(
         payload["pushAuthKey"] = serde_json::Value::String(push.auth_key.clone());
     }
     let body_bytes = serde_json::to_vec(&payload)?;
-    let hawk = derive_fxa_session_hawk(session_token)?;
-    let auth = hawk.authorization_header(
-        "POST",
-        &url,
-        Some((&body_bytes, "application/json")),
-        now_unix_secs(),
-        None,
-    )?;
-
-    let resp = http
-        .post(url)
-        .header("Authorization", auth)
-        .header("Content-Type", "application/json")
-        .body(body_bytes)
-        .send()
-        .await
-        .context("FxA /account/device failed")?;
-    if resp.status() == StatusCode::UNAUTHORIZED {
+    let (status, body) =
+        send_fxa_hawk_request(http, reqwest::Method::POST, &url, session_token, Some(body_bytes)).await?;
+    if status == StatusCode::UNAUTHORIZED {
         bail!("session_rejected_401");
     }
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let txt = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let txt = String::from_utf8_lossy(&body);
         bail!("FxA /account/device returned {status}: {txt}");
     }
-    let body = resp.bytes().await.context("read /account/device body")?;
     serde_json::from_slice(&body).context("parse /account/device response")
 }
 
@@ -644,21 +715,13 @@ pub async fn fetch_devices(
         endpoints.auth_url.trim_end_matches('/')
     ))
     .context("invalid /account/devices URL")?;
-    let hawk = derive_fxa_session_hawk(session_token)?;
-    let auth = hawk.authorization_header("GET", &url, None, now_unix_secs(), None)?;
-    let resp = http
-        .get(url)
-        .header("Authorization", auth)
-        .send()
-        .await
-        .context("FxA /account/devices failed")?;
-    if resp.status() == StatusCode::UNAUTHORIZED {
+    let (status, body) = send_fxa_hawk_request(http, reqwest::Method::GET, &url, session_token, None).await?;
+    if status == StatusCode::UNAUTHORIZED {
         bail!("session_rejected_401");
     }
-    if !resp.status().is_success() {
-        bail!("FxA /account/devices returned {}", resp.status());
+    if !status.is_success() {
+        bail!("FxA /account/devices returned {status}");
     }
-    let body = resp.bytes().await.context("read /account/devices body")?;
     serde_json::from_slice(&body).context("parse /account/devices JSON")
 }
 

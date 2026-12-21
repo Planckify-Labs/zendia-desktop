@@ -407,28 +407,24 @@ impl StubBackend {
         // 5. Settings (Firefox/Zen prefs vs Zendia-only prefs).
         let (firefox_prefs, zendia_prefs) = export_synced_prefs(&state.model);
 
-        // 6. Extensions (AMO -> `addons`, CWS -> `zendia-extensions`).
+        // 6. Extensions (only Firefox Add-ons from addons.mozilla.org sync; Chrome Web Store extensions are excluded).
         let extensions: Vec<SyncedExtension> = state
             .model
             .extensions
             .iter()
+            .filter(|ext| crate::sync::is_amo_syncable_extension(ext))
             .map(|ext| {
                 let id = ext.id.0.clone();
-                let source = classify_extension_source(&id);
-                let store_url = match source {
-                    SyncExtensionSource::Cws => Some(format!("https://chromewebstore.google.com/detail/{id}")),
-                    SyncExtensionSource::Amo => Some(format!("https://addons.mozilla.org/firefox/addon/{id}/")),
-                    SyncExtensionSource::Other => None,
-                };
                 SyncedExtension {
-                    id,
-                    source,
+                    id: id.clone(),
+                    source: SyncExtensionSource::Amo,
                     enabled: ext.enabled,
                     name: ext.name.clone(),
-                    store_url,
+                    store_url: Some(format!("https://addons.mozilla.org/firefox/addon/{id}/")),
                 }
             })
             .collect();
+        let deleted_extension_ids: Vec<String> = state.sync_ids.deleted_extension_ids.iter().cloned().collect();
 
         // 7. Open non-private tabs (strictly excluding private windows/tabs!).
         let open_tabs: Vec<SyncedOpenTab> = state
@@ -474,7 +470,7 @@ impl StubBackend {
             firefox_prefs,
             zendia_prefs,
             extensions,
-            deleted_extension_ids: Vec::new(),
+            deleted_extension_ids,
             webext_storage,
             open_tabs,
             spaces,
@@ -661,13 +657,16 @@ impl StubBackend {
                 settings_changed = true;
             }
 
-            // 6. Extensions enable/disable & removal (applied after lock release).
+            // 6. Extensions enable/disable & removal (applied after lock release; missing AMO add-ons are downloaded
+            //    and installed asynchronously by SyncAdapter).
             for ext in &delta.upsert_extensions {
+                state.sync_ids.unmark_extension_deleted(&ext.id);
                 if state.model.extensions.iter().any(|e| e.id.0 == ext.id) {
                     ext_to_toggle.push((ext.id.clone(), ext.enabled));
                 }
             }
             for id in &delta.remove_extension_ids {
+                state.sync_ids.unmark_extension_deleted(id);
                 if state.model.extensions.iter().any(|e| e.id.0 == *id) {
                     ext_to_remove.push(id.clone());
                 }
@@ -768,6 +767,7 @@ impl StubBackend {
             state.sync_ids.form_guids.clear();
             state.sync_ids.form_changes.clear();
             state.sync_ids.deleted_form_guids.clear();
+            state.sync_ids.deleted_extension_ids.clear();
             Self::save_sync_ids_locked(&state);
             (
                 state.bookmark_store_path.clone(),
@@ -1065,16 +1065,6 @@ impl StubBackend {
 
 // =====================================================================================================================
 // Internal snapshot / merge helpers
-
-fn classify_extension_source(id: &str) -> SyncExtensionSource {
-    if id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
-        SyncExtensionSource::Cws
-    } else if id.contains('@') || (id.starts_with('{') && id.ends_with('}')) {
-        SyncExtensionSource::Amo
-    } else {
-        SyncExtensionSource::Other
-    }
-}
 
 fn format_received_tabs_notification(tabs: &[ReceivedTab], sender_device: Option<&str>) -> (String, String) {
     if tabs.len() == 1 {
@@ -2174,5 +2164,33 @@ mod tests {
             )),
             "address bar should include SyncedTab results from remote devices"
         );
+    }
+
+    #[test]
+    fn sync_snapshot_includes_amo_addons_and_excludes_chrome_extensions() {
+        let backend = StubBackend::new();
+        let mut exts = crate::modules::sample_extensions();
+        let mut amo = exts.remove(0);
+        amo.id = crate::modules::ExtensionId("uBlock0@raymondhill.net".to_string());
+        amo.name = "uBlock Origin".to_string();
+        amo.store = Some("firefox".to_string());
+        amo.is_system = false;
+
+        let mut cws = amo.clone();
+        cws.id = crate::modules::ExtensionId("cjpalhdlnbpafiamejdnhcphjbkeiagm".to_string());
+        cws.name = "Chrome Extension".to_string();
+        cws.store = Some("chrome".to_string());
+
+        backend.feed_extensions_snapshot(vec![amo.clone(), cws.clone()], Vec::new());
+
+        assert!(crate::sync::is_amo_syncable_extension(&amo));
+        assert!(!crate::sync::is_chrome_web_store_extension(&amo));
+        assert!(crate::sync::is_chrome_web_store_extension(&cws));
+        assert!(!crate::sync::is_amo_syncable_extension(&cws));
+
+        let snap = backend.build_sync_local_snapshot(Vec::new());
+        assert_eq!(snap.extensions.len(), 1);
+        assert_eq!(snap.extensions[0].id, "uBlock0@raymondhill.net");
+        assert_eq!(snap.extensions[0].source, SyncExtensionSource::Amo);
     }
 }

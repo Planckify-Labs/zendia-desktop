@@ -100,7 +100,9 @@ pub async fn sync_one_engine(
 
     let outgoing = engine.apply(coll_ts, &mut telem).map_err(StorageError::Other)?;
     if !outgoing.is_empty() {
-        let last_mod = (server_ts > ServerTimestamp::ZERO).then_some(server_ts);
+        // Only send `X-If-Unmodified-Since` when updating an existing server collection (`server_ts > 0`),
+        // never using a local-clock fallback on a brand-new collection.
+        let last_mod = (server_ts > ServerTimestamp::ZERO).then_some(coll_ts.max(server_ts));
         let (uploaded_ids, new_ts) = storage
             .upload_collection(collection, &outgoing, coll_key, last_mod)
             .await?;

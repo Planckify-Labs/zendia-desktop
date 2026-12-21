@@ -18,6 +18,7 @@ use url::Url;
 
 pub const SYNC_STORAGE_VERSION: u32 = 5;
 const MAX_BATCH_RECORDS: usize = 100;
+const MAX_COLLECTION_PAGES: usize = 50;
 
 /// Token returned by Mozilla's TokenServer (`GET /1.0/sync/1.5`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -135,7 +136,7 @@ impl CollectionKeys {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WireBso {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modified: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sortindex: Option<i32>,
@@ -223,6 +224,7 @@ pub struct SyncStorageClient<'a> {
     http: &'a reqwest::Client,
     endpoint: String,
     hawk: HawkCredentials,
+    clock_offset_secs: i64,
     pub server_backoff_secs: Option<u64>,
 }
 
@@ -232,6 +234,7 @@ impl<'a> SyncStorageClient<'a> {
             http,
             endpoint: token.api_endpoint.trim_end_matches('/').to_string(),
             hawk: HawkCredentials::from_ascii_key(&token.id, token.key.as_bytes()),
+            clock_offset_secs: 0,
             server_backoff_secs: None,
         }
     }
@@ -248,40 +251,56 @@ impl<'a> SyncStorageClient<'a> {
         body: Option<Vec<u8>>,
         if_unmodified_since: Option<ServerTimestamp>,
     ) -> Result<reqwest::Response, StorageError> {
-        let ts = now_unix_secs();
-        let payload_ref = body.as_deref().map(|b| (b, "application/json"));
-        let auth = self
-            .hawk
-            .authorization_header(method.as_str(), &url, payload_ref, ts, None)
-            .map_err(StorageError::Other)?;
+        for attempt in 0..2 {
+            let local_now = now_unix_secs() as i64;
+            let ts = (local_now + self.clock_offset_secs).max(0) as u64;
+            // Firefox Desktop (`sync_auth.sys.mjs`) and `sync15` do not include a Hawk payload hash on Sync 1.5 storage writes.
+            let auth = self
+                .hawk
+                .authorization_header(method.as_str(), &url, None, ts, None)
+                .map_err(StorageError::Other)?;
 
-        let mut req = self
-            .http
-            .request(method, url)
-            .header("Accept", "application/json")
-            .header("Authorization", auth);
-        if let Some(ius) = if_unmodified_since {
-            req = req.header("X-If-Unmodified-Since", format!("{:.2}", ius.as_float_seconds()));
-        }
-        if let Some(bytes) = body {
-            req = req.header("Content-Type", "application/json").body(bytes);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| StorageError::Other(anyhow!("Sync storage HTTP error: {e}")))?;
+            let mut req = self
+                .http
+                .request(method.clone(), url.clone())
+                .header("Accept", "application/json")
+                .header("User-Agent", crate::fxa::firefox_sync_user_agent())
+                .header("Authorization", auth);
+            if let Some(ius) = if_unmodified_since {
+                req = req.header("X-If-Unmodified-Since", format!("{:.2}", ius.as_float_seconds()));
+            }
+            if let Some(bytes) = &body {
+                req = req.header("Content-Type", "application/json").body(bytes.clone());
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| StorageError::Other(anyhow!("Sync storage HTTP error: {e}")))?;
 
-        if let Some(backoff) = parse_backoff_secs(resp.headers()) {
-            self.server_backoff_secs = Some(backoff);
+            let mut adjusted_clock = false;
+            if let Some(server_ts) = parse_weave_timestamp(&resp) {
+                let offset = server_ts.as_float_seconds().round() as i64 - local_now;
+                if (offset - self.clock_offset_secs).abs() > 5 {
+                    self.clock_offset_secs = offset;
+                    adjusted_clock = true;
+                }
+            }
+            if let Some(backoff) = parse_backoff_secs(resp.headers()) {
+                self.server_backoff_secs = Some(backoff);
+            }
+            if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 && adjusted_clock {
+                continue;
+            }
+            return match resp.status() {
+                StatusCode::UNAUTHORIZED => Err(StorageError::Unauthorized),
+                StatusCode::PRECONDITION_FAILED => Err(StorageError::PreconditionFailed),
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS => Err(StorageError::Backoff {
+                    seconds: self.server_backoff_secs.unwrap_or(900),
+                }),
+                _ => Ok(resp),
+            };
         }
-        match resp.status() {
-            StatusCode::UNAUTHORIZED => Err(StorageError::Unauthorized),
-            StatusCode::PRECONDITION_FAILED => Err(StorageError::PreconditionFailed),
-            StatusCode::SERVICE_UNAVAILABLE | StatusCode::TOO_MANY_REQUESTS => Err(StorageError::Backoff {
-                seconds: self.server_backoff_secs.unwrap_or(900),
-            }),
-            _ => Ok(resp),
-        }
+        Err(StorageError::Unauthorized)
     }
 
     /// `GET /info/collections` -> map of collection name to latest `ServerTimestamp`.
@@ -404,76 +423,105 @@ impl<'a> SyncStorageClient<'a> {
         CollectionKeys::from_cleartext_json(&val).map_err(StorageError::Other)
     }
 
-    /// Downloads and decrypts records for `request` using `key`.
+    /// Downloads and decrypts records for `request` using `key`, following `X-Weave-Next-Offset` pagination.
     pub async fn fetch_collection(
         &mut self,
         request: &CollectionRequest,
         key: &KeyBundle,
     ) -> Result<(Vec<IncomingBso>, ServerTimestamp), StorageError> {
-        let mut url = self
-            .url(&format!("storage/{}", request.collection))
-            .map_err(StorageError::Other)?;
-        {
-            let mut pairs = url.query_pairs_mut();
-            if request.full {
-                pairs.append_pair("full", "1");
+        let mut max_ts = ServerTimestamp::ZERO;
+        let mut out = Vec::new();
+        let mut offset: Option<String> = None;
+
+        for _page in 0..MAX_COLLECTION_PAGES {
+            let mut url = self
+                .url(&format!("storage/{}", request.collection))
+                .map_err(StorageError::Other)?;
+            {
+                let mut pairs = url.query_pairs_mut();
+                if request.full {
+                    pairs.append_pair("full", "1");
+                }
+                if let Some(newer) = request.newer {
+                    pairs.append_pair("newer", &format!("{:.2}", newer.as_float_seconds()));
+                }
+                if let Some(limit) = request.limit {
+                    pairs.append_pair("limit", &limit.to_string());
+                }
+                if let Some(off) = &offset {
+                    pairs.append_pair("offset", off);
+                }
             }
-            if let Some(newer) = request.newer {
-                pairs.append_pair("newer", &format!("{:.2}", newer.as_float_seconds()));
+            let resp = self.send_hawk(reqwest::Method::GET, url, None, None).await?;
+            if let Some(header_ts) = parse_weave_timestamp(&resp) {
+                max_ts = max_ts.max(header_ts);
             }
-            if let Some(limit) = request.limit {
-                pairs.append_pair("limit", &limit.to_string());
+            if resp.status() == StatusCode::NOT_FOUND {
+                return Ok((
+                    out,
+                    if max_ts == ServerTimestamp::ZERO {
+                        ServerTimestamp::from_float_seconds(now_unix_secs() as f64)
+                    } else {
+                        max_ts
+                    },
+                ));
             }
-        }
-        let resp = self.send_hawk(reqwest::Method::GET, url, None, None).await?;
-        let header_ts = parse_weave_timestamp(&resp);
-        if resp.status() == StatusCode::NOT_FOUND {
-            return Ok((
-                Vec::new(),
-                header_ts.unwrap_or_else(|| ServerTimestamp::from_float_seconds(now_unix_secs() as f64)),
-            ));
-        }
-        if !resp.status().is_success() {
-            return Err(StorageError::Other(anyhow!(
-                "GET storage/{} returned {}",
-                request.collection,
-                resp.status()
-            )));
-        }
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| StorageError::Other(anyhow!("read collection {} BSOs: {e}", request.collection)))?;
-        let wire_bsos: Vec<WireBso> = serde_json::from_slice(&body)
-            .map_err(|e| StorageError::Other(anyhow!("parse collection {} BSOs: {e}", request.collection)))?;
-        let mut max_ts = header_ts.unwrap_or(ServerTimestamp::ZERO);
-        let mut out = Vec::with_capacity(wire_bsos.len());
-        for wire in wire_bsos {
-            let modified = ServerTimestamp::from_float_seconds(wire.modified.unwrap_or(0.0));
-            if modified > max_ts {
-                max_ts = modified;
+            if !resp.status().is_success() {
+                return Err(StorageError::Other(anyhow!(
+                    "GET storage/{} returned {}",
+                    request.collection,
+                    resp.status()
+                )));
             }
-            let enc: EncryptedBsoPayload = match serde_json::from_str(&wire.payload) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            let cleartext = match key.decrypt_cleartext(&enc) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            let payload: serde_json::Value = match serde_json::from_str(&cleartext) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let deleted = payload.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false);
-            out.push(IncomingBso {
-                id: wire.id,
-                modified,
-                sortindex: wire.sortindex,
-                ttl: wire.ttl,
-                payload,
-                deleted,
-            });
+            let next_offset = resp
+                .headers()
+                .get("X-Weave-Next-Offset")
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let body = resp
+                .bytes()
+                .await
+                .map_err(|e| StorageError::Other(anyhow!("read collection {} BSOs: {e}", request.collection)))?;
+            let wire_bsos: Vec<WireBso> = serde_json::from_slice(&body)
+                .map_err(|e| StorageError::Other(anyhow!("parse collection {} BSOs: {e}", request.collection)))?;
+            for wire in wire_bsos {
+                let modified = ServerTimestamp::from_float_seconds(wire.modified.unwrap_or(0.0));
+                if modified > max_ts {
+                    max_ts = modified;
+                }
+                let enc: EncryptedBsoPayload = match serde_json::from_str(&wire.payload) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                };
+                let cleartext = match key.decrypt_cleartext(&enc) {
+                    Ok(c) => c,
+                    Err(_) => continue,
+                };
+                let payload: serde_json::Value = match serde_json::from_str(&cleartext) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                };
+                let deleted = payload.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false);
+                out.push(IncomingBso {
+                    id: wire.id,
+                    modified,
+                    sortindex: wire.sortindex,
+                    ttl: wire.ttl,
+                    payload,
+                    deleted,
+                });
+            }
+            if let Some(limit) = request.limit
+                && out.len() >= limit
+            {
+                break;
+            }
+            match next_offset {
+                Some(next) => offset = Some(next),
+                None => break,
+            }
         }
         if max_ts == ServerTimestamp::ZERO {
             max_ts = ServerTimestamp::from_float_seconds(now_unix_secs() as f64);

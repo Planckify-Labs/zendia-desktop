@@ -61,5 +61,17 @@
         "user_agent": [
             "as_Firefox"
         ]
+    },
+    {
+        "origins": [
+            "https://accounts.firefox.com",
+            "https://api.accounts.firefox.com",
+            "https://oauth.accounts.firefox.com",
+            "https://profile.accounts.firefox.com",
+            "https://token.services.mozilla.com"
+        ],
+        "user_agent": [
+            "as_Firefox"
+        ]
     }
 ]

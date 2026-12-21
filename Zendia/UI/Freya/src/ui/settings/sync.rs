@@ -19,7 +19,9 @@ use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
-use zendia_browser_core::sync::{SyncAccountStatus, SyncDevice, SyncEnginesConfig};
+use zendia_browser_core::sync::{
+    SyncAccountStatus, SyncDevice, SyncEnginesConfig, is_chrome_web_store_extension,
+};
 
 #[derive(Clone, PartialEq)]
 pub struct SyncGroup;
@@ -32,7 +34,7 @@ impl Component for SyncGroup {
         let mut editing_device_name = use_state(|| false);
         let mut device_name_draft = use_state(String::new);
 
-        let (sync, service_status) = {
+        let (sync, service_status, chrome_extension_count) = {
             let model = core.model().read();
             let svc = model
                 .services
@@ -40,7 +42,12 @@ impl Component for SyncGroup {
                 .find(|s| s.service == ServiceId::SyncServer)
                 .map(|s| s.status.clone())
                 .unwrap_or(ServiceStatus::Running);
-            (model.sync.clone(), svc)
+            let chrome_exts = model
+                .extensions
+                .iter()
+                .filter(|ext| is_chrome_web_store_extension(ext))
+                .count();
+            (model.sync.clone(), svc, chrome_exts)
         };
 
         let service_stopped = matches!(service_status, ServiceStatus::Stopped { .. });
@@ -154,7 +161,7 @@ impl Component for SyncGroup {
                 let cta_core = core.clone();
                 let signout_core = core.clone();
 
-                settings_card(vec![
+                let mut card_rows: Vec<Element> = vec![
                     rect()
                         .direction(Direction::Horizontal)
                         .content(Content::Flex)
@@ -182,6 +189,31 @@ impl Component for SyncGroup {
                                 ),
                         )
                         .into_element(),
+                ];
+
+                if let Some(err) = &sync.last_error {
+                    card_rows.push(
+                        rect()
+                            .width(Size::fill())
+                            .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
+                            .corner_radius(CornerRadius::new_all(8.0))
+                            .background(mix_color(Color::TRANSPARENT, danger, 0.14))
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(8.0)
+                            .child(Icon::new("warning").size(IconSize::Regular).color(danger))
+                            .child(
+                                label()
+                                    .width(Size::flex(1.0))
+                                    .text(err.clone())
+                                    .font_size(12.0)
+                                    .color(danger),
+                            )
+                            .into_element(),
+                    );
+                }
+
+                card_rows.push(
                     rect()
                         .direction(Direction::Horizontal)
                         .cross_align(Alignment::center())
@@ -189,11 +221,10 @@ impl Component for SyncGroup {
                         .margin(Gaps::new(4.0, 0.0, 0.0, 0.0))
                         .child(
                             SettingsButton::new(primary_label, move |_| {
-                                if is_reauth {
-                                    cta_core.invoke_or_log(Command::AccountReconnect);
-                                } else {
-                                    cta_core.invoke_or_log(Command::AccountManage);
-                                }
+                                // Both LoginFailed and NotVerified must enter an OAuth WebChannel flow
+                                // (matching Firefox `STATUS_NOT_VERIFIED` -> `openFxAEmailFirstPage`),
+                                // since `/settings` has no OAuth params and cannot complete `oauth_login`.
+                                cta_core.invoke_or_log(Command::AccountReconnect);
                             })
                             .primary(true),
                         )
@@ -204,7 +235,9 @@ impl Component for SyncGroup {
                             .danger(true),
                         )
                         .into_element(),
-                ])
+                );
+
+                settings_card(card_rows)
             }
             SyncAccountStatus::SignedIn => {
                 let primary_name = sync.account_label().unwrap_or("Firefox Account").to_string();
@@ -659,7 +692,9 @@ impl Component for SyncGroup {
                         creditcards: None,
                     }),
                 )
-                .description("Firefox AMO add-ons, Chrome Web Store extensions, and extension storage.")
+                .description(
+                    "Firefox Add-ons (addons.mozilla.org) and extension storage. Extensions installed from the Chrome Web Store will not be synced.",
+                )
                 .disabled(engines_disabled)
                 .key("sync-eng-addons")
                 .into_element(),
@@ -684,6 +719,38 @@ impl Component for SyncGroup {
                 .key("sync-eng-prefs")
                 .into_element(),
             ]));
+
+            if chrome_extension_count > 0 {
+                let notice = if chrome_extension_count == 1 {
+                    "1 extension installed from the Chrome Web Store on this device will not be synced. Only Firefox Add-ons from addons.mozilla.org sync across devices."
+                        .to_string()
+                } else {
+                    format!(
+                        "{chrome_extension_count} extensions installed from the Chrome Web Store on this device will not be synced. Only Firefox Add-ons from addons.mozilla.org sync across devices."
+                    )
+                };
+                sync_items.push(
+                    rect()
+                        .key("sync-chrome-ext-notice")
+                        .width(Size::fill())
+                        .padding(Gaps::new(9.0, 12.0, 9.0, 12.0))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .background(mix_color(Color::TRANSPARENT, warning, 0.14))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .child(Icon::new("info").size(IconSize::Regular).color(warning))
+                        .child(
+                            label()
+                                .width(Size::flex(1.0))
+                                .text(notice)
+                                .font_size(12.0)
+                                .line_height(1.35)
+                                .color(text_color),
+                        )
+                        .into_element(),
+                );
+            }
 
             sections.push(settings_group_section(sync_items));
         }

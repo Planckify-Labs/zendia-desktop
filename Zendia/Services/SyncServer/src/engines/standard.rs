@@ -35,6 +35,24 @@ const HISTORY_TTL_SECS: u32 = 5_184_000; // 60 days
 const HISTORY_MAX_RECORDS: usize = 5000;
 const VISITS_KEPT: usize = 20;
 
+fn json_u64(val: Option<&Value>) -> Option<u64> {
+    match val {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u64)),
+        _ => None,
+    }
+}
+
+fn firefox_client_os() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "WINNT",
+        "macos" => "Darwin",
+        "linux" => "Linux",
+        other => other,
+    }
+}
+
 fn default_collection_request(
     collection: &'static str,
     last_sync: ServerTimestamp,
@@ -141,9 +159,9 @@ impl SyncEngine for ClientsEngine<'_> {
             "name": self.device_name,
             "type": "desktop",
             "commands": [],
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": "160.0",
             "protocols": ["1.5"],
-            "os": std::env::consts::OS,
+            "os": firefox_client_os(),
             "application": "Zendia",
             "fxaDeviceId": self.fxa_device_id,
         });
@@ -443,14 +461,10 @@ impl SyncEngine for PasswordsEngine<'_> {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string(),
-                time_created_ms: bso.payload.get("timeCreated").and_then(|v| v.as_u64()).unwrap_or(0),
-                time_last_used_ms: bso.payload.get("timeLastUsed").and_then(|v| v.as_u64()).unwrap_or(0),
-                time_password_changed_ms: bso
-                    .payload
-                    .get("timePasswordChanged")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-                times_used: bso.payload.get("timesUsed").and_then(|v| v.as_u64()).unwrap_or(0),
+                time_created_ms: json_u64(bso.payload.get("timeCreated")).unwrap_or(0),
+                time_last_used_ms: json_u64(bso.payload.get("timeLastUsed")).unwrap_or(0),
+                time_password_changed_ms: json_u64(bso.payload.get("timePasswordChanged")).unwrap_or(0),
+                times_used: json_u64(bso.payload.get("timesUsed")).unwrap_or(0),
                 change_counter: 0,
             };
 
@@ -646,7 +660,7 @@ impl SyncEngine for TabsEngine<'_> {
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
-                    let last_used_secs = item.get("lastUsed").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let last_used_secs = json_u64(item.get("lastUsed")).unwrap_or(0);
                     let inactive = item.get("inactive").and_then(|v| v.as_bool()).unwrap_or(false);
                     tabs.push(SyncedRemoteTab {
                         title,
@@ -870,7 +884,7 @@ impl SyncEngine for BookmarksEngine<'_> {
                         .and_then(|v| v.as_str())
                         .unwrap_or(BOOKMARK_ROOT_UNFILED_GUID)
                         .to_string();
-                    let date_added_ms = bso.payload.get("dateAdded").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let date_added_ms = json_u64(bso.payload.get("dateAdded")).unwrap_or(0);
                     self.delta.upsert_bookmarks.push(SyncedBookmarkItem {
                         guid: bso.id.clone(),
                         url: url.to_string(),
@@ -994,6 +1008,7 @@ impl<'a> ExtensionsEngine<'a> {
         }
     }
 
+    #[allow(dead_code)]
     pub fn cws(
         state: &'a mut EngineSyncState,
         snapshot: &'a SyncLocalSnapshot,
@@ -1223,9 +1238,9 @@ impl SyncEngine for AddressesEngine<'_> {
                 country: s("country"),
                 tel: s("tel"),
                 email: s("email"),
-                time_created_ms: entry.get("timeCreated").and_then(|v| v.as_u64()).unwrap_or(0),
-                time_last_used_ms: entry.get("timeLastUsed").and_then(|v| v.as_u64()).unwrap_or(0),
-                times_used: entry.get("timesUsed").and_then(|v| v.as_u64()).unwrap_or(0),
+                time_created_ms: json_u64(entry.get("timeCreated")).unwrap_or(0),
+                time_last_used_ms: json_u64(entry.get("timeLastUsed")).unwrap_or(0),
+                times_used: json_u64(entry.get("timesUsed")).unwrap_or(0),
                 change_counter: 0,
             });
             remote_seen.insert(bso.id);
@@ -1355,12 +1370,12 @@ impl SyncEngine for CreditCardsEngine<'_> {
                 guid: bso.id.clone(),
                 name: s("cc-name"),
                 number: s("cc-number"),
-                exp_month: entry.get("cc-exp-month").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                exp_year: entry.get("cc-exp-year").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                exp_month: json_u64(entry.get("cc-exp-month")).unwrap_or(0) as u32,
+                exp_year: json_u64(entry.get("cc-exp-year")).unwrap_or(0) as u32,
                 network: s("cc-type"),
-                time_created_ms: entry.get("timeCreated").and_then(|v| v.as_u64()).unwrap_or(0),
-                time_last_used_ms: entry.get("timeLastUsed").and_then(|v| v.as_u64()).unwrap_or(0),
-                times_used: entry.get("timesUsed").and_then(|v| v.as_u64()).unwrap_or(0),
+                time_created_ms: json_u64(entry.get("timeCreated")).unwrap_or(0),
+                time_last_used_ms: json_u64(entry.get("timeLastUsed")).unwrap_or(0),
+                times_used: json_u64(entry.get("timesUsed")).unwrap_or(0),
                 change_counter: 0,
             });
             remote_seen.insert(bso.id);
@@ -1629,8 +1644,8 @@ impl SyncEngine for HistoryEngine<'_> {
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|v| {
-                            let date_us = v.get("date").and_then(|d| d.as_u64())?;
-                            let visit_type = v.get("type").and_then(|t| t.as_u64()).unwrap_or(1) as u8;
+                            let date_us = json_u64(v.get("date"))?;
+                            let visit_type = json_u64(v.get("type")).unwrap_or(1) as u8;
                             Some(SyncedVisit { date_us, visit_type })
                         })
                         .take(VISITS_KEPT)
@@ -2146,5 +2161,34 @@ mod tests {
         assert_eq!(synced_tabs.len(), 1);
         assert_eq!(synced_tabs[0].device_id, "fxa-dev-2");
         assert!(synced_tabs[0].close_tab_capable);
+    }
+
+    #[test]
+    fn history_engine_parses_float_microsecond_visit_dates() {
+        let mut state = EngineSyncState::default();
+        let snapshot = SyncLocalSnapshot::default();
+        let mut delta = SyncRemoteDelta::default();
+        let mut eng = HistoryEngine::new(&mut state, &snapshot, &mut delta);
+        eng.stage_incoming(
+            vec![bso(
+                "his-float-01",
+                1_765_000_000_000,
+                json!({
+                    "id": "his-float-01",
+                    "histUri": "https://float.example/page",
+                    "title": "Float Visit",
+                    "visits": [{ "date": 1700000000123456.0, "type": 2.0 }],
+                }),
+            )],
+            &mut EngineTelemetry::default(),
+        )
+        .unwrap();
+        let _ = eng
+            .apply(ServerTimestamp(1_765_000_000_000), &mut EngineTelemetry::default())
+            .unwrap();
+        assert_eq!(delta.upsert_history.len(), 1);
+        assert_eq!(delta.upsert_history[0].visits.len(), 1);
+        assert_eq!(delta.upsert_history[0].visits[0].date_us, 1_700_000_000_123_456);
+        assert_eq!(delta.upsert_history[0].visits[0].visit_type, 2);
     }
 }

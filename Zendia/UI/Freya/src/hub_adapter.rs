@@ -654,7 +654,7 @@ impl HubTabAdapter {
                     .get(&view_id)
                     .map(|m| m.url.clone())
                     .unwrap_or_default();
-                self.maybe_install_webchannel(view_id, &url_now);
+                self.maybe_install_webchannel(view_id, &url_now, false);
             }
         }
     }
@@ -685,7 +685,7 @@ impl HubTabAdapter {
         }
     }
 
-    fn maybe_install_webchannel(&self, view_id: u64, url: &str) {
+    fn maybe_install_webchannel(&self, view_id: u64, url: &str, with_runtime: bool) {
         if self.is_auxiliary_view(view_id) {
             return;
         }
@@ -706,7 +706,7 @@ impl HubTabAdapter {
                 allowed_origin: origin,
                 channel_id: zendia_sync_protocol::FXA_WEBCHANNEL_ID.to_string(),
             },
-            false,
+            with_runtime,
         );
     }
 
@@ -2604,7 +2604,7 @@ impl HubTabAdapter {
                 ..TabUpdate::default()
             },
         );
-        self.maybe_install_webchannel(view_id, &url_for_wc);
+        self.maybe_install_webchannel(view_id, &url_for_wc, true);
     }
 
     pub fn on_loading_state_changed(&self, view_id: u64, is_loading: bool) {

@@ -87,16 +87,16 @@ impl WorkerNavigator {
         Ok(navigator_mixins::product())
     }
 
-    pub(crate) fn product_sub(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
-        Ok(navigator_mixins::product_sub())
+    pub(crate) fn product_sub(&self, cx: &mut CallContext) -> WebIdlResult<Utf16String> {
+        Ok(navigator_mixins::product_sub(&Self::settings(cx)))
     }
 
     pub(crate) fn user_agent(&self, cx: &mut CallContext) -> WebIdlResult<Utf16String> {
         Ok(navigator_mixins::user_agent(&Self::settings(cx)))
     }
 
-    pub(crate) fn vendor(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
-        Ok(navigator_mixins::vendor())
+    pub(crate) fn vendor(&self, cx: &mut CallContext) -> WebIdlResult<Utf16String> {
+        Ok(navigator_mixins::vendor(&Self::settings(cx)))
     }
 
     pub(crate) fn vendor_sub(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {

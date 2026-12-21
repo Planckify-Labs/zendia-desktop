@@ -670,10 +670,15 @@ view's session. Clearing site data and browsing data reaches every container, op
 
 ### Web compatibility data
 
-A rule for addons.mozilla.org that names the site, which the combined WebCompat file requires. A candidate to offer
-upstream.
+Rules presenting as Firefox (`as_Firefox`) for `mozilla.org` (including `addons.mozilla.org`) and the Mozilla Accounts /
+Sync origins (`accounts.firefox.com`, `api.accounts.firefox.com`, `oauth.accounts.firefox.com`,
+`profile.accounts.firefox.com`, `token.services.mozilla.com`), plus per-origin Gecko `NavigatorID` compatibility
+(`appVersion`, `productSub`, `vendor`) when the resolved User-Agent is Firefox.
 
 - `Base/res/ladybird/WebCompat.json`
+- `Libraries/LibWeb/Bindings/Rust/src/html/navigator_mixins.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/worker_navigator.rs`
+- `Tests/LibWebCommon/TestSiteCompatibility.cpp`
 
 ### Font rules of style sheets
 

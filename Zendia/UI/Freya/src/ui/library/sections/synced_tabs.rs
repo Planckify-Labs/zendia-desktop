@@ -209,7 +209,7 @@ impl Component for SyncedTabsSection {
                     "Check your email inbox to finish setting up your Mozilla account.",
                     "Verify Account",
                     move |_| {
-                        verify_core.invoke_or_log(Command::AccountManage);
+                        verify_core.invoke_or_log(Command::AccountReconnect);
                     },
                     &theme,
                 )

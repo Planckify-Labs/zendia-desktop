@@ -64,6 +64,22 @@ fn environment_default_user_agent_value(settings: &CppEnvironmentSettingsObject)
     value
 }
 
+fn compatibility_mode_for_user_agent(user_agent: &[u8]) -> NavigatorCompatibilityMode {
+    let is_firefox = user_agent.windows(b"Firefox/".len()).any(|w| w == b"Firefox/")
+        && user_agent.windows(b"Gecko/".len()).any(|w| w == b"Gecko/")
+        && !user_agent.windows(b"like Gecko".len()).any(|w| w == b"like Gecko");
+    if is_firefox {
+        NavigatorCompatibilityMode::Gecko
+    } else {
+        navigator_compatibility_mode()
+    }
+}
+
+fn effective_compatibility_mode(settings: &CppEnvironmentSettingsObject) -> NavigatorCompatibilityMode {
+    let user_agent = environment_default_user_agent_value(settings);
+    compatibility_mode_for_user_agent(&user_agent)
+}
+
 // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-appcodename
 pub(crate) fn app_code_name() -> Utf16String {
     Utf16String::from_ascii(b"Mozilla")
@@ -88,7 +104,7 @@ pub(crate) fn app_version(settings: &CppEnvironmentSettingsObject) -> Utf16Strin
     let trail = &user_agent[b"Mozilla/".len()..];
 
     // 4. -> If the navigator compatibility mode is Chrome or WebKit
-    match navigator_compatibility_mode() {
+    match compatibility_mode_for_user_agent(&user_agent) {
         NavigatorCompatibilityMode::Chrome | NavigatorCompatibilityMode::WebKit => {
             // Return trail.
             Utf16String::from_latin1(trail)
@@ -132,9 +148,9 @@ pub(crate) fn product() -> Utf16String {
 }
 
 // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-productsub
-pub(crate) fn product_sub() -> Utf16String {
+pub(crate) fn product_sub(settings: &CppEnvironmentSettingsObject) -> Utf16String {
     // Must return the appropriate string from the following list:
-    match navigator_compatibility_mode() {
+    match effective_compatibility_mode(settings) {
         // If the navigator compatibility mode is Chrome or WebKit
         NavigatorCompatibilityMode::Chrome | NavigatorCompatibilityMode::WebKit => {
             // The string "20030107".
@@ -155,9 +171,9 @@ pub(crate) fn user_agent(settings: &CppEnvironmentSettingsObject) -> Utf16String
 }
 
 // https://html.spec.whatwg.org/multipage/system-state.html#dom-navigator-vendor
-pub(crate) fn vendor() -> Utf16String {
+pub(crate) fn vendor(settings: &CppEnvironmentSettingsObject) -> Utf16String {
     // Must return the appropriate string from the following list:
-    match navigator_compatibility_mode() {
+    match effective_compatibility_mode(settings) {
         // If the navigator compatibility mode is Chrome
         NavigatorCompatibilityMode::Chrome => {
             // The string "Google Inc.".

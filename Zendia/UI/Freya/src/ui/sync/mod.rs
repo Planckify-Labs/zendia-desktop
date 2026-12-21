@@ -957,13 +957,19 @@ impl Component for AccountMenuPopoverCard {
                                         ),
                                 ),
                         )
+                        .maybe_child(self.sync.last_error.clone().map(|err| {
+                            label()
+                                .width(Size::fill())
+                                .text(err)
+                                .font_size(theme.font_sizes.xs)
+                                .color(danger_color)
+                                .max_lines(3)
+                        }))
                         .child(
                             SyncActionBtn::new(cta_label, SyncBtnTone::Primary, move |_| {
-                                if is_reauth {
-                                    run_cta(Command::AccountReconnect);
-                                } else {
-                                    run_cta(Command::AccountManage);
-                                }
+                                // Both LoginFailed and NotVerified must launch an OAuth WebChannel flow so FxA
+                                // can complete `fxaccounts:oauth_login` and deliver Sync scoped keys.
+                                run_cta(Command::AccountReconnect);
                             })
                             .fill_width(true)
                             .key("acct-btn-fix"),

@@ -19,8 +19,9 @@ use crate::fxa::{
     OAUTH_TOKEN_FOR_SYNC_TTL_SECS, PROFILE_FRESHNESS_SECS, PendingOAuthFlow, PersistedAccountMeta, begin_oauth_flow,
     build_close_uri_payload, build_fxa_content_url, build_fxa_status_response, build_open_uri_payload,
     complete_oauth_code_exchange, destroy_device, fetch_avatar_data_url, fetch_devices, fetch_profile,
-    invoke_device_command, is_filtered_tab_scheme, mint_scoped_access_token, needs_link_warning, poll_device_commands,
-    register_device, webchannel_error, webchannel_reply,
+    fetch_recovery_email_status, firefox_desktop_user_agent, invoke_device_command, is_filtered_tab_scheme,
+    mint_scoped_access_token, needs_link_warning, poll_device_commands, register_device, webchannel_error,
+    webchannel_reply,
 };
 use crate::storage_client::{
     StorageError, SyncStorageClient, SyncStorageToken, fetch_sync_token, new_meta_global, now_unix_secs,
@@ -34,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, mpsc as tokio_mpsc, oneshot};
 use zendia_sandbox::{SandboxProfile, enter_sandbox};
 use zendia_service::{Frame, FrameKind, ServiceConnection};
 use zendia_sync_protocol::{
@@ -51,6 +52,7 @@ const KEYRING_CREDENTIALS_LABEL: &str = "Zendia Firefox Account and Sync keys";
 const MAX_ERROR_COUNT_BEFORE_BACKOFF: u32 = 3;
 const MIN_BACKOFF_SECS: u64 = 900;
 const MAX_BACKOFF_SECS: u64 = 28_800;
+const VERIFICATION_POLL_INTERVAL_SECS: u64 = 30;
 
 type SecretWaiters = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Option<String>, String>>>>>;
 
@@ -88,6 +90,7 @@ struct SyncRuntime {
     consecutive_errors: u32,
     backoff_until: Option<Instant>,
     next_scheduled_sync: Option<Instant>,
+    last_verification_check: Option<Instant>,
     is_idle: bool,
     secret_waiters: SecretWaiters,
     next_req_id: AtomicU64,
@@ -97,7 +100,7 @@ impl SyncRuntime {
     fn new(conn: Arc<ServiceConnection>) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent(format!("Zendia/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(firefox_desktop_user_agent())
             .build()?;
         let mut meta = PersistedAccountMeta {
             version: 1,
@@ -136,6 +139,7 @@ impl SyncRuntime {
             consecutive_errors: 0,
             backoff_until: None,
             next_scheduled_sync: None,
+            last_verification_check: None,
             is_idle: false,
             secret_waiters: Arc::new(Mutex::new(HashMap::new())),
             next_req_id: AtomicU64::new(1),
@@ -341,7 +345,11 @@ impl SyncRuntime {
         self.load_secrets_from_keyring().await;
 
         if self.meta.sync_enabled && self.secrets.session_token.is_some() && !self.meta.needs_reauth {
-            self.schedule_next_sync_default();
+            if self.meta.last_sync_unix.is_none() {
+                self.next_scheduled_sync = Some(Instant::now() + Duration::from_secs(5));
+            } else {
+                self.schedule_next_sync_default();
+            }
         }
         self.emit_state();
         Ok(sandbox_label)
@@ -461,7 +469,9 @@ impl SyncRuntime {
             Err(err) if err.to_string().contains("profile_unauthorized_401") => {
                 self.access_tokens.remove(SCOPE_PROFILE);
             }
-            Err(_) => {}
+            Err(err) => {
+                eprintln!("zendia-sync-server: refresh_profile failed: {err}");
+            }
         }
     }
 
@@ -492,7 +502,9 @@ impl SyncRuntime {
                 self.enter_needs_reauth("Please sign in again to reconnect your account.")
                     .await;
             }
-            Err(_) => {}
+            Err(err) => {
+                eprintln!("zendia-sync-server: ensure_device_registered failed: {err}");
+            }
         }
     }
 
@@ -517,7 +529,9 @@ impl SyncRuntime {
                 self.enter_needs_reauth("Please sign in again to reconnect your account.")
                     .await;
             }
-            Err(_) => {}
+            Err(err) => {
+                eprintln!("zendia-sync-server: refresh_devices failed: {err}");
+            }
         }
     }
 
@@ -611,7 +625,62 @@ impl SyncRuntime {
                 self.enter_needs_reauth("Please sign in again to reconnect your account.")
                     .await;
             }
-            Err(_) => {}
+            Err(err) => {
+                eprintln!("zendia-sync-server: poll_device_commands failed: {err}");
+            }
+        }
+    }
+
+    /// Reconciles local `NotVerified` state with Mozilla's `/v1/recovery_email/status` endpoint (matching Firefox
+    /// `FxAccounts.checkEmailStatus`). Prevents getting stuck on "isn't confirmed yet" after email verification.
+    async fn check_verification_status(&mut self) {
+        if self.meta.verified || self.meta.needs_reauth || self.meta.uid.is_none() {
+            return;
+        }
+        let Some(session_token) = self.secrets.session_token.clone() else {
+            return;
+        };
+        self.last_verification_check = Some(Instant::now());
+        match fetch_recovery_email_status(&self.http, &self.endpoints, &session_token).await {
+            Ok(status) if status.is_verified() => {
+                if self.secrets.has_sync_key() {
+                    self.meta.verified = true;
+                    self.meta.needs_reauth = false;
+                    self.meta.sync_enabled = true;
+                    self.last_error = None;
+                    self.save_meta_and_state();
+                    self.ensure_device_registered().await;
+                    self.refresh_profile(true).await;
+                    self.refresh_devices(true).await;
+                    self.emit_state();
+                    let req_id = self.next_id();
+                    self.emit(SyncToCore::RequestLocalSnapshot {
+                        request_id: req_id,
+                        reason: "verified_reconcile".to_string(),
+                    });
+                } else {
+                    // Email is confirmed on Mozilla's servers, but `fxaccounts:oauth_login` never delivered the
+                    // `oldsync` key bundle. Prompt the user to sign in once via OAuth instead of saying "unconfirmed".
+                    eprintln!(
+                        "zendia-sync-server: recovery_email/status is verified but oldsync key is missing; prompting reconnect"
+                    );
+                    self.meta.needs_reauth = true;
+                    self.last_error = Some(
+                        "Your Mozilla account is confirmed, but Sync setup did not finish. Sign in again to connect Sync."
+                            .to_string(),
+                    );
+                    self.save_meta_and_state();
+                    self.emit_state();
+                }
+            }
+            Ok(_) => {}
+            Err(err) if err.to_string().contains("session_rejected_401") => {
+                self.enter_needs_reauth("Please sign in again to reconnect your account.")
+                    .await;
+            }
+            Err(err) => {
+                eprintln!("zendia-sync-server: recovery_email/status check failed: {err}");
+            }
         }
     }
 
@@ -623,7 +692,8 @@ impl SyncRuntime {
                 scopes,
                 reauth_email,
             } => {
-                let email = reauth_email.or_else(|| self.meta.needs_reauth.then(|| self.meta.email.clone()).flatten());
+                let email = reauth_email
+                    .or_else(|| (self.meta.needs_reauth || !self.meta.verified).then(|| self.meta.email.clone()).flatten());
                 match begin_oauth_flow(&self.endpoints, &entrypoint, &scopes, email.as_deref()) {
                     Ok((flow, _params, url)) => {
                         self.oauth_flows.insert(flow.state.clone(), flow);
@@ -878,14 +948,19 @@ impl SyncRuntime {
                 let email = data.get("email").and_then(|v| v.as_str()).map(str::to_string);
                 let uid = data.get("uid").and_then(|v| v.as_str()).map(str::to_string);
                 let session_token = data.get("sessionToken").and_then(|v| v.as_str()).map(str::to_string);
-                let verified = data.get("verified").and_then(|v| v.as_bool()).unwrap_or(false);
+                let verified_opt = data.get("verified").and_then(|v| v.as_bool());
                 let auth_at = data.get("authAt").and_then(|v| v.as_u64());
+
+                let same_user_and_session =
+                    uid.is_some() && self.meta.uid == uid && self.secrets.session_token == session_token;
 
                 if let (Some(new_uid), Some(old_uid)) = (&uid, &self.meta.uid)
                     && new_uid != old_uid
                 {
                     self.reset_all_engine_states();
                     self.meta.device_id = None;
+                    self.secrets.oldsync_kid = None;
+                    self.secrets.oldsync_k = None;
                     self.secrets.send_tab_keys = None;
                     self.secrets.close_tab_keys = None;
                 } else if self.secrets.session_token != session_token {
@@ -894,23 +969,45 @@ impl SyncRuntime {
                     self.secrets.close_tab_keys = None;
                 }
 
+                // Never downgrade an already-verified session back to unverified when FxA replays `fxaccounts:login`
+                // for the same user & sessionToken without `verified: true`.
+                let next_verified = match verified_opt {
+                    Some(true) => true,
+                    Some(false) | None if same_user_and_session && self.meta.verified => true,
+                    Some(false) | None => false,
+                };
+
                 self.meta.email = email;
                 self.meta.uid = uid;
-                self.meta.verified = verified;
+                self.meta.verified = next_verified;
                 self.meta.auth_at = auth_at;
                 self.meta.needs_reauth = false;
                 self.meta.has_ever_signed_in = true;
                 self.last_error = None;
                 self.secrets.session_token = session_token;
-                self.access_tokens.clear();
-                self.storage_token = None;
+                if !same_user_and_session {
+                    self.access_tokens.clear();
+                    self.storage_token = None;
+                }
+                if !next_verified {
+                    // Defer `/recovery_email/status` polling so normal signup -> confirm_signup_code completes first.
+                    self.last_verification_check = Some(Instant::now());
+                }
 
+                // Match Firefox `FxAccountsWebChannel.login`: keep the initial signup engine choices if a subsequent
+                // `fxaccounts:login` message carries an empty `services.sync` object.
                 if let Some(sync_svc) = data.get("services").and_then(|s| s.get("sync")) {
-                    if let Some(declined) = sync_svc.get("declinedEngines").and_then(|v| v.as_array()) {
+                    if self.meta.requested_declined_engines.is_empty()
+                        && let Some(declined) = sync_svc.get("declinedEngines").and_then(|v| v.as_array())
+                        && !declined.is_empty()
+                    {
                         self.meta.requested_declined_engines =
                             declined.iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
                     }
-                    if let Some(offered) = sync_svc.get("offeredEngines").and_then(|v| v.as_array()) {
+                    if self.meta.requested_offered_engines.is_empty()
+                        && let Some(offered) = sync_svc.get("offeredEngines").and_then(|v| v.as_array())
+                        && !offered.is_empty()
+                    {
                         self.meta.requested_offered_engines =
                             offered.iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
                     }
@@ -929,16 +1026,13 @@ impl SyncRuntime {
             "fxaccounts:oauth_login" => {
                 let code = data.get("code").and_then(|v| v.as_str()).unwrap_or_default();
                 let state = data.get("state").and_then(|v| v.as_str()).unwrap_or_default();
-                let Some(flow) = self.oauth_flows.remove(state) else {
-                    self.emit(SyncToCore::WebChannelReply {
-                        tab_id,
-                        origin,
-                        channel_id,
-                        message: webchannel_error(&command, message_id.as_deref(), "Unknown OAuth state"),
-                    });
-                    return;
-                };
                 let Some(session_token) = self.secrets.session_token.clone() else {
+                    eprintln!("zendia-sync-server: fxaccounts:oauth_login rejected: no signed-in sessionToken");
+                    self.last_error = Some(
+                        "Sign-in could not finish because no Mozilla session was active. Please sign in again."
+                            .to_string(),
+                    );
+                    self.emit_state();
                     self.emit(SyncToCore::WebChannelReply {
                         tab_id,
                         origin,
@@ -947,27 +1041,62 @@ impl SyncRuntime {
                     });
                     return;
                 };
+                let Some(flow) = self.oauth_flows.remove(state) else {
+                    eprintln!("zendia-sync-server: fxaccounts:oauth_login rejected: unknown OAuth state");
+                    self.last_error = Some(
+                        "Sign-in session expired before completion. Click Verify Account or Sign in to try again."
+                            .to_string(),
+                    );
+                    self.emit_state();
+                    self.emit(SyncToCore::WebChannelReply {
+                        tab_id,
+                        origin,
+                        channel_id,
+                        message: webchannel_error(&command, message_id.as_deref(), "Unknown OAuth state"),
+                    });
+                    return;
+                };
 
                 match complete_oauth_code_exchange(&self.http, &self.endpoints, &session_token, code, &flow).await {
-                    Ok((tok_resp, oldsync_pair)) => {
+                    Ok((_tok_resp, oldsync_pair)) => {
+                        // Clear any other in-flight flows once one succeeds (matching `FxAccountsOAuth.completeOAuthFlow`).
+                        self.oauth_flows.clear();
                         if let Some((kid, k)) = oldsync_pair {
                             self.secrets.oldsync_kid = Some(kid);
                             self.secrets.oldsync_k = Some(k);
                         }
-                        if let Some(scope) = &tok_resp.scope {
-                            let ttl = tok_resp.expires_in.unwrap_or(OAUTH_TOKEN_FOR_SYNC_TTL_SECS);
-                            for s in scope.split_whitespace() {
-                                self.access_tokens.insert(
-                                    s.to_string(),
-                                    CachedAccessToken {
-                                        token: tok_resp.access_token.clone(),
-                                        expires_at_secs: now_unix_secs().saturating_add(ttl.saturating_sub(30)),
-                                    },
-                                );
+                        // Like Firefox Desktop (`FxAccountsWebChannel.oauthLogin`), discard the multi-scope
+                        // authorization_code access_token and always mint single-scope tokens via `fxa-credentials`
+                        // (`scope: "https://identity.mozilla.com/apps/oldsync"` vs `"profile"`). TokenServer's native
+                        // JWT verifier checks `scope.split(',')`, which rejects space-separated multi-scope JWTs!
+                        self.access_tokens.clear();
+                        self.storage_token = None;
+
+                        // Apply requested offered/declined engines from `fxaccounts:login` (or `fxaccounts:oauth_login` fallback).
+                        if self.meta.requested_offered_engines.is_empty() {
+                            let from_services = data
+                                .get("services")
+                                .and_then(|s| s.get("sync"))
+                                .and_then(|s| s.get("offeredEngines"))
+                                .or_else(|| data.get("offeredSyncEngines"))
+                                .and_then(|v| v.as_array());
+                            if let Some(offered) = from_services {
+                                self.meta.requested_offered_engines =
+                                    offered.iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
                             }
                         }
-
-                        // Apply requested offered/declined engines from `fxaccounts:login`.
+                        if self.meta.requested_declined_engines.is_empty() {
+                            let from_services = data
+                                .get("services")
+                                .and_then(|s| s.get("sync"))
+                                .and_then(|s| s.get("declinedEngines"))
+                                .or_else(|| data.get("declinedSyncEngines"))
+                                .and_then(|v| v.as_array());
+                            if let Some(declined) = from_services {
+                                self.meta.requested_declined_engines =
+                                    declined.iter().filter_map(|e| e.as_str().map(str::to_string)).collect();
+                            }
+                        }
                         apply_requested_engines(
                             &mut self.meta.engines,
                             &self.meta.requested_offered_engines,
@@ -987,8 +1116,14 @@ impl SyncRuntime {
                         }
                         if self.secrets.has_sync_key() {
                             self.meta.sync_enabled = true;
+                            self.last_error = None;
+                        } else {
+                            eprintln!("zendia-sync-server: oauth_login completed without oldsync scoped key");
+                            self.last_error = Some(
+                                "Signed in, but Mozilla did not return a Sync encryption key. Please sign in again to enable Sync."
+                                    .to_string(),
+                            );
                         }
-                        self.last_error = None;
                         self.save_secrets_to_keyring().await;
                         self.save_meta_and_state();
 
@@ -1013,6 +1148,7 @@ impl SyncRuntime {
                         }
                     }
                     Err(err) => {
+                        eprintln!("zendia-sync-server: fxaccounts:oauth_login code exchange failed: {err}");
                         self.last_error = Some(format!("Sign-in failed: {err}"));
                         self.emit_state();
                         self.emit(SyncToCore::WebChannelReply {
@@ -1312,13 +1448,25 @@ impl SyncRuntime {
         self.last_error = None;
         self.emit_state();
 
-        let res = self.run_sync_cycle_inner(snapshot).await;
+        let mut res = self.run_sync_cycle_inner(&snapshot).await;
+        // If TokenServer or Sync storage returned 401 on a cached OAuth/storage token while our FxA sessionToken is
+        // still present, clear cached tokens and retry once with freshly minted single-scope credentials before
+        // forcing re-authentication (matching Firefox `SyncAuthManager._fetchTokenUsingOAuth`).
+        if matches!(res, Err(StorageError::Unauthorized))
+            && self.secrets.session_token.is_some()
+            && !self.meta.needs_reauth
+        {
+            eprintln!("zendia-sync-server: storage/token 401; clearing cached tokens and retrying once");
+            self.access_tokens.remove(SCOPE_OLD_SYNC);
+            self.storage_token = None;
+            res = self.run_sync_cycle_inner(&snapshot).await;
+        }
 
         self.syncing = false;
         match res {
-            Ok((delta, incoming_non_tabs)) => {
+            Ok((delta, incoming_non_tabs, engine_warning)) => {
                 self.meta.last_sync_unix = Some(now_unix_secs());
-                self.last_error = None;
+                self.last_error = engine_warning;
                 self.consecutive_errors = 0;
                 self.backoff_until = None;
                 self.save_meta_and_state();
@@ -1350,6 +1498,7 @@ impl SyncRuntime {
                 self.last_error = Some(format!("Sync server asked to retry in {capped}s"));
             }
             Err(err) => {
+                eprintln!("zendia-sync-server: sync cycle failed: {err}");
                 self.consecutive_errors = self.consecutive_errors.saturating_add(1);
                 self.last_error = Some(err.to_string());
                 if self.consecutive_errors >= MAX_ERROR_COUNT_BEFORE_BACKOFF {
@@ -1367,8 +1516,8 @@ impl SyncRuntime {
 
     async fn run_sync_cycle_inner(
         &mut self,
-        snapshot: SyncLocalSnapshot,
-    ) -> Result<(SyncRemoteDelta, bool), StorageError> {
+        snapshot: &SyncLocalSnapshot,
+    ) -> Result<(SyncRemoteDelta, bool, Option<String>), StorageError> {
         self.refresh_profile(false).await;
         if self.meta.device_id.is_none() {
             self.ensure_device_registered().await;
@@ -1379,7 +1528,13 @@ impl SyncRuntime {
         let oauth_token = self
             .ensure_access_token(SCOPE_OLD_SYNC)
             .await
-            .map_err(StorageError::Other)?;
+            .map_err(|err| {
+                if err.to_string().contains("session_rejected_401") {
+                    StorageError::Unauthorized
+                } else {
+                    StorageError::Other(err)
+                }
+            })?;
         let oldsync_kb = self.secrets.oldsync_key_bundle().map_err(StorageError::Other)?;
         let oldsync_kid = self
             .secrets
@@ -1438,6 +1593,40 @@ impl SyncRuntime {
         };
         let mut delta = SyncRemoteDelta::default();
         let mut incoming_non_tabs = false;
+        let mut first_engine_error: Option<String> = None;
+
+        // Isolate non-fatal per-engine errors (e.g. 412 or a bad BSO in one collection) just like Firefox
+        // `EngineSynchronizer` so every other collection still downloads/uploads and applies its remote delta.
+        macro_rules! run_engine {
+            ($name:expr, $eng:expr, $clients_ref:expr, $count_non_tabs:expr) => {{
+                match sync_one_engine(
+                    &mut $eng,
+                    &mut storage,
+                    &mut meta_global,
+                    &mut meta_dirty,
+                    &info_collections,
+                    &keys,
+                    $clients_ref,
+                )
+                .await
+                {
+                    Ok(t) => {
+                        if $count_non_tabs && t.incoming_applied > 0 {
+                            incoming_non_tabs = true;
+                        }
+                    }
+                    Err(err @ StorageError::Unauthorized) | Err(err @ StorageError::Backoff { .. }) => {
+                        return Err(err);
+                    }
+                    Err(err) => {
+                        eprintln!("zendia-sync-server: engine `{}` failed: {err}", $name);
+                        if first_engine_error.is_none() {
+                            first_engine_error = Some(format!("{} sync failed: {err}", $name));
+                        }
+                    }
+                }
+            }};
+        }
 
         // Priority 0: `clients` (always first).
         {
@@ -1449,64 +1638,25 @@ impl SyncRuntime {
                 self.meta.device_id.clone(),
                 &mut client_data,
             );
-            let _ = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &ClientData::default(),
-            )
-            .await?;
+            run_engine!("clients", eng, &ClientData::default(), false);
         }
 
         // Priority 1: `prefs` + `zendia-prefs`.
         if self.meta.engines.prefs {
             let es = self.sync_state.engines.entry("prefs".to_string()).or_default();
             let mut eng = PrefsEngine::firefox(es, &snapshot.firefox_prefs, &mut delta.firefox_prefs);
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
+            run_engine!("prefs", eng, &client_data, true);
 
             let zes = self.sync_state.engines.entry("zendia-prefs".to_string()).or_default();
             let mut zeng = PrefsEngine::zendia(zes, &snapshot.zendia_prefs, &mut delta.zendia_prefs);
-            let zt = sync_one_engine(
-                &mut zeng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= zt.incoming_applied > 0;
+            run_engine!("zendia-prefs", zeng, &client_data, true);
         }
 
         // Priority 2: `passwords`.
         if self.meta.engines.passwords {
             let es = self.sync_state.engines.entry("passwords".to_string()).or_default();
-            let mut eng = PasswordsEngine::new(es, &snapshot, &mut delta);
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
+            let mut eng = PasswordsEngine::new(es, snapshot, &mut delta);
+            run_engine!("passwords", eng, &client_data, true);
         }
 
         // Priority 3: `tabs`.
@@ -1520,136 +1670,49 @@ impl SyncRuntime {
             let es = self.sync_state.engines.entry("tabs".to_string()).or_default();
             let mut eng = TabsEngine::new(
                 es,
-                &snapshot,
+                snapshot,
                 self.meta.device_name.clone(),
                 close_ids,
                 &mut self.synced_tabs,
             );
-            let _ = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
+            run_engine!("tabs", eng, &client_data, false);
         }
 
         // Priority 4: `bookmarks`.
         if self.meta.engines.bookmarks {
             let es = self.sync_state.engines.entry("bookmarks".to_string()).or_default();
-            let mut eng = BookmarksEngine::new(es, &snapshot, &mut delta);
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
+            let mut eng = BookmarksEngine::new(es, snapshot, &mut delta);
+            run_engine!("bookmarks", eng, &client_data, true);
         }
 
-        // Priority 5: `addons` (AMO) + `zendia-extensions` (CWS).
+        // Priority 5: `addons` (Firefox Add-ons from addons.mozilla.org only — Chrome Web Store extensions are not synced).
         if self.meta.engines.addons {
             let es = self.sync_state.engines.entry("addons".to_string()).or_default();
-            let mut eng = ExtensionsEngine::amo(es, &snapshot, &mut delta);
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
-
-            let ces = self
-                .sync_state
-                .engines
-                .entry("zendia-extensions".to_string())
-                .or_default();
-            let mut ceng = ExtensionsEngine::cws(ces, &snapshot, &mut delta);
-            let ct = sync_one_engine(
-                &mut ceng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= ct.incoming_applied > 0;
+            let mut eng = ExtensionsEngine::amo(es, snapshot, &mut delta);
+            run_engine!("addons", eng, &client_data, true);
         }
 
         // Priority 5b: `addresses` and `creditcards`.
         if self.meta.engines.addresses {
             let es = self.sync_state.engines.entry("addresses".to_string()).or_default();
-            let mut eng = AddressesEngine::new(es, &snapshot, &mut delta);
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
+            let mut eng = AddressesEngine::new(es, snapshot, &mut delta);
+            run_engine!("addresses", eng, &client_data, true);
         }
         if self.meta.engines.creditcards {
             let es = self.sync_state.engines.entry("creditcards".to_string()).or_default();
-            let mut eng = CreditCardsEngine::new(es, &snapshot, &mut delta);
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
+            let mut eng = CreditCardsEngine::new(es, snapshot, &mut delta);
+            run_engine!("creditcards", eng, &client_data, true);
         }
 
         // Priority 6 & 7: `forms` + `history` (both governed by History engine toggle per Firefox).
         if self.meta.engines.history {
             let fes = self.sync_state.engines.entry("forms".to_string()).or_default();
-            let mut feng = FormsEngine::new(fes, &snapshot, &mut delta);
-            let ft = sync_one_engine(
-                &mut feng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= ft.incoming_applied > 0;
+            let mut feng = FormsEngine::new(fes, snapshot, &mut delta);
+            run_engine!("forms", feng, &client_data, true);
 
             let hes = self.sync_state.engines.entry("history".to_string()).or_default();
-            let mut heng = HistoryEngine::new(hes, &snapshot, &mut delta);
-            let ht = sync_one_engine(
-                &mut heng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= ht.incoming_applied > 0;
+            let mut heng = HistoryEngine::new(hes, snapshot, &mut delta);
+            run_engine!("history", heng, &client_data, true);
         }
 
         // Priority 8: Zen `spaces` (version 3).
@@ -1665,17 +1728,7 @@ impl SyncRuntime {
                 &mut self.approved_space_deletes,
                 &mut delta.spaces_apply,
             );
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
+            run_engine!("spaces", eng, &client_data, true);
         }
 
         // Priority 10: `extension-storage` (`browser.storage.sync`, governed by Extensions switch).
@@ -1685,28 +1738,23 @@ impl SyncRuntime {
                 .engines
                 .entry("extension-storage".to_string())
                 .or_default();
-            let mut eng = ExtensionStorageEngine::new(es, &snapshot, &mut delta);
-            let t = sync_one_engine(
-                &mut eng,
-                &mut storage,
-                &mut meta_global,
-                &mut meta_dirty,
-                &info_collections,
-                &keys,
-                &client_data,
-            )
-            .await?;
-            incoming_non_tabs |= t.incoming_applied > 0;
+            let mut eng = ExtensionStorageEngine::new(es, snapshot, &mut delta);
+            run_engine!("extension-storage", eng, &client_data, true);
         }
 
         if meta_dirty {
             meta_global.declined = declined_engine_names(&self.meta.engines);
-            let _ = storage.put_meta_global(&meta_global).await?;
+            if let Err(err) = storage.put_meta_global(&meta_global).await {
+                match err {
+                    StorageError::Unauthorized | StorageError::Backoff { .. } => return Err(err),
+                    other => eprintln!("zendia-sync-server: PUT meta/global failed: {other}"),
+                }
+            }
         }
         if let Some(backoff) = storage.server_backoff_secs {
             self.backoff_until = Some(Instant::now() + Duration::from_secs(backoff));
         }
-        Ok((delta, incoming_non_tabs))
+        Ok((delta, incoming_non_tabs, first_engine_error))
     }
 }
 
@@ -1807,6 +1855,18 @@ fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> 
     Ok(())
 }
 
+enum QueuedCommand {
+    Init {
+        req_id: u64,
+        is_req: bool,
+        state_dir: String,
+        endpoints: SyncEndpoints,
+        secret_storage_location: String,
+        enforce_sandbox: bool,
+    },
+    Cmd(CoreToSync),
+}
+
 /// Runs the `zendia-sync-server` IPC loop and scheduler until the UI disconnects or sends `Shutdown`.
 pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     let runtime = Arc::new(
@@ -1818,18 +1878,22 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     );
 
     let (done_tx, done_rx) = mpsc::channel::<()>();
-    type ReadyState = (Arc<ServiceConnection>, Arc<AsyncMutex<SyncRuntime>>, SecretWaiters);
+    let (cmd_tx, mut cmd_rx) = tokio_mpsc::unbounded_channel::<QueuedCommand>();
+    type ReadyState = (
+        Arc<ServiceConnection>,
+        tokio_mpsc::UnboundedSender<QueuedCommand>,
+        SecretWaiters,
+    );
     let ready: Arc<(Mutex<Option<ReadyState>>, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
 
     let ready_for_cb = Arc::clone(&ready);
-    let rt_for_cb = Arc::clone(&runtime);
     let done_for_cb = done_tx.clone();
 
     let conn = ServiceConnection::start(
         ui_stream,
         "zendia-sync-server-ipc",
         move |frame| {
-            let (conn, sync_rt, waiters) = {
+            let (conn, cmd_tx, waiters) = {
                 let (lock, cvar) = &*ready_for_cb;
                 let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                 while guard.is_none() {
@@ -1837,15 +1901,7 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
                 }
                 guard.as_ref().cloned().unwrap()
             };
-            handle_frame(
-                &conn,
-                &rt_for_cb,
-                &sync_rt,
-                Some(waiters),
-                &done_for_cb,
-                enforce_sandbox,
-                frame,
-            );
+            handle_frame(&conn, &cmd_tx, Some(waiters), &done_for_cb, enforce_sandbox, frame);
         },
         move || {
             let _ = done_tx.send(());
@@ -1858,23 +1914,75 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     ));
     let waiters = runtime.block_on(async { Arc::clone(&sync_rt.lock().await.secret_waiters) });
 
+    // Single FIFO command worker so WebChannel messages (`fxaccounts:login` -> `fxaccounts:oauth_login`) and
+    // `CoreToSync` commands never execute out of order (matching Firefox `FxAccountsWebChannel._lastPromise`).
+    let worker_conn = Arc::clone(&conn);
+    let worker_sync = Arc::clone(&sync_rt);
+    runtime.spawn(async move {
+        while let Some(item) = cmd_rx.recv().await {
+            let mut guard = worker_sync.lock().await;
+            match item {
+                QueuedCommand::Init {
+                    req_id,
+                    is_req,
+                    state_dir,
+                    endpoints,
+                    secret_storage_location,
+                    enforce_sandbox,
+                } => match guard
+                    .init(state_dir, endpoints, secret_storage_location, enforce_sandbox)
+                    .await
+                {
+                    Ok(sandbox) => {
+                        if is_req {
+                            let _ = worker_conn.send(&Frame::response_ok(req_id, json!({ "sandbox": sandbox })));
+                        }
+                    }
+                    Err(err) => {
+                        if is_req {
+                            let _ = worker_conn.send(&Frame::response_err(req_id, err.to_string()));
+                        }
+                    }
+                },
+                QueuedCommand::Cmd(cmd) => {
+                    guard.handle_command(cmd).await;
+                }
+            }
+        }
+    });
+
     {
         let (lock, cvar) = &*ready;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::clone(&conn), Arc::clone(&sync_rt), waiters));
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::clone(&conn), cmd_tx, waiters));
         cvar.notify_all();
     }
 
-    // Periodic scheduler task (checks every 1s whether a scheduled sync deadline has elapsed).
+    // Periodic scheduler task (checks every 1s whether a scheduled sync or verification check is due).
     let sched_sync = Arc::clone(&sync_rt);
     runtime.spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         loop {
             interval.tick().await;
             let mut guard = sched_sync.lock().await;
+            let now = Instant::now();
+
+            if !guard.meta.verified
+                && !guard.meta.needs_reauth
+                && guard.meta.uid.is_some()
+                && guard.secrets.session_token.is_some()
+            {
+                let due = match guard.last_verification_check {
+                    None => true,
+                    Some(prev) => now.saturating_duration_since(prev) >= Duration::from_secs(VERIFICATION_POLL_INTERVAL_SECS),
+                };
+                if due {
+                    guard.check_verification_status().await;
+                }
+            }
+
             if guard.syncing || !guard.meta.sync_enabled || guard.meta.needs_reauth {
                 continue;
             }
-            let now = Instant::now();
             if let Some(until) = guard.backoff_until
                 && now < until
             {
@@ -1899,8 +2007,7 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
 
 fn handle_frame(
     conn: &Arc<ServiceConnection>,
-    runtime: &Arc<tokio::runtime::Runtime>,
-    sync_rt: &Arc<AsyncMutex<SyncRuntime>>,
+    cmd_tx: &tokio_mpsc::UnboundedSender<QueuedCommand>,
     secret_waiters: Option<SecretWaiters>,
     done_tx: &mpsc::Sender<()>,
     enforce_sandbox: bool,
@@ -1937,7 +2044,7 @@ fn handle_frame(
                 }
             };
 
-            // Deliver secret broker responses immediately without waiting for the main SyncRuntime lock!
+            // Deliver secret broker responses immediately without waiting for the FIFO command queue!
             if let CoreToSync::SecretResponse {
                 request_id,
                 value,
@@ -1967,8 +2074,6 @@ fn handle_frame(
                 return;
             }
 
-            let conn_c = Arc::clone(conn);
-            let sync_c = Arc::clone(sync_rt);
             let is_req = frame.kind == FrameKind::Request;
             let req_id = frame.id;
 
@@ -1978,23 +2083,13 @@ fn handle_frame(
                 secret_storage_location,
             } = cmd
             {
-                runtime.spawn(async move {
-                    let mut guard = sync_c.lock().await;
-                    match guard
-                        .init(state_dir, endpoints, secret_storage_location, enforce_sandbox)
-                        .await
-                    {
-                        Ok(sandbox) => {
-                            if is_req {
-                                let _ = conn_c.send(&Frame::response_ok(req_id, json!({ "sandbox": sandbox })));
-                            }
-                        }
-                        Err(err) => {
-                            if is_req {
-                                let _ = conn_c.send(&Frame::response_err(req_id, err.to_string()));
-                            }
-                        }
-                    }
+                let _ = cmd_tx.send(QueuedCommand::Init {
+                    req_id,
+                    is_req,
+                    state_dir,
+                    endpoints,
+                    secret_storage_location,
+                    enforce_sandbox,
                 });
                 return;
             }
@@ -2002,10 +2097,7 @@ fn handle_frame(
             if is_req {
                 let _ = conn.send(&Frame::response_ok(req_id, json!({})));
             }
-            runtime.spawn(async move {
-                let mut guard = sync_c.lock().await;
-                guard.handle_command(cmd).await;
-            });
+            let _ = cmd_tx.send(QueuedCommand::Cmd(cmd));
         }
         _ => {
             if frame.kind == FrameKind::Request {
@@ -2042,10 +2134,11 @@ mod tests {
         meta_global: Option<Value>,
         crypto_keys: Option<Value>,
         destroyed_tokens: Vec<String>,
+        recorded_requests: Vec<(String, String, String, String)>,
         tick: f64,
     }
 
-    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, Vec<u8>)> {
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
         let mut buf = Vec::new();
         let mut tmp = [0u8; 4096];
         let header_end = loop {
@@ -2065,11 +2158,15 @@ mod tests {
         let method = parts.next()?.to_string();
         let path = parts.next()?.to_string();
         let mut content_len = 0usize;
+        let mut headers = HashMap::new();
         for line in lines {
-            if let Some((k, v)) = line.split_once(':')
-                && k.trim().eq_ignore_ascii_case("content-length")
-            {
-                content_len = v.trim().parse().unwrap_or(0);
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim().to_string();
+                if key == "content-length" {
+                    content_len = val.parse().unwrap_or(0);
+                }
+                headers.insert(key, val);
             }
         }
         while buf.len() < header_end + content_len {
@@ -2080,7 +2177,7 @@ mod tests {
             buf.extend_from_slice(&tmp[..n]);
         }
         let body = buf[header_end..buf.len().min(header_end + content_len)].to_vec();
-        Some((method, path, body))
+        Some((method, path, headers, body))
     }
 
     async fn write_http_response(
@@ -2127,12 +2224,18 @@ mod tests {
                     let st = Arc::clone(&state);
                     let base_c = base.clone();
                     tokio::spawn(async move {
-                        let Some((method, full_path, body)) = read_http_request(&mut stream).await else {
+                        let Some((method, full_path, req_headers, body)) = read_http_request(&mut stream).await else {
                             return;
                         };
                         let path = full_path.split('?').next().unwrap_or(&full_path);
                         let (status, ctype, headers, resp_bytes) = {
                             let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                            g.recorded_requests.push((
+                                method.clone(),
+                                path.to_string(),
+                                req_headers.get("user-agent").cloned().unwrap_or_default(),
+                                req_headers.get("authorization").cloned().unwrap_or_default(),
+                            ));
                             g.tick += 1.0;
                             let now_ts = 1_765_000_000.0 + g.tick;
                             let ts_hdr = vec![("X-Weave-Timestamp", format!("{now_ts:.2}"))];
@@ -2183,7 +2286,11 @@ mod tests {
                                 }
                                 ("POST", "/v1/oauth/destroy") => {
                                     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
-                                    if let Some(t) = req.get("token").and_then(|v| v.as_str()) {
+                                    if let Some(t) = req
+                                        .get("refresh_token")
+                                        .or_else(|| req.get("token"))
+                                        .and_then(|v| v.as_str())
+                                    {
                                         g.destroyed_tokens.push(t.to_string());
                                     }
                                     (200, "application/json", vec![], b"{}".to_vec())
@@ -2254,15 +2361,30 @@ mod tests {
                                     (200, "application/json", vec![], serde_json::to_vec(&resp).unwrap())
                                 }
                                 ("GET", "/1.0/sync/1.5") => {
-                                    let resp = json!({
-                                        "id": "sync-hawk-id",
-                                        "key": "sync-hawk-key",
-                                        "api_endpoint": format!("{base_c}/storage/1.5/1"),
-                                        "uid": 1,
-                                        "duration": 300,
-                                        "hashed_fxa_uid": "hashed-uid-1",
-                                    });
-                                    (200, "application/json", vec![], serde_json::to_vec(&resp).unwrap())
+                                    // Match Mozilla TokenServer (`tokenserver-auth`): reject the multi-scope
+                                    // authorization_code token and require a single-scope `oldsync` token minted via
+                                    // `grant_type: "fxa-credentials"`.
+                                    let auth = req_headers.get("authorization").map(String::as_str).unwrap_or("");
+                                    let expected = format!("Bearer tok-scoped-{SCOPE_OLD_SYNC}");
+                                    if auth != expected {
+                                        (
+                                            401,
+                                            "application/json",
+                                            vec![],
+                                            b"{\"status\":\"error\",\"errors\":[{\"description\":\"Unauthorized\"}]}"
+                                                .to_vec(),
+                                        )
+                                    } else {
+                                        let resp = json!({
+                                            "id": "sync-hawk-id",
+                                            "key": "sync-hawk-key",
+                                            "api_endpoint": format!("{base_c}/storage/1.5/1"),
+                                            "uid": 1,
+                                            "duration": 300,
+                                            "hashed_fxa_uid": "hashed-uid-1",
+                                        });
+                                        (200, "application/json", vec![], serde_json::to_vec(&resp).unwrap())
+                                    }
                                 }
                                 ("GET", "/storage/1.5/1/info/collections") => (
                                     200,
@@ -2660,6 +2782,38 @@ mod tests {
 
             assert!(g.storage.contains_key("tabs"), "tabs collection uploaded");
             assert!(g.storage.contains_key("clients"), "clients collection uploaded");
+
+            let fxa_token_req = g
+                .recorded_requests
+                .iter()
+                .find(|(m, p, _, _)| m == "POST" && p == "/v1/oauth/token")
+                .expect("recorded FxA /oauth/token POST");
+            assert_eq!(fxa_token_req.2, crate::fxa::firefox_desktop_user_agent());
+            assert!(
+                fxa_token_req.3.contains("hash=\""),
+                "FxA auth POST must keep Hawk payload hash"
+            );
+
+            let storage_post = g
+                .recorded_requests
+                .iter()
+                .find(|(m, p, _, _)| m == "POST" && p == "/storage/1.5/1/storage/bookmarks")
+                .expect("recorded Sync storage POST");
+            assert_eq!(storage_post.2, crate::fxa::firefox_sync_user_agent());
+            assert!(
+                !storage_post.3.contains("hash=\""),
+                "Sync 1.5 storage POST must omit Hawk payload hash"
+            );
+            let storage_put = g
+                .recorded_requests
+                .iter()
+                .find(|(m, p, _, _)| m == "PUT" && p == "/storage/1.5/1/storage/meta/global")
+                .expect("recorded Sync storage PUT");
+            assert_eq!(storage_put.2, crate::fxa::firefox_sync_user_agent());
+            assert!(
+                !storage_put.3.contains("hash=\""),
+                "Sync 1.5 storage PUT must omit Hawk payload hash"
+            );
         }
 
         // 5. Send Tab & Close Tab to remote device (E2E aes128gcm encrypted!)
@@ -2784,6 +2938,836 @@ mod tests {
         );
 
         send_cmd(CoreToSync::Shutdown);
+        let _ = svc_thread.join();
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn fetch_collection_follows_weave_next_offset_pagination() {
+        let key = KeyBundle::new_random().unwrap();
+        let bso1_payload = serde_json::to_string(&key.encrypt_cleartext(r#"{"id":"p1","val":1}"#).unwrap()).unwrap();
+        let bso2_payload = serde_json::to_string(&key.encrypt_cleartext(r#"{"id":"p2","val":2}"#).unwrap()).unwrap();
+
+        let (addr_tx, addr_rx) = mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+                let _ = addr_tx.send(base);
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let Some((_method, full_path, _headers, _body)) = read_http_request(&mut stream).await else {
+                        break;
+                    };
+                    if full_path.contains("offset=page2") {
+                        let body = serde_json::to_vec(&json!([
+                            { "id": "p2", "modified": 1765000002.0, "payload": bso2_payload }
+                        ]))
+                        .unwrap();
+                        write_http_response(
+                            &mut stream,
+                            200,
+                            "application/json",
+                            &[("X-Weave-Timestamp", "1765000002.00".to_string())],
+                            &body,
+                        )
+                        .await;
+                    } else {
+                        let body = serde_json::to_vec(&json!([
+                            { "id": "p1", "modified": 1765000001.0, "payload": bso1_payload }
+                        ]))
+                        .unwrap();
+                        write_http_response(
+                            &mut stream,
+                            200,
+                            "application/json",
+                            &[
+                                ("X-Weave-Timestamp", "1765000002.00".to_string()),
+                                ("X-Weave-Next-Offset", "page2".to_string()),
+                            ],
+                            &body,
+                        )
+                        .await;
+                    }
+                }
+            });
+        });
+
+        let base = addr_rx.recv().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (items, max_ts) = rt.block_on(async move {
+            let http = reqwest::Client::new();
+            let token = SyncStorageToken {
+                id: "id".to_string(),
+                key: "key".to_string(),
+                api_endpoint: format!("{base}/storage/1.5/1"),
+                uid: 1,
+                duration: 300,
+                hashed_fxa_uid: String::new(),
+                obtained_at_secs: now_unix_secs(),
+            };
+            let mut client = SyncStorageClient::new(&http, &token);
+            client
+                .fetch_collection(&crate::engine::CollectionRequest::new("bookmarks"), &key)
+                .await
+                .unwrap()
+        });
+        let _ = server.join();
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["p1", "p2"]);
+        assert_eq!(max_ts.as_float_seconds(), 1_765_000_002.0);
+    }
+
+    #[test]
+    fn signup_fifo_login_then_oauth_login_does_not_get_stuck_unverified() {
+        let oldsync_kb = KeyBundle::new_random().unwrap();
+        let oldsync_kid = format!("1765000000000-{}", URL_SAFE_NO_PAD.encode([9u8; 16]));
+        let state = Arc::new(Mutex::new(FakeServerState {
+            oldsync_kb: Some(oldsync_kb),
+            oldsync_kid,
+            ..FakeServerState::default()
+        }));
+        let (base_url, _http_thread) = spawn_fake_sync_http(Arc::clone(&state));
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "zendia-sync-signup-test-{}-{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let (ui_stream, svc_stream) = zendia_service::ipc_pair().unwrap();
+        let svc_thread = std::thread::spawn(move || {
+            let _ = run(svc_stream, false);
+        });
+
+        let keyring: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let (ev_tx, ev_rx) = mpsc::channel::<SyncToCore>();
+        let ui_conn_holder: Arc<Mutex<Option<Arc<ServiceConnection>>>> = Arc::new(Mutex::new(None));
+        let ui_conn_ref = Arc::clone(&ui_conn_holder);
+        let keyring_cb = Arc::clone(&keyring);
+
+        let ui_conn = ServiceConnection::start(
+            ui_stream,
+            "test-sync-signup-ui",
+            move |frame| {
+                let Some(val) = frame.json.get("syncEvent").cloned() else {
+                    return;
+                };
+                let Ok(ev) = serde_json::from_value::<SyncToCore>(val) else {
+                    return;
+                };
+                match &ev {
+                    SyncToCore::SecretGet { request_id, key } => {
+                        let val = keyring_cb.lock().unwrap().get(key).cloned();
+                        if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
+                            let _ = c.send_event(json!({
+                                "op": "cmd",
+                                "cmd": CoreToSync::SecretResponse {
+                                    request_id: *request_id,
+                                    value: val,
+                                    error: None,
+                                }
+                            }));
+                        }
+                    }
+                    SyncToCore::SecretSet { request_id, key, value, .. } => {
+                        keyring_cb.lock().unwrap().insert(key.clone(), value.clone());
+                        if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
+                            let _ = c.send_event(json!({
+                                "op": "cmd",
+                                "cmd": CoreToSync::SecretResponse {
+                                    request_id: *request_id,
+                                    value: None,
+                                    error: None,
+                                }
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = ev_tx.send(ev);
+            },
+            || {},
+        )
+        .unwrap();
+        *ui_conn_holder.lock().unwrap() = Some(Arc::clone(&ui_conn));
+
+        let endpoints = SyncEndpoints {
+            content_url: format!("{base_url}/content/"),
+            auth_url: format!("{base_url}/v1"),
+            oauth_url: format!("{base_url}/v1"),
+            profile_url: format!("{base_url}/v1"),
+            token_server_url: format!("{base_url}/1.0/sync/1.5"),
+            storage_url_override: None,
+            ..SyncEndpoints::default()
+        };
+        ui_conn
+            .request_sync(
+                json!({
+                    "op": "cmd",
+                    "cmd": CoreToSync::Init {
+                        state_dir: tmp_dir.to_string_lossy().into_owned(),
+                        endpoints: endpoints.clone(),
+                        secret_storage_location: "TestKeyring".to_string(),
+                    }
+                }),
+                Vec::new(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::BeginOAuthFlow {
+                entrypoint: "settings".to_string(),
+                scopes: vec![],
+                reauth_email: None,
+            }
+        }));
+        let open_url = loop {
+            match ev_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                SyncToCore::OpenUrl { url, .. } => break url,
+                _ => continue,
+            }
+        };
+        let parsed = url::Url::parse(&open_url).unwrap();
+        let oauth_state = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let keys_jwk = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "keys_jwk")
+            .unwrap()
+            .1
+            .into_owned();
+        state.lock().unwrap().keys_jwk = keys_jwk;
+
+        let origin = endpoints.webchannel_origin();
+        // Send `fxaccounts:login` (verified: false from /signup) and `fxaccounts:oauth_login` (from /confirm_signup_code)
+        // back-to-back without waiting in between to exercise FIFO IPC ordering.
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::WebChannelMessage {
+                tab_id: 1,
+                origin: origin.clone(),
+                channel_id: FXA_WEBCHANNEL_ID.to_string(),
+                command: "fxaccounts:login".to_string(),
+                message_id: Some("m-login-1".to_string()),
+                data: json!({
+                    "uid": "uid-signup-1",
+                    "email": "newuser@example.org",
+                    "sessionToken": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "verified": false,
+                    "services": { "sync": { "offeredEngines": ["bookmarks"], "declinedEngines": [] } }
+                }),
+                is_private: false,
+            }
+        }));
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::WebChannelMessage {
+                tab_id: 1,
+                origin: origin.clone(),
+                channel_id: FXA_WEBCHANNEL_ID.to_string(),
+                command: "fxaccounts:oauth_login".to_string(),
+                message_id: Some("m-oauth-1".to_string()),
+                data: json!({
+                    "code": "signup-code-123",
+                    "state": oauth_state,
+                    "action": "signup",
+                }),
+                is_private: false,
+            }
+        }));
+
+        // Must transition to SignedIn (verified: true, sync_enabled: true).
+        let signed_in_state = loop {
+            if let SyncToCore::StateChanged { state: s } = ev_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+                && s.status == SyncAccountStatus::SignedIn
+            {
+                break *s;
+            }
+        };
+        assert!(signed_in_state.verified);
+        assert!(signed_in_state.sync_enabled);
+
+        // Replaying `fxaccounts:login` with `verified: false` for the same uid & sessionToken must NOT downgrade!
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::WebChannelMessage {
+                tab_id: 1,
+                origin: origin.clone(),
+                channel_id: FXA_WEBCHANNEL_ID.to_string(),
+                command: "fxaccounts:login".to_string(),
+                message_id: Some("m-login-replay".to_string()),
+                data: json!({
+                    "uid": "uid-signup-1",
+                    "email": "newuser@example.org",
+                    "sessionToken": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "verified": false,
+                }),
+                is_private: false,
+            }
+        }));
+        let replayed = loop {
+            if let SyncToCore::StateChanged { state: s } = ev_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                break *s;
+            }
+        };
+        assert_eq!(replayed.status, SyncAccountStatus::SignedIn);
+        assert!(replayed.verified);
+
+        // Unknown OAuth state must surface `last_error` instead of failing silently.
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::WebChannelMessage {
+                tab_id: 1,
+                origin,
+                channel_id: FXA_WEBCHANNEL_ID.to_string(),
+                command: "fxaccounts:oauth_login".to_string(),
+                message_id: Some("m-oauth-bad".to_string()),
+                data: json!({
+                    "code": "bad-code",
+                    "state": "nonexistent-state",
+                }),
+                is_private: false,
+            }
+        }));
+        let err_state = loop {
+            if let SyncToCore::StateChanged { state: s } = ev_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+                && s.last_error.is_some()
+            {
+                break *s;
+            }
+        };
+        assert!(err_state.last_error.as_deref().unwrap().contains("expired"));
+
+        let _ = ui_conn.send_event(json!({ "op": "cmd", "cmd": CoreToSync::Shutdown }));
+        drop(ui_conn);
+        let _ = svc_thread.join();
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn recovery_email_status_reconciles_verified_account_without_sync_key() {
+        let (addr_tx, addr_rx) = mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+                let _ = addr_tx.send(base);
+                let mut attempts = 0;
+                while attempts < 2 {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let Some((_method, full_path, _headers, _body)) = read_http_request(&mut stream).await else {
+                        continue;
+                    };
+                    if full_path.starts_with("/v1/recovery_email/status") {
+                        attempts += 1;
+                        if attempts == 1 {
+                            // First attempt simulates Hawk clock skew (errno 111) to test automatic retry.
+                            let body = serde_json::to_vec(&json!({
+                                "code": 401,
+                                "errno": 111,
+                                "error": "Unauthorized",
+                                "serverTime": now_unix_secs(),
+                            }))
+                            .unwrap();
+                            write_http_response(&mut stream, 401, "application/json", &[], &body).await;
+                        } else {
+                            let body = serde_json::to_vec(&json!({
+                                "email": "dmi5692@fatub.org",
+                                "verified": true,
+                                "emailVerified": true,
+                                "sessionVerified": true,
+                            }))
+                            .unwrap();
+                            write_http_response(&mut stream, 200, "application/json", &[], &body).await;
+                        }
+                    } else {
+                        write_http_response(&mut stream, 404, "application/json", &[], b"{}").await;
+                    }
+                }
+            });
+        });
+
+        let base_url = addr_rx.recv().unwrap();
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "zendia-sync-reconcile-test-{}-{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        // Seed persisted unverified account without oldsync key (the exact stuck NotVerified state).
+        let persisted = PersistedAccountMeta {
+            version: 1,
+            uid: Some("uid-stuck-1".to_string()),
+            email: Some("dmi5692@fatub.org".to_string()),
+            verified: false,
+            sync_enabled: false,
+            needs_reauth: false,
+            has_ever_signed_in: true,
+            device_name: "Test Device".to_string(),
+            ..PersistedAccountMeta::default()
+        };
+        write_json_atomic(&tmp_dir.join(ACCOUNT_META_FILE), &persisted).unwrap();
+
+        let (ui_stream, svc_stream) = zendia_service::ipc_pair().unwrap();
+        let svc_thread = std::thread::spawn(move || {
+            let _ = run(svc_stream, false);
+        });
+
+        let secrets_json = serde_json::to_string(&AccountSecrets {
+            session_token: Some("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string()),
+            ..AccountSecrets::default()
+        })
+        .unwrap();
+        let (ev_tx, ev_rx) = mpsc::channel::<SyncToCore>();
+        let ui_conn_holder: Arc<Mutex<Option<Arc<ServiceConnection>>>> = Arc::new(Mutex::new(None));
+        let ui_conn_ref = Arc::clone(&ui_conn_holder);
+
+        let ui_conn = ServiceConnection::start(
+            ui_stream,
+            "test-sync-reconcile-ui",
+            move |frame| {
+                let Some(val) = frame.json.get("syncEvent").cloned() else {
+                    return;
+                };
+                let Ok(ev) = serde_json::from_value::<SyncToCore>(val) else {
+                    return;
+                };
+                match &ev {
+                    SyncToCore::SecretGet { request_id, .. } => {
+                        if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
+                            let _ = c.send_event(json!({
+                                "op": "cmd",
+                                "cmd": CoreToSync::SecretResponse {
+                                    request_id: *request_id,
+                                    value: Some(secrets_json.clone()),
+                                    error: None,
+                                }
+                            }));
+                        }
+                    }
+                    SyncToCore::SecretSet { request_id, .. } => {
+                        if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
+                            let _ = c.send_event(json!({
+                                "op": "cmd",
+                                "cmd": CoreToSync::SecretResponse {
+                                    request_id: *request_id,
+                                    value: None,
+                                    error: None,
+                                }
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = ev_tx.send(ev);
+            },
+            || {},
+        )
+        .unwrap();
+        *ui_conn_holder.lock().unwrap() = Some(Arc::clone(&ui_conn));
+
+        let endpoints = SyncEndpoints {
+            content_url: format!("{base_url}/content/"),
+            auth_url: format!("{base_url}/v1"),
+            oauth_url: format!("{base_url}/v1"),
+            profile_url: format!("{base_url}/v1"),
+            token_server_url: format!("{base_url}/1.0/sync/1.5"),
+            storage_url_override: None,
+            ..SyncEndpoints::default()
+        };
+        ui_conn
+            .request_sync(
+                json!({
+                    "op": "cmd",
+                    "cmd": CoreToSync::Init {
+                        state_dir: tmp_dir.to_string_lossy().into_owned(),
+                        endpoints,
+                        secret_storage_location: "TestKeyring".to_string(),
+                    }
+                }),
+                Vec::new(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+
+        // Scheduler runs check_verification_status() within ~1s, retries errno 111, sees verified: true without sync key,
+        // and transitions cleanly from NotVerified -> LoginFailed with actionable last_error.
+        let reconciled = loop {
+            if let SyncToCore::StateChanged { state: s } = ev_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+                && s.status == SyncAccountStatus::LoginFailed
+            {
+                break *s;
+            }
+        };
+        assert!(
+            reconciled
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("confirmed")
+        );
+
+        // Starting an OAuth flow from this state must prefill the account email.
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::BeginOAuthFlow {
+                entrypoint: "reauth".to_string(),
+                scopes: vec![],
+                reauth_email: None,
+            }
+        }));
+        let open_url = loop {
+            match ev_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                SyncToCore::OpenUrl { url, .. } => break url,
+                _ => continue,
+            }
+        };
+        assert!(open_url.contains("email=dmi5692%40fatub.org"));
+        assert!(open_url.contains("keys_jwk="));
+        assert!(open_url.contains("code_challenge="));
+
+        let _ = ui_conn.send_event(json!({ "op": "cmd", "cmd": CoreToSync::Shutdown }));
+        drop(ui_conn);
+        let _ = svc_thread.join();
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn fresh_profile_downloads_history_passwords_and_amo_addons_via_single_scope_token() {
+        let oldsync_kb = KeyBundle::new_random().unwrap();
+        let oldsync_kid = format!("1765000000000-{}", URL_SAFE_NO_PAD.encode([7u8; 16]));
+        let coll_keys = crate::storage_client::CollectionKeys::new_random().unwrap();
+
+        // Pre-populate server storage with meta/global, crypto/keys, history, passwords, and an AMO add-on
+        // as if a previous profile had already synced them.
+        let mg = new_meta_global(
+            &[
+                ("clients", 1),
+                ("prefs", 2),
+                ("passwords", 1),
+                ("tabs", 1),
+                ("bookmarks", 2),
+                ("addons", 1),
+                ("forms", 1),
+                ("history", 1),
+                ("spaces", 3),
+                ("extension-storage", 1),
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let mg_bso = json!({
+            "id": "global",
+            "modified": 1_765_000_000.0,
+            "payload": serde_json::to_string(&mg).unwrap(),
+        });
+        let keys_enc = oldsync_kb
+            .encrypt_cleartext(&serde_json::to_string(&coll_keys.to_cleartext_json()).unwrap())
+            .unwrap();
+        let keys_bso = json!({
+            "id": "keys",
+            "modified": 1_765_000_000.0,
+            "payload": serde_json::to_string(&keys_enc).unwrap(),
+        });
+
+        let hist_enc = coll_keys
+            .default_key
+            .encrypt_cleartext(
+                &json!({
+                    "id": "hist-prev-01",
+                    "histUri": "https://example.org/previous-visit",
+                    "title": "Previous Visit",
+                    "visits": [{ "date": 1_765_000_000_000_000u64, "type": 1 }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let pwd_enc = coll_keys
+            .default_key
+            .encrypt_cleartext(
+                &json!({
+                    "id": "pwd-prev-01",
+                    "hostname": "https://login.example.org",
+                    "formSubmitURL": "https://login.example.org",
+                    "username": "dmi5692",
+                    "password": "secret-password",
+                    "usernameField": "user",
+                    "passwordField": "pass",
+                    "timeCreated": 1_765_000_000_000u64,
+                    "timeLastUsed": 1_765_000_000_000u64,
+                    "timePasswordChanged": 1_765_000_000_000u64,
+                    "timesUsed": 3
+                })
+                .to_string(),
+            )
+            .unwrap();
+        let addon_enc = coll_keys
+            .default_key
+            .encrypt_cleartext(
+                &json!({
+                    "id": "addon-prev-1",
+                    "addonID": "uBlock0@raymondhill.net",
+                    "applicationID": crate::engines::standard::FIREFOX_APP_ID,
+                    "enabled": true,
+                    "source": "amo"
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+        let mut storage: HashMap<String, HashMap<String, Value>> = HashMap::new();
+        storage.entry("history".to_string()).or_default().insert(
+            "hist-prev-01".to_string(),
+            json!({
+                "id": "hist-prev-01",
+                "modified": 1_765_000_001.0,
+                "payload": serde_json::to_string(&hist_enc).unwrap(),
+            }),
+        );
+        storage.entry("passwords".to_string()).or_default().insert(
+            "pwd-prev-01".to_string(),
+            json!({
+                "id": "pwd-prev-01",
+                "modified": 1_765_000_001.0,
+                "payload": serde_json::to_string(&pwd_enc).unwrap(),
+            }),
+        );
+        storage.entry("addons".to_string()).or_default().insert(
+            "addon-prev-1".to_string(),
+            json!({
+                "id": "addon-prev-1",
+                "modified": 1_765_000_001.0,
+                "payload": serde_json::to_string(&addon_enc).unwrap(),
+            }),
+        );
+        let mut collection_ts = HashMap::new();
+        collection_ts.insert("meta".to_string(), 1_765_000_000.0);
+        collection_ts.insert("crypto".to_string(), 1_765_000_000.0);
+        collection_ts.insert("history".to_string(), 1_765_000_001.0);
+        collection_ts.insert("passwords".to_string(), 1_765_000_001.0);
+        collection_ts.insert("addons".to_string(), 1_765_000_001.0);
+
+        let fake_state = Arc::new(Mutex::new(FakeServerState {
+            oldsync_kb: Some(oldsync_kb),
+            oldsync_kid,
+            meta_global: Some(mg_bso),
+            crypto_keys: Some(keys_bso),
+            storage,
+            collection_ts,
+            ..FakeServerState::default()
+        }));
+        let (base_url, _http_thread) = spawn_fake_sync_http(Arc::clone(&fake_state));
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "zendia-sync-fresh-dl-{}-{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        let (ui_stream, svc_stream) = zendia_service::ipc_pair().unwrap();
+        let svc_thread = std::thread::spawn(move || {
+            let _ = run(svc_stream, false);
+        });
+
+        let keyring: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let (ev_tx, ev_rx) = mpsc::channel::<SyncToCore>();
+        let ui_conn_holder: Arc<Mutex<Option<Arc<ServiceConnection>>>> = Arc::new(Mutex::new(None));
+        let ui_conn_ref = Arc::clone(&ui_conn_holder);
+        let keyring_cb = Arc::clone(&keyring);
+
+        let ui_conn = ServiceConnection::start(
+            ui_stream,
+            "test-sync-fresh-dl-ui",
+            move |frame| {
+                let Some(val) = frame.json.get("syncEvent").cloned() else {
+                    return;
+                };
+                let Ok(ev) = serde_json::from_value::<SyncToCore>(val) else {
+                    return;
+                };
+                match &ev {
+                    SyncToCore::SecretGet { request_id, key } => {
+                        let val = keyring_cb.lock().unwrap().get(key).cloned();
+                        if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
+                            let _ = c.send_event(json!({
+                                "op": "cmd",
+                                "cmd": CoreToSync::SecretResponse { request_id: *request_id, value: val, error: None }
+                            }));
+                        }
+                    }
+                    SyncToCore::SecretSet { request_id, key, value, .. } => {
+                        keyring_cb.lock().unwrap().insert(key.clone(), value.clone());
+                        if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
+                            let _ = c.send_event(json!({
+                                "op": "cmd",
+                                "cmd": CoreToSync::SecretResponse { request_id: *request_id, value: None, error: None }
+                            }));
+                        }
+                    }
+                    SyncToCore::RequestLocalSnapshot { request_id, .. } => {
+                        // Fresh empty profile with logins unlocked.
+                        let snap = SyncLocalSnapshot {
+                            logins_unlocked: true,
+                            ..SyncLocalSnapshot::default()
+                        };
+                        if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
+                            let _ = c.send_event(json!({
+                                "op": "cmd",
+                                "cmd": CoreToSync::ProvideLocalSnapshot {
+                                    request_id: *request_id,
+                                    snapshot: Box::new(snap),
+                                }
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = ev_tx.send(ev);
+            },
+            || {},
+        )
+        .unwrap();
+        *ui_conn_holder.lock().unwrap() = Some(Arc::clone(&ui_conn));
+
+        let endpoints = SyncEndpoints {
+            content_url: format!("{base_url}/content/"),
+            auth_url: format!("{base_url}/v1"),
+            oauth_url: format!("{base_url}/v1"),
+            profile_url: format!("{base_url}/v1"),
+            token_server_url: format!("{base_url}/1.0/sync/1.5"),
+            storage_url_override: None,
+            ..SyncEndpoints::default()
+        };
+        ui_conn
+            .request_sync(
+                json!({
+                    "op": "cmd",
+                    "cmd": CoreToSync::Init {
+                        state_dir: tmp_dir.to_string_lossy().into_owned(),
+                        endpoints: endpoints.clone(),
+                        secret_storage_location: "TestKeyring".to_string(),
+                    }
+                }),
+                Vec::new(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::BeginOAuthFlow {
+                entrypoint: "settings".to_string(),
+                scopes: vec![],
+                reauth_email: None,
+            }
+        }));
+        let open_url = loop {
+            if let SyncToCore::OpenUrl { url, .. } = ev_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                break url;
+            }
+        };
+        let parsed = url::Url::parse(&open_url).unwrap();
+        let oauth_state = parsed.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+        let keys_jwk = parsed.query_pairs().find(|(k, _)| k == "keys_jwk").unwrap().1.into_owned();
+        fake_state.lock().unwrap().keys_jwk = keys_jwk;
+
+        let origin = endpoints.webchannel_origin();
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::WebChannelMessage {
+                tab_id: 1,
+                origin: origin.clone(),
+                channel_id: FXA_WEBCHANNEL_ID.to_string(),
+                command: "fxaccounts:login".to_string(),
+                message_id: Some("m-login".to_string()),
+                data: json!({
+                    "uid": "uid-fresh-1",
+                    "email": "fresh@example.org",
+                    "sessionToken": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "verified": true,
+                }),
+                is_private: false,
+            }
+        }));
+        let _ = ui_conn.send_event(json!({
+            "op": "cmd",
+            "cmd": CoreToSync::WebChannelMessage {
+                tab_id: 1,
+                origin,
+                channel_id: FXA_WEBCHANNEL_ID.to_string(),
+                command: "fxaccounts:oauth_login".to_string(),
+                message_id: Some("m-oauth".to_string()),
+                data: json!({ "code": "code-fresh", "state": oauth_state }),
+                is_private: false,
+            }
+        }));
+
+        let mut downloaded_delta = None;
+        let mut saw_last_sync = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && (downloaded_delta.is_none() || !saw_last_sync) {
+            if let Ok(ev) = ev_rx.recv_timeout(Duration::from_millis(500)) {
+                match ev {
+                    SyncToCore::ApplyRemoteChanges { delta } => downloaded_delta = Some(*delta),
+                    SyncToCore::StateChanged { state } if state.last_sync_unix.is_some() => {
+                        saw_last_sync = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        assert!(saw_last_sync, "fresh profile must record last_sync_unix after initial sync");
+        let delta = downloaded_delta.expect("fresh profile must receive downloaded SyncRemoteDelta");
+        assert!(
+            delta.upsert_history.iter().any(|h| h.url == "https://example.org/previous-visit"),
+            "previous history must be downloaded"
+        );
+        assert!(
+            delta.upsert_logins.iter().any(|l| l.username == "dmi5692" && l.password == "secret-password"),
+            "previous saved passwords must be downloaded"
+        );
+        assert!(
+            delta.upsert_extensions.iter().any(|e| e.id == "uBlock0@raymondhill.net" && e.enabled),
+            "previous AMO add-ons must be downloaded for auto-install"
+        );
+        // Verify Chrome Web Store `zendia-extensions` was NOT queried/uploaded.
+        {
+            let g = fake_state.lock().unwrap();
+            assert!(
+                !g.recorded_requests.iter().any(|(_, p, _, _)| p.contains("zendia-extensions")),
+                "Chrome Web Store zendia-extensions collection must not be synced"
+            );
+        }
+
+        let _ = ui_conn.send_event(json!({ "op": "cmd", "cmd": CoreToSync::Shutdown }));
+        drop(ui_conn);
         let _ = svc_thread.join();
         let _ = fs::remove_dir_all(&tmp_dir);
     }
