@@ -16,6 +16,9 @@ endpoint CameraServerControl
     // the platform's default.
     set_preferred_device(ByteString device_id) =|
 
+    // Zendia: whether the user muted the tab's active camera capture stream(s) (delivers black frames while muted).
+    zendia_set_capture_muted(u64 tab_id, bool muted) =|
+
     // The answer to capture_requested.
     capture_decided(u64 request_id, bool allowed) =|
 
@@ -23,5 +26,7 @@ endpoint CameraServerControl
     // that the desktop's ScreenCast portal gave, and the stream's node. The tab's pages read it as the "zendia-display"
     // device; clearing it ends them.
     zendia_set_display_source(u64 tab_id, IPC::File pipewire_remote, u32 node_id) =|
+    zendia_set_display_source_target(u64 tab_id, ByteString target_id) => ()
     zendia_clear_display_source(u64 tab_id) =|
+    zendia_set_camera_portal_fd(IPC::File pipewire_remote) =|
 }

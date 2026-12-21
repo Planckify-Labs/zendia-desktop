@@ -21,6 +21,18 @@ use zendia_browser_core::profiles::{
 };
 
 fn system_locale() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+        let mut buf = [0u16; 85];
+        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 1 {
+            let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)]).trim().to_string();
+            if !tag.is_empty() {
+                return tag;
+            }
+        }
+    }
     std::env::var("LANG")
         .ok()
         .and_then(|lang| lang.split('.').next().map(|tag| tag.replace('_', "-")))
@@ -28,9 +40,58 @@ fn system_locale() -> String {
         .unwrap_or_else(|| "en-US".to_string())
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn to_hub_capture_auth(
+    perm: zendia_browser_core::permissions::OsCapturePermission,
+) -> WebView_CaptureAuthorization {
+    match perm {
+        zendia_browser_core::permissions::OsCapturePermission::Authorized => WebView_CaptureAuthorization::Authorized,
+        zendia_browser_core::permissions::OsCapturePermission::Denied => WebView_CaptureAuthorization::Denied,
+        zendia_browser_core::permissions::OsCapturePermission::NotDetermined => {
+            WebView_CaptureAuthorization::NotDetermined
+        }
+    }
+}
+
 fn ui_info(locale: &str) -> Hub_UIInfo {
     let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
-    let location_authorization = has_location_source.then_some(Core_GeolocationAuthorization::Authorized);
+    let location_authorization = has_location_source.then(|| {
+        match zendia_browser_core::permissions::check_os_capture_permission(
+            zendia_browser_core::permissions::OsCaptureKind::Location,
+        ) {
+            zendia_browser_core::permissions::OsCapturePermission::Denied => Core_GeolocationAuthorization::Denied,
+            _ => Core_GeolocationAuthorization::Authorized,
+        }
+    });
+    #[cfg(target_os = "windows")]
+    let (microphone_authorization, camera_authorization) = (
+        Some(to_hub_capture_auth(
+            zendia_browser_core::permissions::check_os_capture_permission(
+                zendia_browser_core::permissions::OsCaptureKind::Microphone,
+            ),
+        )),
+        Some(to_hub_capture_auth(
+            zendia_browser_core::permissions::check_os_capture_permission(
+                zendia_browser_core::permissions::OsCaptureKind::Camera,
+            ),
+        )),
+    );
+    #[cfg(target_os = "linux")]
+    let (microphone_authorization, camera_authorization) = (
+        None,
+        zendia_browser_core::permissions::is_running_in_flatpak().then(|| {
+            to_hub_capture_auth(zendia_browser_core::permissions::check_os_capture_permission(
+                zendia_browser_core::permissions::OsCaptureKind::Camera,
+            ))
+        }),
+    );
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let (microphone_authorization, camera_authorization) = (None, None);
+
+    let (prefers_reduced_motion, prefers_more_contrast) = {
+        let desktop = zendia::ui::liquid_glass::appearance::GlassAppearance::from_desktop();
+        (desktop.reduce_motion, desktop.increase_contrast)
+    };
     let gpu_info = freya_winit::probe_presentation_gpu();
     let presentation_gpu_device = gpu_info.as_ref().map(|info| Gfx_GpuDeviceIdentity {
         bytes: info.device_identity.to_vec(),
@@ -46,8 +107,8 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         has_spell_checker: true,
         spell_checker_learns_for_every_tag: true,
         spell_checker_can_suggest: false,
-        microphone_authorization: None,
-        camera_authorization: None,
+        microphone_authorization,
+        camera_authorization,
         location_authorization,
         supports_selection_clipboard: false,
         scrollbars_always_shown: !cfg!(target_os = "macos"),
@@ -58,8 +119,8 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         reports_scroll_momentum: false,
         scrolls_elastically: false,
         scrollbar_track_press_jumps: false,
-        prefers_reduced_motion: false,
-        prefers_more_contrast: false,
+        prefers_reduced_motion,
+        prefers_more_contrast,
         preferred_languages: vec![Utf8String::from(locale)],
         presentation_gpu_device,
         presentation_drm_format_modifiers,
@@ -452,6 +513,8 @@ fn report_windows_fatal_error(title: &str, detail: &str) {
 }
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    zendia_browser_core::notifications::init_windows_aumid();
     #[cfg(windows)]
     {
         let prev = std::panic::take_hook();
@@ -544,6 +607,44 @@ fn main() {
     }
 
     if let Some(relaunch) = zendia::updater::take_pending_relaunch() {
+        #[cfg(target_os = "windows")]
+        if let Some(msi_path) = relaunch.msi_installer.as_ref() {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            let pid = std::process::id();
+            let script_path = std::env::temp_dir().join(format!("zendia-apply-update-{pid}.ps1"));
+            let script = zendia_browser_core::updater::build_windows_msi_update_script(
+                pid,
+                msi_path,
+                &relaunch.executable,
+                &relaunch.args,
+                &script_path,
+            );
+            if let Err(err) = std::fs::write(&script_path, script) {
+                eprintln!("zendia: failed to write Windows updater script {}: {err}", script_path.display());
+                std::process::exit(1);
+            }
+            if let Err(err) = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-File",
+                ])
+                .arg(&script_path)
+                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+                .spawn()
+            {
+                eprintln!("zendia: failed to spawn Windows MSI updater: {err}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
+
         let mut cmd = std::process::Command::new(&relaunch.executable);
         cmd.args(&relaunch.args).env("ZENDIA_RESTORE_SESSION_ONCE", "1");
         #[cfg(unix)]

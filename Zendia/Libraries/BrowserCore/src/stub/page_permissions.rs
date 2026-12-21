@@ -364,6 +364,13 @@ impl StubBackend {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.page_permissions.pending.insert((view_id, answer_id), pending);
         }
+        let (screen_sources, selected_screen_source) = if kind == PermissionPromptKind::ScreenShare {
+            let sources = crate::screen_capture::enumerate_windows_display_sources();
+            let first = sources.first().map(|s| s.id.clone());
+            (sources, first)
+        } else {
+            (Vec::new(), None)
+        };
         self.feed_permission_prompt(PermissionPrompt {
             answer_id,
             view_id,
@@ -383,8 +390,8 @@ impl StubBackend {
             selected_audio_device: None,
             video_devices: Vec::new(),
             selected_video_device: None,
-            screen_sources: Vec::new(),
-            selected_screen_source: None,
+            screen_sources,
+            selected_screen_source,
             shown_reported: false,
             detail,
         });
@@ -469,8 +476,13 @@ impl StubBackend {
                     });
                 }
                 if allowed && let Some(source) = self.current_tab_source() {
-                    // NB: The desktop's picker comes next; the page hears once it is answered.
-                    source.start_display_capture(tab_id, prompt.view_id, prompt.answer_id);
+                    // NB: On Linux the desktop portal picker comes next; on Windows the chosen source starts now.
+                    source.start_display_capture(
+                        tab_id,
+                        prompt.view_id,
+                        prompt.answer_id,
+                        prompt.selected_screen_source.as_deref(),
+                    );
                     return;
                 }
                 granted(false)

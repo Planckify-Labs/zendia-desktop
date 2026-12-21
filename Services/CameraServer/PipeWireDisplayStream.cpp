@@ -29,11 +29,20 @@ public:
 
     ErrorOr<void> start(int pipewire_fd, u32 node_id, Camera::StreamRequest request)
     {
+        ArmedScopeGuard close_fd_on_error = [&] {
+            if (pipewire_fd >= 0)
+                ::close(pipewire_fd);
+        };
         pw_init(nullptr, nullptr);
         m_loop = pw_thread_loop_new("Ladybird screen", nullptr);
         if (!m_loop)
             return Error::from_string_literal("Unable to create the screen's PipeWire loop");
-        m_context = pw_context_new(pw_thread_loop_get_loop(m_loop), nullptr, 0);
+        // Locked memory and real-time priority are unnecessary here, and the Linux sandbox permits neither.
+        auto* context_properties = pw_properties_new(
+            "mem.allow-mlock", "false",
+            "module.rt", "false",
+            nullptr);
+        m_context = pw_context_new(pw_thread_loop_get_loop(m_loop), context_properties, 0);
         if (!m_context)
             return Error::from_string_literal("Unable to create the screen's PipeWire context");
         if (pw_thread_loop_start(m_loop) < 0)
@@ -43,6 +52,7 @@ public:
         ScopeGuard unlock = [&] { pw_thread_loop_unlock(m_loop); };
 
         // NB: The connection is the portal's, which lets it read the shared stream alone. PipeWire takes the descriptor.
+        close_fd_on_error.disarm();
         m_core = pw_context_connect_fd(m_context, pipewire_fd, nullptr, 0);
         if (!m_core)
             return Error::from_string_literal("Unable to connect to PipeWire for the screen");
@@ -74,7 +84,7 @@ public:
         }();
         pw_stream_add_listener(m_stream, &m_stream_listener, &stream_events, this);
 
-        // Screens give BGRx or BGRA, at their own size; as the page asked, at most 30 pictures a second by default.
+        // Screens give BGRx/BGRA or RGBx/RGBA (wlroots/Sway/Hyprland/NVIDIA); negotiate all four.
         static constexpr u32 MAXIMUM_FRAME_RATE = 60;
         auto wanted_frame_rate = min(request.frame_rate ? request.frame_rate : DEFAULT_FRAME_RATE, MAXIMUM_FRAME_RATE);
         u8 buffer[1024];
@@ -91,7 +101,7 @@ public:
             SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
             SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
             SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-            SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(3, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA),
+            SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_RGBA),
             SPA_FORMAT_VIDEO_size, SPA_POD_CHOICE_RANGE_Rectangle(&default_size, &minimum_size, &maximum_size),
             SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&frame_rate, &minimum_frame_rate, &maximum_frame_rate)));
 
@@ -141,7 +151,15 @@ private:
         if (id != SPA_PARAM_Format || !param)
             return;
         spa_video_info_raw info {};
-        if (spa_format_video_raw_parse(param, &info) < 0 || (info.format != SPA_VIDEO_FORMAT_BGRx && info.format != SPA_VIDEO_FORMAT_BGRA)) {
+        if (spa_format_video_raw_parse(param, &info) < 0) {
+            end();
+            return;
+        }
+        if (info.format == SPA_VIDEO_FORMAT_BGRx || info.format == SPA_VIDEO_FORMAT_BGRA) {
+            m_format = PixelFormat::BGRA;
+        } else if (info.format == SPA_VIDEO_FORMAT_RGBx || info.format == SPA_VIDEO_FORMAT_RGBA) {
+            m_format = PixelFormat::RGBA;
+        } else {
             end();
             return;
         }
@@ -182,7 +200,7 @@ private:
             auto bytes_per_row = chunk.stride > 0 ? static_cast<size_t>(chunk.stride) : static_cast<size_t>(m_width * 4);
             if (!(chunk.flags & SPA_CHUNK_FLAG_CORRUPTED) && size >= bytes_per_row * m_height) {
                 m_listener->frame_arrived(RawFrame {
-                    .format = PixelFormat::BGRA,
+                    .format = m_format,
                     .width = m_width,
                     .height = m_height,
                     .data = { static_cast<u8 const*>(data.data) + offset, size },
@@ -200,6 +218,7 @@ private:
     pw_core* m_core { nullptr };
     pw_stream* m_stream { nullptr };
     spa_hook m_stream_listener {};
+    PixelFormat m_format { PixelFormat::BGRA };
     u32 m_width { 0 };
     u32 m_height { 0 };
     bool m_ended { false };

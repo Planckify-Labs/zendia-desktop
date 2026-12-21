@@ -81,12 +81,120 @@ pub fn enter_sandbox(profile: &SandboxProfile) -> Result<SandboxOutcome, Sandbox
         linux::enter(profile)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::enter(profile)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = profile;
         Ok(SandboxOutcome::Degraded {
             reason: "OS sandbox not implemented for this platform yet".to_string(),
         })
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use super::{SandboxError, SandboxOutcome, SandboxProfile};
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
+        JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
+        JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+        JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, SetProcessMitigationPolicy,
+    };
+
+    pub fn enter(profile: &SandboxProfile) -> Result<SandboxOutcome, SandboxError> {
+        // 1. Apply kernel process mitigations (block remote/low-IL DLL loads, disable legacy extension points).
+        //    Avoid ProcessStrictHandleCheckPolicy because benign invalid-handle probes inside Windows system DLLs
+        //    (WinHTTP/SChannel/COM) raise STATUS_INVALID_HANDLE. Each policy struct is a single `DWORD` (`u32`) bitfield.
+        // NoRemoteImages (0x1) | NoLowMandatoryLabelImages (0x2)
+        let img_policy: u32 = 0x1 | 0x2;
+        let _ = unsafe {
+            SetProcessMitigationPolicy(
+                ProcessImageLoadPolicy,
+                (&img_policy as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>(),
+            )
+        };
+
+        // DisableExtensionPoints (0x1)
+        let ext_policy: u32 = 0x1;
+        let _ = unsafe {
+            SetProcessMitigationPolicy(
+                ProcessExtensionPointDisablePolicy,
+                (&ext_policy as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>(),
+            )
+        };
+
+        // 2. Confine the service in an anonymous Win32 Job Object (UI restrictions + no child process spawning for
+        //    profiles that never exec external binaries).
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Ok(SandboxOutcome::Degraded {
+                reason: "CreateJobObjectW failed; process mitigations applied".to_string(),
+            });
+        }
+
+        let allow_children = matches!(
+            profile,
+            SandboxProfile::AgentServer { .. } | SandboxProfile::DownloadServer { .. }
+        );
+
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if !allow_children {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        }
+        let ok_limits = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+
+        if !allow_children {
+            let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
+                    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+                    | JOB_OBJECT_UILIMIT_EXITWINDOWS
+                    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+                    | JOB_OBJECT_UILIMIT_HANDLES
+                    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+                    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+                    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
+            };
+            let _ = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectBasicUIRestrictions,
+                    (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast::<c_void>(),
+                    std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+                )
+            };
+        }
+
+        // Intentionally leak the Job handle for the lifetime of this service process so the job persists until exit.
+        let assigned = unsafe { AssignProcessToJobObject(job, GetCurrentProcess()) };
+        if ok_limits != 0 && assigned != 0 {
+            Ok(SandboxOutcome::Enforced)
+        } else {
+            Ok(SandboxOutcome::Degraded {
+                reason: "Windows Job Object confinement unavailable (parent job may restrict nesting); process mitigations active"
+                    .to_string(),
+            })
+        }
     }
 }
 

@@ -55,7 +55,12 @@ fn load_manifest(dir: &Path) -> Result<(Value, String), String> {
     )
     .map_err(|error| format!("plugin.json: {error}"))?;
     let entry = manifest.get("entry").and_then(Value::as_str).unwrap_or("main.luau");
-    if entry.contains("..") || entry.starts_with('/') {
+    if entry.contains("..")
+        || entry.starts_with('/')
+        || entry.starts_with('\\')
+        || entry.contains(':')
+        || Path::new(entry).is_absolute()
+    {
         return Err("the entry script must be inside the plugin".to_string());
     }
     let script = std::fs::read_to_string(dir.join(entry)).map_err(|error| format!("{entry}: {error}"))?;

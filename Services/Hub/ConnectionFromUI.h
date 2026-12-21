@@ -279,7 +279,10 @@ private:
     virtual void zendia_answer_page_request(u64 view_id, u64 answer_id, String answer_json) override;
     virtual void zendia_set_protocol_handlers(String handlers_json) override;
     virtual void zendia_set_display_source(u64 view_id, IPC::File pipewire_remote, u32 node_id) override;
+    virtual void zendia_set_display_source_target(u64 view_id, ByteString target_id) override;
     virtual void zendia_clear_display_source(u64 view_id) override;
+    virtual void zendia_set_camera_portal_fd(IPC::File pipewire_remote) override;
+    virtual void zendia_set_capture_muted(u64 view_id, bool is_camera, bool muted) override;
     virtual void zendia_answer_service_worker_request(u64 answer_id, String answer_json) override;
     virtual void zendia_dispatch_push(String scope_url, bool is_private, Optional<ByteBuffer> data) override;
     virtual void zendia_dispatch_push_subscription_change(String scope_url, bool is_private, String details_json) override;

@@ -455,10 +455,162 @@ async fn resolve_system_proxy(target_url: &str, scheme: TargetScheme, host: &str
         return portal_cands;
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    if let Some(win_cands) = lookup_windows_system_proxy(target_url, scheme, host) {
+        return win_cands;
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let _ = target_url;
 
     vec![ProxyCandidate::Direct]
+}
+
+#[cfg(target_os = "windows")]
+fn lookup_windows_system_proxy(target_url: &str, scheme: TargetScheme, host: &str) -> Option<Vec<ProxyCandidate>> {
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTOPROXY_AUTO_DETECT, WINHTTP_AUTOPROXY_CONFIG_URL,
+        WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A,
+        WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpCloseHandle,
+        WinHttpGetIEProxyConfigForCurrentUser, WinHttpGetProxyForUrl, WinHttpOpen,
+    };
+
+    unsafe fn pwstr_to_string(ptr: *mut u16) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) });
+        (!s.trim().is_empty()).then_some(s)
+    }
+
+    fn parse_winhttp_proxy_list(raw: &str, scheme: TargetScheme) -> Vec<ProxyCandidate> {
+        let wanted = match scheme {
+            TargetScheme::Https => "https",
+            TargetScheme::Http => "http",
+            TargetScheme::Ftp => "ftp",
+        };
+        let mut typed: Option<String> = None;
+        let mut generic: Option<String> = None;
+        let mut socks: Option<String> = None;
+
+        for token in raw.split([';', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some((proto, addr)) = token.split_once('=') {
+                let p = proto.trim().to_ascii_lowercase();
+                if p == wanted {
+                    typed = Some(format!("http://{}", addr.trim()));
+                } else if p == "socks" {
+                    socks = Some(format!("socks5://{}", addr.trim()));
+                }
+            } else if generic.is_none() {
+                if token.contains("://") {
+                    generic = Some(token.to_string());
+                } else {
+                    generic = Some(format!("http://{token}"));
+                }
+            }
+        }
+        let chosen = typed.or(generic).or(socks);
+        chosen
+            .and_then(|u| parse_single_proxy_url(&u, None, None))
+            .map(|c| vec![c])
+            .unwrap_or_default()
+    }
+
+    let mut ie_cfg: WINHTTP_CURRENT_USER_IE_PROXY_CONFIG = unsafe { std::mem::zeroed() };
+    if unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut ie_cfg) } == 0 {
+        return None;
+    }
+
+    let proxy_str = unsafe { pwstr_to_string(ie_cfg.lpszProxy) };
+    let bypass_str = unsafe { pwstr_to_string(ie_cfg.lpszProxyBypass) };
+    let auto_url_str = unsafe { pwstr_to_string(ie_cfg.lpszAutoConfigUrl) };
+    let auto_detect = ie_cfg.fAutoDetect != 0;
+
+    unsafe {
+        if !ie_cfg.lpszProxy.is_null() {
+            GlobalFree(ie_cfg.lpszProxy.cast());
+        }
+        if !ie_cfg.lpszProxyBypass.is_null() {
+            GlobalFree(ie_cfg.lpszProxyBypass.cast());
+        }
+        if !ie_cfg.lpszAutoConfigUrl.is_null() {
+            GlobalFree(ie_cfg.lpszAutoConfigUrl.cast());
+        }
+    }
+
+    // 1. WPAD / PAC auto-proxy resolution if configured.
+    if auto_detect || auto_url_str.is_some() {
+        let ua: Vec<u16> = "Zendia/1.0\0".encode_utf16().collect();
+        let session = unsafe {
+            WinHttpOpen(
+                ua.as_ptr(),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if !session.is_null() {
+            let mut opts: WINHTTP_AUTOPROXY_OPTIONS = unsafe { std::mem::zeroed() };
+            let auto_url_w: Option<Vec<u16>> = auto_url_str
+                .as_deref()
+                .map(|u| u.encode_utf16().chain(std::iter::once(0)).collect());
+            if let Some(ref w) = auto_url_w {
+                opts.dwFlags = WINHTTP_AUTOPROXY_CONFIG_URL;
+                opts.lpszAutoConfigUrl = w.as_ptr();
+            } else {
+                opts.dwFlags = WINHTTP_AUTOPROXY_AUTO_DETECT;
+                opts.dwAutoDetectFlags = WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A;
+            }
+            opts.fAutoLogonIfChallenged = 1;
+            let target_w: Vec<u16> = target_url.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut info: WINHTTP_PROXY_INFO = unsafe { std::mem::zeroed() };
+            let ok = unsafe { WinHttpGetProxyForUrl(session, target_w.as_ptr(), &mut opts, &mut info) };
+            unsafe { WinHttpCloseHandle(session) };
+            if ok != 0 {
+                let resolved = unsafe { pwstr_to_string(info.lpszProxy) };
+                unsafe {
+                    if !info.lpszProxy.is_null() {
+                        GlobalFree(info.lpszProxy.cast());
+                    }
+                    if !info.lpszProxyBypass.is_null() {
+                        GlobalFree(info.lpszProxyBypass.cast());
+                    }
+                }
+                if let Some(raw) = resolved {
+                    let cands = parse_winhttp_proxy_list(&raw, scheme);
+                    if !cands.is_empty() {
+                        return Some(cands);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Manual Windows Internet Settings proxy.
+    let raw_proxy = proxy_str?;
+    if let Some(bypass) = bypass_str {
+        let host_lower = host.to_ascii_lowercase();
+        for rule in bypass.split([';', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
+            let r = rule.to_ascii_lowercase();
+            if r == "<local>" && !host_lower.contains('.') {
+                return Some(vec![ProxyCandidate::Direct]);
+            }
+            if r == host_lower
+                || r.strip_prefix("*.").is_some_and(|suf| host_lower.ends_with(suf))
+                || r.strip_prefix('.').is_some_and(|suf| host_lower.ends_with(suf))
+            {
+                return Some(vec![ProxyCandidate::Direct]);
+            }
+        }
+    }
+    let cands = parse_winhttp_proxy_list(&raw_proxy, scheme);
+    (!cands.is_empty()).then_some(cands)
 }
 
 #[cfg(target_os = "linux")]

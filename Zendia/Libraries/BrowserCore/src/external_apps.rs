@@ -9,7 +9,10 @@
 //! shared-mime-info's `globs2`) and launches through `gio` or `xdg-open`; macOS (Launch Services) and Windows (the
 //! registry's URL associations) are to come, and say they have no application until then.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
 /// An application that opens links of a scheme.
@@ -60,28 +63,136 @@ pub fn default_app_for_scheme(scheme: &str) -> Option<ExternalApp> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::System::Registry::{
-            HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW,
+            HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
         };
+        use windows_sys::Win32::UI::Shell::{
+            ASSOCF_NONE, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW,
+        };
+
+        fn read_reg_string(root: HKEY, subkey: &str, value: &str) -> Option<String> {
+            let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut hkey: HKEY = std::ptr::null_mut();
+            if unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+                return None;
+            }
+            let val_w: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut ty: u32 = 0;
+            let mut len: u32 = 0;
+            let rc = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    val_w.as_ptr(),
+                    std::ptr::null(),
+                    &mut ty,
+                    std::ptr::null_mut(),
+                    &mut len,
+                )
+            };
+            if rc != 0 || ty != REG_SZ || len == 0 {
+                unsafe { RegCloseKey(hkey) };
+                return None;
+            }
+            let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+            let rc2 = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    val_w.as_ptr(),
+                    std::ptr::null(),
+                    &mut ty,
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            unsafe { RegCloseKey(hkey) };
+            if rc2 != 0 {
+                return None;
+            }
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            Some(String::from_utf16_lossy(&buf[..end]))
+        }
+
+        fn assoc_query(assoc: &str, str_kind: i32) -> Option<String> {
+            let assoc_w: Vec<u16> = assoc.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut needed: u32 = 0;
+            let hr = unsafe {
+                AssocQueryStringW(
+                    ASSOCF_NONE,
+                    str_kind,
+                    assoc_w.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    &mut needed,
+                )
+            };
+            if needed <= 1 || (hr != 0 && hr != 1) {
+                return None;
+            }
+            let mut buf = vec![0u16; needed as usize];
+            let hr2 = unsafe {
+                AssocQueryStringW(
+                    ASSOCF_NONE,
+                    str_kind,
+                    assoc_w.as_ptr(),
+                    std::ptr::null(),
+                    buf.as_mut_ptr(),
+                    &mut needed,
+                )
+            };
+            if hr2 != 0 {
+                return None;
+            }
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+            (!s.is_empty()).then_some(s)
+        }
+
         let scheme = scheme.to_ascii_lowercase();
         if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
             return None;
         }
-        let subkey: Vec<u16> = format!("{scheme}\\shell\\open\\command")
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut hkey = std::ptr::null_mut();
-        // SAFETY: `subkey` is NUL-terminated UTF-16; `hkey` is closed immediately on success.
-        let rc = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
-        if rc != 0 {
+        let user_choice_progid = read_reg_string(
+            HKEY_CURRENT_USER,
+            &format!("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice"),
+            "ProgId",
+        );
+        let has_hkcr = {
+            let subkey: Vec<u16> = format!("{scheme}\\shell\\open\\command")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut hkey: HKEY = std::ptr::null_mut();
+            let ok = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, subkey.as_ptr(), 0, KEY_READ, &mut hkey) } == 0;
+            if ok {
+                unsafe { RegCloseKey(hkey) };
+            }
+            ok
+        };
+        if user_choice_progid.is_none() && !has_hkcr {
             return None;
         }
-        unsafe { RegCloseKey(hkey) };
+        let assoc_key = user_choice_progid.as_deref().unwrap_or(&scheme);
+        let exe_path = assoc_query(assoc_key, ASSOCSTR_EXECUTABLE).map(PathBuf::from);
+        let friendly = assoc_query(assoc_key, ASSOCSTR_FRIENDLYAPPNAME)
+            .or_else(|| {
+                exe_path
+                    .as_deref()
+                    .and_then(|p| p.file_stem())
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| format!("Windows handler for {scheme}:"));
+        let id = user_choice_progid.unwrap_or_else(|| format!("windows-scheme:{scheme}"));
+        let is_zendia = id.to_ascii_lowercase().starts_with("zendia")
+            || exe_path
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("zendia.exe"));
         Some(ExternalApp {
-            id: format!("windows-scheme:{scheme}"),
-            name: format!("Windows handler for {scheme}:"),
-            path: None,
-            is_zendia: false,
+            id,
+            name: friendly,
+            path: exe_path,
+            is_zendia,
         })
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -123,12 +234,14 @@ pub fn launch(app: &ExternalApp, url: &str) -> bool {
 }
 
 /// Whether a desktop entry id names Zendia.
+#[cfg(any(target_os = "linux", test))]
 fn is_zendia_entry(id: &str) -> bool {
     let id = id.to_ascii_lowercase();
     id == format!("{}.desktop", crate::desktop::app_id()) || id.starts_with("zendia")
 }
 
 /// The `.desktop` file of `id` in the XDG data directories.
+#[cfg(any(target_os = "linux", test))]
 fn find_desktop_entry(id: &str) -> Option<PathBuf> {
     let mut dirs = Vec::new();
     match std::env::var_os("XDG_DATA_HOME").filter(|dir| !dir.is_empty()) {
@@ -174,13 +287,110 @@ pub fn desktop_entry_name(entry: &str) -> Option<String> {
 }
 
 /// The file name patterns (`*.png`) for a MIME type (`image/png`) or a whole kind (`image/*`, as `prefix`
-/// `image/`), from shared-mime-info's `globs2`.
+/// `image/`), from shared-mime-info's `globs2` on Unix or the Windows MIME database + built-in map on Windows.
 pub fn glob_patterns_for_mime(mime: &str) -> Vec<String> {
     let mime = mime.trim().to_ascii_lowercase();
-    let Some(globs) = read_globs2() else {
-        return Vec::new();
+    if let Some(globs) = read_globs2() {
+        let patterns = patterns_from_globs2(&globs, &mime);
+        if !patterns.is_empty() {
+            return patterns;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let reg_patterns = windows_mime_patterns(&mime);
+        if !reg_patterns.is_empty() {
+            return reg_patterns;
+        }
+    }
+    builtin_mime_patterns(&mime)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_mime_patterns(mime: &str) -> Vec<String> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CLASSES_ROOT, KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
-    patterns_from_globs2(&globs, &mime)
+    if mime.ends_with("/*") {
+        return Vec::new();
+    }
+    let subkey: Vec<u16> = format!("MIME\\Database\\Content Type\\{mime}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut hkey: HKEY = std::ptr::null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, subkey.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+        return Vec::new();
+    }
+    let val_w: Vec<u16> = "Extension\0".encode_utf16().collect();
+    let mut ty: u32 = 0;
+    let mut len: u32 = 0;
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            std::ptr::null_mut(),
+            &mut len,
+        )
+    };
+    if rc != 0 || ty != REG_SZ || len == 0 {
+        unsafe { RegCloseKey(hkey) };
+        return Vec::new();
+    }
+    let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+    let rc2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null(),
+            &mut ty,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if rc2 != 0 {
+        return Vec::new();
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let ext = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    if let Some(stripped) = ext.strip_prefix('.')
+        && !stripped.is_empty()
+    {
+        return vec![format!("*.{stripped}")];
+    }
+    Vec::new()
+}
+
+fn builtin_mime_patterns(mime: &str) -> Vec<String> {
+    let list: &[&str] = match mime {
+        "image/*" => &["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp", "*.svg", "*.avif", "*.ico"],
+        "video/*" => &["*.mp4", "*.webm", "*.mkv", "*.mov", "*.avi", "*.m4v"],
+        "audio/*" => &["*.mp3", "*.wav", "*.ogg", "*.flac", "*.m4a", "*.aac", "*.opus"],
+        "text/*" => &["*.txt", "*.csv", "*.md", "*.html", "*.htm", "*.css", "*.js", "*.json", "*.xml"],
+        "image/png" => &["*.png"],
+        "image/jpeg" => &["*.jpg", "*.jpeg"],
+        "image/gif" => &["*.gif"],
+        "image/webp" => &["*.webp"],
+        "image/svg+xml" => &["*.svg"],
+        "image/bmp" => &["*.bmp"],
+        "image/avif" => &["*.avif"],
+        "video/mp4" => &["*.mp4", "*.m4v"],
+        "video/webm" => &["*.webm"],
+        "audio/mpeg" => &["*.mp3"],
+        "audio/wav" => &["*.wav"],
+        "audio/ogg" => &["*.ogg"],
+        "application/pdf" => &["*.pdf"],
+        "application/json" => &["*.json"],
+        "application/zip" => &["*.zip"],
+        "text/plain" => &["*.txt"],
+        "text/csv" => &["*.csv"],
+        "text/html" => &["*.html", "*.htm"],
+        _ => &[],
+    };
+    list.iter().map(|s| (*s).to_string()).collect()
 }
 
 fn read_globs2() -> Option<String> {

@@ -140,7 +140,19 @@ void CaptureDevices::attach_ring(CaptureSubscriberId subscriber_id, SharedAudioF
         return;
     VERIFY(ring.sample_rate() == device->specification->sample_rate());
     VERIFY(ring.channel_count() == device->specification->channel_count());
-    device->fanout->add_ring(subscriber_id, move(ring));
+    device->fanout->add_ring(subscriber_id, move(ring), subscriber->muted);
+}
+
+void CaptureDevices::set_muted(CaptureSubscriberId subscriber_id, bool muted)
+{
+    auto subscriber = m_subscribers.get(subscriber_id);
+    if (!subscriber.has_value())
+        return;
+    subscriber->muted = muted;
+    auto device = m_devices.get(subscriber->device_id);
+    if (!device.has_value())
+        return;
+    device->fanout->set_muted(subscriber_id, muted);
 }
 
 void CaptureDevices::unsubscribe(CaptureSubscriberId subscriber_id)
@@ -162,18 +174,31 @@ void CaptureDevices::Fanout::deliver(ReadonlyBytes interleaved_samples, Monotoni
 {
     ReadonlySpan<float> samples { reinterpret_cast<float const*>(interleaved_samples.data()), interleaved_samples.size() / sizeof(float) };
     MutexLocker locker(m_mutex);
-    for (auto& [subscriber_id, ring] : m_rings) {
-        if (samples.size() % ring.channel_count() != 0)
+    for (auto& [subscriber_id, entry] : m_rings) {
+        if (samples.size() % entry.ring.channel_count() != 0)
             continue;
-        // A ring whose reader has fallen behind loses what does not fit.
-        (void)ring.try_push_captured(samples, captured_at);
+        if (entry.muted) {
+            if (m_silence.size() < samples.size())
+                m_silence.resize(samples.size());
+            // A ring whose reader has fallen behind loses what does not fit.
+            (void)entry.ring.try_push_captured(m_silence.span().trim(samples.size()), captured_at);
+        } else {
+            (void)entry.ring.try_push_captured(samples, captured_at);
+        }
     }
 }
 
-void CaptureDevices::Fanout::add_ring(CaptureSubscriberId subscriber_id, SharedAudioFrameRing ring)
+void CaptureDevices::Fanout::add_ring(CaptureSubscriberId subscriber_id, SharedAudioFrameRing ring, bool muted)
 {
     MutexLocker locker(m_mutex);
-    m_rings.set(subscriber_id, move(ring));
+    m_rings.set(subscriber_id, RingEntry { .ring = move(ring), .muted = muted });
+}
+
+void CaptureDevices::Fanout::set_muted(CaptureSubscriberId subscriber_id, bool muted)
+{
+    MutexLocker locker(m_mutex);
+    if (auto entry = m_rings.get(subscriber_id); entry.has_value())
+        entry->muted = muted;
 }
 
 void CaptureDevices::Fanout::remove_ring(CaptureSubscriberId subscriber_id)

@@ -23,6 +23,9 @@ public:
     explicit AudioServerControlClient(NonnullOwnPtr<IPC::Transport>);
     virtual ~AudioServerControlClient() override;
 
+    // The input devices the AudioServer has reported, with any user preference marked default.
+    Vector<Audio::AudioDeviceInfo> const& input_devices() const { return m_input_devices; }
+
     // A client of the tab asks to capture from the device for a page; the holder answers with capture_decided.
     Function<void(u64 tab_id, u64 request_id, ByteString const& device_id, Audio::PlaybackGroupId)> on_capture_requested;
     Function<void(u64 tab_id, Audio::PlaybackGroupId, Audio::Audibility)> on_playback_group_audibility_changed;
@@ -32,9 +35,12 @@ public:
 
 private:
     virtual void die() override;
+    virtual void input_devices_changed(Vector<Audio::AudioDeviceInfo> devices) override;
     virtual void capture_requested(u64 tab_id, u64 request_id, ByteString device_id, Audio::PlaybackGroupId group) override;
     virtual void playback_group_audibility_changed(u64 tab_id, Audio::PlaybackGroupId group, Audio::Audibility audibility) override;
     virtual void capture_activity_changed(u64 tab_id, Audio::PlaybackGroupId group, bool capturing) override;
+
+    Vector<Audio::AudioDeviceInfo> m_input_devices;
 };
 
 }

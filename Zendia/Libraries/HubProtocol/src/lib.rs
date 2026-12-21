@@ -379,7 +379,10 @@ pub fn spawn_hub_with_env(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+        use std::process::Stdio;
+        use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         let (ours, theirs) = Transport::create_paired()?;
@@ -408,6 +411,31 @@ pub fn spawn_hub_with_env(
             );
         for (key, value) in extra_env {
             command.env(key, value);
+        }
+        // When launched as a GUI app (no attached console or redirected stderr), route Hub's stdout/stderr
+        // (including all helper process logs via HelperOutputRelay) to `%LOCALAPPDATA%\zendia\logs\zendia.log`.
+        let has_inherited_stderr = unsafe {
+            let h = GetStdHandle(STD_ERROR_HANDLE);
+            !h.is_null() && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN
+        };
+        if !has_inherited_stderr
+            && let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())
+        {
+            let log_dir = PathBuf::from(local_app_data).join("zendia").join("logs");
+            if std::fs::create_dir_all(&log_dir).is_ok() {
+                let current_log = log_dir.join("zendia.log");
+                let prev_log = log_dir.join("zendia.previous.log");
+                if current_log.exists() {
+                    let _ = std::fs::rename(&current_log, &prev_log);
+                }
+                if let Ok(log_file) = std::fs::File::create(&current_log) {
+                    if let Ok(log_err) = log_file.try_clone() {
+                        command.stdout(Stdio::from(log_file)).stderr(Stdio::from(log_err));
+                    } else {
+                        command.stderr(Stdio::from(log_file));
+                    }
+                }
+            }
         }
         let child = command.spawn()?;
         drop(theirs);

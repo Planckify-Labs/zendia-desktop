@@ -46,12 +46,31 @@ pub fn downloads_store_profile_path() -> Option<PathBuf> {
     active_profile_dir().map(|dir| dir.join("downloads").join("downloads.json"))
 }
 
-/// Returns the default destination directory for user downloads (`$ZENDIA_DOWNLOAD_DIR` or `$HOME/Downloads`).
+/// Returns the default destination directory for user downloads (`$ZENDIA_DOWNLOAD_DIR`, Windows Known Folder
+/// `FOLDERID_Downloads`, or `$HOME/Downloads`).
 pub fn default_user_downloads_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("ZENDIA_DOWNLOAD_DIR")
         && !custom.trim().is_empty()
     {
         return PathBuf::from(custom);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
+        let mut raw: *mut u16 = std::ptr::null_mut();
+        let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut raw) };
+        if hr == 0 && !raw.is_null() {
+            let mut len = 0usize;
+            while unsafe { *raw.add(len) } != 0 {
+                len += 1;
+            }
+            let path = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+            unsafe { CoTaskMemFree(raw.cast()) };
+            if !path.trim().is_empty() {
+                return PathBuf::from(path);
+            }
+        }
     }
     if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
         && !home.trim().is_empty()

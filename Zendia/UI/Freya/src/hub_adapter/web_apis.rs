@@ -49,17 +49,26 @@ fn display_sessions()
     SESSIONS.get_or_init(Default::default)
 }
 
+/// Active Windows screen-sharing views (`getDisplayMedia()`), tracked so Stop Sharing clears them cleanly.
+#[cfg(target_os = "windows")]
+fn windows_display_sessions() -> &'static std::sync::Mutex<std::collections::HashSet<u64>> {
+    static SESSIONS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+    SESSIONS.get_or_init(Default::default)
+}
+
 impl HubTabAdapter {
-    /// The user allowed a page to share: the desktop's picker asks what (off the UI thread), the engine gets the stream
-    /// for the tab, and the page hears.
+    /// The user allowed a page to share: the desktop's picker asks what (off the UI thread on Linux) or uses the
+    /// chosen monitor/window target on Windows, the engine gets the stream for the tab, and the page hears.
     pub(super) fn start_display_capture(
         &self,
         tab_id: zendia_browser_core::model::TabId,
         view_id: u64,
         answer_id: u64,
+        target_id: Option<&str>,
     ) {
         #[cfg(target_os = "linux")]
         {
+            let _ = target_id;
             let core = self.core.clone();
             let _ = std::thread::Builder::new()
                 .name("zendia-screen-cast".into())
@@ -93,9 +102,26 @@ impl HubTabAdapter {
                     }
                 });
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
         {
-            let _ = tab_id;
+            let chosen = target_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("monitor-index:0");
+            hub::connection().post_or_log(server::ZendiaSetDisplaySourceTarget {
+                view_id,
+                target_id: libipc_rust::wire::ByteString(chosen.as_bytes().to_vec()),
+            });
+            windows_display_sessions()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .insert(view_id);
+            self.core.feed_tab_device_usage(tab_id, None, None, Some(true), None);
+            send_page_request_answer(view_id, answer_id, r#"{"granted":true}"#);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        {
+            let _ = (tab_id, target_id);
             send_page_request_answer(view_id, answer_id, r#"{"granted":false}"#);
         }
     }
@@ -114,7 +140,19 @@ impl HubTabAdapter {
                     .feed_tab_device_usage(self.tab_id_for_view(view_id), None, None, Some(false), None);
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            let removed = windows_display_sessions()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&view_id);
+            if removed {
+                hub::connection().post_or_log(server::ZendiaClearDisplaySource { view_id });
+                self.core
+                    .feed_tab_device_usage(self.tab_id_for_view(view_id), None, None, Some(false), None);
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = view_id;
     }
 

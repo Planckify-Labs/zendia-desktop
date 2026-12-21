@@ -154,6 +154,14 @@ pub fn local_midnight_unix_ms(now_ms: i64) -> i64 {
             return midnight_secs.saturating_mul(1000);
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        let offset = local_utc_offset_secs();
+        let local_secs = now_secs.saturating_add(offset);
+        let local_midnight = local_secs.div_euclid(86_400).saturating_mul(86_400);
+        return local_midnight.saturating_sub(offset).saturating_mul(1000);
+    }
+    #[cfg(not(target_os = "windows"))]
     now_secs.div_euclid(86_400).saturating_mul(86_400).saturating_mul(1000)
 }
 
@@ -246,6 +254,22 @@ pub fn local_utc_offset_secs() -> i64 {
             return tm.tm_gmtoff as i64;
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        const TIME_ZONE_ID_STANDARD: u32 = 1;
+        const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+        let mut tzi: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+        let mode = unsafe { GetTimeZoneInformation(&mut tzi) };
+        let bias_mins = match mode {
+            TIME_ZONE_ID_DAYLIGHT => i64::from(tzi.Bias) + i64::from(tzi.DaylightBias),
+            TIME_ZONE_ID_STANDARD => i64::from(tzi.Bias) + i64::from(tzi.StandardBias),
+            _ => i64::from(tzi.Bias),
+        };
+        // Windows `Bias` satisfies UTC = local + Bias, so local - UTC = -Bias.
+        return -bias_mins * 60;
+    }
+    #[cfg(not(target_os = "windows"))]
     0
 }
 

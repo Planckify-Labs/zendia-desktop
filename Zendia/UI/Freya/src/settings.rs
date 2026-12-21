@@ -158,6 +158,7 @@ impl Settings {
         settings.permission_defaults.block_new_notifications = policy_is_block("notifications");
         settings.permission_defaults.block_new_location = policy_is_block("geolocation");
         settings.permission_defaults.block_new_microphone = policy_is_block("microphone");
+        settings.permission_defaults.block_new_camera = policy_is_block("camera");
         settings.permission_defaults.block_new_autoplay = value
             .get("autoplay")
             .and_then(|obj| obj.get("policy"))

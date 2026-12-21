@@ -31,6 +31,9 @@ enum class PixelFormat : u8 {
     // Luma, blue chroma, luma, red chroma, for every two pixels.
     YUY2,
     BGRA,
+    RGBA,
+    // Motion JPEG compressed frames (decoded directly to I420 by FrameConversion).
+    MJPEG,
 };
 
 // A picture as a camera gave it, in one run of memory that is the camera's again once the callback returns.
@@ -76,6 +79,9 @@ public:
 
     // Opens the camera with the dom_device_id, or the default one if that is empty, as close to the request as it does.
     virtual ErrorOr<NonnullOwnPtr<CameraStream>> open(ByteString const& device_id, Camera::StreamRequest, NonnullRefPtr<CameraStreamListener>) = 0;
+
+    // Zendia: hands a Flatpak Camera portal PipeWire remote descriptor to the PipeWire backend (takes ownership).
+    virtual void set_pipewire_remote_fd(int) { }
 };
 
 // The cameras of the platform's backend that is built in; a build without one has no cameras.

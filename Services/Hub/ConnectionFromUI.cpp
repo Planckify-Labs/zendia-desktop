@@ -229,10 +229,31 @@ void ConnectionFromUI::zendia_set_display_source(u64 view_id, IPC::File pipewire
 #endif
 }
 
+void ConnectionFromUI::zendia_set_display_source_target(u64 view_id, ByteString target_id)
+{
+    if (auto* view = find_view(view_id))
+        view->zendia_set_display_source_target(move(target_id));
+}
+
 void ConnectionFromUI::zendia_clear_display_source(u64 view_id)
 {
     if (auto* view = find_view(view_id))
-        view->zendia_set_display_source(-1, 0);
+        view->zendia_clear_display_source();
+}
+
+void ConnectionFromUI::zendia_set_camera_portal_fd(IPC::File pipewire_remote)
+{
+#if !defined(AK_OS_WINDOWS)
+    WebView::WebContentClient::zendia_set_camera_portal_fd(pipewire_remote.take_fd());
+#else
+    (void)pipewire_remote;
+#endif
+}
+
+void ConnectionFromUI::zendia_set_capture_muted(u64 view_id, bool is_camera, bool muted)
+{
+    if (auto* view = find_view(view_id))
+        view->zendia_set_capture_muted(is_camera, muted);
 }
 
 void ConnectionFromUI::active_view_changed(Optional<u64> view_id)

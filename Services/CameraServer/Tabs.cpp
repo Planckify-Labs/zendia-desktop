@@ -73,6 +73,7 @@ ErrorOr<IPC::TransportHandle> Tabs::connect_client(u64 tab_id)
         Tabs::the().request_capture_permission(tab_id, device_id, page_label, move(on_decided));
     });
     connection->set_capture_permitted(m_tabs_with_capture_permission.contains(tab_id));
+    connection->set_capture_muted(m_tabs_with_muted_capture.contains(tab_id));
     connection->zendia_display_source = [tab_id] { return Tabs::the().display_source(tab_id); };
     connection->on_death = [tab_id, client_id] {
         Tabs::the().connection_died(tab_id, client_id);
@@ -95,7 +96,13 @@ ErrorOr<IPC::TransportHandle> Tabs::connect_client(u64 tab_id)
 void Tabs::zendia_set_display_source(u64 tab_id, int pipewire_fd, u32 node_id)
 {
     zendia_clear_display_source(tab_id);
-    m_display_sources.set(tab_id, { pipewire_fd, node_id });
+    m_display_sources.set(tab_id, { pipewire_fd, node_id, {} });
+}
+
+void Tabs::zendia_set_display_source_target(u64 tab_id, ByteString target_id)
+{
+    zendia_clear_display_source(tab_id);
+    m_display_sources.set(tab_id, { -1, 0, move(target_id) });
 }
 
 void Tabs::zendia_clear_display_source(u64 tab_id)
@@ -108,7 +115,20 @@ void Tabs::zendia_clear_display_source(u64 tab_id)
             connection->zendia_close_display_streams();
     }
 #if !defined(AK_OS_WINDOWS)
-    ::close(source->pipewire_fd);
+    if (source->pipewire_fd >= 0)
+        ::close(source->pipewire_fd);
+#endif
+}
+
+void Tabs::zendia_set_camera_portal_fd(int pipewire_fd)
+{
+    if (m_backend) {
+        m_backend->set_pipewire_remote_fd(pipewire_fd);
+    }
+#if !defined(AK_OS_WINDOWS)
+    else if (pipewire_fd >= 0) {
+        ::close(pipewire_fd);
+    }
 #endif
 }
 
@@ -123,6 +143,19 @@ void Tabs::set_capture_permission(u64 tab_id, bool granted)
         return;
     for (auto& [client_id, connection] : *connections)
         connection->set_capture_permitted(granted);
+}
+
+void Tabs::set_capture_muted(u64 tab_id, bool muted)
+{
+    if (muted)
+        m_tabs_with_muted_capture.set(tab_id);
+    else
+        m_tabs_with_muted_capture.remove(tab_id);
+    auto connections = m_tabs.get(tab_id);
+    if (!connections.has_value())
+        return;
+    for (auto& [client_id, connection] : *connections)
+        connection->set_capture_muted(muted);
 }
 
 void Tabs::request_capture_permission(u64 tab_id, ByteString const& device_id, u64 page_label, Function<void(bool)> on_decided)

@@ -506,7 +506,7 @@ impl StubBackend {
             }
             Command::SharingToggleMic { tab_id } => {
                 let target = self.resolve_target_tab(tab_id, "sharing.toggle_mic")?;
-                let sharing = {
+                let (sharing, muted) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let Some(entry) = state.model.tab_sharing.get_mut(&target) else {
                         return Ok(());
@@ -515,8 +515,11 @@ impl StubBackend {
                         return Ok(());
                     }
                     entry.microphone_muted = !entry.microphone_muted;
-                    Some(entry.clone())
+                    (Some(entry.clone()), entry.microphone_muted)
                 };
+                if let Some(source) = self.current_tab_source() {
+                    source.set_tab_capture_muted(target, false, muted);
+                }
                 self.bus.publish(Event::TabSharingChanged {
                     tab_id: target,
                     sharing,
@@ -525,7 +528,7 @@ impl StubBackend {
             }
             Command::SharingToggleCamera { tab_id } => {
                 let target = self.resolve_target_tab(tab_id, "sharing.toggle_camera")?;
-                let sharing = {
+                let (sharing, muted) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let Some(entry) = state.model.tab_sharing.get_mut(&target) else {
                         return Ok(());
@@ -534,8 +537,11 @@ impl StubBackend {
                         return Ok(());
                     }
                     entry.camera_muted = !entry.camera_muted;
-                    Some(entry.clone())
+                    (Some(entry.clone()), entry.camera_muted)
                 };
+                if let Some(source) = self.current_tab_source() {
+                    source.set_tab_capture_muted(target, true, muted);
+                }
                 self.bus.publish(Event::TabSharingChanged {
                     tab_id: target,
                     sharing,

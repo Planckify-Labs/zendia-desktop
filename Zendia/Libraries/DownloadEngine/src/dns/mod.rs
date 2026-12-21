@@ -147,13 +147,19 @@ pub fn lookup_hosts_file(host: &str) -> Vec<IpAddr> {
         return Vec::new();
     }
     #[cfg(unix)]
-    let hosts_path = std::path::Path::new("/etc/hosts");
+    let hosts_path = std::path::PathBuf::from("/etc/hosts");
     #[cfg(windows)]
-    let hosts_path = std::path::Path::new(r"C:\Windows\System32\drivers\etc\hosts");
+    let hosts_path = {
+        let sys_root = std::env::var_os("SystemRoot")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+        sys_root.join(r"System32\drivers\etc\hosts")
+    };
     #[cfg(not(any(unix, windows)))]
     return Vec::new();
 
-    let Ok(contents) = std::fs::read_to_string(hosts_path) else {
+    let Ok(contents) = std::fs::read_to_string(&hosts_path) else {
         return Vec::new();
     };
     let mut out = Vec::new();

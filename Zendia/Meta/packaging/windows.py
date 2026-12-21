@@ -309,7 +309,9 @@ class WindowsPackager:
                   Name="Zendia"
                   Description="Zendia Web Browser"
                   Target="[INSTALLFOLDER]bin\\zendia.exe"
-                  WorkingDirectory="INSTALLFOLDER"{shortcut_icon_attr} />
+                  WorkingDirectory="INSTALLFOLDER"{shortcut_icon_attr}>
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="Zendia" />
+        </Shortcut>
         <Shortcut Id="DesktopShortcut"
                   Directory="DesktopFolder"
                   Name="Zendia"

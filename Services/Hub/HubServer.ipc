@@ -385,7 +385,10 @@ endpoint HubServer
     // Zendia: the screen or window the user shares with the view's tab (getDisplayMedia()): the PipeWire connection the
     // desktop's ScreenCast portal gave and the stream's node, for the tab's CameraServer. Clearing it ends the sharing.
     zendia_set_display_source(u64 view_id, IPC::File pipewire_remote, u32 node_id) =|
+    zendia_set_display_source_target(u64 view_id, ByteString target_id) =|
     zendia_clear_display_source(u64 view_id) =|
+    zendia_set_camera_portal_fd(IPC::File pipewire_remote) =|
+    zendia_set_capture_muted(u64 view_id, bool is_camera, bool muted) =|
 
     // Zendia: the answer to zendia_service_worker_request(), and a push message for the first-party service worker
     // registration of the scope (decrypted; none when the message had no data).

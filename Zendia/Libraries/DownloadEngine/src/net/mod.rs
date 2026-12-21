@@ -91,7 +91,116 @@ pub fn enumerate_network_adapters() -> Vec<NetworkAdapterInfo> {
     list
 }
 
-#[cfg(not(unix))]
+#[cfg(target_os = "windows")]
+pub fn enumerate_network_adapters() -> Vec<NetworkAdapterInfo> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
+        IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
+
+    const IF_OPER_STATUS_UP: i32 = 1;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    let mut buf = vec![0u8; size as usize];
+
+    let mut rc = unsafe {
+        GetAdaptersAddresses(
+            AF_UNSPEC as u32,
+            flags,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if rc == ERROR_BUFFER_OVERFLOW && size > 0 {
+        buf.resize(size as usize, 0);
+        rc = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC as u32,
+                flags,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+    }
+    if rc != ERROR_SUCCESS {
+        return Vec::new();
+    }
+
+    let mut by_name: BTreeMap<String, NetworkAdapterInfo> = BTreeMap::new();
+    let mut cur: *const IP_ADAPTER_ADDRESSES_LH = buf.as_ptr().cast();
+    while !cur.is_null() {
+        let adapter = unsafe { &*cur };
+        let name = if !adapter.FriendlyName.is_null() {
+            let mut len = 0usize;
+            while unsafe { *adapter.FriendlyName.add(len) } != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(adapter.FriendlyName, len) })
+        } else {
+            String::new()
+        };
+        if !name.is_empty() {
+            let is_up = adapter.OperStatus == IF_OPER_STATUS_UP;
+            let is_loopback = adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+            let entry = by_name.entry(name.clone()).or_insert_with(|| NetworkAdapterInfo {
+                name,
+                ipv4: Vec::new(),
+                ipv6: Vec::new(),
+                is_up,
+                is_loopback,
+            });
+            entry.is_up |= is_up;
+            entry.is_loopback |= is_loopback;
+
+            let mut unicast = adapter.FirstUnicastAddress;
+            while !unicast.is_null() {
+                let ua = unsafe { &*unicast };
+                let sa = ua.Address.lpSockaddr;
+                if !sa.is_null() {
+                    let family = unsafe { (*sa).sa_family };
+                    if family == AF_INET {
+                        let sin = unsafe { &*(sa as *const SOCKADDR_IN) };
+                        let ip = Ipv4Addr::from(u32::from_be(unsafe { sin.sin_addr.S_un.S_addr }));
+                        let s = ip.to_string();
+                        if !entry.ipv4.contains(&s) {
+                            entry.ipv4.push(s);
+                        }
+                    } else if family == AF_INET6 {
+                        let sin6 = unsafe { &*(sa as *const SOCKADDR_IN6) };
+                        let ip = Ipv6Addr::from(unsafe { sin6.sin6_addr.u.Byte });
+                        let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
+                        if !is_link_local {
+                            let s = ip.to_string();
+                            if !entry.ipv6.contains(&s) {
+                                entry.ipv6.push(s);
+                            }
+                        }
+                    }
+                }
+                unicast = ua.Next;
+            }
+        }
+        cur = adapter.Next;
+    }
+
+    let mut list: Vec<NetworkAdapterInfo> = by_name.into_values().collect();
+    list.sort_by(|a, b| {
+        a.is_loopback
+            .cmp(&b.is_loopback)
+            .then_with(|| b.is_up.cmp(&a.is_up))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    list
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
 pub fn enumerate_network_adapters() -> Vec<NetworkAdapterInfo> {
     Vec::new()
 }
@@ -420,6 +529,92 @@ fn bind_socket_to_adapter(
                         std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
                     )
                 };
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
+            IP_ADAPTER_ADDRESSES_LH,
+        };
+        use windows_sys::Win32::Networking::WinSock::{
+            AF_UNSPEC, IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, setsockopt,
+        };
+
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size: u32 = 16 * 1024;
+        let mut buf = vec![0u8; size as usize];
+        let mut rc = unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC as u32,
+                flags,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if rc == ERROR_BUFFER_OVERFLOW && size > 0 {
+            buf.resize(size as usize, 0);
+            rc = unsafe {
+                GetAdaptersAddresses(
+                    AF_UNSPEC as u32,
+                    flags,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+        }
+        if rc == ERROR_SUCCESS {
+            let mut cur: *const IP_ADAPTER_ADDRESSES_LH = buf.as_ptr().cast();
+            while !cur.is_null() {
+                let adapter = unsafe { &*cur };
+                if !adapter.FriendlyName.is_null() {
+                    let mut len = 0usize;
+                    while unsafe { *adapter.FriendlyName.add(len) } != 0 {
+                        len += 1;
+                    }
+                    let name =
+                        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(adapter.FriendlyName, len) });
+                    if name == ifname {
+                        let raw_sock = socket.as_raw_socket() as usize;
+                        if source_ip.is_ipv6() {
+                            let idx = adapter.Ipv6IfIndex;
+                            if idx != 0 {
+                                let _ = unsafe {
+                                    setsockopt(
+                                        raw_sock,
+                                        IPPROTO_IPV6,
+                                        IPV6_UNICAST_IF,
+                                        (&idx as *const u32).cast(),
+                                        std::mem::size_of::<u32>() as i32,
+                                    )
+                                };
+                            }
+                        } else {
+                            let idx = unsafe { adapter.Anonymous1.Anonymous.IfIndex };
+                            if idx != 0 {
+                                // Windows `IP_UNICAST_IF` expects network byte order for IPv4!
+                                let idx_be = idx.to_be();
+                                let _ = unsafe {
+                                    setsockopt(
+                                        raw_sock,
+                                        IPPROTO_IP,
+                                        IP_UNICAST_IF,
+                                        (&idx_be as *const u32).cast(),
+                                        std::mem::size_of::<u32>() as i32,
+                                    )
+                                };
+                            }
+                        }
+                        break;
+                    }
+                }
+                cur = adapter.Next;
             }
         }
     }

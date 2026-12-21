@@ -9933,6 +9933,7 @@ name = "zendia-sandbox"
 version = "0.1.1"
 dependencies = [
  "libc",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

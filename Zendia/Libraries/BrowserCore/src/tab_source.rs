@@ -248,9 +248,10 @@ pub trait TabSource: Send + Sync {
     fn set_protocol_handlers(&self, _json: &str) {}
     /// Tells the engine which embedded sites may use their own cookies under which top-level sites.
     fn set_storage_access_grants(&self, _json: &str) {}
-    /// The user allowed a page to share a screen or window (`getDisplayMedia()`): ask the desktop what to share, hand
-    /// it to the engine for the tab, and answer the page's request (`answer_page_request`).
-    fn start_display_capture(&self, _tab_id: TabId, view_id: u64, answer_id: u64) {
+    /// The user allowed a page to share a screen or window (`getDisplayMedia()`): ask the desktop what to share (or
+    /// open the already-chosen `target_id` on Windows), hand it to the engine for the tab, and answer the page's
+    /// request (`answer_page_request`).
+    fn start_display_capture(&self, _tab_id: TabId, view_id: u64, answer_id: u64, _target_id: Option<&str>) {
         self.answer_page_request(view_id, answer_id, r#"{"granted":false}"#);
     }
     /// Stops every plugin, reads the plugins folder again and starts the plugins that are on (Reload Plugins).
@@ -307,6 +308,9 @@ pub trait TabSource: Send + Sync {
     }
     /// Stops active device capture or location watching on `tab_id` (for the sharing card / address bar stop button).
     fn stop_tab_device_sharing(&self, _tab_id: TabId) {}
+    /// Mutes or unmutes the live microphone (`is_camera == false`) or camera (`is_camera == true`) capture stream on
+    /// `tab_id` without ending the MediaStreamTrack.
+    fn set_tab_capture_muted(&self, _tab_id: TabId, _is_camera: bool, _muted: bool) {}
 
     // Developer tools, Task Manager, debug switches, page behaviour overrides, undo/redo, crash reports, and suggestions.
     fn toggle_devtools_enabled(&self) -> CommandResult {

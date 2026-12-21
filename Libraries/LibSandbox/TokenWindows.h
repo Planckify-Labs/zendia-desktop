@@ -54,6 +54,7 @@ enum class IntegrityLevel : u32 {
 
 // The integrity that a helper has once it is in its sandbox.
 IntegrityLevel final_integrity_level_of(Confinement);
+IntegrityLevel final_integrity_level_of(Policy const&);
 
 // A handle of the system that is closed when it is let go of.
 class OwnedHandle {

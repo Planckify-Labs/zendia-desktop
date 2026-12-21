@@ -455,6 +455,7 @@ pub fn read_chromium_passwords(
     let mut logins = Vec::new();
     let mut warnings = Vec::new();
     let mut failed_decrypts = 0usize;
+    let mut app_bound_decrypts = 0usize;
 
     for row in rows {
         let origin_raw = row.first().map(|v| v.as_string_lossy()).unwrap_or_default();
@@ -477,8 +478,12 @@ pub fn read_chromium_passwords(
 
         let password = match decryptor.decrypt(password_blob, strip_domain_hash) {
             Ok(pw) => pw,
-            Err(_) => {
-                failed_decrypts += 1;
+            Err(err) => {
+                if err.contains("App-Bound Encryption") {
+                    app_bound_decrypts += 1;
+                } else {
+                    failed_decrypts += 1;
+                }
                 continue;
             }
         };
@@ -518,6 +523,12 @@ pub fn read_chromium_passwords(
         });
     }
 
+    if app_bound_decrypts > 0 {
+        warnings.push(format!(
+            "{app_bound_decrypts} password{} use Windows App-Bound Encryption (v20) and cannot be read directly; export passwords as CSV from that browser and use Import from File.",
+            if app_bound_decrypts == 1 { "" } else { "s" }
+        ));
+    }
     if failed_decrypts > 0 {
         warnings.push(format!(
             "{failed_decrypts} encrypted password{} could not be decrypted (keyring locked or unavailable).",
@@ -808,7 +819,9 @@ pub fn discover_mozilla_profiles(base_dir: &Path) -> Vec<(String, String, PathBu
     let ini_path = base_dir.join("profiles.ini");
     if let Ok(content) = std::fs::read_to_string(&ini_path) {
         let mut sections: Vec<HashMap<String, String>> = Vec::new();
+        let mut install_defaults: Vec<String> = Vec::new();
         let mut current: Option<HashMap<String, String>> = None;
+        let mut in_install_section = false;
         for raw_line in content.lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -819,8 +832,17 @@ pub fn discover_mozilla_profiles(base_dir: &Path) -> Vec<(String, String, PathBu
                     sections.push(sec);
                 }
                 let header = &line[1..line.len() - 1];
+                in_install_section = header.starts_with("Install");
                 if header.starts_with("Profile") {
                     current = Some(HashMap::new());
+                }
+            } else if in_install_section
+                && let Some((k, v)) = line.split_once('=')
+                && k.trim().eq_ignore_ascii_case("Default")
+            {
+                let val = v.trim();
+                if !val.is_empty() {
+                    install_defaults.push(val.replace('\\', "/"));
                 }
             } else if let Some(sec) = current.as_mut()
                 && let Some((k, v)) = line.split_once('=')
@@ -851,7 +873,9 @@ pub fn discover_mozilla_profiles(base_dir: &Path) -> Vec<(String, String, PathBu
                 .filter(|s| !s.trim().is_empty())
                 .cloned()
                 .unwrap_or_else(|| path_str.clone());
-            let is_default = sec.get("Default").map(String::as_str) == Some("1");
+            let norm_path = path_str.replace('\\', "/");
+            let is_default = sec.get("Default").map(String::as_str) == Some("1")
+                || install_defaults.iter().any(|d| d.eq_ignore_ascii_case(&norm_path));
             let id = dir.to_string_lossy().into_owned();
             ranked.push((is_default, id, name, dir));
         }

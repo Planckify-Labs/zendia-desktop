@@ -155,7 +155,13 @@ impl Component for ArchivesPage {
                     &found
                         .as_ref()
                         .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "/usr/bin/7z".into()),
+                        .unwrap_or_else(|| {
+                            if cfg!(target_os = "windows") {
+                                r"C:\Program Files\7-Zip\7z.exe".into()
+                            } else {
+                                "/usr/bin/7z".into()
+                            }
+                        }),
                     false,
                     palette,
                 ),

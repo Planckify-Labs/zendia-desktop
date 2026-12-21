@@ -1,8 +1,13 @@
 #include <LibAudio/Audibility.h>
+#include <LibAudio/AudioDevices.h>
 #include <LibAudio/PlaybackGroupId.h>
 
 endpoint AudioServerControlClient
 {
+    // The input devices there are, once the platform gives them and whenever they change, with the user's preferred
+    // microphone marked default.
+    input_devices_changed(Vector<Audio::AudioDeviceInfo> devices) =|
+
     // A client of the tab asks to capture from the device; the Browser rules on every request with capture_decided. The
     // group is the page the client says it captures for.
     capture_requested(u64 tab_id, u64 request_id, ByteString device_id, Audio::PlaybackGroupId group) =|

@@ -324,6 +324,13 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 }
             });
             let initial_surfaces = rt.register_window(window_id, os_wid, tx);
+            #[cfg(target_os = "windows")]
+            Platform::get().with_window(os_wid, |window| {
+                if let Some(hwnd) = freya_winit::backdrop::native_win32_hwnd(window) {
+                    zendia_browser_core::desktop::set_primary_window_hwnd(hwnd);
+                    zendia_browser_core::mpris::set_windows_smtc_hwnd(hwnd);
+                }
+            });
             if !initial_surfaces.is_empty() {
                 let mut surfaces = page_ctx.surfaces();
                 let mut map = surfaces.write();

@@ -1796,6 +1796,36 @@ void ViewImplementation::zendia_set_display_source(int pipewire_fd, u32 node_id)
 #endif
 }
 
+void ViewImplementation::zendia_set_display_source_target(ByteString const& target_id)
+{
+    HashTable<WebContentClient*> clients;
+    traversable().for_each_hosting_page([&](WebContentPage& page) {
+        clients.set(&page.client());
+    });
+    for (auto* client : clients)
+        client->zendia_set_display_source_target(target_id);
+}
+
+void ViewImplementation::zendia_clear_display_source()
+{
+    HashTable<WebContentClient*> clients;
+    traversable().for_each_hosting_page([&](WebContentPage& page) {
+        clients.set(&page.client());
+    });
+    for (auto* client : clients)
+        client->zendia_clear_display_source();
+}
+
+void ViewImplementation::zendia_set_capture_muted(bool is_camera, bool muted)
+{
+    HashTable<WebContentClient*> clients;
+    traversable().for_each_hosting_page([&](WebContentPage& page) {
+        clients.set(&page.client());
+    });
+    for (auto* client : clients)
+        client->zendia_set_capture_muted(is_camera, muted);
+}
+
 void ViewImplementation::handle_external_url(Badge<WebContentPage>, URL::URL url, URL::Origin initiator_origin, bool has_transient_activation)
 {
     handle_external_url(move(url), move(initiator_origin), has_transient_activation);
@@ -5981,6 +6011,8 @@ void ViewImplementation::did_choose_permission_prompt_device(PermissionPromptReq
         return;
     if (pending->request.name == Web::Permissions::PermissionName::Camera)
         WebContentClient::set_preferred_camera(device_id);
+    else if (pending->request.name == Web::Permissions::PermissionName::Microphone)
+        WebContentClient::set_preferred_microphone(device_id);
 }
 
 void ViewImplementation::did_show_permission_prompt(PermissionPromptRequest const& request)

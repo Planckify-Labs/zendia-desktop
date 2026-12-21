@@ -301,7 +301,7 @@ pub fn create_platform_geolocation_backend() -> Arc<dyn GeolocationBackend> {
     }
     #[cfg(target_os = "windows")]
     {
-        Arc::new(windows::WindowsLocationBackend)
+        Arc::new(windows::WindowsLocationBackend::new())
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -318,7 +318,11 @@ pub fn is_platform_geolocation_available() -> bool {
     {
         linux::GeoClue2Backend::probe_available()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         false
     }
@@ -375,24 +379,332 @@ mod macos {
 #[cfg(target_os = "windows")]
 mod windows {
     use super::*;
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::core::GUID;
 
-    /// Stub for Windows Location API (`Windows.Devices.Geolocation.Geolocator`).
-    pub struct WindowsLocationBackend;
+    // CLSID_Location {E5B8E079-EE6D-4E33-A438-C87F2E959254}
+    const CLSID_LOCATION: GUID = GUID::from_u128(0xE5B8E079_EE6D_4E33_A438_C87F2E959254);
+    // IID_ILocation {AB2ECE69-56D9-4F28-B525-DE1B0EE44237}
+    const IID_ILOCATION: GUID = GUID::from_u128(0xAB2ECE69_56D9_4F28_B525_DE1B0EE44237);
+    // IID_ILatLongReport {7FED806D-0EF8-4F07-80AC-36A0BEAE3134}
+    const IID_ILATLONG_REPORT: GUID = GUID::from_u128(0x7FED806D_0EF8_4F07_80AC_36A0BEAE3134);
+
+    const REPORT_NOT_SUPPORTED: i32 = 0;
+    const REPORT_ERROR: i32 = 1;
+    const REPORT_ACCESS_DENIED: i32 = 2;
+    const REPORT_RUNNING: i32 = 4;
+
+    #[repr(C)]
+    struct IUnknownVtbl {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    #[repr(C)]
+    struct ILocationVtbl {
+        base: IUnknownVtbl,
+        register_for_report: unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, u32) -> i32,
+        unregister_for_report: unsafe extern "system" fn(*mut c_void, *const GUID) -> i32,
+        get_report: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        get_report_status: unsafe extern "system" fn(*mut c_void, *const GUID, *mut i32) -> i32,
+        get_report_interval: unsafe extern "system" fn(*mut c_void, *const GUID, *mut u32) -> i32,
+        set_report_interval: unsafe extern "system" fn(*mut c_void, *const GUID, u32) -> i32,
+        get_desired_accuracy: unsafe extern "system" fn(*mut c_void, *const GUID, *mut i32) -> i32,
+        set_desired_accuracy: unsafe extern "system" fn(*mut c_void, *const GUID, i32) -> i32,
+        request_permissions: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut GUID, u32, i32) -> i32,
+    }
+
+    #[repr(C)]
+    struct ILatLongReportVtbl {
+        base: IUnknownVtbl,
+        get_sensor_id: unsafe extern "system" fn(*mut c_void, *mut GUID) -> i32,
+        get_timestamp: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
+        get_value: unsafe extern "system" fn(*mut c_void, *const c_void, *mut c_void) -> i32,
+        get_latitude: unsafe extern "system" fn(*mut c_void, *mut f64) -> i32,
+        get_longitude: unsafe extern "system" fn(*mut c_void, *mut f64) -> i32,
+        get_error_radius: unsafe extern "system" fn(*mut c_void, *mut f64) -> i32,
+        get_altitude: unsafe extern "system" fn(*mut c_void, *mut f64) -> i32,
+        get_altitude_error: unsafe extern "system" fn(*mut c_void, *mut f64) -> i32,
+    }
+
+    unsafe fn com_release(ptr: *mut c_void) {
+        if !ptr.is_null() {
+            let vtbl = unsafe { *(ptr as *const *const IUnknownVtbl) };
+            unsafe { ((*vtbl).release)(ptr) };
+        }
+    }
+
+    fn query_windows_location(cancelled: &AtomicBool) -> Result<GeolocationCoordinates, GeolocationError> {
+        if crate::permissions::check_os_capture_permission(crate::permissions::OsCaptureKind::Location)
+            == crate::permissions::OsCapturePermission::Denied
+        {
+            return Err(GeolocationError {
+                kind: GeolocationErrorKind::PermissionDenied,
+                message: "Windows location access is turned off in system privacy settings".to_string(),
+            });
+        }
+
+        let hr_init = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
+        let did_init = hr_init >= 0;
+
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let _guard = ComGuard(did_init);
+
+        let mut loc_ptr: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe {
+            CoCreateInstance(
+                &CLSID_LOCATION,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ILOCATION,
+                &mut loc_ptr,
+            )
+        };
+        if hr < 0 || loc_ptr.is_null() {
+            return Err(GeolocationError {
+                kind: GeolocationErrorKind::PositionUnavailable,
+                message: "Windows Location API is unavailable".to_string(),
+            });
+        }
+        struct ReleaseGuard(*mut c_void);
+        impl Drop for ReleaseGuard {
+            fn drop(&mut self) {
+                unsafe { com_release(self.0) };
+            }
+        }
+        let _loc_guard = ReleaseGuard(loc_ptr);
+        let loc_vtbl = unsafe { *(loc_ptr as *const *const ILocationVtbl) };
+
+        let mut report_types = [IID_ILATLONG_REPORT];
+        let _ = unsafe {
+            ((*loc_vtbl).request_permissions)(loc_ptr, std::ptr::null_mut(), report_types.as_mut_ptr(), 1, 0)
+        };
+        let registered = unsafe {
+            ((*loc_vtbl).register_for_report)(loc_ptr, std::ptr::null_mut(), &IID_ILATLONG_REPORT, 0)
+        } >= 0;
+        struct UnregisterGuard {
+            loc_ptr: *mut c_void,
+            vtbl: *const ILocationVtbl,
+            registered: bool,
+        }
+        impl Drop for UnregisterGuard {
+            fn drop(&mut self) {
+                if self.registered {
+                    let _ = unsafe { ((*self.vtbl).unregister_for_report)(self.loc_ptr, &IID_ILATLONG_REPORT) };
+                }
+            }
+        }
+        let _unreg_guard = UnregisterGuard {
+            loc_ptr,
+            vtbl: loc_vtbl,
+            registered,
+        };
+
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(10);
+        let warmup_until = started + Duration::from_secs(2);
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(GeolocationError {
+                    kind: GeolocationErrorKind::PositionUnavailable,
+                    message: "Geolocation request cancelled".to_string(),
+                });
+            }
+
+            let mut status: i32 = REPORT_NOT_SUPPORTED;
+            let _ = unsafe { ((*loc_vtbl).get_report_status)(loc_ptr, &IID_ILATLONG_REPORT, &mut status) };
+            if status == REPORT_ACCESS_DENIED {
+                return Err(GeolocationError {
+                    kind: GeolocationErrorKind::PermissionDenied,
+                    message: "Windows denied access to location services".to_string(),
+                });
+            }
+            if (status == REPORT_NOT_SUPPORTED || status == REPORT_ERROR) && Instant::now() >= warmup_until {
+                return Err(GeolocationError {
+                    kind: GeolocationErrorKind::PositionUnavailable,
+                    message: "No Windows location sensor is available".to_string(),
+                });
+            }
+
+            let mut report_ptr: *mut c_void = std::ptr::null_mut();
+            let hr_rep = unsafe { ((*loc_vtbl).get_report)(loc_ptr, &IID_ILATLONG_REPORT, &mut report_ptr) };
+            if hr_rep >= 0 && !report_ptr.is_null() {
+                let _rep_guard = ReleaseGuard(report_ptr);
+                let rep_unk = unsafe { *(report_ptr as *const *const IUnknownVtbl) };
+                let mut ll_ptr: *mut c_void = std::ptr::null_mut();
+                let hr_qi = unsafe { ((*rep_unk).query_interface)(report_ptr, &IID_ILATLONG_REPORT, &mut ll_ptr) };
+                if hr_qi >= 0 && !ll_ptr.is_null() {
+                    let _ll_guard = ReleaseGuard(ll_ptr);
+                    let ll_vtbl = unsafe { *(ll_ptr as *const *const ILatLongReportVtbl) };
+                    let mut lat = f64::NAN;
+                    let mut lon = f64::NAN;
+                    let mut acc = 100.0;
+                    let mut alt = f64::NAN;
+                    let mut alt_acc = f64::NAN;
+                    let hr_lat = unsafe { ((*ll_vtbl).get_latitude)(ll_ptr, &mut lat) };
+                    let hr_lon = unsafe { ((*ll_vtbl).get_longitude)(ll_ptr, &mut lon) };
+                    if hr_lat >= 0 && hr_lon >= 0 && lat.is_finite() && lon.is_finite() {
+                        let _ = unsafe { ((*ll_vtbl).get_error_radius)(ll_ptr, &mut acc) };
+                        let hr_alt = unsafe { ((*ll_vtbl).get_altitude)(ll_ptr, &mut alt) };
+                        let hr_alt_acc = unsafe { ((*ll_vtbl).get_altitude_error)(ll_ptr, &mut alt_acc) };
+                        return Ok(GeolocationCoordinates {
+                            latitude: lat,
+                            longitude: lon,
+                            accuracy: if acc.is_finite() && acc >= 0.0 { acc } else { 100.0 },
+                            altitude: (hr_alt >= 0 && alt.is_finite()).then_some(alt),
+                            altitude_accuracy: (hr_alt_acc >= 0 && alt_acc.is_finite()).then_some(alt_acc),
+                            heading: None,
+                            speed: None,
+                        });
+                    }
+                }
+            }
+
+            if Instant::now() >= deadline {
+                return Err(GeolocationError {
+                    kind: if status == REPORT_RUNNING {
+                        GeolocationErrorKind::PositionUnavailable
+                    } else {
+                        GeolocationErrorKind::Timeout
+                    },
+                    message: "Could not obtain a Windows location fix".to_string(),
+                });
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Windows Location API (`ILocation` / `ILatLongReport`) geolocation backend.
+    pub struct WindowsLocationBackend {
+        callback: Mutex<Option<GeolocationCallback>>,
+        requests: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+        watches: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    }
+
+    impl WindowsLocationBackend {
+        pub fn new() -> Self {
+            Self {
+                callback: Mutex::new(None),
+                requests: Arc::new(Mutex::new(HashMap::new())),
+                watches: Arc::new(Mutex::new(HashMap::new())),
+            }
+        }
+
+        fn emit(&self, response: GeolocationResponse) {
+            let cb = self.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(cb) = cb {
+                cb(response);
+            }
+        }
+    }
 
     impl GeolocationBackend for WindowsLocationBackend {
         fn is_available(&self) -> bool {
-            false
+            true
         }
 
         fn authorization(&self) -> GeolocationAuthorization {
-            GeolocationAuthorization::Unknown
+            match crate::permissions::check_os_capture_permission(crate::permissions::OsCaptureKind::Location) {
+                crate::permissions::OsCapturePermission::Denied => GeolocationAuthorization::Denied,
+                crate::permissions::OsCapturePermission::Authorized => GeolocationAuthorization::Authorized,
+                crate::permissions::OsCapturePermission::NotDetermined => GeolocationAuthorization::NotDetermined,
+            }
         }
 
-        fn start(&self, _callback: GeolocationCallback) {}
-        fn request_position(&self, _id: u64) {}
-        fn cancel_position_request(&self, _id: u64) {}
-        fn start_watching(&self, _id: u64) {}
-        fn stop_watching(&self, _id: u64) {}
+        fn start(&self, callback: GeolocationCallback) {
+            *self.callback.lock().unwrap_or_else(|e| e.into_inner()) = Some(callback);
+        }
+
+        fn request_position(&self, id: u64) {
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, Arc::clone(&cancel));
+            let cb = self.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let requests = Arc::clone(&self.requests);
+            let _ = std::thread::Builder::new()
+                .name("zendia-win-geo".into())
+                .spawn(move || {
+                    let result = query_windows_location(&cancel);
+                    requests.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                    if cancel.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(cb) = cb {
+                        match result {
+                            Ok(coordinates) => cb(GeolocationResponse::Position { id, coordinates }),
+                            Err(error) => cb(GeolocationResponse::Error { id, error }),
+                        }
+                    }
+                });
+        }
+
+        fn cancel_position_request(&self, id: u64) {
+            if let Some(flag) = self.requests.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+                flag.store(true, Ordering::Release);
+            }
+        }
+
+        fn start_watching(&self, id: u64) {
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.watches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, Arc::clone(&cancel));
+            let cb = self.callback.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let watches = Arc::clone(&self.watches);
+            let _ = std::thread::Builder::new()
+                .name("zendia-win-geo-watch".into())
+                .spawn(move || {
+                    while !cancel.load(Ordering::Acquire) {
+                        let result = query_windows_location(&cancel);
+                        if cancel.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if let Some(cb) = &cb {
+                            match result {
+                                Ok(coordinates) => cb(GeolocationResponse::Position { id, coordinates }),
+                                Err(error) => {
+                                    let fatal = error.kind == GeolocationErrorKind::PermissionDenied;
+                                    cb(GeolocationResponse::Error { id, error });
+                                    if fatal {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        for _ in 0..25 {
+                            if cancel.load(Ordering::Acquire) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                    watches.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                });
+            self.emit(GeolocationResponse::AuthorizationChanged(self.authorization()));
+        }
+
+        fn stop_watching(&self, id: u64) {
+            if let Some(flag) = self.watches.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+                flag.store(true, Ordering::Release);
+            }
+        }
     }
 }
 

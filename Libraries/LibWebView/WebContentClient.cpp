@@ -1423,8 +1423,19 @@ ErrorOr<void> WebContentClient::ensure_audio_server_controller()
     return {};
 }
 
+static ByteString& preferred_microphone()
+{
+    static NeverDestroyed<ByteString> preferred_microphone;
+    return *preferred_microphone;
+}
+
 ErrorOr<void> WebContentClient::initialize_audio_server_controller()
 {
+    if (!preferred_microphone().is_empty())
+        m_audio_server_client->async_set_preferred_device(preferred_microphone());
+    if (m_audio_capture_muted)
+        m_audio_server_client->async_zendia_set_capture_muted(m_audio_tab_id, true);
+
     m_audio_server_client->on_capture_requested = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 request_id, ByteString const&, Audio::PlaybackGroupId group) {
         auto self = weak_self.strong_ref();
         if (self && tab_id == self->m_audio_tab_id)
@@ -1747,6 +1758,14 @@ static ByteString& preferred_camera()
     return *preferred_camera;
 }
 
+#if !defined(AK_OS_WINDOWS)
+static int& camera_portal_fd()
+{
+    static int fd = -1;
+    return fd;
+}
+#endif
+
 ErrorOr<void> WebContentClient::ensure_camera_server_controller()
 {
     auto* previous_controller = m_camera_server_client.ptr();
@@ -1760,6 +1779,14 @@ ErrorOr<void> WebContentClient::ensure_camera_server_controller()
 
     if (!preferred_camera().is_empty())
         m_camera_server_client->async_set_preferred_device(preferred_camera());
+#if !defined(AK_OS_WINDOWS)
+    if (camera_portal_fd() >= 0) {
+        if (int dup_fd = ::dup(camera_portal_fd()); dup_fd >= 0)
+            m_camera_server_client->async_zendia_set_camera_portal_fd(IPC::File::adopt_fd(dup_fd));
+    }
+#endif
+    if (m_camera_capture_muted)
+        m_camera_server_client->async_zendia_set_capture_muted(m_audio_tab_id, true);
 
     m_camera_server_client->on_capture_requested = [weak_self = make_weak_ptr<WebContentClient>()](u64 tab_id, u64 request_id, ByteString const&, u64 page_label) {
         auto self = weak_self.strong_ref();
@@ -1832,6 +1859,59 @@ void WebContentClient::zendia_set_display_source(int pipewire_fd, u32 node_id)
 #endif
 }
 
+void WebContentClient::zendia_set_display_source_target(ByteString const& target_id)
+{
+    if (target_id.is_empty()) {
+        zendia_clear_display_source();
+        return;
+    }
+    if (auto result = ensure_camera_server_controller(); result.is_error()) {
+        warnln("Unable to share the screen with the CameraServer: {}", result.error());
+        return;
+    }
+    if (!m_camera_server_client->send_sync_but_allow_failure<Messages::CameraServerControl::ZendiaSetDisplaySourceTarget>(m_audio_tab_id, target_id))
+        warnln("Unable to deliver screen-sharing target to CameraServer");
+}
+
+void WebContentClient::zendia_clear_display_source()
+{
+    if (m_camera_server_client && m_camera_server_client->is_open())
+        m_camera_server_client->async_zendia_clear_display_source(m_audio_tab_id);
+}
+
+void WebContentClient::zendia_set_camera_portal_fd(int pipewire_fd)
+{
+#if !defined(AK_OS_WINDOWS)
+    if (camera_portal_fd() >= 0)
+        ::close(camera_portal_fd());
+    camera_portal_fd() = pipewire_fd;
+    if (pipewire_fd < 0)
+        return;
+    for_each_client([](WebContentClient& client) {
+        if (client.m_camera_server_client && client.m_camera_server_client->is_open()) {
+            if (int dup_fd = ::dup(camera_portal_fd()); dup_fd >= 0)
+                client.m_camera_server_client->async_zendia_set_camera_portal_fd(IPC::File::adopt_fd(dup_fd));
+        }
+        return IterationDecision::Continue;
+    });
+#else
+    (void)pipewire_fd;
+#endif
+}
+
+void WebContentClient::zendia_set_capture_muted(bool is_camera, bool muted)
+{
+    if (is_camera) {
+        m_camera_capture_muted = muted;
+        if (m_camera_server_client && m_camera_server_client->is_open())
+            m_camera_server_client->async_zendia_set_capture_muted(m_audio_tab_id, muted);
+    } else {
+        m_audio_capture_muted = muted;
+        if (m_audio_server_client && m_audio_server_client->is_open())
+            m_audio_server_client->async_zendia_set_capture_muted(m_audio_tab_id, muted);
+    }
+}
+
 void WebContentClient::update_camera_capture_permission()
 {
     // A page that comes to permit capture, or stops, can take over a stream labelled for no permitting page.
@@ -1854,6 +1934,13 @@ Vector<Camera::DeviceInfo> WebContentClient::camera_devices() const
     return m_camera_server_client->devices();
 }
 
+Vector<Audio::AudioDeviceInfo> WebContentClient::microphone_devices() const
+{
+    if (!m_audio_server_client || !m_audio_server_client->is_open())
+        return {};
+    return m_audio_server_client->input_devices();
+}
+
 void WebContentClient::set_preferred_camera(ByteString device_id)
 {
     if (preferred_camera() == device_id)
@@ -1862,6 +1949,18 @@ void WebContentClient::set_preferred_camera(ByteString device_id)
     for_each_client([](WebContentClient& client) {
         if (client.m_camera_server_client && client.m_camera_server_client->is_open())
             client.m_camera_server_client->async_set_preferred_device(preferred_camera());
+        return IterationDecision::Continue;
+    });
+}
+
+void WebContentClient::set_preferred_microphone(ByteString device_id)
+{
+    if (preferred_microphone() == device_id)
+        return;
+    preferred_microphone() = move(device_id);
+    for_each_client([](WebContentClient& client) {
+        if (client.m_audio_server_client && client.m_audio_server_client->is_open())
+            client.m_audio_server_client->async_set_preferred_device(preferred_microphone());
         return IterationDecision::Continue;
     });
 }

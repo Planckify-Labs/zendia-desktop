@@ -43,6 +43,8 @@ public:
     // Whether the tab's pages hold the permission: its clients, present and future, learn the devices' names only with
     // it, and the capture streams they have are closed without it.
     void set_capture_permission(u64 tab_id, bool granted);
+    void set_preferred_device(ByteString device_id);
+    void set_capture_muted(u64 tab_id, bool muted);
     void capture_decided(u64 request_id, bool allowed);
     // Whether the tab's streams of the group may play, and whether the user has muted them. Both hold for the tab's
     // clients, present and future, since a client can reconnect while the Browser's word stands.
@@ -57,11 +59,15 @@ private:
 
     Tab& tab_for(u64 tab_id);
     Audio::CaptureDevices& capture_devices();
+    void report_input_devices();
     void connection_died(u64 tab_id, int client_id);
     void request_capture_permission(u64 tab_id, ByteString const& device_id, Audio::PlaybackGroupId, Function<void(bool)> on_decided);
 
     HashMap<u64, Tab> m_tabs;
     HashTable<u64> m_tabs_with_capture_permission;
+    HashTable<u64> m_tabs_with_muted_capture;
+    ByteString m_preferred_device_id;
+    Optional<Audio::AudioDevices::ListenerId> m_devices_changed_listener_id;
     HashMap<u64, HashTable<Audio::PlaybackGroupId>> m_authorized_playback_groups;
     HashMap<u64, HashTable<Audio::PlaybackGroupId>> m_muted_playback_groups;
     RefPtr<Audio::CaptureDevices> m_capture_devices;

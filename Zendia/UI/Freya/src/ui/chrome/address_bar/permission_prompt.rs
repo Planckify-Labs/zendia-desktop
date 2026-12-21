@@ -311,14 +311,33 @@ impl Component for PermissionPromptCard {
 
         let actions: Element = if is_system_denied {
             let ok_core = core.clone();
+            let settings_core = core.clone();
+            let settings_kind = prompt.kind;
+            let show_open_settings = cfg!(any(target_os = "windows", target_os = "macos"));
             rect()
                 .width(Size::fill())
                 .direction(Direction::Horizontal)
                 .main_align(Alignment::End)
                 .spacing(8.0)
+                .maybe_child(show_open_settings.then(|| {
+                    PromptButton {
+                        label: "Open System Settings".to_string(),
+                        primary: true,
+                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            let _ = zendia_browser_core::permissions::open_os_privacy_settings(settings_kind);
+                            settings_core.invoke_or_log(Command::PermissionPromptAnswer {
+                                view_id,
+                                answer_id,
+                                action: PermissionDecisionAction::Dismiss,
+                            });
+                        }),
+                    }
+                    .into_element()
+                }))
                 .child(PromptButton {
                     label: prompt.allow_label().to_string(),
-                    primary: true,
+                    primary: !show_open_settings,
                     on_press: EventHandler::new(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         ok_core.invoke_or_log(Command::PermissionPromptAnswer {

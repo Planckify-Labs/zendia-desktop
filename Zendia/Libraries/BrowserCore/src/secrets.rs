@@ -109,30 +109,50 @@ mod windows_cred {
     pub struct WindowsCredentialStore;
 
     fn target_wide(key: &str) -> Vec<u16> {
+        let scoped = if let Some(active) = crate::profiles::active_profile() {
+            format!("Zendia:{}:{key}", active.keyring_scope())
+        } else {
+            format!("Zendia:{key}")
+        };
+        scoped.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn legacy_target_wide(key: &str) -> Vec<u16> {
         format!("Zendia:{key}").encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn read_target(target: &[u16]) -> Option<String> {
+        let mut cred_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `target` is NUL-terminated UTF-16; on success `cred_ptr` is freed with `CredFree`.
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+        if ok == 0 || cred_ptr.is_null() {
+            return None;
+        }
+        let result = unsafe {
+            let cred = &*cred_ptr;
+            if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
+                None
+            } else {
+                let bytes = std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize);
+                String::from_utf8(bytes.to_vec()).ok()
+            }
+        };
+        unsafe { CredFree(cred_ptr.cast()) };
+        result
     }
 
     impl SecretStore for WindowsCredentialStore {
         fn get(&self, key: &str) -> Option<String> {
             let target = target_wide(key);
-            let mut cred_ptr: *mut CREDENTIALW = std::ptr::null_mut();
-            // SAFETY: `target` is NUL-terminated UTF-16; on success `cred_ptr` is freed with `CredFree`.
-            let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
-            if ok == 0 || cred_ptr.is_null() {
-                return None;
+            if let Some(val) = read_target(&target) {
+                return Some(val);
             }
-            let result = unsafe {
-                let cred = &*cred_ptr;
-                if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
-                    None
-                } else {
-                    let bytes =
-                        std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize);
-                    String::from_utf8(bytes.to_vec()).ok()
-                }
-            };
-            unsafe { CredFree(cred_ptr.cast()) };
-            result
+            // Fall back to unscoped legacy credential name if this profile is migrating from before profile scoping.
+            let legacy = legacy_target_wide(key);
+            if legacy != target {
+                return read_target(&legacy);
+            }
+            None
         }
 
         fn set(&self, key: &str, label: &str, value: &str) -> Result<(), String> {

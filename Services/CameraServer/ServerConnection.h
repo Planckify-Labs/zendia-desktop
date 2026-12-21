@@ -22,6 +22,7 @@ namespace CameraServer {
 struct ZendiaDisplaySource {
     int pipewire_fd { -1 };
     u32 node_id { 0 };
+    ByteString target_id;
 };
 
 class ServerConnection final
@@ -46,6 +47,7 @@ public:
     // Whether the Browser says the client's tab holds the camera permission. Without it the client learns of the
     // cameras by their existence alone, and the capture streams it has are closed.
     void set_capture_permitted(bool);
+    void set_capture_muted(bool muted);
 
     // The cameras there are, once they are known and whenever they change.
     void set_devices(Vector<Camera::DeviceInfo> const&);
@@ -88,6 +90,7 @@ private:
     HashMap<u64, Stream> m_streams;
     u64 m_next_stream_generation { 1 };
     bool m_capture_permitted { false };
+    bool m_capture_muted { false };
 
     Optional<Vector<Camera::DeviceInfo>> m_devices;
     bool m_client_watches_devices { false };

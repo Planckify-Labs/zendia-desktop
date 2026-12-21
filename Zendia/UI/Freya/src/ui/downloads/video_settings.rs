@@ -186,7 +186,18 @@ impl Component for HelpersPage {
                 SettingsChoiceRow::new("Program", own_for.read().clone(), choices, move |v: String| own_for.set(v))
                     .key("own-for")
                     .into_element(),
-                text_row("Path", Some("Leave empty to use Zendia's or the system's."), own_draft, "/usr/local/bin/yt-dlp", false, palette),
+                text_row(
+                    "Path",
+                    Some("Leave empty to use Zendia's or the system's."),
+                    own_draft,
+                    if cfg!(target_os = "windows") {
+                        r"C:\Tools\yt-dlp.exe"
+                    } else {
+                        "/usr/local/bin/yt-dlp"
+                    },
+                    false,
+                    palette,
+                ),
                 buttons_row(vec![
                     SettingsButton::new("Use it", move |_| {
                         let path = own_draft.peek().trim().to_string();

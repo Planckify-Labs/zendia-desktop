@@ -35,12 +35,13 @@ enum class PolicyControlledFeature : u8 {
     PublickeyCredentialsCreate,
     PublickeyCredentialsGet,
     WindowManagement,
-    // Zendia: Web Share and the Storage Access API.
+    // Zendia: Web Share, Storage Access API, and Screen Capture (`display-capture`).
     WebShare,
     StorageAccess,
+    DisplayCapture,
 };
 
-static constexpr size_t supported_feature_count = to_underlying(PolicyControlledFeature::StorageAccess) + 1;
+static constexpr size_t supported_feature_count = to_underlying(PolicyControlledFeature::DisplayCapture) + 1;
 
 WEBCOMMON_API StringView policy_controlled_feature_token(PolicyControlledFeature);
 WEBCOMMON_API Optional<PolicyControlledFeature> policy_controlled_feature_from_token(StringView);

@@ -35,6 +35,7 @@ public:
     static NonnullRefPtr<CaptureSession> create(Callbacks, Camera::StreamRequest = {});
 
     void release_frame(u32 buffer_index);
+    void set_muted(bool muted);
     void close();
 
     virtual void format_decided(u32 width, u32 height, u32 frame_rate) override;
@@ -65,6 +66,7 @@ private:
     // Where the camera is faster than the request, how far apart the pictures kept are, and when the next is due.
     Optional<AK::Duration> m_frame_interval;
     Optional<MonotonicTime> m_next_frame_time;
+    bool m_muted { false };
     bool m_has_ended { false };
 };
 

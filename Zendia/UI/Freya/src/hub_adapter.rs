@@ -3134,6 +3134,26 @@ impl TabSource for HubTabAdapter {
         self.stop_tab_device_sharing_via_hub(tab_id);
         if let Ok(view_id) = self.view_id_for_tab(tab_id, "sharing.stop") {
             self.stop_display_capture_of_view(view_id);
+            hub::connection().post_or_log(server::ZendiaSetCaptureMuted {
+                view_id,
+                is_camera: false,
+                muted: false,
+            });
+            hub::connection().post_or_log(server::ZendiaSetCaptureMuted {
+                view_id,
+                is_camera: true,
+                muted: false,
+            });
+        }
+    }
+
+    fn set_tab_capture_muted(&self, tab_id: TabId, is_camera: bool, muted: bool) {
+        if let Ok(view_id) = self.view_id_for_tab(tab_id, "sharing.toggle") {
+            hub::connection().post_or_log(server::ZendiaSetCaptureMuted {
+                view_id,
+                is_camera,
+                muted,
+            });
         }
     }
 
@@ -3165,8 +3185,8 @@ impl TabSource for HubTabAdapter {
         }
     }
 
-    fn start_display_capture(&self, tab_id: TabId, view_id: u64, answer_id: u64) {
-        HubTabAdapter::start_display_capture(self, tab_id, view_id, answer_id);
+    fn start_display_capture(&self, tab_id: TabId, view_id: u64, answer_id: u64, target_id: Option<&str>) {
+        HubTabAdapter::start_display_capture(self, tab_id, view_id, answer_id, target_id);
     }
 
     fn site_data_info(&self, url: &str) -> Option<zendia_browser_core::site_info::SiteDataUsage> {

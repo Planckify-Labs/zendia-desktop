@@ -355,17 +355,27 @@ fn is_allowed_web_uri(trimmed: &[u8]) -> bool {
 }
 
 fn parse_file_uri_or_abs_path(trimmed: &[u8]) -> Option<PathBuf> {
+    let is_windows_drive = |b: &[u8]| b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
+
     let rest = if let Some(r) = trimmed.strip_prefix(b"file://localhost/") {
-        let mut v = Vec::with_capacity(r.len() + 1);
-        v.push(b'/');
-        v.extend_from_slice(r);
-        v
+        if is_windows_drive(r) {
+            r.to_vec()
+        } else {
+            let mut v = Vec::with_capacity(r.len() + 1);
+            v.push(b'/');
+            v.extend_from_slice(r);
+            v
+        }
     } else if let Some(r) = trimmed.strip_prefix(b"file:///") {
-        let mut v = Vec::with_capacity(r.len() + 1);
-        v.push(b'/');
-        v.extend_from_slice(r);
-        v
-    } else if trimmed.starts_with(b"/") {
+        if is_windows_drive(r) {
+            r.to_vec()
+        } else {
+            let mut v = Vec::with_capacity(r.len() + 1);
+            v.push(b'/');
+            v.extend_from_slice(r);
+            v
+        }
+    } else if trimmed.starts_with(b"/") || is_windows_drive(trimmed) || trimmed.starts_with(b"\\\\") {
         trimmed.to_vec()
     } else {
         return None;
@@ -381,7 +391,11 @@ fn parse_file_uri_or_abs_path(trimmed: &[u8]) -> Option<PathBuf> {
     }
     #[cfg(not(unix))]
     {
-        Some(PathBuf::from(String::from_utf8_lossy(&decoded).into_owned()))
+        let mut s = String::from_utf8_lossy(&decoded).into_owned();
+        if s.len() >= 3 && s.as_bytes()[0] == b'/' && is_windows_drive(&s.as_bytes()[1..]) {
+            s.remove(0);
+        }
+        Some(PathBuf::from(s.replace('/', "\\")))
     }
 }
 

@@ -817,3 +817,83 @@ process over `ui-handle-broker`, watches `--ui-pid` on Windows, and exposes a Ru
 - `Libraries/LibIPC/Rust/src/handle_broker.rs`
 - `Libraries/LibIPC/Rust/src/lib.rs`
 - `Services/Hub/main.cpp`
+
+### Windows Microphone, Camera, Screen Sharing & Camera Sandbox
+
+Implements the missing Windows platform capture backends and screen-sharing target routing so `getUserMedia({ audio,
+video })`, `enumerateDevices()`, and `getDisplayMedia()` work on Windows:
+
+- **AudioServer (WASAPI capture & device enumeration)**: `AudioDevicesWasapi.cpp` (`IMMDeviceEnumerator` +
+  `IMMNotificationClient`) and `RecordStreamWasapi.cpp` (`IAudioClient` + `IAudioCaptureClient`) wired into
+  `Services/AudioServer/CMakeLists.txt` (`AUDIOSERVER_CAPTURE_BACKEND=1`, `AUDIOSERVER_DEVICE_WATCH=1`).
+- **CameraServer (Media Foundation + Windows screen capture)**: `MediaFoundationCameraBackend.cpp`
+  (`MFEnumDeviceSources`, `IMFSourceReader`, `CM_Register_Notification` hotplug) and `WindowsDisplayStream.cpp`
+  (`Windows.Graphics.Capture` primary with GDI `BitBlt`/`PrintWindow` fallback), driven over the cross-platform
+  `zendia_set_display_source_target` IPC message (`HubServer.ipc`, `CameraServerControl.ipc`, `ViewImplementation`,
+  `WebContentClient`).
+- **Windows Sandbox for CameraServer**: Isolates `SystemService::Camera` in its own helper process with a Win32 Job
+  Object, child-process restriction, and safe image-load mitigations while keeping the user's normal token (matching
+  Chromium's Windows `VideoCaptureService`), because Windows Camera FrameServer (`svchost -k Camera`),
+  `CapabilityAccessManager`, third-party camera DMFTs/virtual cameras, and `Windows.Graphics.Capture` reject restricted
+  tokens and Low-IL tokens with `E_ACCESSDENIED`. Also ensures `TokenWindows.cpp` includes `Authenticated Users` /
+  `INTERACTIVE` in `Confinement::Interactive` restricted SIDs and never drops `starting_integrity_level` below
+  `final_integrity_level_of(policy)`.
+- **Preferred Microphone, Live Capture Mute & `display-capture` Permissions Policy**: Adds `set_preferred_device`,
+  `input_devices_changed`, and `zendia_set_capture_muted` to `AudioServerControl` / `CameraServerControl` / `HubServer`
+  so microphone device selection works in permission prompts, live mute toggles output silence / black I420 frames
+  without ending tracks, and `WebContentPage` checks `PolicyControlledFeature::DisplayCapture` (`display-capture`) for
+  `getDisplayMedia()`.
+
+- **Linux PipeWire Camera & Screen-Share Improvements**: Adds Motion JPEG (`SPA_MEDIA_SUBTYPE_mjpg` via
+  `libyuv::MJPGToI420`), `BGRx`/`BGRA`/`RGBx`/`RGBA` camera & ScreenCast format support (fixing Sway/Hyprland/wlroots
+  and OBS Virtual Camera), WirePlumber `default.video.source` metadata tracking, sandbox-safe `mem.allow-mlock=false`
+  / `module.rt=false` on `PipeWireDisplayStream`, and Flatpak `org.freedesktop.portal.Camera` PipeWire fd forwarding
+  (`zendia_set_camera_portal_fd`).
+
+- `Libraries/LibSandbox/LaunchWindows.cpp`
+- `Libraries/LibSandbox/PathMarksWindows.cpp`
+- `Libraries/LibSandbox/SandboxWindows.cpp`
+- `Libraries/LibSandbox/TokenWindows.cpp`
+- `Libraries/LibSandbox/TokenWindows.h`
+- `Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.cpp`
+- `Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.h`
+- `Libraries/LibWebView/AudioServerControlClient.cpp`
+- `Libraries/LibWebView/AudioServerControlClient.h`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Libraries/LibWebView/WebContentClient.cpp`
+- `Libraries/LibWebView/WebContentClient.h`
+- `Libraries/LibWebView/WebContentPage.cpp`
+- `Services/AudioServer/AudioDevicesWasapi.cpp` (new)
+- `Services/AudioServer/AudioServerControl.ipc`
+- `Services/AudioServer/AudioServerControlClient.ipc`
+- `Services/AudioServer/CMakeLists.txt`
+- `Services/AudioServer/CaptureDevices.cpp`
+- `Services/AudioServer/CaptureDevices.h`
+- `Services/AudioServer/ControlConnection.cpp`
+- `Services/AudioServer/ControlConnection.h`
+- `Services/AudioServer/RecordStreamWasapi.cpp` (new)
+- `Services/AudioServer/ServerConnection.cpp`
+- `Services/AudioServer/ServerConnection.h`
+- `Services/AudioServer/Tabs.cpp`
+- `Services/AudioServer/Tabs.h`
+- `Services/CameraServer/CMakeLists.txt`
+- `Services/CameraServer/CameraBackend.h`
+- `Services/CameraServer/CameraServerControl.ipc`
+- `Services/CameraServer/CaptureSession.cpp`
+- `Services/CameraServer/CaptureSession.h`
+- `Services/CameraServer/ControlConnection.cpp`
+- `Services/CameraServer/ControlConnection.h`
+- `Services/CameraServer/FrameConversion.cpp`
+- `Services/CameraServer/MediaFoundationCameraBackend.cpp` (new)
+- `Services/CameraServer/PipeWireCameraBackend.cpp`
+- `Services/CameraServer/PipeWireDisplayStream.cpp`
+- `Services/CameraServer/ServerConnection.cpp`
+- `Services/CameraServer/ServerConnection.h`
+- `Services/CameraServer/Tabs.cpp`
+- `Services/CameraServer/Tabs.h`
+- `Services/CameraServer/WindowsDisplayStream.cpp` (new)
+- `Services/CameraServer/WindowsDisplayStream.h` (new)
+- `Services/Hub/ConnectionFromUI.cpp`
+- `Services/Hub/ConnectionFromUI.h`
+- `Services/Hub/HubServer.ipc`

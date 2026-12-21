@@ -111,10 +111,214 @@ pub fn platform_tts_backend(callback: TtsEventCallback) -> Arc<dyn TtsBackend> {
     {
         Arc::new(linux::LinuxSpeechDispatcherBackend::new(callback))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(windows::WindowsSpeechBackend::new(callback))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = callback;
         Arc::new(NoopTtsBackend)
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use super::{TtsBackend, TtsEvent, TtsEventCallback, TtsVoice};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::{Arc, Mutex};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// Persistent hidden PowerShell SAPI5 (`System.Speech.Synthesis.SpeechSynthesizer`) worker.
+    /// Avoids per-utterance process startup latency and supports live pause, resume, cancel, rate, and voice selection.
+    const WORKER_SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Speech
+$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$currentId = 0
+$cancelled = $false
+
+$voices = @()
+foreach ($v in $synth.GetInstalledVoices()) {
+    if ($v.Enabled) {
+        $info = $v.VoiceInfo
+        $voices += "$($info.Name)`t$($info.Culture.Name)"
+    }
+}
+[Console]::Out.WriteLine("VOICES " + ($voices -join "|"))
+[Console]::Out.Flush()
+
+$synth.add_SpeakCompleted({
+    param($s, $e)
+    if ($e.Cancelled) { return }
+    if ($e.Error) {
+        [Console]::Out.WriteLine("ERROR $currentId $($e.Error.Message)")
+    } else {
+        [Console]::Out.WriteLine("FINISHED $currentId")
+    }
+    [Console]::Out.Flush()
+})
+
+while ($true) {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line) { break }
+    if ($line -eq "STOP") {
+        $synth.SpeakAsyncCancelAll()
+    } elseif ($line -eq "PAUSE") {
+        $synth.Pause()
+    } elseif ($line -eq "RESUME") {
+        $synth.Resume()
+    } elseif ($line.StartsWith("SPEAK ")) {
+        $parts = $line.Substring(6).Split("`t", 4)
+        if ($parts.Length -ge 4) {
+            $synth.SpeakAsyncCancelAll()
+            $currentId = [uint64]$parts[0]
+            $rate = [int]$parts[1]
+            $voice = $parts[2]
+            $text = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($parts[3]))
+            $synth.Rate = [Math]::Max(-10, [Math]::Min(10, $rate))
+            if ($voice.Length -gt 0) {
+                try { $synth.SelectVoice($voice) } catch {}
+            }
+            [Console]::Out.WriteLine("STARTED $currentId")
+            [Console]::Out.Flush()
+            [void]$synth.SpeakAsync($text)
+        }
+    }
+}
+$synth.Dispose()
+"#;
+
+    struct WorkerState {
+        _child: Option<Child>,
+        stdin: Option<ChildStdin>,
+        voices: Vec<TtsVoice>,
+    }
+
+    pub struct WindowsSpeechBackend {
+        state: Arc<Mutex<WorkerState>>,
+    }
+
+    impl WindowsSpeechBackend {
+        pub fn new(callback: TtsEventCallback) -> Self {
+            let state = Arc::new(Mutex::new(WorkerState {
+                _child: None,
+                stdin: None,
+                voices: Vec::new(),
+            }));
+
+            let spawn = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    WORKER_SCRIPT,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+
+            if let Ok(mut child) = spawn {
+                let stdin = child.stdin.take();
+                let stdout = child.stdout.take();
+                {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard._child = Some(child);
+                    guard.stdin = stdin;
+                }
+                if let Some(stdout) = stdout {
+                    let state_bg = Arc::clone(&state);
+                    let _ = std::thread::Builder::new()
+                        .name("zendia-win-tts".into())
+                        .spawn(move || {
+                            let reader = BufReader::new(stdout);
+                            for line in reader.lines().map_while(Result::ok) {
+                                if let Some(rest) = line.strip_prefix("VOICES ") {
+                                    let mut list = Vec::new();
+                                    for (idx, item) in rest.split('|').filter(|s| !s.is_empty()).enumerate() {
+                                        let mut cols = item.splitn(2, '\t');
+                                        let name = cols.next().unwrap_or("").trim();
+                                        let lang = cols.next().unwrap_or("").trim();
+                                        if !name.is_empty() {
+                                            list.push(TtsVoice {
+                                                id: name.to_string(),
+                                                name: name.to_string(),
+                                                lang: lang.to_string(),
+                                                is_default: idx == 0,
+                                            });
+                                        }
+                                    }
+                                    state_bg.lock().unwrap_or_else(|e| e.into_inner()).voices = list.clone();
+                                    callback(TtsEvent::VoicesChanged(list));
+                                } else if let Some(id_str) = line.strip_prefix("STARTED ")
+                                    && let Ok(utterance_id) = id_str.trim().parse::<u64>()
+                                {
+                                    callback(TtsEvent::Started { utterance_id });
+                                } else if let Some(id_str) = line.strip_prefix("FINISHED ")
+                                    && let Ok(utterance_id) = id_str.trim().parse::<u64>()
+                                {
+                                    callback(TtsEvent::Finished { utterance_id });
+                                } else if let Some(rest) = line.strip_prefix("ERROR ")
+                                    && let Some((id_str, msg)) = rest.split_once(' ')
+                                    && let Ok(utterance_id) = id_str.trim().parse::<u64>()
+                                {
+                                    callback(TtsEvent::Error {
+                                        utterance_id,
+                                        message: msg.to_string(),
+                                    });
+                                }
+                            }
+                        });
+                }
+            }
+
+            Self { state }
+        }
+
+        fn send_line(&self, line: &str) {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(stdin) = guard.stdin.as_mut() {
+                let _ = writeln!(stdin, "{line}");
+                let _ = stdin.flush();
+            }
+        }
+    }
+
+    impl TtsBackend for WindowsSpeechBackend {
+        fn list_voices(&self) -> Vec<TtsVoice> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).voices.clone()
+        }
+
+        fn is_available(&self) -> bool {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).stdin.is_some()
+        }
+
+        fn speak(&self, utterance_id: u64, text: &str, voice_id: Option<&str>, _lang: Option<&str>, rate: i32) {
+            use base64::Engine as _;
+            // Map `-100..=100` to SAPI's `-10..=10`.
+            let sapi_rate = (rate.clamp(-100, 100) as f32 / 10.0).round() as i32;
+            let voice = voice_id.unwrap_or("").replace(['\t', '\r', '\n'], " ");
+            let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+            self.send_line(&format!("SPEAK {utterance_id}\t{sapi_rate}\t{voice}\t{encoded}"));
+        }
+
+        fn pause(&self) {
+            self.send_line("PAUSE");
+        }
+
+        fn resume(&self) {
+            self.send_line("RESUME");
+        }
+
+        fn stop(&self) {
+            self.send_line("STOP");
+        }
     }
 }
 

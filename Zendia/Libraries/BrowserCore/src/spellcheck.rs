@@ -165,6 +165,12 @@ pub fn platform_spell_check_backend(
     profile_dir: Option<PathBuf>,
     initial_languages: Vec<String>,
 ) -> Arc<dyn SpellCheckBackend> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(win) = windows_spell::WindowsSpellCheckBackend::new(profile_dir.clone(), initial_languages.clone()) {
+            return Arc::new(win);
+        }
+    }
     Arc::new(HunspellBackend::new(profile_dir, initial_languages))
 }
 
@@ -303,6 +309,15 @@ pub fn dictionary_search_dirs(profile_dir: Option<&Path>) -> Vec<PathBuf> {
             dirs.push(PathBuf::from(home).join("Library/Spelling"));
         }
         dirs.push(PathBuf::from("/Library/Spelling"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(appdata).join("zendia").join("dictionaries"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(local).join("zendia").join("dictionaries"));
+        }
     }
     dirs
 }
@@ -951,6 +966,532 @@ impl SpellCheckBackend for HunspellBackend {
             .unwrap_or_else(|e| e.into_inner())
             .user_dict_dir
             .clone()
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_spell {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::mpsc;
+    use windows_sys::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize,
+    };
+    use windows_sys::core::GUID;
+
+    // CLSID_SpellCheckerFactory {7AB36653-1796-484B-BDFA-E74F1DB7C1DC}
+    const CLSID_SPELL_CHECKER_FACTORY: GUID = GUID::from_u128(0x7AB36653_1796_484B_BDFA_E74F1DB7C1DC);
+    // IID_ISpellCheckerFactory {8E018A9D-2415-4677-BF08-794EA61F94BB}
+    const IID_ISPELL_CHECKER_FACTORY: GUID = GUID::from_u128(0x8E018A9D_2415_4677_BF08_794EA61F94BB);
+
+    #[repr(C)]
+    struct IUnknownVtbl {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    #[repr(C)]
+    struct IEnumStringVtbl {
+        base: IUnknownVtbl,
+        next: unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16, *mut u32) -> i32,
+    }
+
+    #[repr(C)]
+    struct IEnumSpellingErrorVtbl {
+        base: IUnknownVtbl,
+        next: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+    }
+
+    #[repr(C)]
+    struct ISpellCheckerFactoryVtbl {
+        base: IUnknownVtbl,
+        get_supported_languages: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+        is_supported: unsafe extern "system" fn(*mut c_void, *const u16, *mut i32) -> i32,
+        create_spell_checker: unsafe extern "system" fn(*mut c_void, *const u16, *mut *mut c_void) -> i32,
+    }
+
+    #[repr(C)]
+    struct ISpellCheckerVtbl {
+        base: IUnknownVtbl,
+        get_language_tag: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> i32,
+        check: unsafe extern "system" fn(*mut c_void, *const u16, *mut *mut c_void) -> i32,
+        suggest: unsafe extern "system" fn(*mut c_void, *const u16, *mut *mut c_void) -> i32,
+        add: unsafe extern "system" fn(*mut c_void, *const u16) -> i32,
+        ignore: unsafe extern "system" fn(*mut c_void, *const u16) -> i32,
+    }
+
+    unsafe fn release(ptr: *mut c_void) {
+        if !ptr.is_null() {
+            let vtbl = unsafe { *(ptr as *const *const IUnknownVtbl) };
+            unsafe { ((*vtbl).release)(ptr) };
+        }
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn drain_enum_string(enum_ptr: *mut c_void, limit: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        if enum_ptr.is_null() {
+            return out;
+        }
+        let vtbl = unsafe { *(enum_ptr as *const *const IEnumStringVtbl) };
+        while out.len() < limit {
+            let mut raw: *mut u16 = std::ptr::null_mut();
+            let mut fetched: u32 = 0;
+            let hr = unsafe { ((*vtbl).next)(enum_ptr, 1, &mut raw, &mut fetched) };
+            if hr != 0 || fetched == 0 || raw.is_null() {
+                break;
+            }
+            let mut len = 0usize;
+            while unsafe { *raw.add(len) } != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) });
+            unsafe { CoTaskMemFree(raw.cast()) };
+            if !s.is_empty() {
+                out.push(s);
+            }
+        }
+        out
+    }
+
+    enum SpellCmd {
+        SetLanguages(Vec<String>),
+        CheckWord(String, mpsc::Sender<bool>),
+        Suggest(String, mpsc::Sender<Vec<String>>),
+        AddWord(String),
+        Refresh(mpsc::Sender<Vec<SpellLanguageInfo>>),
+    }
+
+    struct WinSpellState {
+        personal_dict_path: Option<PathBuf>,
+        user_dict_dir: Option<PathBuf>,
+        available: Vec<SpellLanguageInfo>,
+        active: Vec<String>,
+        personal_words: BTreeSet<String>,
+        ignored_per_doc: HashMap<i64, HashSet<String>>,
+    }
+
+    impl WinSpellState {
+        fn save_personal_dict(&self) {
+            let Some(path) = &self.personal_dict_path else {
+                return;
+            };
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let mut content = String::new();
+            for word in &self.personal_words {
+                content.push_str(word);
+                content.push('\n');
+            }
+            let tmp = path.with_extension("dat.tmp");
+            if std::fs::write(&tmp, content.as_bytes()).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
+        }
+    }
+
+    /// Native Windows Spell Checking API (`ISpellCheckerFactory` / `ISpellChecker`) backend.
+    pub struct WindowsSpellCheckBackend {
+        tx: mpsc::Sender<SpellCmd>,
+        state: Mutex<WinSpellState>,
+    }
+
+    impl WindowsSpellCheckBackend {
+        pub fn new(profile_dir: Option<PathBuf>, initial_languages: Vec<String>) -> Option<Self> {
+            let personal_dict_path = profile_dir.as_ref().map(|d| d.join(PERSONAL_DICT_FILE));
+            let user_dict_dir = profile_dir.map(|d| d.join("dictionaries"));
+            let personal_words: BTreeSet<String> = personal_dict_path
+                .as_deref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|text| {
+                    text.lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let (tx, rx) = mpsc::channel::<SpellCmd>();
+            let (init_tx, init_rx) = mpsc::channel::<Option<Vec<SpellLanguageInfo>>>();
+            let initial_personal: Vec<String> = personal_words.iter().cloned().collect();
+
+            std::thread::Builder::new()
+                .name("zendia-win-spell".into())
+                .spawn(move || {
+                    let hr_init = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+                    if hr_init < 0 {
+                        let _ = init_tx.send(None);
+                        return;
+                    }
+                    let mut factory: *mut c_void = std::ptr::null_mut();
+                    let hr = unsafe {
+                        CoCreateInstance(
+                            &CLSID_SPELL_CHECKER_FACTORY,
+                            std::ptr::null_mut(),
+                            CLSCTX_INPROC_SERVER,
+                            &IID_ISPELL_CHECKER_FACTORY,
+                            &mut factory,
+                        )
+                    };
+                    if hr < 0 || factory.is_null() {
+                        let _ = init_tx.send(None);
+                        unsafe { CoUninitialize() };
+                        return;
+                    }
+
+                    let list_langs = |fac: *mut c_void| -> Vec<SpellLanguageInfo> {
+                        let vtbl = unsafe { *(fac as *const *const ISpellCheckerFactoryVtbl) };
+                        let mut enum_ptr: *mut c_void = std::ptr::null_mut();
+                        if unsafe { ((*vtbl).get_supported_languages)(fac, &mut enum_ptr) } < 0 || enum_ptr.is_null() {
+                            return Vec::new();
+                        }
+                        let raw_langs = unsafe { drain_enum_string(enum_ptr, 128) };
+                        unsafe { release(enum_ptr) };
+                        let mut seen = BTreeMap::new();
+                        for raw in raw_langs {
+                            let code = normalize_language_code(&raw);
+                            if !code.is_empty() && !seen.contains_key(&code) {
+                                let display_name = display_name_for_language(&code);
+                                seen.insert(
+                                    code.clone(),
+                                    SpellLanguageInfo {
+                                        code,
+                                        display_name,
+                                        dic_path: "Windows Spell Checking API".to_string(),
+                                    },
+                                );
+                            }
+                        }
+                        let mut out: Vec<SpellLanguageInfo> = seen.into_values().collect();
+                        out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+                        out
+                    };
+
+                    let langs = list_langs(factory);
+                    if langs.is_empty() {
+                        unsafe {
+                            release(factory);
+                            CoUninitialize();
+                        }
+                        let _ = init_tx.send(None);
+                        return;
+                    }
+                    let _ = init_tx.send(Some(langs));
+
+                    let mut checkers: Vec<(String, *mut c_void)> = Vec::new();
+                    let clear_checkers = |list: &mut Vec<(String, *mut c_void)>| {
+                        for (_, ptr) in list.drain(..) {
+                            unsafe { release(ptr) };
+                        }
+                    };
+
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            SpellCmd::SetLanguages(langs) => {
+                                clear_checkers(&mut checkers);
+                                let vtbl = unsafe { *(factory as *const *const ISpellCheckerFactoryVtbl) };
+                                for lang in langs {
+                                    let wide = to_wide(&lang);
+                                    let mut checker: *mut c_void = std::ptr::null_mut();
+                                    if unsafe { ((*vtbl).create_spell_checker)(factory, wide.as_ptr(), &mut checker) }
+                                        >= 0
+                                        && !checker.is_null()
+                                    {
+                                        let cvtbl = unsafe { *(checker as *const *const ISpellCheckerVtbl) };
+                                        for w in &initial_personal {
+                                            let ww = to_wide(w);
+                                            let _ = unsafe { ((*cvtbl).add)(checker, ww.as_ptr()) };
+                                        }
+                                        checkers.push((lang, checker));
+                                    }
+                                }
+                            }
+                            SpellCmd::CheckWord(word, reply) => {
+                                if checkers.is_empty() {
+                                    let _ = reply.send(true);
+                                    continue;
+                                }
+                                let wide = to_wide(&word);
+                                let mut ok = false;
+                                for &(_, checker) in &checkers {
+                                    let cvtbl = unsafe { *(checker as *const *const ISpellCheckerVtbl) };
+                                    let mut err_enum: *mut c_void = std::ptr::null_mut();
+                                    if unsafe { ((*cvtbl).check)(checker, wide.as_ptr(), &mut err_enum) } >= 0
+                                        && !err_enum.is_null()
+                                    {
+                                        let evtbl = unsafe { *(err_enum as *const *const IEnumSpellingErrorVtbl) };
+                                        let mut err_item: *mut c_void = std::ptr::null_mut();
+                                        let hr_next = unsafe { ((*evtbl).next)(err_enum, &mut err_item) };
+                                        if hr_next != 0 || err_item.is_null() {
+                                            ok = true;
+                                        } else {
+                                            unsafe { release(err_item) };
+                                        }
+                                        unsafe { release(err_enum) };
+                                        if ok {
+                                            break;
+                                        }
+                                    }
+                                }
+                                let _ = reply.send(ok);
+                            }
+                            SpellCmd::Suggest(word, reply) => {
+                                let wide = to_wide(&word);
+                                let mut out = Vec::new();
+                                let mut seen = HashSet::new();
+                                for &(_, checker) in &checkers {
+                                    let cvtbl = unsafe { *(checker as *const *const ISpellCheckerVtbl) };
+                                    let mut sug_enum: *mut c_void = std::ptr::null_mut();
+                                    if unsafe { ((*cvtbl).suggest)(checker, wide.as_ptr(), &mut sug_enum) } >= 0
+                                        && !sug_enum.is_null()
+                                    {
+                                        let list = unsafe { drain_enum_string(sug_enum, MAX_SUGGESTIONS) };
+                                        unsafe { release(sug_enum) };
+                                        for item in list {
+                                            if seen.insert(item.clone()) {
+                                                out.push(item);
+                                                if out.len() >= MAX_SUGGESTIONS {
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if out.len() >= MAX_SUGGESTIONS {
+                                        break;
+                                    }
+                                }
+                                let _ = reply.send(out);
+                            }
+                            SpellCmd::AddWord(word) => {
+                                let wide = to_wide(&word);
+                                for &(_, checker) in &checkers {
+                                    let cvtbl = unsafe { *(checker as *const *const ISpellCheckerVtbl) };
+                                    let _ = unsafe { ((*cvtbl).add)(checker, wide.as_ptr()) };
+                                }
+                            }
+                            SpellCmd::Refresh(reply) => {
+                                let _ = reply.send(list_langs(factory));
+                            }
+                        }
+                    }
+
+                    clear_checkers(&mut checkers);
+                    unsafe {
+                        release(factory);
+                        CoUninitialize();
+                    }
+                })
+                .ok()?;
+
+            let available = init_rx.recv().ok()??;
+            let avail_set: HashSet<&str> = available.iter().map(|l| l.code.as_str()).collect();
+            let mut active: Vec<String> = initial_languages
+                .into_iter()
+                .map(|c| normalize_language_code(&c))
+                .filter(|c| avail_set.contains(c.as_str()))
+                .collect();
+            active.dedup();
+            if active.is_empty() {
+                if let Some(en) = available.iter().find(|l| l.code.eq_ignore_ascii_case("en-US")) {
+                    active.push(en.code.clone());
+                } else if let Some(first) = available.first() {
+                    active.push(first.code.clone());
+                }
+            }
+            let _ = tx.send(SpellCmd::SetLanguages(active.clone()));
+
+            Some(Self {
+                tx,
+                state: Mutex::new(WinSpellState {
+                    personal_dict_path,
+                    user_dict_dir,
+                    available,
+                    active,
+                    personal_words,
+                    ignored_per_doc: HashMap::new(),
+                }),
+            })
+        }
+
+        fn is_word_accepted(&self, document_tag: i64, word: &str) -> bool {
+            {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.personal_words.contains(word) {
+                    return true;
+                }
+                if state
+                    .ignored_per_doc
+                    .get(&document_tag)
+                    .is_some_and(|set| set.contains(word))
+                {
+                    return true;
+                }
+                if state.active.is_empty() {
+                    return true;
+                }
+            }
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if self
+                .tx
+                .send(SpellCmd::CheckWord(word.replace('\u{2019}', "'"), reply_tx))
+                .is_err()
+            {
+                return true;
+            }
+            reply_rx.recv().unwrap_or(true)
+        }
+    }
+
+    impl SpellCheckBackend for WindowsSpellCheckBackend {
+        fn engine_available(&self) -> bool {
+            true
+        }
+
+        fn engine_name(&self) -> String {
+            "Windows Spell Checking API".to_string()
+        }
+
+        fn available_languages(&self) -> Vec<SpellLanguageInfo> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).available.clone()
+        }
+
+        fn active_languages(&self) -> Vec<String> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).active.clone()
+        }
+
+        fn set_active_languages(&self, languages: Vec<String>) {
+            let next = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let avail: HashSet<&str> = state.available.iter().map(|l| l.code.as_str()).collect();
+                let mut next: Vec<String> = languages
+                    .into_iter()
+                    .map(|l| normalize_language_code(&l))
+                    .filter(|l| avail.contains(l.as_str()))
+                    .collect();
+                next.dedup();
+                state.active = next.clone();
+                next
+            };
+            let _ = self.tx.send(SpellCmd::SetLanguages(next));
+        }
+
+        fn check_text(&self, document_tag: i64, text: &str) -> Vec<SpellingErrorSpan> {
+            if self.state.lock().unwrap_or_else(|e| e.into_inner()).active.is_empty() {
+                return Vec::new();
+            }
+            let mut errors = Vec::new();
+            for token in tokenize_words(text) {
+                if !self.is_word_accepted(document_tag, token.word) {
+                    errors.push(SpellingErrorSpan {
+                        offset: token.utf16_offset,
+                        length: token.utf16_length,
+                    });
+                }
+            }
+            errors
+        }
+
+        fn guesses(&self, _document_tag: i64, word: &str) -> Vec<String> {
+            let trimmed = word.trim();
+            if trimmed.is_empty() {
+                return Vec::new();
+            }
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if self
+                .tx
+                .send(SpellCmd::Suggest(trimmed.replace('\u{2019}', "'"), reply_tx))
+                .is_err()
+            {
+                return Vec::new();
+            }
+            reply_rx.recv().unwrap_or_default()
+        }
+
+        fn ignore_word(&self, document_tag: i64, word: &str) {
+            let trimmed = word.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ignored_per_doc
+                .entry(document_tag)
+                .or_default()
+                .insert(trimmed.to_string());
+        }
+
+        fn learn_word(&self, word: &str) {
+            let trimmed = word.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let added = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let inserted = state.personal_words.insert(trimmed.to_string());
+                if inserted {
+                    state.save_personal_dict();
+                }
+                inserted
+            };
+            if added {
+                let _ = self.tx.send(SpellCmd::AddWord(trimmed.to_string()));
+            }
+        }
+
+        fn unlearn_word(&self, word: &str) {
+            let trimmed = word.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.personal_words.remove(trimmed) {
+                state.save_personal_dict();
+            }
+        }
+
+        fn personal_words(&self) -> Vec<String> {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .personal_words
+                .iter()
+                .cloned()
+                .collect()
+        }
+
+        fn close_document(&self, document_tag: i64) {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ignored_per_doc
+                .remove(&document_tag);
+        }
+
+        fn refresh_dictionaries(&self) {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if self.tx.send(SpellCmd::Refresh(reply_tx)).is_ok()
+                && let Ok(langs) = reply_rx.recv()
+            {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.available = langs;
+            }
+        }
+
+        fn user_dictionary_dir(&self) -> Option<PathBuf> {
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .user_dict_dir
+                .clone()
+        }
     }
 }
 

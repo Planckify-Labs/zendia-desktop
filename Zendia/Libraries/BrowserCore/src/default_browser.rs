@@ -173,6 +173,104 @@ pub fn platform_default_browser_backend() -> Arc<dyn DefaultBrowserBackend> {
 pub struct WindowsDefaultBrowserBackend;
 
 #[cfg(target_os = "windows")]
+fn write_hkcu_reg_sz(subkey: &str, name: Option<&str>, value: &str) {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+    };
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != 0 || hkey.is_null() {
+        return;
+    }
+    let name_w: Option<Vec<u16>> = name.map(|n| n.encode_utf16().chain(std::iter::once(0)).collect());
+    let val_w: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        RegSetValueExW(
+            hkey,
+            name_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            0,
+            REG_SZ,
+            val_w.as_ptr().cast(),
+            (val_w.len() * 2) as u32,
+        );
+        RegCloseKey(hkey);
+    }
+}
+
+/// Ensures Zendia's per-user browser capabilities (`ZendiaHTML`, `ZendiaURL`, `StartMenuInternet\Zendia`,
+/// `RegisteredApplications\Zendia`, and `AppUserModelId\Zendia`) are registered in `HKCU` so even portable / non-MSI
+/// builds appear in Windows Default Apps settings.
+#[cfg(target_os = "windows")]
+pub fn ensure_windows_browser_registered() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let exe_str = exe.to_string_lossy();
+    let open_cmd = format!("\"{exe_str}\" \"%1\"");
+    let icon_val = format!("{exe_str},0");
+
+    write_hkcu_reg_sz("Software\\Classes\\ZendiaHTML\\shell\\open\\command", None, &open_cmd);
+    write_hkcu_reg_sz("Software\\Classes\\ZendiaURL\\shell\\open\\command", None, &open_cmd);
+    write_hkcu_reg_sz("Software\\Classes\\ZendiaHTML\\DefaultIcon", None, &icon_val);
+    write_hkcu_reg_sz("Software\\Classes\\ZendiaURL\\DefaultIcon", None, &icon_val);
+    write_hkcu_reg_sz("Software\\Clients\\StartMenuInternet\\Zendia\\DefaultIcon", None, &icon_val);
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities",
+        Some("ApplicationName"),
+        "Zendia",
+    );
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities",
+        Some("ApplicationDescription"),
+        "Zendia Web Browser",
+    );
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities",
+        Some("ApplicationIcon"),
+        &icon_val,
+    );
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\URLAssociations",
+        Some("http"),
+        "ZendiaURL",
+    );
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\URLAssociations",
+        Some("https"),
+        "ZendiaURL",
+    );
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\FileAssociations",
+        Some(".html"),
+        "ZendiaHTML",
+    );
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities\\FileAssociations",
+        Some(".htm"),
+        "ZendiaHTML",
+    );
+    write_hkcu_reg_sz(
+        "Software\\RegisteredApplications",
+        Some("Zendia"),
+        "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities",
+    );
+    write_hkcu_reg_sz("Software\\Classes\\AppUserModelId\\Zendia", Some("DisplayName"), "Zendia");
+}
+
+#[cfg(target_os = "windows")]
 impl DefaultBrowserBackend for WindowsDefaultBrowserBackend {
     fn check_status(&self) -> DefaultBrowserStatus {
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
@@ -216,6 +314,8 @@ impl DefaultBrowserBackend for WindowsDefaultBrowserBackend {
     }
 
     fn set_as_default(&self) -> MakeDefaultBrowserResult {
+        // Ensure portable/non-MSI installations are also registered in HKCU so Windows Default Apps lists Zendia.
+        ensure_windows_browser_registered();
         // Windows 10/11 requires users to confirm default browser changes in Windows Settings.
         match open::that("ms-settings:defaultapps") {
             Ok(()) => MakeDefaultBrowserResult {

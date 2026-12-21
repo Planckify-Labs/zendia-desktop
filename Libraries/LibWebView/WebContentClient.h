@@ -18,6 +18,7 @@
 #include <AK/Time.h>
 #include <AK/WeakPtr.h>
 #include <LibAudio/Audibility.h>
+#include <LibAudio/AudioDevices.h>
 #include <LibAudio/PlaybackGroupId.h>
 #include <LibCamera/DeviceInfo.h>
 #include <LibCompositing/Types.h>
@@ -225,12 +226,16 @@ public:
     void update_camera_capture_permission();
     // Zendia: see ViewImplementation::zendia_set_display_source.
     void zendia_set_display_source(int pipewire_fd, u32 node_id);
-    // The cameras by name, the default one marked, if the process has looked for cameras; none otherwise.
+    void zendia_set_display_source_target(ByteString const& target_id);
+    void zendia_clear_display_source();
+    static void zendia_set_camera_portal_fd(int pipewire_fd);
+    void zendia_set_capture_muted(bool is_camera, bool muted);
+    // The cameras / microphones by name, the default one marked, if the process has looked for them; none otherwise.
     Vector<Camera::DeviceInfo> camera_devices() const;
-    // The camera the user chose, which every process's pages get from here on when they name none. It lasts as long as
-    // the browser runs.
-    // FIXME: Keep it with the settings, and offer the choice there too.
+    Vector<Audio::AudioDeviceInfo> microphone_devices() const;
+    // The camera / microphone the user chose, which every process's pages get from here on when they name none.
     static void set_preferred_camera(ByteString device_id);
+    static void set_preferred_microphone(ByteString device_id);
     // Both, for a change that says nothing of which.
     void update_capture_permissions();
     u64 audio_capture_decision_count() const { return m_audio_capture_decision_count; }
@@ -404,6 +409,8 @@ private:
     RefPtr<MediaClient::Client> m_media_server_client;
     Optional<int> m_media_server_client_id;
     RefPtr<AudioServerControlClient> m_audio_server_client;
+    bool m_audio_capture_muted { false };
+    bool m_camera_capture_muted { false };
     u64 m_audio_tab_id { 0 };
     // The pages the user let capture audio, and whether an open page is one of them; the AudioServer is told of the latter,
     // again whenever it relaunches, and rules on nothing itself.

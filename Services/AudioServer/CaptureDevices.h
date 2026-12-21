@@ -35,6 +35,7 @@ public:
     CaptureSubscriberId subscribe(StringView device_id, ReadyCallback);
     // The ring must be in the device format; it receives every frame captured from here on.
     void attach_ring(CaptureSubscriberId, SharedAudioFrameRing);
+    void set_muted(CaptureSubscriberId, bool muted);
     void unsubscribe(CaptureSubscriberId);
 
     size_t open_device_count() const { return m_devices.size(); }
@@ -44,12 +45,18 @@ private:
     class Fanout : public AtomicRefCounted<Fanout> {
     public:
         void deliver(ReadonlyBytes interleaved_samples, MonotonicTime captured_at);
-        void add_ring(CaptureSubscriberId, SharedAudioFrameRing);
+        void add_ring(CaptureSubscriberId, SharedAudioFrameRing, bool muted);
+        void set_muted(CaptureSubscriberId, bool muted);
         void remove_ring(CaptureSubscriberId);
 
     private:
+        struct RingEntry {
+            SharedAudioFrameRing ring;
+            bool muted { false };
+        };
         Mutex m_mutex;
-        HashMap<CaptureSubscriberId, SharedAudioFrameRing> m_rings;
+        HashMap<CaptureSubscriberId, RingEntry> m_rings;
+        Vector<float> m_silence;
     };
 
     struct Device {
@@ -64,6 +71,7 @@ private:
     struct Subscriber {
         ByteString device_id;
         ReadyCallback on_ready;
+        bool muted { false };
     };
 
     explicit CaptureDevices(RecordStreamFactory);

@@ -12,6 +12,13 @@ endpoint AudioServerControl
     // hears of it.
     set_capture_permission(u64 tab_id, bool granted) => ()
 
+    // The microphone the user chose, which is the default one for the clients from here on, while it is there. Empty
+    // for the platform's default.
+    set_preferred_device(ByteString device_id) =|
+
+    // Zendia: whether the user muted the tab's active microphone capture stream(s) (delivers silence while muted).
+    zendia_set_capture_muted(u64 tab_id, bool muted) =|
+
     // The answer to capture_requested.
     capture_decided(u64 request_id, bool allowed) =|
 

@@ -43,9 +43,23 @@ void ControlConnection::zendia_set_display_source(u64 tab_id, IPC::File pipewire
 #endif
 }
 
+void ControlConnection::zendia_set_display_source_target(u64 tab_id, ByteString target_id)
+{
+    Tabs::the().zendia_set_display_source_target(tab_id, move(target_id));
+}
+
 void ControlConnection::zendia_clear_display_source(u64 tab_id)
 {
     Tabs::the().zendia_clear_display_source(tab_id);
+}
+
+void ControlConnection::zendia_set_camera_portal_fd(IPC::File pipewire_remote)
+{
+#if !defined(AK_OS_WINDOWS)
+    Tabs::the().zendia_set_camera_portal_fd(pipewire_remote.take_fd());
+#else
+    (void)pipewire_remote;
+#endif
 }
 
 void ControlConnection::set_capture_permission(u64 tab_id, bool granted)
@@ -56,6 +70,11 @@ void ControlConnection::set_capture_permission(u64 tab_id, bool granted)
 void ControlConnection::set_preferred_device(ByteString device_id)
 {
     Tabs::the().set_preferred_device(move(device_id));
+}
+
+void ControlConnection::zendia_set_capture_muted(u64 tab_id, bool muted)
+{
+    Tabs::the().set_capture_muted(tab_id, muted);
 }
 
 void ControlConnection::capture_decided(u64 request_id, bool allowed)

@@ -6,6 +6,9 @@
 
 #include <CameraServer/PipeWireDisplayStream.h>
 #include <CameraServer/ServerConnection.h>
+#if defined(ZENDIA_CAMERASERVER_WINDOWS_DISPLAY)
+#    include <CameraServer/WindowsDisplayStream.h>
+#endif
 
 namespace CameraServer {
 
@@ -64,6 +67,17 @@ void ServerConnection::set_capture_permitted(bool permitted)
     }
     if (m_client_watches_devices)
         send_device_list();
+}
+
+void ServerConnection::set_capture_muted(bool muted)
+{
+    if (m_capture_muted == muted)
+        return;
+    m_capture_muted = muted;
+    for (auto& [stream_id, stream] : m_streams) {
+        if (!stream.is_display && stream.session)
+            stream.session->set_muted(muted);
+    }
 }
 
 void ServerConnection::set_devices(Vector<Camera::DeviceInfo> const& devices)
@@ -180,6 +194,8 @@ void ServerConnection::capture_permission_decided(u64 stream_id, u64 generation,
                                           },
         request);
     stream->session = session;
+    if (!stream->is_display && m_capture_muted)
+        session->set_muted(true);
 
     auto open_display = [&]() -> ErrorOr<NonnullOwnPtr<CameraStream>> {
 #if defined(ZENDIA_CAMERASERVER_PIPEWIRE)
@@ -187,6 +203,14 @@ void ServerConnection::capture_permission_decided(u64 stream_id, u64 generation,
         if (!source.has_value())
             return Error::from_string_literal("No screen is shared");
         return open_display_stream(source->pipewire_fd, source->node_id, request, session);
+#elif defined(ZENDIA_CAMERASERVER_WINDOWS_DISPLAY)
+        auto source = zendia_display_source ? zendia_display_source() : Optional<ZendiaDisplaySource> {};
+        if (!source.has_value() || source->target_id.is_empty()) {
+            warnln("CameraServer: open_display called with no display source target set");
+            return Error::from_string_literal("No screen is shared");
+        }
+        warnln("CameraServer: opening Windows display stream for target '{}'", source->target_id);
+        return open_windows_display_stream(source->target_id, request, session);
 #else
         return Error::from_string_literal("Screen sharing is not available on this platform");
 #endif

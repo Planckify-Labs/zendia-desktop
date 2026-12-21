@@ -25,7 +25,7 @@ use crate::import::browsers::{
     read_chromium_history, read_chromium_passwords, read_firefox_bookmarks, read_firefox_cookies, read_firefox_history,
     read_firefox_passwords, read_zen_spaces,
 };
-use crate::import::crypto::{ChromiumPasswordDecryptor, platform_chromium_decryptor};
+use crate::import::crypto::{ChromiumPasswordDecryptor, platform_chromium_decryptor_for_dir};
 use crate::onboarding::{ImportProfile, ImportSource};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -642,6 +642,9 @@ pub struct ImportEnvironment {
     pub home_dir: PathBuf,
     pub config_dir: PathBuf,
     pub override_roots: BTreeMap<String, PathBuf>,
+    /// True when constructed from an explicit root (`from_root` or `ZENDIA_IMPORT_ROOT`), preventing Windows
+    /// `LOCALAPPDATA`/`APPDATA` env vars from leaking the live user's profiles into isolated tests.
+    pub isolated: bool,
 }
 
 impl ImportEnvironment {
@@ -653,6 +656,7 @@ impl ImportEnvironment {
             home_dir: root,
             config_dir,
             override_roots: BTreeMap::new(),
+            isolated: true,
         }
     }
 
@@ -676,6 +680,7 @@ impl ImportEnvironment {
             home_dir,
             config_dir,
             override_roots: BTreeMap::new(),
+            isolated: false,
         }
     }
 
@@ -712,25 +717,66 @@ impl ImportEnvironment {
 
         #[cfg(target_os = "windows")]
         {
-            let local = std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join("AppData/Local"));
-            let roaming = std::env::var_os("APPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join("AppData/Roaming"));
+            let local = if self.isolated {
+                home.join("AppData/Local")
+            } else {
+                std::env::var_os("LOCALAPPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join("AppData/Local"))
+            };
+            let roaming = if self.isolated {
+                home.join("AppData/Roaming")
+            } else {
+                std::env::var_os("APPDATA")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join("AppData/Roaming"))
+            };
+            let push_msix_prefix = |prefix: &str, suffix: &str, out: &mut dyn FnMut(PathBuf)| {
+                let packages = local.join("Packages");
+                if let Ok(entries) = std::fs::read_dir(&packages) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        if name.to_string_lossy().starts_with(prefix) {
+                            out(entry.path().join(suffix));
+                        }
+                    }
+                }
+            };
             match browser_key {
                 "zen" => push_unique(roaming.join("zen")),
-                "firefox" => push_unique(roaming.join("Mozilla/Firefox")),
-                "chrome" => push_unique(local.join("Google/Chrome/User Data")),
+                "firefox" => {
+                    push_unique(roaming.join("Mozilla/Firefox"));
+                    push_msix_prefix("Mozilla.Firefox_", "LocalCache/Roaming/Mozilla/Firefox", &mut push_unique);
+                }
+                "chrome" => {
+                    push_unique(local.join("Google/Chrome/User Data"));
+                    push_unique(local.join("Google/Chrome Beta/User Data"));
+                    push_unique(local.join("Google/Chrome SxS/User Data"));
+                }
                 "chromium" => push_unique(local.join("Chromium/User Data")),
-                "brave" => push_unique(local.join("BraveSoftware/Brave-Browser/User Data")),
-                "chromium-edge" => push_unique(local.join("Microsoft/Edge/User Data")),
-                "opera" => push_unique(roaming.join("Opera Software/Opera Stable")),
+                "brave" => {
+                    push_unique(local.join("BraveSoftware/Brave-Browser/User Data"));
+                    push_unique(local.join("BraveSoftware/Brave-Browser-Beta/User Data"));
+                }
+                "chromium-edge" => {
+                    push_unique(local.join("Microsoft/Edge/User Data"));
+                    push_unique(local.join("Microsoft/Edge Beta/User Data"));
+                    push_unique(local.join("Microsoft/Edge Dev/User Data"));
+                }
+                "opera" => {
+                    push_unique(roaming.join("Opera Software/Opera Stable"));
+                    push_unique(roaming.join("Opera Software/Opera GX Stable"));
+                }
                 "vivaldi" => push_unique(local.join("Vivaldi/User Data")),
-                "arc" => push_unique(
-                    local.join("Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data"),
-                ),
-                "dia" => push_unique(local.join("Dia/User Data")),
+                "arc" => {
+                    // Match any publisher-hash suffix (matches old Zendia's `arc_browser_migrator.patch`).
+                    push_msix_prefix("TheBrowserCompany.Arc_", "LocalCache/Local/Arc/User Data", &mut push_unique);
+                    push_unique(local.join("Arc/User Data"));
+                }
+                "dia" => {
+                    push_unique(local.join("Dia/User Data"));
+                    push_msix_prefix("TheBrowserCompany.Dia_", "LocalCache/Local/Dia/User Data", &mut push_unique);
+                }
                 _ => {}
             }
         }
@@ -741,16 +787,22 @@ impl ImportEnvironment {
                 push_unique(home.join(".zen"));
                 push_unique(cfg.join("zen"));
                 push_unique(home.join(".var/app/app.zen_browser.zen/.zen"));
+                push_unique(home.join(".var/app/app.zen_browser.zen/.config/zen"));
             }
             "firefox" => {
                 push_unique(home.join(".mozilla/firefox"));
                 push_unique(cfg.join("mozilla/firefox"));
                 push_unique(home.join("snap/firefox/common/.mozilla/firefox"));
                 push_unique(home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"));
+                push_unique(home.join(".var/app/org.mozilla.firefox/config/mozilla/firefox"));
             }
             "chrome" => {
                 push_unique(cfg.join("google-chrome"));
+                push_unique(cfg.join("google-chrome-beta"));
+                push_unique(cfg.join("google-chrome-unstable"));
                 push_unique(home.join(".config/google-chrome"));
+                push_unique(home.join(".config/google-chrome-beta"));
+                push_unique(home.join(".config/google-chrome-unstable"));
                 push_unique(home.join(".var/app/com.google.Chrome/config/google-chrome"));
             }
             "chromium" => {
@@ -761,21 +813,31 @@ impl ImportEnvironment {
             }
             "brave" => {
                 push_unique(cfg.join("BraveSoftware/Brave-Browser"));
+                push_unique(cfg.join("BraveSoftware/Brave-Browser-Beta"));
                 push_unique(home.join(".config/BraveSoftware/Brave-Browser"));
+                push_unique(home.join(".config/BraveSoftware/Brave-Browser-Beta"));
+                push_unique(home.join("snap/brave/current/.config/BraveSoftware/Brave-Browser"));
                 push_unique(home.join(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"));
             }
             "chromium-edge" => {
                 push_unique(cfg.join("microsoft-edge"));
+                push_unique(cfg.join("microsoft-edge-beta"));
+                push_unique(cfg.join("microsoft-edge-dev"));
                 push_unique(home.join(".config/microsoft-edge"));
+                push_unique(home.join(".config/microsoft-edge-beta"));
+                push_unique(home.join(".config/microsoft-edge-dev"));
                 push_unique(home.join(".var/app/com.microsoft.Edge/config/microsoft-edge"));
             }
             "opera" => {
                 push_unique(cfg.join("opera"));
                 push_unique(home.join(".config/opera"));
+                push_unique(home.join("snap/opera/current/.config/opera"));
+                push_unique(home.join(".var/app/com.opera.Opera/config/opera"));
             }
             "vivaldi" => {
                 push_unique(cfg.join("vivaldi"));
                 push_unique(home.join(".config/vivaldi"));
+                push_unique(home.join(".var/app/com.vivaldi.Vivaldi/config/vivaldi"));
             }
             "arc" => {
                 push_unique(cfg.join("Arc/User Data"));
@@ -963,18 +1025,23 @@ pub fn run_profile_import(
         ..Default::default()
     };
 
-    let default_decryptor;
-    let decryptor: &dyn ChromiumPasswordDecryptor = match decryptor_override {
-        Some(d) => d,
-        None => {
-            default_decryptor = platform_chromium_decryptor(spec.key);
-            default_decryptor.as_ref()
-        }
-    };
-
     for prof in target_profiles {
         let profile_dir = PathBuf::from(&prof.path);
-        let user_data_dir = profile_dir.parent().unwrap_or(&profile_dir);
+        // Opera Stable stores `Local State` inside `profile_dir` itself rather than in its parent folder.
+        let user_data_dir = if profile_dir.join("Local State").is_file() {
+            profile_dir.as_path()
+        } else {
+            profile_dir.parent().unwrap_or(&profile_dir)
+        };
+
+        let profile_decryptor;
+        let decryptor: &dyn ChromiumPasswordDecryptor = match decryptor_override {
+            Some(d) => d,
+            None => {
+                profile_decryptor = platform_chromium_decryptor_for_dir(spec.key, user_data_dir);
+                profile_decryptor.as_ref()
+            }
+        };
 
         match spec.family {
             BrowserFamily::Mozilla { with_zen_spaces } => {

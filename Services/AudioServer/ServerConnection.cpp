@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <AK/Atomic.h>
 #include <AudioServer/ServerConnection.h>
 #include <LibAudio/RecordStreamFailure.h>
@@ -65,6 +66,26 @@ void ServerConnection::set_capture_permitted(bool permitted)
     }
     if (m_client_watches_devices)
         send_device_list();
+}
+
+void ServerConnection::set_preferred_device(ByteString device_id)
+{
+    if (m_preferred_device_id == device_id)
+        return;
+    m_preferred_device_id = move(device_id);
+    if (m_client_watches_devices && AudioDevices::the().has_device_list())
+        send_device_list();
+}
+
+void ServerConnection::set_capture_muted(bool muted)
+{
+    if (m_capture_muted == muted)
+        return;
+    m_capture_muted = muted;
+    for (auto& [stream_id, stream] : m_record_streams) {
+        if (stream.subscriber_id.has_value())
+            m_capture_devices->set_muted(stream.subscriber_id.value(), muted);
+    }
 }
 
 void ServerConnection::device_lost()
@@ -275,7 +296,12 @@ void ServerConnection::send_device_list()
         async_devices_changed(reduced_to_their_existence(devices.input_devices()), reduced_to_their_existence(devices.output_devices()));
         return;
     }
-    async_devices_changed(devices.input_devices(), devices.output_devices());
+    auto inputs = devices.input_devices();
+    if (!m_preferred_device_id.is_empty() && any_of(inputs, [&](auto const& d) { return d.dom_device_id == m_preferred_device_id; })) {
+        for (auto& device : inputs)
+            device.is_default = device.dom_device_id == m_preferred_device_id;
+    }
+    async_devices_changed(move(inputs), devices.output_devices());
 }
 
 void ServerConnection::devices_changed()
@@ -290,6 +316,9 @@ void ServerConnection::create_record_stream(u64 stream_id, ByteString device_id,
         did_misbehave("create_record_stream: stream ID already exists");
         return;
     }
+
+    if (device_id.is_empty() && !m_preferred_device_id.is_empty())
+        device_id = m_preferred_device_id;
 
     // The Browser rules on every request, so a client once allowed cannot simply start another.
     m_record_streams.set(stream_id, RecordStreamState { .group = group, .subscriber_id = {}, .may_capture = false });
@@ -324,8 +353,11 @@ void ServerConnection::capture_permission_decided(u64 stream_id, ByteString cons
             self->capture_device_ready(stream_id, subscriber_id, result);
     });
     // The callback may have failed and removed the stream already.
-    if (auto stream = m_record_streams.get(stream_id); stream.has_value())
+    if (auto stream = m_record_streams.get(stream_id); stream.has_value()) {
         stream->subscriber_id = subscriber_id;
+        if (m_capture_muted)
+            m_capture_devices->set_muted(subscriber_id, true);
+    }
 }
 
 void ServerConnection::capture_device_ready(u64 stream_id, CaptureSubscriberId subscriber_id, ErrorOr<SampleSpecification> const& result)

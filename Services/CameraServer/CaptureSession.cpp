@@ -46,6 +46,12 @@ void CaptureSession::release_frame(u32 buffer_index)
         m_buffer_is_with_client[buffer_index] = false;
 }
 
+void CaptureSession::set_muted(bool muted)
+{
+    MutexLocker locker(m_mutex);
+    m_muted = muted;
+}
+
 // Limits the pictures to the rate that was asked for, where the camera gives more. True if it does.
 bool CaptureSession::update_frame_interval_while_locked(u32 camera_frame_rate)
 {
@@ -140,12 +146,28 @@ void CaptureSession::frame_arrived(RawFrame const& frame)
         // The buffer is nobody's but this thread's until the client hears of it.
         auto& buffer = m_buffers[*buffer_index];
         Bytes picture { buffer.data<u8>(), buffer.size() };
-        if (convert_to_i420(frame, m_scaler.has_value() ? m_camera_picture.bytes() : picture).is_error()) {
-            m_buffer_is_with_client[*buffer_index] = false;
-            return;
+        if (m_muted) {
+            auto y_bytes = static_cast<size_t>(m_size.width) * m_size.height;
+            if (y_bytes <= picture.size()) {
+                picture.slice(0, y_bytes).fill(16);
+                picture.slice(y_bytes).fill(128);
+            } else {
+                picture.fill(0);
+            }
+        } else {
+            if (auto conversion = convert_to_i420(frame, m_scaler.has_value() ? m_camera_picture.bytes() : picture); conversion.is_error()) {
+                static bool s_logged_conversion_error = false;
+                if (!s_logged_conversion_error) {
+                    s_logged_conversion_error = true;
+                    warnln("CameraServer: frame conversion failed ({}x{}, stride {}, {} bytes): {}",
+                        frame.width, frame.height, frame.bytes_per_row, frame.data.size(), conversion.error());
+                }
+                m_buffer_is_with_client[*buffer_index] = false;
+                return;
+            }
+            if (m_scaler.has_value())
+                m_scaler->scale(m_camera_picture, picture);
         }
-        if (m_scaler.has_value())
-            m_scaler->scale(m_camera_picture, picture);
     }
 
     on_owner_loop([buffer_index = *buffer_index, captured_at = frame.captured_at](auto& self) {

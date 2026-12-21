@@ -6,6 +6,8 @@
 
 #include <AK/Atomic.h>
 #include <AK/HashMap.h>
+#include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/QuickSort.h>
 #include <CameraServer/CameraBackend.h>
@@ -26,11 +28,14 @@
 #pragma GCC diagnostic ignored "-Wvariadic-macros"
 #include <dlfcn.h>
 #include <link.h>
+#include <pipewire/extensions/metadata.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
+#include <spa/param/video/mjpg-utils.h>
 #include <spa/pod/builder.h>
 #include <spa/utils/names.h>
 #include <spa/utils/result.h>
+#include <unistd.h>
 
 // Older PipeWire's headers don't name the dummy video converter. A build against them still preloads it from a newer
 // PipeWire, and an older one, which lacks it, just fails to load it.
@@ -73,8 +78,13 @@ Optional<PixelFormat> pixel_format_from(u32 spa_format)
         return PixelFormat::NV12;
     case SPA_VIDEO_FORMAT_YUY2:
         return PixelFormat::YUY2;
+    case SPA_VIDEO_FORMAT_BGRA:
+    case SPA_VIDEO_FORMAT_BGRx:
+        return PixelFormat::BGRA;
+    case SPA_VIDEO_FORMAT_RGBA:
+    case SPA_VIDEO_FORMAT_RGBx:
+        return PixelFormat::RGBA;
     default:
-        // FIXME: Many cameras give their larger sizes only as Motion JPEG.
         return {};
     }
 }
@@ -90,6 +100,10 @@ u32 spa_format_from(PixelFormat format)
         return SPA_VIDEO_FORMAT_YUY2;
     case PixelFormat::BGRA:
         return SPA_VIDEO_FORMAT_BGRA;
+    case PixelFormat::RGBA:
+        return SPA_VIDEO_FORMAT_RGBA;
+    case PixelFormat::MJPEG:
+        VERIFY_NOT_REACHED();
     }
     VERIFY_NOT_REACHED();
 }
@@ -122,13 +136,14 @@ void append_modes_of(spa_pod const* format, Vector<Mode>& modes)
     u32 media_subtype = 0;
     if (spa_format_parse(format, &media_type, &media_subtype) < 0)
         return;
-    if (media_type != SPA_MEDIA_TYPE_video || media_subtype != SPA_MEDIA_SUBTYPE_raw)
+    if (media_type != SPA_MEDIA_TYPE_video)
+        return;
+    if (media_subtype != SPA_MEDIA_SUBTYPE_raw && media_subtype != SPA_MEDIA_SUBTYPE_mjpg)
         return;
 
-    auto formats = choices_of<u32>(format, SPA_FORMAT_VIDEO_format, SPA_TYPE_Id);
     auto sizes = choices_of<spa_rectangle>(format, SPA_FORMAT_VIDEO_size, SPA_TYPE_Rectangle);
     auto frame_rates = choices_of<spa_fraction>(format, SPA_FORMAT_VIDEO_framerate, SPA_TYPE_Fraction);
-    if (formats.values.is_empty() || sizes.values.is_empty())
+    if (sizes.values.is_empty())
         return;
 
     u32 maximum_frame_rate = 0;
@@ -137,15 +152,12 @@ void append_modes_of(spa_pod const* format, Vector<Mode>& modes)
             maximum_frame_rate = max(maximum_frame_rate, rate.num / rate.denom);
     }
 
-    for (auto spa_format : formats.values) {
-        auto pixel_format = pixel_format_from(spa_format);
-        if (!pixel_format.has_value())
-            continue;
+    auto append_for_format = [&](PixelFormat pixel_format) {
         auto add = [&](spa_rectangle const& minimum, spa_rectangle const& maximum, spa_rectangle step = { 1, 1 }) {
             if (minimum.width == 0 || minimum.height == 0 || minimum.width > Camera::MAXIMUM_PICTURE_DIMENSION || minimum.height > Camera::MAXIMUM_PICTURE_DIMENSION)
                 return;
             modes.append(Mode {
-                .format = *pixel_format,
+                .format = pixel_format,
                 .minimum_width = minimum.width,
                 .minimum_height = minimum.height,
                 .maximum_width = min(max(minimum.width, maximum.width), Camera::MAXIMUM_PICTURE_DIMENSION),
@@ -158,15 +170,31 @@ void append_modes_of(spa_pod const* format, Vector<Mode>& modes)
         // A range is its default, minimum and maximum, and a stepped one its step after those.
         if (sizes.kind == SPA_CHOICE_Step && sizes.values.size() >= 4) {
             add(sizes.values[1], sizes.values[2], sizes.values[3]);
-            continue;
+            return;
         }
         if ((sizes.kind == SPA_CHOICE_Range || sizes.kind == SPA_CHOICE_Step) && sizes.values.size() >= 3) {
             add(sizes.values[1], sizes.values[2]);
-            continue;
+            return;
         }
         // The default of a list of alternatives is one of them too.
         for (size_t i = sizes.kind == SPA_CHOICE_Enum && sizes.values.size() > 1 ? 1 : 0; i < sizes.values.size(); ++i)
             add(sizes.values[i], sizes.values[i]);
+    };
+
+    if (media_subtype == SPA_MEDIA_SUBTYPE_mjpg) {
+        append_for_format(PixelFormat::MJPEG);
+        return;
+    }
+
+    auto formats = choices_of<u32>(format, SPA_FORMAT_VIDEO_format, SPA_TYPE_Id);
+    if (formats.values.is_empty())
+        return;
+
+    for (auto spa_format : formats.values) {
+        auto pixel_format = pixel_format_from(spa_format);
+        if (!pixel_format.has_value())
+            continue;
+        append_for_format(*pixel_format);
     }
 }
 
@@ -195,7 +223,12 @@ Optional<Selection> select_mode(Vector<Mode> const& modes, u32 requested_width, 
         auto area = [](Selection const& selection) { return static_cast<u64>(selection.width) * selection.height; };
         if (covers(candidate) != covers(*best))
             return covers(candidate);
-        return covers(candidate) ? area(candidate) < area(*best) : area(candidate) > area(*best);
+        auto cand_area = area(candidate);
+        auto best_area = area(*best);
+        if (cand_area != best_area)
+            return covers(candidate) ? cand_area < best_area : cand_area > best_area;
+        // Prefer uncompressed raw frames over MJPEG when both give the exact same resolution.
+        return candidate.format != PixelFormat::MJPEG && best->format == PixelFormat::MJPEG;
     };
     // The size the mode does that covers the one wanted, or else the largest it does. SPA takes a size in a stepped
     // range to be a multiple of the step, which a mode whose range has none of does no size of.
@@ -293,13 +326,38 @@ public:
         spa_fraction minimum_frame_rate { MINIMUM_FRAME_RATE, 1 };
         spa_fraction maximum_frame_rate { MAXIMUM_FRAME_RATE, 1 };
         spa_pod const* parameters[1];
-        parameters[0] = static_cast<spa_pod const*>(spa_pod_builder_add_object(&builder,
-            SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
-            SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
-            SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-            SPA_FORMAT_VIDEO_format, SPA_POD_Id(spa_format_from(selection->format)),
-            SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size),
-            SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&frame_rate, &minimum_frame_rate, &maximum_frame_rate)));
+        if (selection->format == PixelFormat::MJPEG) {
+            parameters[0] = static_cast<spa_pod const*>(spa_pod_builder_add_object(&builder,
+                SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+                SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+                SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_mjpg),
+                SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size),
+                SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&frame_rate, &minimum_frame_rate, &maximum_frame_rate)));
+        } else if (selection->format == PixelFormat::BGRA) {
+            parameters[0] = static_cast<spa_pod const*>(spa_pod_builder_add_object(&builder,
+                SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+                SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+                SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+                SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(3, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_BGRx),
+                SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size),
+                SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&frame_rate, &minimum_frame_rate, &maximum_frame_rate)));
+        } else if (selection->format == PixelFormat::RGBA) {
+            parameters[0] = static_cast<spa_pod const*>(spa_pod_builder_add_object(&builder,
+                SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+                SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+                SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+                SPA_FORMAT_VIDEO_format, SPA_POD_CHOICE_ENUM_Id(3, SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_RGBx),
+                SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size),
+                SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&frame_rate, &minimum_frame_rate, &maximum_frame_rate)));
+        } else {
+            parameters[0] = static_cast<spa_pod const*>(spa_pod_builder_add_object(&builder,
+                SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+                SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+                SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+                SPA_FORMAT_VIDEO_format, SPA_POD_Id(spa_format_from(selection->format)),
+                SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size),
+                SPA_FORMAT_VIDEO_framerate, SPA_POD_CHOICE_RANGE_Fraction(&frame_rate, &minimum_frame_rate, &maximum_frame_rate)));
+        }
 
         // A stream whose camera goes away ends, where it would otherwise be moved to whichever camera is left. And the
         // pictures come as the camera gives them, in one of the formats asked for, which are the ones converted here.
@@ -341,24 +399,46 @@ private:
         if (id != SPA_PARAM_Format || !param)
             return;
 
-        spa_video_info_raw info {};
-        if (spa_format_video_raw_parse(param, &info) < 0) {
+        u32 media_type = 0;
+        u32 media_subtype = 0;
+        if (spa_format_parse(param, &media_type, &media_subtype) < 0 || media_type != SPA_MEDIA_TYPE_video) {
             m_listener->ended();
             return;
         }
-        auto format = pixel_format_from(info.format);
-        if (!format.has_value()) {
-            m_listener->ended();
-            return;
+
+        u32 frame_rate = 0;
+        if (media_subtype == SPA_MEDIA_SUBTYPE_mjpg) {
+            spa_video_info_mjpg info {};
+            if (spa_format_video_mjpg_parse(param, &info) < 0) {
+                m_listener->ended();
+                return;
+            }
+            m_format = PixelFormat::MJPEG;
+            m_width = info.size.width;
+            m_height = info.size.height;
+            frame_rate = info.framerate.denom != 0 ? info.framerate.num / info.framerate.denom : 0;
+            if (frame_rate == 0 && info.max_framerate.denom != 0)
+                frame_rate = info.max_framerate.num / info.max_framerate.denom;
+        } else {
+            spa_video_info_raw info {};
+            if (spa_format_video_raw_parse(param, &info) < 0) {
+                m_listener->ended();
+                return;
+            }
+            auto format = pixel_format_from(info.format);
+            if (!format.has_value()) {
+                m_listener->ended();
+                return;
+            }
+            // FIXME: Carry the color matrix and range the camera says its pictures have (info.color_matrix and
+            //        info.color_range) along with them. Everything downstream takes them for BT.601 in limited range.
+            m_format = *format;
+            m_width = info.size.width;
+            m_height = info.size.height;
+            frame_rate = info.framerate.denom != 0 ? info.framerate.num / info.framerate.denom : 0;
+            if (frame_rate == 0 && info.max_framerate.denom != 0)
+                frame_rate = info.max_framerate.num / info.max_framerate.denom;
         }
-        // FIXME: Carry the color matrix and range the camera says its pictures have (info.color_matrix and
-        //        info.color_range) along with them. Everything downstream takes them for BT.601 in limited range.
-        m_format = *format;
-        m_width = info.size.width;
-        m_height = info.size.height;
-        auto frame_rate = info.framerate.denom != 0 ? info.framerate.num / info.framerate.denom : 0;
-        if (frame_rate == 0 && info.max_framerate.denom != 0)
-            frame_rate = info.max_framerate.num / info.max_framerate.denom;
         m_listener->format_decided(m_width, m_height, frame_rate ? frame_rate : DEFAULT_FRAME_RATE);
 
         // Pictures in memory this process can read, which rules out the buffers of a GPU, with all of their planes in one
@@ -394,7 +474,13 @@ private:
             // The chunk's offset is to be taken modulo the data's maxsize, and its frame has to fit in what is left.
             auto offset = data.maxsize != 0 ? chunk.offset % data.maxsize : 0;
             auto size = min(chunk.size, data.maxsize - offset);
-            auto bytes_per_row = chunk.stride > 0 ? static_cast<size_t>(chunk.stride) : static_cast<size_t>(m_format == PixelFormat::YUY2 ? m_width * 2 : m_width);
+            auto bytes_per_row = chunk.stride > 0
+                ? static_cast<size_t>(chunk.stride)
+                : static_cast<size_t>(m_format == PixelFormat::YUY2
+                          ? m_width * 2
+                          : (m_format == PixelFormat::BGRA || m_format == PixelFormat::RGBA)
+                              ? m_width * 4
+                              : m_width);
             if (!(chunk.flags & SPA_CHUNK_FLAG_CORRUPTED) && size > 0) {
                 m_listener->frame_arrived(RawFrame {
                     .format = m_format,
@@ -480,6 +566,25 @@ public:
         return adopt_own<CameraStream>(*new TrackedStream(*this, move(stream)));
     }
 
+    virtual void set_pipewire_remote_fd(int fd) override
+    {
+        if (fd < 0)
+            return;
+        if (m_portal_fd >= 0)
+            ::close(m_portal_fd);
+        m_portal_fd = fd;
+        if (m_is_connected && m_loop) {
+            pw_thread_loop_lock(m_loop);
+            if (m_streams.is_empty())
+                disconnect_while_locked();
+            pw_thread_loop_unlock(m_loop);
+        }
+        if (m_owner_loop && !m_is_connected) {
+            if (auto result = ensure_connected(); result.is_error())
+                warnln("CameraServer: Unable to connect to Flatpak camera portal PipeWire remote: {}", result.error());
+        }
+    }
+
 private:
     // Keeps the list of open streams, which hear when the daemon goes.
     class TrackedStream final : public CameraStream {
@@ -546,7 +651,12 @@ private:
                     return Error::from_string_literal("PipeWire is gone");
                 disconnect_while_locked();
             }
-            m_core = pw_context_connect(m_context, nullptr, 0);
+            if (m_portal_fd >= 0) {
+                int portal_fd = exchange(m_portal_fd, -1);
+                m_core = pw_context_connect_fd(m_context, portal_fd, nullptr, 0);
+            } else {
+                m_core = pw_context_connect(m_context, nullptr, 0);
+            }
             if (!m_core)
                 return Error::from_errno(errno);
 
@@ -597,6 +707,7 @@ private:
     void disconnect_while_locked()
     {
         clear_nodes_while_locked();
+        clear_default_metadata_while_locked();
         if (m_registry) {
             spa_hook_remove(&m_registry_listener);
             pw_proxy_destroy(reinterpret_cast<pw_proxy*>(m_registry));
@@ -657,10 +768,62 @@ private:
         return nullptr;
     }
 
-    // The camera with the lowest ID of those that give pictures in a format that can be used.
-    // FIXME: Follow the session manager's default (default.video.source in its metadata).
+    void clear_default_metadata_while_locked()
+    {
+        if (m_default_metadata) {
+            spa_hook_remove(&m_default_metadata_listener);
+            pw_proxy_destroy(m_default_metadata);
+            m_default_metadata = nullptr;
+        }
+        m_default_metadata_id = {};
+        m_default_video_source_name = {};
+        m_configured_video_source_name = {};
+    }
+
+    static ByteString parse_metadata_node_name(char const* value)
+    {
+        if (!value || !*value)
+            return {};
+        auto parsed = JsonValue::from_string(StringView { value, strlen(value) });
+        if (!parsed.is_error() && parsed.value().is_object()) {
+            if (auto name = parsed.value().as_object().get_string("name"sv); name.has_value())
+                return name->to_byte_string();
+        }
+        return ByteString { value };
+    }
+
+    void default_metadata_property(u32 subject, char const* key, char const*, char const* value)
+    {
+        if (subject != PW_ID_CORE || !key)
+            return;
+        auto key_sv = StringView { key, strlen(key) };
+        if (key_sv == "default.video.source"sv) {
+            auto name = parse_metadata_node_name(value);
+            if (m_default_video_source_name == name)
+                return;
+            m_default_video_source_name = move(name);
+            devices_changed();
+        } else if (key_sv == "default.configured.video.source"sv) {
+            auto name = parse_metadata_node_name(value);
+            if (m_configured_video_source_name == name)
+                return;
+            m_configured_video_source_name = move(name);
+            devices_changed();
+        }
+    }
+
+    // Follow WirePlumber's `default.video.source` (or `default.configured.video.source`) metadata when present,
+    // falling back to the lowest-ID camera with usable modes.
     Node const* default_node() const
     {
+        for (auto const* preferred : { &m_default_video_source_name, &m_configured_video_source_name }) {
+            if (preferred->is_empty())
+                continue;
+            for (auto const& [id, node] : m_nodes) {
+                if (!node->modes.is_empty() && node->name == *preferred)
+                    return node.ptr();
+            }
+        }
         Node const* first = nullptr;
         for (auto const& [id, node] : m_nodes) {
             if (node->modes.is_empty())
@@ -673,7 +836,29 @@ private:
 
     void global_added(u32 id, char const* type, spa_dict const* properties)
     {
-        if (!properties || !type || strcmp(type, PW_TYPE_INTERFACE_Node) != 0)
+        if (!properties || !type)
+            return;
+        if (strcmp(type, PW_TYPE_INTERFACE_Metadata) == 0) {
+            auto const* meta_name = spa_dict_lookup(properties, "metadata.name");
+            if (meta_name && strcmp(meta_name, "default") == 0 && !m_default_metadata) {
+                m_default_metadata = static_cast<pw_proxy*>(pw_registry_bind(m_registry, id, type, PW_VERSION_METADATA, 0));
+                if (m_default_metadata) {
+                    m_default_metadata_id = id;
+                    static constexpr pw_metadata_events metadata_events = [] {
+                        pw_metadata_events events {};
+                        events.version = PW_VERSION_METADATA_EVENTS;
+                        events.property = [](void* data, u32 subject, char const* key, char const* type, char const* value) -> int {
+                            static_cast<PipeWireCameras*>(data)->default_metadata_property(subject, key, type, value);
+                            return 0;
+                        };
+                        return events;
+                    }();
+                    pw_metadata_add_listener(reinterpret_cast<pw_metadata*>(m_default_metadata), &m_default_metadata_listener, &metadata_events, this);
+                }
+            }
+            return;
+        }
+        if (strcmp(type, PW_TYPE_INTERFACE_Node) != 0)
             return;
         auto const* media_class = spa_dict_lookup(properties, PW_KEY_MEDIA_CLASS);
         auto const* name = spa_dict_lookup(properties, PW_KEY_NODE_NAME);
@@ -710,6 +895,11 @@ private:
 
     void global_removed(u32 id)
     {
+        if (m_default_metadata_id.has_value() && *m_default_metadata_id == id) {
+            clear_default_metadata_while_locked();
+            devices_changed();
+            return;
+        }
         auto node = m_nodes.take(id);
         if (!node.has_value())
             return;
@@ -781,6 +971,7 @@ private:
     pw_context* m_context { nullptr };
     pw_core* m_core { nullptr };
     pw_registry* m_registry { nullptr };
+    int m_portal_fd { -1 };
     spa_hook m_core_listener {};
     spa_hook m_registry_listener {};
     bool m_is_running { false };
@@ -794,6 +985,11 @@ private:
     bool m_has_initial_list { false };
 
     HashMap<u32, NonnullOwnPtr<Node>> m_nodes;
+    pw_proxy* m_default_metadata { nullptr };
+    spa_hook m_default_metadata_listener {};
+    Optional<u32> m_default_metadata_id;
+    ByteString m_default_video_source_name;
+    ByteString m_configured_video_source_name;
     Vector<PipeWireStream*> m_streams;
 
     Core::EventLoop* m_owner_loop { nullptr };

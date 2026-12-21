@@ -150,18 +150,188 @@ impl ChromiumPasswordDecryptor for LinuxChromiumCrypto {
     }
 }
 
-/// Returns the platform [`ChromiumPasswordDecryptor`] for `browser_key`.
-pub fn platform_chromium_decryptor(browser_key: &str) -> Box<dyn ChromiumPasswordDecryptor> {
+/// Windows Chromium password decryptor supporting:
+/// - `v10`/`v11` AES-256-GCM using the 32-byte key from `<User Data>/Local State` (`os_crypt.encrypted_key`, DPAPI-unwrapped)
+/// - legacy pre-v80 raw DPAPI blobs (`CryptUnprotectData`)
+/// - explicit diagnosis of Chrome 127+ `v20` App-Bound Encryption blobs
+pub struct WindowsChromiumCrypto {
+    gcm_key: Option<[u8; 32]>,
+}
+
+impl WindowsChromiumCrypto {
+    /// Creates a decryptor loading the DPAPI-protected master key from `<user_data_dir>/Local State`
+    /// (or `$ZENDIA_TEST_CHROME_GCM_KEY` in hex/base64 for automated tests).
+    pub fn from_user_data_dir(user_data_dir: &Path) -> Self {
+        let gcm_key = resolve_windows_chromium_gcm_key(user_data_dir);
+        Self { gcm_key }
+    }
+
+    /// Creates a decryptor with an explicit optional 32-byte AES-256-GCM master key (useful in tests).
+    pub fn with_gcm_key(gcm_key: Option<[u8; 32]>) -> Self {
+        Self { gcm_key }
+    }
+}
+
+impl ChromiumPasswordDecryptor for WindowsChromiumCrypto {
+    fn decrypt(&self, blob: &[u8], strip_domain_hash: bool) -> Result<String, String> {
+        if blob.is_empty() {
+            return Ok(String::new());
+        }
+        if blob.len() >= 3 && &blob[..3] == b"v20" {
+            return Err(
+                "password uses Chrome App-Bound Encryption (v20), which Windows restricts to the originating browser"
+                    .to_string(),
+            );
+        }
+        if blob.len() > 3 && (&blob[..3] == b"v10" || &blob[..3] == b"v11") {
+            let key = self.gcm_key.ok_or_else(|| {
+                "Windows Chromium Local State key could not be unwrapped via DPAPI".to_string()
+            })?;
+            // Layout: 3-byte version ("v10"/"v11") + 12-byte GCM nonce + ciphertext + 16-byte GCM tag.
+            if blob.len() < 3 + 12 + 16 {
+                return Err("truncated Windows Chromium AES-256-GCM password blob".to_string());
+            }
+            let nonce = &blob[3..15];
+            let ct_and_tag = &blob[15..];
+            let plain = aes256_gcm_decrypt(&key, nonce, ct_and_tag)?;
+            return decode_chrome_plaintext(&plain, strip_domain_hash);
+        }
+
+        // Legacy pre-v80 Windows DPAPI blobs start with the DPAPI header (01 00 00 00 D0 8C 9D DF).
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(plain) = dpapi_unprotect(blob) {
+                return decode_chrome_plaintext(&plain, strip_domain_hash);
+            }
+        }
+
+        // Unencrypted plaintext fallback.
+        String::from_utf8(blob.to_vec()).map_err(|_| "unrecognized Chromium password blob format".to_string())
+    }
+}
+
+fn aes256_gcm_decrypt(key: &[u8; 32], nonce: &[u8], ciphertext_and_tag: &[u8]) -> Result<Vec<u8>, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+
+    if nonce.len() != 12 {
+        return Err("invalid AES-256-GCM nonce length".to_string());
+    }
+    let cipher = Aes256Gcm::new(key.into());
+    cipher
+        .decrypt(Nonce::from_slice(nonce), ciphertext_and_tag)
+        .map_err(|_| "AES-256-GCM decryption or authentication tag check failed".to_string())
+}
+
+fn parse_test_gcm_key(raw: &str) -> Option<[u8; 32]> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            out[i] = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        return Some(out);
+    }
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(trimmed)
+        && bytes.len() == 32
+    {
+        return bytes.try_into().ok();
+    }
+    None
+}
+
+fn resolve_windows_chromium_gcm_key(user_data_dir: &Path) -> Option<[u8; 32]> {
+    if let Ok(override_key) = std::env::var("ZENDIA_TEST_CHROME_GCM_KEY")
+        && let Some(key) = parse_test_gcm_key(&override_key)
+    {
+        return Some(key);
+    }
+    if std::env::var_os("ZENDIA_NO_OS_KEYRING").is_some() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let local_state_path = user_data_dir.join("Local State");
+        let raw = std::fs::read_to_string(&local_state_path).ok()?;
+        let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let enc_b64 = json
+            .get("os_crypt")
+            .and_then(|c| c.get("encrypted_key"))
+            .and_then(serde_json::Value::as_str)?;
+        let decoded = base64::engine::general_purpose::STANDARD.decode(enc_b64.trim()).ok()?;
+        let dpapi_blob = decoded.strip_prefix(b"DPAPI")?;
+        let key_bytes = dpapi_unprotect(dpapi_blob).ok()?;
+        key_bytes.try_into().ok()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = user_data_dir;
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
+
+    if ciphertext.is_empty() {
+        return Err("empty DPAPI blob".to_string());
+    }
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: ciphertext.len() as u32,
+        pbData: ciphertext.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return Err("DPAPI CryptUnprotectData failed".to_string());
+    }
+    let plain = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
+    unsafe {
+        LocalFree(out_blob.pbData.cast());
+    }
+    Ok(plain)
+}
+
+/// Returns the platform [`ChromiumPasswordDecryptor`] for `browser_key` and `user_data_dir`.
+pub fn platform_chromium_decryptor_for_dir(
+    browser_key: &str,
+    user_data_dir: &Path,
+) -> Box<dyn ChromiumPasswordDecryptor> {
     #[cfg(target_os = "linux")]
     {
+        let _ = user_data_dir;
         Box::new(LinuxChromiumCrypto::for_browser(browser_key))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
-        // macOS (Keychain PBKDF2 1003 rounds) and Windows (DPAPI + Local State AES-GCM) plug in here.
         let _ = browser_key;
+        Box::new(WindowsChromiumCrypto::from_user_data_dir(user_data_dir))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (browser_key, user_data_dir);
         Box::new(LinuxChromiumCrypto::with_v11_secret(None))
     }
+}
+
+/// Returns the platform [`ChromiumPasswordDecryptor`] for `browser_key`.
+pub fn platform_chromium_decryptor(browser_key: &str) -> Box<dyn ChromiumPasswordDecryptor> {
+    platform_chromium_decryptor_for_dir(browser_key, Path::new(""))
 }
 
 fn derive_chrome_linux_key(secret: &[u8]) -> [u8; 16] {
@@ -748,5 +918,38 @@ mod tests {
         let v10_only = LinuxChromiumCrypto::with_v11_secret(None);
         assert_eq!(v10_only.decrypt(&v10_blob, false).unwrap(), "hunter2!");
         assert!(v10_only.decrypt(&v11_blob, false).is_err());
+    }
+
+    #[test]
+    fn chromium_windows_v10_aes_gcm_and_v20_detection() {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Nonce};
+
+        let key = [0x42u8; 32];
+        let nonce = [0x11u8; 12];
+        let cipher = Aes256Gcm::new((&key).into());
+
+        let ct = cipher.encrypt(Nonce::from_slice(&nonce), b"win-secret!".as_ref()).unwrap();
+        let mut v10_blob = Vec::new();
+        v10_blob.extend_from_slice(b"v10");
+        v10_blob.extend_from_slice(&nonce);
+        v10_blob.extend_from_slice(&ct);
+
+        let mut prefixed = sha256_bytes(b"login.example.com").to_vec();
+        prefixed.extend_from_slice(b"win-v130-pw");
+        let ct_prefixed = cipher.encrypt(Nonce::from_slice(&nonce), prefixed.as_slice()).unwrap();
+        let mut v10_prefixed = Vec::new();
+        v10_prefixed.extend_from_slice(b"v10");
+        v10_prefixed.extend_from_slice(&nonce);
+        v10_prefixed.extend_from_slice(&ct_prefixed);
+
+        let dec = WindowsChromiumCrypto::with_gcm_key(Some(key));
+        assert_eq!(dec.decrypt(&v10_blob, false).unwrap(), "win-secret!");
+        assert_eq!(dec.decrypt(&v10_prefixed, true).unwrap(), "win-v130-pw");
+
+        let mut v20_blob = b"v20".to_vec();
+        v20_blob.extend_from_slice(&[0u8; 32]);
+        let err = dec.decrypt(&v20_blob, false).unwrap_err();
+        assert!(err.contains("App-Bound Encryption"), "unexpected error: {err}");
     }
 }

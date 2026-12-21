@@ -91,12 +91,26 @@ ErrorOr<void> convert_to_i420(RawFrame const& frame, Bytes destination)
         TRY(require(frame.data, bytes_per_row, width * 4, height));
         result = libyuv::ARGBToI420(source, source_stride, y, y_stride, u, chroma_stride, v, chroma_stride, picture_width, picture_height);
         break;
+    case PixelFormat::RGBA:
+        TRY(require(frame.data, bytes_per_row, width * 4, height));
+        // libyuv names 32-bit formats in little-endian register order: ABGR = [R, G, B, A] in memory.
+        result = libyuv::ABGRToI420(source, source_stride, y, y_stride, u, chroma_stride, v, chroma_stride, picture_width, picture_height);
+        break;
     case PixelFormat::YUY2:
         // Every two pixels are four bytes, and a picture of odd width has its last pixel in a pair of its own.
         TRY(require(frame.data, bytes_per_row, chroma_width * 4, height));
         result = libyuv::YUY2ToI420(
             source, source_stride,
             y, y_stride, u, chroma_stride, v, chroma_stride,
+            picture_width, picture_height);
+        break;
+    case PixelFormat::MJPEG:
+        if (frame.data.is_empty())
+            return Error::from_string_literal("An MJPEG camera frame is empty");
+        result = libyuv::MJPGToI420(
+            source, frame.data.size(),
+            y, y_stride, u, chroma_stride, v, chroma_stride,
+            picture_width, picture_height,
             picture_width, picture_height);
         break;
     }

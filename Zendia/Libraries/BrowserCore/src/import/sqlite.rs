@@ -197,6 +197,26 @@ pub struct SqliteDb {
     temp_dir: PathBuf,
 }
 
+/// Copies `src` to `dst`, opening with full Windows share flags (`FILE_SHARE_READ | WRITE | DELETE`) so
+/// databases held open by a running Chrome, Edge, Brave, Firefox, or Zen process can still be snapshotted.
+fn copy_file_shared(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+        let mut reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_ALL)
+            .open(src)?;
+        let mut writer = std::fs::File::create(dst)?;
+        std::io::copy(&mut reader, &mut writer)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::copy(src, dst)
+    }
+}
+
 impl SqliteDb {
     /// Copies `path` (and optional `-wal`/`-shm` sidecars) to a temporary directory and opens it read-only.
     pub fn open_snapshot(path: &Path) -> Result<Self, String> {
@@ -209,7 +229,7 @@ impl SqliteDb {
 
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("import.sqlite");
         let dest = temp_dir.join(file_name);
-        if let Err(e) = std::fs::copy(path, &dest) {
+        if let Err(e) = copy_file_shared(path, &dest) {
             let _ = std::fs::remove_dir_all(&temp_dir);
             return Err(format!("copy `{}`: {e}", path.display()));
         }
@@ -220,7 +240,7 @@ impl SqliteDb {
             if src_sidecar.is_file() {
                 let mut dst_os = dest.as_os_str().to_os_string();
                 dst_os.push(suffix);
-                let _ = std::fs::copy(&src_sidecar, PathBuf::from(dst_os));
+                let _ = copy_file_shared(&src_sidecar, &PathBuf::from(dst_os));
             }
         }
 

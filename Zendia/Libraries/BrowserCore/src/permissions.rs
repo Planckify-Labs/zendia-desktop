@@ -606,6 +606,269 @@ impl TabSharingState {
     }
 }
 
+/// Device/capability kind checked against OS-level privacy controls (Windows Privacy Settings, macOS TCC).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OsCaptureKind {
+    Camera,
+    Microphone,
+    Location,
+}
+
+/// OS-level authorization state for a privacy-sensitive capability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OsCapturePermission {
+    Authorized,
+    Denied,
+    NotDetermined,
+}
+
+/// Returns whether Zendia is currently running inside a Linux Flatpak sandbox (`/.flatpak-info` exists).
+pub fn is_running_in_flatpak() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/.flatpak-info").exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+static FLATPAK_CAMERA_AUTH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records the outcome of a Linux Flatpak `org.freedesktop.portal.Camera` authorization request.
+pub fn set_flatpak_camera_permission(granted: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        FLATPAK_CAMERA_AUTH.store(if granted { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = granted;
+}
+
+/// Checks OS-level privacy settings for `kind`.
+///
+/// On Windows, queries `CapabilityAccessManager\ConsentStore\{webcam,microphone,location}` across HKLM policy,
+/// HKCU global toggle, HKCU `NonPackaged` desktop-apps toggle, and this executable's per-app override.
+/// On Linux inside Flatpak, reports `NotDetermined` for `Camera` until `org.freedesktop.portal.Camera` grants access.
+pub fn check_os_capture_permission(kind: OsCaptureKind) -> OsCapturePermission {
+    #[cfg(target_os = "windows")]
+    {
+        windows_privacy::check(kind)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if kind == OsCaptureKind::Camera && is_running_in_flatpak() {
+            return match FLATPAK_CAMERA_AUTH.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => OsCapturePermission::Authorized,
+                2 => OsCapturePermission::Denied,
+                _ => OsCapturePermission::NotDetermined,
+            };
+        }
+        OsCapturePermission::Authorized
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = kind;
+        OsCapturePermission::Authorized
+    }
+}
+
+/// Opens the platform's OS privacy settings page for `kind` (e.g. `ms-settings:privacy-webcam` on Windows).
+pub fn open_os_privacy_settings(kind: PermissionPromptKind) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let uri = match kind {
+            PermissionPromptKind::Camera | PermissionPromptKind::CameraAndMicrophone => "ms-settings:privacy-webcam",
+            PermissionPromptKind::Microphone => "ms-settings:privacy-microphone",
+            PermissionPromptKind::Geolocation => "ms-settings:privacy-location",
+            PermissionPromptKind::Notifications => "ms-settings:notifications",
+            _ => "ms-settings:privacy",
+        };
+        open::that(uri).map_err(|e| format!("failed to open Windows settings `{uri}`: {e}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let uri = match kind {
+            PermissionPromptKind::Camera | PermissionPromptKind::CameraAndMicrophone => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+            }
+            PermissionPromptKind::Microphone => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+            PermissionPromptKind::Geolocation => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices"
+            }
+            PermissionPromptKind::ScreenShare => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            _ => "x-apple.systempreferences:com.apple.preference.security?Privacy",
+        };
+        open::that(uri).map_err(|e| format!("failed to open macOS privacy settings: {e}"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Try desktop-specific privacy settings panels on Linux (GNOME, KDE Plasma 6/5, Cinnamon, XFCE).
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase();
+        let mut candidates: Vec<(&str, Vec<&str>)> = Vec::new();
+        if desktop.contains("gnome") || desktop.contains("ubuntu") {
+            let panel = match kind {
+                PermissionPromptKind::Notifications => "notifications",
+                PermissionPromptKind::Microphone => "sound",
+                _ => "privacy",
+            };
+            candidates.push(("gnome-control-center", vec![panel]));
+        } else if desktop.contains("kde") || desktop.contains("plasma") {
+            let module = match kind {
+                PermissionPromptKind::Notifications => "kcm_notifications",
+                PermissionPromptKind::Microphone => "kcm_pulseaudio",
+                _ => "kcm_flatpak",
+            };
+            candidates.push(("kcmshell6", vec![module]));
+            candidates.push(("kcmshell5", vec![module]));
+            candidates.push(("systemsettings", vec![module]));
+            candidates.push(("systemsettings", vec![]));
+        } else if desktop.contains("cinnamon") {
+            let panel = match kind {
+                PermissionPromptKind::Notifications => "notifications",
+                PermissionPromptKind::Microphone => "sound",
+                _ => "privacy",
+            };
+            candidates.push(("cinnamon-settings", vec![panel]));
+        } else if desktop.contains("xfce") {
+            candidates.push(("xfce4-settings-manager", vec![]));
+        }
+        // Generic fallbacks if XDG_CURRENT_DESKTOP didn't match or the primary binary isn't present.
+        candidates.push(("gnome-control-center", vec!["privacy"]));
+        candidates.push(("systemsettings", vec![]));
+        candidates.push(("xfce4-settings-manager", vec![]));
+
+        for (prog, args) in candidates {
+            if std::process::Command::new(prog)
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        Err("Could not find a system privacy settings application on this desktop".to_string())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = kind;
+        Err("System privacy settings shortcut is not available on this platform".to_string())
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_privacy {
+    use super::{OsCaptureKind, OsCapturePermission};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn read_reg_sz(root: HKEY, subkey: &str, value_name: &str) -> Option<String> {
+        let subkey_w = to_wide(subkey);
+        let mut hkey: HKEY = std::ptr::null_mut();
+        if unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) } != ERROR_SUCCESS {
+            return None;
+        }
+        let val_w = to_wide(value_name);
+        let mut reg_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val_w.as_ptr(),
+                std::ptr::null(),
+                &mut reg_type,
+                std::ptr::null_mut(),
+                &mut byte_len,
+            )
+        };
+        if status != ERROR_SUCCESS || reg_type != REG_SZ || byte_len == 0 {
+            unsafe { RegCloseKey(hkey) };
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let status2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val_w.as_ptr(),
+                std::ptr::null(),
+                &mut reg_type,
+                buf.as_mut_ptr().cast(),
+                &mut byte_len,
+            )
+        };
+        unsafe { RegCloseKey(hkey) };
+        if status2 != ERROR_SUCCESS {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    }
+
+    fn is_denied(root: HKEY, subkey: &str) -> bool {
+        read_reg_sz(root, subkey, "Value")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("Deny"))
+    }
+
+    pub fn check(kind: OsCaptureKind) -> OsCapturePermission {
+        let capability = match kind {
+            OsCaptureKind::Camera => "webcam",
+            OsCaptureKind::Microphone => "microphone",
+            OsCaptureKind::Location => "location",
+        };
+        let base = format!(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{capability}"
+        );
+        let non_packaged = format!("{base}\\NonPackaged");
+
+        if is_denied(HKEY_LOCAL_MACHINE, &base)
+            || is_denied(HKEY_CURRENT_USER, &base)
+            || is_denied(HKEY_CURRENT_USER, &non_packaged)
+        {
+            return OsCapturePermission::Denied;
+        }
+
+        if let Ok(exe) = std::env::current_exe() {
+            let check_exe = |path: &std::path::Path| -> bool {
+                let mangled = path.to_string_lossy().replace('\\', "#");
+                let per_app = format!("{non_packaged}\\{mangled}");
+                is_denied(HKEY_CURRENT_USER, &per_app)
+            };
+            if check_exe(&exe) {
+                return OsCapturePermission::Denied;
+            }
+            if let Some(dir) = exe.parent() {
+                let helper = match kind {
+                    OsCaptureKind::Camera => Some("ladybird-camera.exe"),
+                    OsCaptureKind::Microphone => Some("ladybird-audio.exe"),
+                    OsCaptureKind::Location => None,
+                };
+                if let Some(helper_name) = helper
+                    && check_exe(&dir.join(helper_name))
+                {
+                    return OsCapturePermission::Denied;
+                }
+            }
+        }
+
+        OsCapturePermission::Authorized
+    }
+}
+
 /// Reads persisted per-site decisions from Ladybird's `Permissions.json` (`PermissionManager::persist`) so Settings →
 /// Permissions shows every site decided in previous sessions before any tab visits them.
 pub fn load_engine_permissions_json(path: &Path) -> Vec<(String, SitePermissionKind, PermissionState)> {

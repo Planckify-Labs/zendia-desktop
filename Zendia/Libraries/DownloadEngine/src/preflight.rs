@@ -209,11 +209,46 @@ fn query_os_disk_space(dir: &Path) -> Result<DiskSpaceInfo, EngineError> {
             &std::io::Error::last_os_error(),
         ));
     }
+
+    // Check filesystem type (FAT / FAT32 have a 4 GiB - 1 max file size limit).
+    let max_file_bytes = {
+        use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+        let mut root_buf = [0u16; 260];
+        let mut fs_name = [0u16; 64];
+        let got_root = unsafe {
+            GetVolumePathNameW(wide.as_ptr(), root_buf.as_mut_ptr(), root_buf.len() as u32)
+        };
+        if got_root != 0
+            && unsafe {
+                GetVolumeInformationW(
+                    root_buf.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    fs_name.as_mut_ptr(),
+                    fs_name.len() as u32,
+                )
+            } != 0
+        {
+            let end = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
+            let fs = String::from_utf16_lossy(&fs_name[..end]).to_ascii_uppercase();
+            if fs == "FAT" || fs == "FAT32" {
+                Some(u64::from(u32::MAX))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
     Ok(DiskSpaceInfo {
         available_bytes: free_available,
         total_volume_bytes: total_bytes,
         fs_magic: None,
-        max_file_bytes: None,
+        max_file_bytes,
     })
 }
 

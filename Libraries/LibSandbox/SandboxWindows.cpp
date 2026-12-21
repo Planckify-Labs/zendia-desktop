@@ -53,6 +53,19 @@ static void attach_to_the_window_system()
 
 ErrorOr<void> enter(Policy const& policy)
 {
+    // CameraServer is launched in an isolated helper process with Job Object + creation-time mitigations, without a
+    // restricted token (Windows Camera FrameServer and Windows.Graphics.Capture reject restricted tokens with
+    // E_ACCESSDENIED). Preload diagnostics/window/Winsock libraries and return without RevertToSelf.
+    if (has_flag(policy.system_services, SystemService::Camera)) {
+        OwnedHandle unused_token { exchange(s_token_that_the_first_thread_started_on, nullptr) };
+        (void)LoadLibraryW(L"dbghelp.dll");
+        if (!may_be_kept_from_the_window_system(policy))
+            attach_to_the_window_system();
+        if (auto first_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); first_socket != INVALID_SOCKET)
+            closesocket(first_socket);
+        return {};
+    }
+
     // The process runs on the token that it is confined by, which is too little to start a process on. So its launcher
     // has its first thread start on another, which is allowed what the Browser is. That thread is this one.
     OwnedHandle token_that_this_thread_started_on { exchange(s_token_that_the_first_thread_started_on, nullptr) };
@@ -84,7 +97,7 @@ ErrorOr<void> enter(Policy const& policy)
             return Error::from_windows_error();
         OwnedHandle close_token { token_of_this_process };
 
-        auto integrity_level = final_integrity_level_of(confinement_of(policy));
+        auto integrity_level = final_integrity_level_of(policy);
         if (TRY(integrity_level_of_token(token_of_this_process)) > to_underlying(integrity_level)) {
             // The system wrote the integrity that the process started with on the process, and keeps whatever has
             // less from opening it. That is about to include the process itself, which Winsock for one opens to copy

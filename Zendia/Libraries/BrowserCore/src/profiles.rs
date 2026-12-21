@@ -383,6 +383,38 @@ pub fn hub_profile_id(profile_root: &Path) -> String {
     hex
 }
 
+/// Returns whether process `pid` is currently alive on this OS.
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        is_unix_pid_alive(pid as i32)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE: u32 = 259;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+        unsafe { CloseHandle(handle) };
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 fn dir_has_live_pid(runtime_dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(runtime_dir) else {
         return false;
@@ -395,30 +427,35 @@ fn dir_has_live_pid(runtime_dir: &Path) -> bool {
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(pid) = raw.trim().parse::<i32>() else {
+        let Ok(pid) = raw.trim().parse::<u32>() else {
             continue;
         };
-        if pid <= 0 {
-            continue;
-        }
-        #[cfg(unix)]
-        {
-            if is_unix_pid_alive(pid) {
-                return true;
-            }
+        if pid > 0 && is_pid_alive(pid) {
+            return true;
         }
     }
     false
 }
 
 /// Checks whether Ladybird's Hub currently holds an active PID lock for `profile_root` (either in the short
-/// `$XDG_RUNTIME_DIR/Ladybird/Profiles/<hub_profile_id>/` directory or a legacy `<profile_root>/runtime/` directory).
+/// `$XDG_RUNTIME_DIR/Ladybird/Profiles/<hub_profile_id>/` directory, `%LOCALAPPDATA%\Ladybird\Profiles\<hub_profile_id>`,
+/// or `<profile_root>/runtime/`).
 pub fn is_profile_locked_by_another_process(profile_root: &Path) -> bool {
     if dir_has_live_pid(&profile_root.join("runtime")) {
         return true;
     }
     if let Some(xdg_runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         let hub_runtime = PathBuf::from(xdg_runtime)
+            .join("Ladybird")
+            .join("Profiles")
+            .join(hub_profile_id(profile_root));
+        if dir_has_live_pid(&hub_runtime) {
+            return true;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let hub_runtime = PathBuf::from(local_app_data)
             .join("Ladybird")
             .join("Profiles")
             .join(hub_profile_id(profile_root));

@@ -169,7 +169,7 @@ ErrorOr<void> mark_paths_for_helper(Policy const& policy, HelperTokens const& to
 
     // The helper is to be allowed its paths once it is in its sandbox, and it may start with more integrity than it
     // has there. So the token that is asked about is given the integrity that the helper ends up with.
-    auto final_integrity_level = final_integrity_level_of(confinement_of(policy));
+    auto final_integrity_level = final_integrity_level_of(policy);
     if (TRY(integrity_level_of_token(token)) > to_underlying(final_integrity_level))
         TRY(set_integrity_level_of_token(token, final_integrity_level));
 

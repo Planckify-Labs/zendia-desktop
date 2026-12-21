@@ -37,11 +37,21 @@ private:
 
     WindowsAttributes m_attributes;
     NonnullRefPtr<Core::ProcessFileAccess const> m_readable_paths;
-    // The tokens that the helper is launched with.
+    // The tokens that the helper is launched with (empty when launched without a restricted token).
     HelperTokens m_tokens;
     Confinement m_confinement { Confinement::Limited };
+    bool m_uses_restricted_token { true };
 };
 
+}
+
+// Windows Camera FrameServer (`svchost -k Camera`), CapabilityAccessManager, third-party camera DMFT/virtual-camera
+// drivers, and Windows.Graphics.Capture reject restricted tokens (`CreateRestrictedToken`) with E_ACCESSDENIED.
+// Match Chromium's Windows VideoCaptureService: isolate CameraServer in its own helper process + Job Object + safe
+// creation-time mitigations while keeping the user's normal token.
+static bool uses_unrestricted_user_token(Policy const& policy)
+{
+    return has_flag(policy.system_services, SystemService::Camera);
 }
 
 // A job that ends the helper once nothing holds the job anymore. The process that launched the helper holds it for as
@@ -93,9 +103,13 @@ static bool application_is_on_a_remote_drive()
 // What the system is told to hold the helper to from its first instruction.
 static u64 mitigations_at_creation(Policy const& policy)
 {
+    u64 mitigations = 0;
+
     // Nothing loads itself into the helper that the helper did not ask for: no library that the system is configured
     // to load into every process, no hook that another program set, no input method and no Winsock provider.
-    u64 mitigations = PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
+    // Omit this for CameraServer so third-party virtual cameras / DMFTs / WGC providers can load cleanly.
+    if (!uses_unrestricted_user_token(policy))
+        mitigations |= PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON;
 
     // The helper only runs code that a process of at least its own integrity put on this machine. A helper is given
     // places to write to, and what is written from a sandbox must not be loaded into one.
@@ -193,6 +207,9 @@ static void keep_helper_from_the_desktop(HANDLE job)
 
 ErrorOr<void> WindowsLaunchSandbox::did_create_suspended_process(void* process, void* first_thread)
 {
+    if (!m_uses_restricted_token)
+        return {};
+
     if (m_confinement == Confinement::Lockdown)
         keep_helper_from_the_desktop(m_attributes.job);
 
@@ -222,13 +239,16 @@ ErrorOr<NonnullRefPtr<WindowsLaunchSandbox>> WindowsLaunchSandbox::create(Policy
     auto sandbox = TRY(adopt_nonnull_ref_or_enomem(new (nothrow) WindowsLaunchSandbox(move(readable_paths))));
     sandbox->m_attributes.job = TRY(create_job(policy));
     sandbox->m_confinement = confinement_of(policy);
-    sandbox->m_tokens = TRY(create_tokens_for_helper(policy));
-    sandbox->m_attributes.primary_token = sandbox->m_tokens.primary.get();
+    sandbox->m_uses_restricted_token = !uses_unrestricted_user_token(policy);
+    if (sandbox->m_uses_restricted_token) {
+        sandbox->m_tokens = TRY(create_tokens_for_helper(policy));
+        sandbox->m_attributes.primary_token = sandbox->m_tokens.primary.get();
 
-    // NB: A helper in lockdown opens nothing by name, whatever is written on it. The Browser opens its files.
-    if (sandbox->m_confinement != Confinement::Lockdown)
-        TRY(mark_paths_for_helper(policy, sandbox->m_tokens));
-    keep_helpers_from_this_process();
+        // NB: A helper in lockdown opens nothing by name, whatever is written on it. The Browser opens its files.
+        if (sandbox->m_confinement != Confinement::Lockdown)
+            TRY(mark_paths_for_helper(policy, sandbox->m_tokens));
+        keep_helpers_from_this_process();
+    }
     sandbox->m_attributes.mitigation_policy[0] = mitigations_at_creation(policy);
     sandbox->m_attributes.forbids_child_processes = policy.child_executables.is_empty();
     return sandbox;

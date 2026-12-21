@@ -323,6 +323,24 @@ pub fn sync_windows_theme_backdrop(window: &Window, theme: winit::window::Theme)
 #[cfg(not(target_os = "windows"))]
 pub fn sync_windows_theme_backdrop(_window: &Window, _theme: winit::window::Theme) {}
 
+/// Returns the native Win32 `HWND` integer value for `window` on Windows, or `None` on other platforms.
+pub fn native_win32_hwnd(window: &Window) -> Option<isize> {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let handle = window.window_handle().ok()?;
+        match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+            _ => None,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Initiates an OS window drag (`HTCAPTION` move) reliably across platforms.
 ///
 /// On Windows, bypasses `winit-0.30.13`'s `handle_os_dragging` which:

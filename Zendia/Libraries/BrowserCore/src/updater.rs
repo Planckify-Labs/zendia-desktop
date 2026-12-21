@@ -216,6 +216,60 @@ pub struct RelaunchSpec {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub updated_to_version: String,
+    /// On Windows MSI updates, the staged `.msi` installer to execute *after* the current browser and Hub processes
+    /// exit (so locked files in `bin\` are replaced cleanly before relaunching `executable`).
+    pub msi_installer: Option<PathBuf>,
+}
+
+/// Generates a PowerShell post-exit updater script for Windows `.msi` self-updates.
+///
+/// Waits for `wait_pid` to exit, runs `msiexec.exe /i <msi_path> /qn /norestart` (accepting exit codes `0` and
+/// `3010`), cleans up the staged MSI and script, and relaunches `executable` with `args` and
+/// `ZENDIA_RESTORE_SESSION_ONCE=1`.
+pub fn build_windows_msi_update_script(
+    wait_pid: u32,
+    msi_path: &Path,
+    executable: &Path,
+    args: &[String],
+    script_path: &Path,
+) -> String {
+    fn ps_quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "''"))
+    }
+    let msi_q = ps_quote(&msi_path.to_string_lossy());
+    let exe_q = ps_quote(&executable.to_string_lossy());
+    let script_q = ps_quote(&script_path.to_string_lossy());
+    let args_array = if args.is_empty() {
+        "@()".to_string()
+    } else {
+        let items: Vec<String> = args.iter().map(|a| ps_quote(a)).collect();
+        format!("@({})", items.join(", "))
+    };
+    format!(
+        "$ErrorActionPreference = 'SilentlyContinue'\r\n\
+         $deadline = (Get-Date).AddSeconds(20)\r\n\
+         while ((Get-Process -Id {wait_pid} -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {{\r\n\
+             Start-Sleep -Milliseconds 150\r\n\
+         }}\r\n\
+         Start-Sleep -Milliseconds 250\r\n\
+         $msi = {msi_q}\r\n\
+         $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden\r\n\
+         $code = if ($p) {{ $p.ExitCode }} else {{ -1 }}\r\n\
+         if ($code -eq 0 -or $code -eq 3010) {{\r\n\
+             Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue\r\n\
+         }}\r\n\
+         $env:ZENDIA_RESTORE_SESSION_ONCE = '1'\r\n\
+         $exe = {exe_q}\r\n\
+         $relaunchArgs = {args_array}\r\n\
+         if (Test-Path -LiteralPath $exe) {{\r\n\
+             if ($relaunchArgs.Count -gt 0) {{\r\n\
+                 Start-Process -FilePath $exe -ArgumentList $relaunchArgs\r\n\
+             }} else {{\r\n\
+                 Start-Process -FilePath $exe\r\n\
+             }}\r\n\
+         }}\r\n\
+         Remove-Item -LiteralPath {script_q} -Force -ErrorAction SilentlyContinue\r\n"
+    )
 }
 
 /// Non-fatal update operation error mapped onto Firefox/old-Zendia's `zen-about.ftl` messages.
@@ -930,7 +984,7 @@ fn detect_policy_path(install_kind: &InstallKind) -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     match install_kind {
-        InstallKind::LinuxLocalInstall { install_dir, .. } => {
+        InstallKind::LinuxLocalInstall { install_dir, .. } | InstallKind::WindowsInstall { install_dir } => {
             let p = install_dir.join("distribution/policies.json");
             p.is_file().then_some(p)
         }
@@ -1093,7 +1147,14 @@ impl UpdateBackend for LinuxUpdateBackend {
         if pid == std::process::id() {
             return false;
         }
-        PathBuf::from(format!("/proc/{pid}")).exists()
+        #[cfg(target_os = "windows")]
+        {
+            crate::profiles::is_pid_alive(pid)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            PathBuf::from(format!("/proc/{pid}")).exists()
+        }
     }
 
     fn fetch_feed(&self, url: &str) -> Result<UpdateFeed, UpdateError> {
@@ -1409,6 +1470,7 @@ impl UpdateBackend for LinuxUpdateBackend {
                 executable: launcher,
                 args: relaunch_args.to_vec(),
                 updated_to_version: prepared.version.clone(),
+                msi_installer: None,
             })
         } else if prepared
             .staged_path
@@ -1416,27 +1478,20 @@ impl UpdateBackend for LinuxUpdateBackend {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("msi"))
         {
-            // Windows `.msi` in-place upgrade via Windows Installer (`msiexec /i <msi> /qn /norestart`).
-            #[cfg(target_os = "windows")]
-            {
-                let status = ProcessCommand::new("msiexec.exe")
-                    .arg("/i")
-                    .arg(&prepared.staged_path)
-                    .arg("/qn")
-                    .arg("/norestart")
-                    .status()
-                    .map_err(|e| UpdateError::ApplyFailed(format!("failed to launch msiexec: {e}")))?;
-                if !status.success() {
-                    return Err(UpdateError::ApplyFailed(format!(
-                        "msiexec exited with status {status}"
-                    )));
-                }
-            }
+            // Defer `msiexec /i <msi> /qn /norestart` until after `zendia.exe` and `ladybird-hub.exe` exit so Windows
+            // Installer never races against locked executables/DLLs in `bin\`.
             let _ = fs::remove_file(self.lock_file_path());
+            let bin_exe = prepared.target_path.join("bin").join("zendia.exe");
+            let executable = if bin_exe.is_file() || !prepared.target_path.join("zendia.exe").is_file() {
+                bin_exe
+            } else {
+                prepared.target_path.join("zendia.exe")
+            };
             Ok(RelaunchSpec {
-                executable: prepared.target_path.join("zendia.exe"),
+                executable,
                 args: relaunch_args.to_vec(),
                 updated_to_version: prepared.version.clone(),
+                msi_installer: Some(prepared.staged_path.clone()),
             })
         } else {
             let backup = prepared.target_path.with_extension("AppImage.bak");
@@ -1460,6 +1515,7 @@ impl UpdateBackend for LinuxUpdateBackend {
                 executable: prepared.target_path.clone(),
                 args: relaunch_args.to_vec(),
                 updated_to_version: prepared.version.clone(),
+                msi_installer: None,
             })
         }
     }
@@ -2005,6 +2061,19 @@ mod tests {
         );
         let relaunch_win = win_backend.apply_prepared(&prepared_win, &[]).unwrap();
         assert_eq!(relaunch_win.executable, current_win.join("zendia.exe"));
+        assert_eq!(relaunch_win.msi_installer.as_deref(), Some(prepared_win.staged_path.as_path()));
+
+        let script = build_windows_msi_update_script(
+            4242,
+            &prepared_win.staged_path,
+            &relaunch_win.executable,
+            &["--profile-path".to_string(), r"C:\Users\O'Brien\Zendia".to_string()],
+            &dir.join("apply.ps1"),
+        );
+        assert!(script.contains("Get-Process -Id 4242"));
+        assert!(script.contains("msiexec.exe"));
+        assert!(script.contains("O''Brien"));
+        assert!(script.contains("ZENDIA_RESTORE_SESSION_ONCE"));
 
         let _ = fs::remove_dir_all(&dir);
     }

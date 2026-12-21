@@ -7,9 +7,55 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "windows")]
+use crate::dnd::ExternalDndOfferKind;
 use crate::dnd::{
-    ExternalDndPayload, OutgoingDragActions, OutgoingDragPayload, parse_incoming_payload,
+    ExternalDndLink, ExternalDndPayload, ExternalDndPhase, OutgoingDragActions, OutgoingDragPayload,
+    parse_incoming_payload,
 };
+
+/// Incoming Windows OLE drag-and-drop event delivered from `IDropTarget` to the event loop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowsDndEvent {
+    pub window_id: winit::window::WindowId,
+    pub phase: ExternalDndPhase,
+    pub phys_x: f64,
+    pub phys_y: f64,
+    pub payload: ExternalDndPayload,
+}
+
+/// Parses an incoming Windows text or `UniformResourceLocatorW` drop payload into links, files, or plain text.
+pub fn decode_windows_drop_text_or_url(text: &str, is_url_format: bool) -> Option<ExternalDndPayload> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if is_url_format {
+        if let Some(parsed) = parse_incoming_payload("text/uri-list", trimmed.as_bytes()) {
+            return Some(parsed);
+        }
+        return Some(ExternalDndPayload::Links(vec![ExternalDndLink {
+            url: trimmed.to_string(),
+            title: None,
+        }]));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !trimmed.contains('\n')
+        && !trimmed.contains('\r')
+        && !trimmed.contains(' ')
+        && (lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("ftp://")
+            || lower.starts_with("ftps://")
+            || lower.starts_with("magnet:?"))
+    {
+        return Some(ExternalDndPayload::Links(vec![ExternalDndLink {
+            url: trimmed.to_string(),
+            title: None,
+        }]));
+    }
+    Some(ExternalDndPayload::Text(trimmed.to_string()))
+}
 
 /// Win32 OLE `DROPEFFECT_*` constants.
 pub const DROPEFFECT_NONE: u32 = 0;
@@ -498,6 +544,364 @@ unsafe fn run_ole_drag(data: &WindowsDragData) -> bool {
     drag_hr == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE
 }
 
+/// Registers a Win32 OLE `IDropTarget` on `window` so files (`CF_HDROP`), URLs (`UniformResourceLocatorW`),
+/// and plain text (`CF_UNICODETEXT`) dragged from other Windows apps arrive as [`WindowsDndEvent`].
+#[cfg(target_os = "windows")]
+pub fn register_windows_drop_target(
+    window: &winit::window::Window,
+    proxy: winit::event_loop::EventLoopProxy<crate::renderer::NativeEvent>,
+) {
+    use core::ffi::c_void;
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::{
+        E_NOINTERFACE, HWND, POINT, POINTL, S_OK,
+    };
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::System::Com::{
+        DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
+    };
+    use windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows_sys::Win32::System::Ole::{
+        CF_HDROP, CF_UNICODETEXT, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    };
+    use windows_sys::core::{GUID, HRESULT};
+
+    const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_C000_000000000046);
+    const IID_IDROPTARGET: GUID = GUID::from_u128(0x00000122_0000_0000_C000_000000000046);
+
+    fn guid_eq(a: &GUID, b: &GUID) -> bool {
+        a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
+    }
+
+    #[repr(C)]
+    struct IDataObjectVtbl {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> HRESULT,
+    }
+
+    unsafe fn read_hglobal_format(data_obj: *mut c_void, cf_format: u16) -> Option<Vec<u8>> {
+        if data_obj.is_null() || cf_format == 0 {
+            return None;
+        }
+        let format = FORMATETC {
+            cfFormat: cf_format,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL as u32,
+        };
+        let mut medium: STGMEDIUM = unsafe { std::mem::zeroed() };
+        let vtbl = unsafe { *(data_obj as *const *const IDataObjectVtbl) };
+        let hr = unsafe { ((*vtbl).get_data)(data_obj, &format, &mut medium) };
+        if hr < 0 || medium.tymed != TYMED_HGLOBAL as u32 {
+            return None;
+        }
+        let hglobal = unsafe { medium.u.hGlobal };
+        let result = if !hglobal.is_null() {
+            let size = unsafe { GlobalSize(hglobal) };
+            let ptr = unsafe { GlobalLock(hglobal) };
+            if !ptr.is_null() && size > 0 {
+                let bytes = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), size) }.to_vec();
+                unsafe { GlobalUnlock(hglobal) };
+                Some(bytes)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        unsafe { ReleaseStgMedium(&mut medium) };
+        result
+    }
+
+    fn utf16_bytes_to_string(bytes: &[u8]) -> String {
+        let mut units = Vec::with_capacity(bytes.len() / 2);
+        for chunk in bytes.chunks_exact(2) {
+            let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if u == 0 {
+                break;
+            }
+            units.push(u);
+        }
+        String::from_utf16_lossy(&units)
+    }
+
+    fn extract_payload(data_obj: *mut c_void, cf_url_w: u16, cf_url_a: u16) -> Option<ExternalDndPayload> {
+        if data_obj.is_null() {
+            return None;
+        }
+        if let Some(hdrop_bytes) = unsafe { read_hglobal_format(data_obj, CF_HDROP) } {
+            let paths = decode_hdrop_files(&hdrop_bytes);
+            if !paths.is_empty() {
+                return Some(ExternalDndPayload::Files(paths));
+            }
+        }
+        if let Some(url_w_bytes) = unsafe { read_hglobal_format(data_obj, cf_url_w) } {
+            let s = utf16_bytes_to_string(&url_w_bytes);
+            if let Some(payload) = decode_windows_drop_text_or_url(&s, true) {
+                return Some(payload);
+            }
+        }
+        if let Some(url_a_bytes) = unsafe { read_hglobal_format(data_obj, cf_url_a) } {
+            let nul_pos = url_a_bytes.iter().position(|&b| b == 0).unwrap_or(url_a_bytes.len());
+            let s = String::from_utf8_lossy(&url_a_bytes[..nul_pos]);
+            if let Some(payload) = decode_windows_drop_text_or_url(&s, true) {
+                return Some(payload);
+            }
+        }
+        if let Some(text_bytes) = unsafe { read_hglobal_format(data_obj, CF_UNICODETEXT) } {
+            let s = utf16_bytes_to_string(&text_bytes);
+            if let Some(payload) = decode_windows_drop_text_or_url(&s, false) {
+                return Some(payload);
+            }
+        }
+        None
+    }
+
+    #[repr(C)]
+    struct DropTargetVtbl {
+        query_interface: unsafe extern "system" fn(*mut DropTargetObj, *const GUID, *mut *mut c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut DropTargetObj) -> u32,
+        release: unsafe extern "system" fn(*mut DropTargetObj) -> u32,
+        drag_enter: unsafe extern "system" fn(*mut DropTargetObj, *mut c_void, u32, POINTL, *mut u32) -> HRESULT,
+        drag_over: unsafe extern "system" fn(*mut DropTargetObj, u32, POINTL, *mut u32) -> HRESULT,
+        drag_leave: unsafe extern "system" fn(*mut DropTargetObj) -> HRESULT,
+        drop: unsafe extern "system" fn(*mut DropTargetObj, *mut c_void, u32, POINTL, *mut u32) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct DropTargetObj {
+        vtbl: *const DropTargetVtbl,
+        ref_count: AtomicU32,
+        hwnd: HWND,
+        window_id: winit::window::WindowId,
+        proxy: winit::event_loop::EventLoopProxy<crate::renderer::NativeEvent>,
+        cf_url_w: u16,
+        cf_url_a: u16,
+        cached_payload: RefCell<Option<ExternalDndPayload>>,
+    }
+
+    unsafe fn screen_to_client_coords(hwnd: HWND, pt: POINTL) -> (f64, f64) {
+        let mut p = POINT { x: pt.x, y: pt.y };
+        unsafe { ScreenToClient(hwnd, &mut p) };
+        (f64::from(p.x), f64::from(p.y))
+    }
+
+    fn choose_drop_effect(allowed: u32, has_payload: bool) -> u32 {
+        if !has_payload {
+            return DROPEFFECT_NONE;
+        }
+        if allowed & DROPEFFECT_COPY != 0 {
+            DROPEFFECT_COPY
+        } else if allowed & DROPEFFECT_LINK != 0 {
+            DROPEFFECT_LINK
+        } else if allowed & DROPEFFECT_MOVE != 0 {
+            DROPEFFECT_MOVE
+        } else {
+            DROPEFFECT_NONE
+        }
+    }
+
+    unsafe extern "system" fn dt_qi(
+        this: *mut DropTargetObj,
+        riid: *const GUID,
+        out: *mut *mut c_void,
+    ) -> HRESULT {
+        if riid.is_null() || out.is_null() {
+            return E_NOINTERFACE;
+        }
+        let iid = unsafe { &*riid };
+        if guid_eq(iid, &IID_IUNKNOWN) || guid_eq(iid, &IID_IDROPTARGET) {
+            unsafe {
+                (*this).ref_count.fetch_add(1, Ordering::Relaxed);
+                *out = this.cast();
+            }
+            S_OK
+        } else {
+            unsafe { *out = std::ptr::null_mut() };
+            E_NOINTERFACE
+        }
+    }
+
+    unsafe extern "system" fn dt_add_ref(this: *mut DropTargetObj) -> u32 {
+        unsafe { (*this).ref_count.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+
+    unsafe extern "system" fn dt_release(this: *mut DropTargetObj) -> u32 {
+        let prev = unsafe { (*this).ref_count.fetch_sub(1, Ordering::AcqRel) };
+        if prev == 1 {
+            unsafe { drop(Box::from_raw(this)) };
+            0
+        } else {
+            prev - 1
+        }
+    }
+
+    unsafe extern "system" fn dt_drag_enter(
+        this: *mut DropTargetObj,
+        data_obj: *mut c_void,
+        _key_state: u32,
+        pt: POINTL,
+        pdw_effect: *mut u32,
+    ) -> HRESULT {
+        let obj = unsafe { &*this };
+        let payload = extract_payload(data_obj, obj.cf_url_w, obj.cf_url_a);
+        let has_payload = payload.is_some();
+        *obj.cached_payload.borrow_mut() = payload.clone();
+        if !pdw_effect.is_null() {
+            unsafe { *pdw_effect = choose_drop_effect(*pdw_effect, has_payload) };
+        }
+        if let Some(payload) = payload {
+            let (phys_x, phys_y) = unsafe { screen_to_client_coords(obj.hwnd, pt) };
+            let _ = obj.proxy.send_event(crate::renderer::NativeEvent::WindowsDnd(
+                WindowsDndEvent {
+                    window_id: obj.window_id,
+                    phase: ExternalDndPhase::Enter,
+                    phys_x,
+                    phys_y,
+                    payload,
+                },
+            ));
+        }
+        S_OK
+    }
+
+    unsafe extern "system" fn dt_drag_over(
+        this: *mut DropTargetObj,
+        _key_state: u32,
+        pt: POINTL,
+        pdw_effect: *mut u32,
+    ) -> HRESULT {
+        let obj = unsafe { &*this };
+        let payload = obj.cached_payload.borrow().clone();
+        let has_payload = payload.is_some();
+        if !pdw_effect.is_null() {
+            unsafe { *pdw_effect = choose_drop_effect(*pdw_effect, has_payload) };
+        }
+        if let Some(payload) = payload {
+            let (phys_x, phys_y) = unsafe { screen_to_client_coords(obj.hwnd, pt) };
+            let _ = obj.proxy.send_event(crate::renderer::NativeEvent::WindowsDnd(
+                WindowsDndEvent {
+                    window_id: obj.window_id,
+                    phase: ExternalDndPhase::Move,
+                    phys_x,
+                    phys_y,
+                    payload,
+                },
+            ));
+        }
+        S_OK
+    }
+
+    unsafe extern "system" fn dt_drag_leave(this: *mut DropTargetObj) -> HRESULT {
+        let obj = unsafe { &*this };
+        let had = obj.cached_payload.borrow_mut().take().is_some();
+        if had {
+            let _ = obj.proxy.send_event(crate::renderer::NativeEvent::WindowsDnd(
+                WindowsDndEvent {
+                    window_id: obj.window_id,
+                    phase: ExternalDndPhase::Leave,
+                    phys_x: 0.0,
+                    phys_y: 0.0,
+                    payload: ExternalDndPayload::Pending(ExternalDndOfferKind::default()),
+                },
+            ));
+        }
+        S_OK
+    }
+
+    unsafe extern "system" fn dt_drop(
+        this: *mut DropTargetObj,
+        data_obj: *mut c_void,
+        _key_state: u32,
+        pt: POINTL,
+        pdw_effect: *mut u32,
+    ) -> HRESULT {
+        let obj = unsafe { &*this };
+        let cached = obj.cached_payload.borrow_mut().take();
+        let payload = extract_payload(data_obj, obj.cf_url_w, obj.cf_url_a).or(cached);
+        let has_payload = payload.is_some();
+        if !pdw_effect.is_null() {
+            unsafe { *pdw_effect = choose_drop_effect(*pdw_effect, has_payload) };
+        }
+        if let Some(payload) = payload {
+            let (phys_x, phys_y) = unsafe { screen_to_client_coords(obj.hwnd, pt) };
+            let _ = obj.proxy.send_event(crate::renderer::NativeEvent::WindowsDnd(
+                WindowsDndEvent {
+                    window_id: obj.window_id,
+                    phase: ExternalDndPhase::Drop,
+                    phys_x,
+                    phys_y,
+                    payload,
+                },
+            ));
+        }
+        S_OK
+    }
+
+    static DROP_TARGET_VTBL: DropTargetVtbl = DropTargetVtbl {
+        query_interface: dt_qi,
+        add_ref: dt_add_ref,
+        release: dt_release,
+        drag_enter: dt_drag_enter,
+        drag_over: dt_drag_over,
+        drag_leave: dt_drag_leave,
+        drop: dt_drop,
+    };
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    let url_w_name: Vec<u16> = "UniformResourceLocatorW\0".encode_utf16().collect();
+    let url_a_name: Vec<u16> = "UniformResourceLocator\0".encode_utf16().collect();
+    let cf_url_w = unsafe { RegisterClipboardFormatW(url_w_name.as_ptr()) as u16 };
+    let cf_url_a = unsafe { RegisterClipboardFormatW(url_a_name.as_ptr()) as u16 };
+
+    unsafe {
+        let _ = OleInitialize(std::ptr::null());
+        let _ = RevokeDragDrop(hwnd);
+        let target = Box::into_raw(Box::new(DropTargetObj {
+            vtbl: &DROP_TARGET_VTBL,
+            ref_count: AtomicU32::new(1),
+            hwnd,
+            window_id: window.id(),
+            proxy,
+            cf_url_w,
+            cf_url_a,
+            cached_payload: RefCell::new(None),
+        }));
+        let _ = RegisterDragDrop(hwnd, target.cast());
+        // RegisterDragDrop calls AddRef on success; release our initial ref so RevokeDragDrop frees it cleanly.
+        dt_release(target);
+    }
+}
+
+/// Unregisters the custom Win32 OLE `IDropTarget` before a window closes.
+#[cfg(target_os = "windows")]
+pub fn unregister_windows_drop_target(window: &winit::window::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Ole::RevokeDragDrop;
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+        unsafe {
+            let _ = RevokeDragDrop(win32.hwnd.get() as HWND);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +956,28 @@ mod tests {
             win.allowed_effects,
             DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
         );
+    }
+
+    #[test]
+    fn incoming_windows_text_and_url_decoding() {
+        assert_eq!(
+            decode_windows_drop_text_or_url("https://example.com/path", true),
+            Some(ExternalDndPayload::Links(vec![ExternalDndLink {
+                url: "https://example.com/path".to_string(),
+                title: None,
+            }]))
+        );
+        assert_eq!(
+            decode_windows_drop_text_or_url("https://example.com/auto", false),
+            Some(ExternalDndPayload::Links(vec![ExternalDndLink {
+                url: "https://example.com/auto".to_string(),
+                title: None,
+            }]))
+        );
+        assert_eq!(
+            decode_windows_drop_text_or_url("hello from notepad", false),
+            Some(ExternalDndPayload::Text("hello from notepad".to_string()))
+        );
+        assert_eq!(decode_windows_drop_text_or_url("   ", false), None);
     }
 }

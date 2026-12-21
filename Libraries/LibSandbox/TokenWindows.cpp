@@ -25,8 +25,8 @@ void OwnedHandle::close()
 
 Confinement confinement_of(Policy const& policy)
 {
-    // The audio service of the system only serves a client that it can take for the user.
-    if (has_flag(policy.system_services, SystemService::Audio))
+    // The audio and camera/capture services of the system only serve a client that they can take for the user.
+    if (has_flag(policy.system_services, SystemService::Audio) || has_flag(policy.system_services, SystemService::Camera))
         return Confinement::Interactive;
 
     // A helper can do without a name for anything if all it works with is what it is handed and what the Browser
@@ -44,7 +44,7 @@ bool may_be_kept_from_generating_code(Policy const& policy)
 {
     // A JIT compiler generates code, and so do the drivers and codecs that the system loads into the helpers that
     // draw and decode with them.
-    auto services_that_generate_code = SystemService::JIT | SystemService::GPU | SystemService::VideoDecoding | SystemService::AudioDecoding;
+    auto services_that_generate_code = SystemService::JIT | SystemService::GPU | SystemService::VideoDecoding | SystemService::AudioDecoding | SystemService::Camera;
     return (policy.system_services & services_that_generate_code) == SystemService::None;
 }
 
@@ -57,6 +57,16 @@ bool may_be_kept_from_the_window_system(Policy const& policy)
 IntegrityLevel final_integrity_level_of(Confinement confinement)
 {
     return confinement == Confinement::Lockdown ? IntegrityLevel::Untrusted : IntegrityLevel::Low;
+}
+
+IntegrityLevel final_integrity_level_of(Policy const& policy)
+{
+    // Windows.Graphics.Capture (`CreateForWindow`) against normal desktop windows can fail with E_ACCESSDENIED under
+    // UIPI when called from a Low-integrity process. Keep CameraServer at Medium integrity while retaining its Job
+    // Object and creation-time mitigations.
+    if (has_flag(policy.system_services, SystemService::Camera))
+        return IntegrityLevel::Medium;
+    return final_integrity_level_of(confinement_of(policy));
 }
 
 ErrorOr<Sid> Sid::copy_of(void const* sid)
@@ -234,8 +244,11 @@ static ErrorOr<OwnedHandle> create_final_token(TokenOfThisProcess const& base, C
         also_required.append({ users.get(), 0 });
         also_required.append({ everyone.get(), 0 });
         also_required.append({ restricted_code.get(), 0 });
-        if (confinement == Confinement::Interactive)
+        if (confinement == Confinement::Interactive) {
             also_required.append({ base.user_sid(), 0 });
+            also_required.append({ authenticated_users.get(), 0 });
+            also_required.append({ interactive_users.get(), 0 });
+        }
         if (auto* logon_sid = base.logon_sid())
             also_required.append({ logon_sid, 0 });
         also_required.append({ policy_sid.get(), 0 });
@@ -469,16 +482,19 @@ static bool admits_low_integrity(HANDLE window_station_or_desktop)
 // The integrity that a helper starts with. The lower the better, but no lower than it can start with: where the user
 // is at a desktop, the system lets a process of low integrity attach to it, and where a service started the Browser,
 // it may not.
-static ErrorOr<IntegrityLevel> starting_integrity_level(TokenOfThisProcess const& base)
+static ErrorOr<IntegrityLevel> starting_integrity_level(TokenOfThisProcess const& base, Policy const& policy)
 {
     auto integrity_of_this_process = TRY(integrity_level_of_token(base.handle.get()));
-    if (integrity_of_this_process <= to_underlying(IntegrityLevel::Low))
+    auto required_final = to_underlying(final_integrity_level_of(policy));
+    if (integrity_of_this_process <= to_underlying(IntegrityLevel::Low) || required_final >= integrity_of_this_process)
         return static_cast<IntegrityLevel>(integrity_of_this_process);
 
     auto* window_station = GetProcessWindowStation();
     auto* desktop = GetThreadDesktop(GetCurrentThreadId());
-    if (window_station && desktop && admits_low_integrity(window_station) && admits_low_integrity(desktop))
-        return IntegrityLevel::Low;
+    if (window_station && desktop && admits_low_integrity(window_station) && admits_low_integrity(desktop)) {
+        auto chosen = max(to_underlying(IntegrityLevel::Low), required_final);
+        return static_cast<IntegrityLevel>(min(chosen, integrity_of_this_process));
+    }
     return static_cast<IntegrityLevel>(integrity_of_this_process);
 }
 
@@ -496,7 +512,7 @@ ErrorOr<HelperTokens> create_tokens_for_helper(Policy const& policy)
     }
 
     // NB: A thread may only take on a token whose integrity is no higher than that of its process.
-    tokens.starting_integrity_level = TRY(starting_integrity_level(base));
+    tokens.starting_integrity_level = TRY(starting_integrity_level(base, policy));
     if (to_underlying(tokens.starting_integrity_level) < TRY(integrity_level_of_token(base.handle.get()))) {
         for (auto* token : { tokens.primary.get(), tokens.initial.get() })
             TRY(set_integrity_level_of_token(token, tokens.starting_integrity_level));

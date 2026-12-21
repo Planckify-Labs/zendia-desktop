@@ -78,7 +78,12 @@ pub fn notify(title: &str, body: &str) -> Result<(), String> {
             );
         }))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::notifications::send_simple_windows_toast(title, body);
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (title, body);
         Err("Notifications are not available on this system yet".to_string())
@@ -128,17 +133,132 @@ pub fn play_finished_sound() -> Result<(), String> {
 
 /// Runs a program with arguments, without a shell, detached from Zendia.
 pub fn run_program(program: &str, args: &[String]) -> Result<(), String> {
-    std::process::Command::new(program)
-        .args(args)
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("{program}: {e}"))
+        .stderr(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn().map(|_| ()).map_err(|e| format!("{program}: {e}"))
 }
 
-/// Overall progress on the dock or taskbar (Unity LauncherEntry, which KDE, Dash to Dock and Plank read).
+#[cfg(target_os = "windows")]
+static WINDOWS_PRIMARY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Records the active top-level Win32 `HWND` so Windows Taskbar progress (`ITaskbarList3`) knows which taskbar button
+/// to update. No-op on non-Windows platforms.
+pub fn set_primary_window_hwnd(hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    {
+        if hwnd != 0 {
+            WINDOWS_PRIMARY_HWND.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = hwnd;
+}
+
+#[cfg(target_os = "windows")]
+mod windows_taskbar {
+    use std::ffi::c_void;
+    use std::sync::{Mutex, OnceLock, mpsc};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+    use windows_sys::core::{GUID, HRESULT};
+
+    const CLSID_TASKBAR_LIST: GUID = GUID {
+        data1: 0x56fd_f344,
+        data2: 0xfd6d,
+        data3: 0x11d0,
+        data4: [0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90],
+    };
+    const IID_ITASKBAR_LIST3: GUID = GUID {
+        data1: 0xea1a_fb91,
+        data2: 0x9e28,
+        data3: 0x4b86,
+        data4: [0x90, 0xe9, 0x9e, 0x9f, 0x8a, 0x5e, 0xef, 0xaf],
+    };
+
+    const TBPF_NOPROGRESS: i32 = 0x0;
+    const TBPF_INDETERMINATE: i32 = 0x1;
+    const TBPF_NORMAL: i32 = 0x2;
+
+    #[repr(C)]
+    struct ITaskbarList3Vtbl {
+        query_interface: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        hr_init: unsafe extern "system" fn(*mut c_void) -> HRESULT,
+        add_tab: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
+        delete_tab: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
+        activate_tab: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
+        set_active_alt: unsafe extern "system" fn(*mut c_void, HWND) -> HRESULT,
+        mark_fullscreen_window: unsafe extern "system" fn(*mut c_void, HWND, i32) -> HRESULT,
+        set_progress_value: unsafe extern "system" fn(*mut c_void, HWND, u64, u64) -> HRESULT,
+        set_progress_state: unsafe extern "system" fn(*mut c_void, HWND, i32) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct ITaskbarList3 {
+        vtbl: *const ITaskbarList3Vtbl,
+    }
+
+    pub fn update(hwnd_raw: isize, progress: Option<f32>, running: u32) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        static TX: OnceLock<Mutex<mpsc::Sender<(isize, Option<f32>, u32)>>> = OnceLock::new();
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<(isize, Option<f32>, u32)>();
+            let _ = std::thread::Builder::new()
+                .name("zendia-win-taskbar".into())
+                .spawn(move || unsafe {
+                    let _ = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+                    let mut raw: *mut c_void = std::ptr::null_mut();
+                    let hr = CoCreateInstance(
+                        &CLSID_TASKBAR_LIST,
+                        std::ptr::null_mut(),
+                        CLSCTX_INPROC_SERVER,
+                        &IID_ITASKBAR_LIST3,
+                        &mut raw,
+                    );
+                    if hr < 0 || raw.is_null() {
+                        return;
+                    }
+                    let tbl = raw as *mut ITaskbarList3;
+                    if ((*(*tbl).vtbl).hr_init)(raw) < 0 {
+                        ((*(*tbl).vtbl).release)(raw);
+                        return;
+                    }
+                    while let Ok((hwnd_val, prog, count)) = rx.recv() {
+                        if hwnd_val == 0 {
+                            continue;
+                        }
+                        let hwnd = hwnd_val as HWND;
+                        if count == 0 && prog.is_none() {
+                            let _ = ((*(*tbl).vtbl).set_progress_state)(raw, hwnd, TBPF_NOPROGRESS);
+                        } else if let Some(p) = prog {
+                            let completed = (p.clamp(0.0, 1.0) * 10_000.0).round() as u64;
+                            let _ = ((*(*tbl).vtbl).set_progress_state)(raw, hwnd, TBPF_NORMAL);
+                            let _ = ((*(*tbl).vtbl).set_progress_value)(raw, hwnd, completed, 10_000);
+                        } else {
+                            let _ = ((*(*tbl).vtbl).set_progress_state)(raw, hwnd, TBPF_INDETERMINATE);
+                        }
+                    }
+                    ((*(*tbl).vtbl).release)(raw);
+                });
+            Mutex::new(tx)
+        });
+        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send((hwnd_raw, progress, running));
+    }
+}
+
+/// Overall progress on the dock or taskbar (Unity LauncherEntry on Linux, `ITaskbarList3` on Windows).
 pub fn taskbar_progress(progress: Option<f32>, running: u32) {
     #[cfg(target_os = "linux")]
     {
@@ -162,7 +282,12 @@ pub fn taskbar_progress(progress: Option<f32>, running: u32) {
             );
         }));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = WINDOWS_PRIMARY_HWND.load(std::sync::atomic::Ordering::Relaxed);
+        windows_taskbar::update(hwnd, progress, running);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let _ = (progress, running);
 }
 
@@ -198,13 +323,32 @@ pub fn power_command(action: WhenDone) -> Option<(&'static str, &'static [&'stat
     }
 }
 
-/// Asks the system to sleep, hibernate or shut down (logind, as the signed-in person may).
+/// Asks the system to sleep, hibernate or shut down (logind on Linux, Win32 power APIs on Windows).
 pub fn power_action(action: WhenDone) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    if action == WhenDone::Sleep {
+        // Call `powrprof.dll!SetSuspendState(FALSE, FALSE, FALSE)` directly so Windows enters Sleep rather than
+        // hibernating (which `rundll32 powrprof.dll,SetSuspendState` triggers due to rundll32's calling convention).
+        if let Ok(lib) = unsafe { libloading::Library::new("powrprof.dll") }
+            && let Ok(func) = unsafe { lib.get::<unsafe extern "system" fn(u8, u8, u8) -> u8>(b"SetSuspendState\0") }
+        {
+            let ok = unsafe { func(0, 0, 0) };
+            if ok != 0 {
+                return Ok(());
+            }
+            return Err("Windows SetSuspendState(Sleep) failed".to_string());
+        }
+    }
     let (program, args) = power_command(action).ok_or("not a system action")?;
-    let status = std::process::Command::new(program)
-        .args(args)
-        .status()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = cmd.status().map_err(|e| e.to_string())?;
     status
         .success()
         .then_some(())
@@ -220,40 +364,91 @@ pub fn wake_unit(queue_id: &str) -> String {
     format!("zendia-wake-{safe}")
 }
 
-/// Sets (or with `None` removes) a timer that wakes the computer for a queue's start. A user timer may wake the
-/// system only when the person may set the wake alarm; otherwise the error says what to run.
+/// Sets (or with `None` removes) a timer that wakes the computer for a queue's start.
 pub fn schedule_wake(queue_id: &str, at_unix: Option<u64>) -> Result<String, String> {
-    let unit = wake_unit(queue_id);
-    let _ = std::process::Command::new("systemctl")
-        .args(["--user", "stop", &format!("{unit}.timer")])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    #[cfg(target_os = "windows")]
+    {
+        return windows_schedule_wake(queue_id, at_unix);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let unit = wake_unit(queue_id);
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", &format!("{unit}.timer")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let Some(at) = at_unix else {
+            return Ok("The wake timer was removed".to_string());
+        };
+        let when = on_calendar(at);
+        let output = std::process::Command::new("systemd-run")
+            .args([
+                "--user",
+                &format!("--unit={unit}"),
+                &format!("--on-calendar={when}"),
+                "--timer-property=WakeSystem=yes",
+                "--timer-property=AccuracySec=1s",
+                "/bin/true",
+            ])
+            .output()
+            .map_err(|e| {
+                format!("systemd-run is not available ({e}). To wake the computer, run: sudo rtcwake -m no -t {at}")
+            })?;
+        if output.status.success() {
+            Ok(format!("The computer wakes at {when}"))
+        } else {
+            Err(format!(
+                "The system did not allow a wake timer ({}). To wake the computer, run: sudo rtcwake -m no -t {at}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_schedule_wake(queue_id: &str, at_unix: Option<u64>) -> Result<String, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_MANUAL_RESET, CreateWaitableTimerExW, SetWaitableTimer,
+    };
+
+    const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+    static TIMERS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    let map = TIMERS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = guard.remove(queue_id) {
+        unsafe { CloseHandle(old as HANDLE) };
+    }
     let Some(at) = at_unix else {
         return Ok("The wake timer was removed".to_string());
     };
-    let when = on_calendar(at);
-    let output = std::process::Command::new("systemd-run")
-        .args([
-            "--user",
-            &format!("--unit={unit}"),
-            &format!("--on-calendar={when}"),
-            "--timer-property=WakeSystem=yes",
-            "--timer-property=AccuracySec=1s",
-            "/bin/true",
-        ])
-        .output()
-        .map_err(|e| {
-            format!("systemd-run is not available ({e}). To wake the computer, run: sudo rtcwake -m no -t {at}")
-        })?;
-    if output.status.success() {
-        Ok(format!("The computer wakes at {when}"))
-    } else {
-        Err(format!(
-            "The system did not allow a wake timer ({}). To wake the computer, run: sudo rtcwake -m no -t {at}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let delta_secs = at.saturating_sub(now);
+    let handle = unsafe {
+        CreateWaitableTimerExW(
+            std::ptr::null(),
+            std::ptr::null(),
+            CREATE_WAITABLE_TIMER_MANUAL_RESET,
+            TIMER_ALL_ACCESS,
+        )
+    };
+    if handle.is_null() {
+        return Err("Windows CreateWaitableTimerExW failed".to_string());
     }
+    // Negative 100ns ticks = relative due time; fResume = 1 wakes the system from sleep.
+    let due_time: i64 = -((delta_secs as i64).saturating_mul(10_000_000).max(10_000_000));
+    let ok = unsafe { SetWaitableTimer(handle, &due_time, 0, None, std::ptr::null(), 1) };
+    if ok == 0 {
+        unsafe { CloseHandle(handle) };
+        return Err("Windows SetWaitableTimer(fResume=TRUE) failed".to_string());
+    }
+    guard.insert(queue_id.to_string(), handle as usize);
+    Ok(format!("The computer wakes at {}", on_calendar(at)))
 }
 
 /// Formats a macOS `dict://` URL for looking up `term` in Dictionary.app.

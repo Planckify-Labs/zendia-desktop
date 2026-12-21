@@ -156,7 +156,10 @@ pub fn parse_clipboard_file_paths(raw: &str) -> Vec<PathBuf> {
         return lines.iter().filter_map(|l| decode_file_uri(l)).collect();
     }
 
-    if lines.iter().all(|l| l.starts_with('/') && Path::new(l).exists()) {
+    if lines
+        .iter()
+        .all(|l| Path::new(l).is_absolute() && Path::new(l).exists())
+    {
         return lines.into_iter().map(PathBuf::from).collect();
     }
 
@@ -177,11 +180,35 @@ fn run_clipboard_cmd(program: &str, args: &[&str]) -> Option<Vec<u8>> {
     Some(output.stdout)
 }
 
-/// Attempts to read an image (`image/png` or `image/jpeg`) from the system clipboard (`wl-paste` on Wayland or `xclip`
-/// on X11) and write it to `<temp_dir>/zendia-pasted-<ts>-<seq>.<ext>`.
+/// Attempts to read an image (`image/png` or `image/jpeg`) from the system clipboard (`arboard` on Windows/macOS
+/// or `wl-paste` / `xclip` on Linux) and write it to `<temp_dir>/zendia-pasted-<ts>-<seq>.<ext>`.
 pub fn read_clipboard_image_to_temp_file() -> Option<PathBuf> {
     let mut found: Option<(Vec<u8>, &'static str)> = None;
 
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Ok(mut cb) = arboard::Clipboard::new()
+            && let Ok(img) = cb.get_image()
+            && img.width > 0
+            && img.height > 0
+        {
+            let mut png_bytes = Vec::new();
+            let encoded = {
+                let mut encoder = png::Encoder::new(&mut png_bytes, img.width as u32, img.height as u32);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder
+                    .write_header()
+                    .ok()
+                    .is_some_and(|mut writer| writer.write_image_data(&img.bytes).is_ok())
+            };
+            if encoded {
+                found = Some((png_bytes, "png"));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some()
         && let Some(types_raw) = run_clipboard_cmd("wl-paste", &["--list-types"])
     {
@@ -210,6 +237,30 @@ pub fn read_clipboard_image_to_temp_file() -> Option<PathBuf> {
             && let Some(bytes) = run_clipboard_cmd("xclip", &["-selection", "clipboard", "-t", "image/jpeg", "-o"])
         {
             found = Some((bytes, "jpg"));
+        }
+    }
+
+    // Fallback on Linux when neither `wl-paste` nor `xclip` is installed: read clipboard image directly via `arboard`
+    // (supports X11 and Wayland wlr-data-control).
+    #[cfg(target_os = "linux")]
+    if found.is_none()
+        && let Ok(mut cb) = arboard::Clipboard::new()
+        && let Ok(img) = cb.get_image()
+        && img.width > 0
+        && img.height > 0
+    {
+        let mut png_bytes = Vec::new();
+        let encoded = {
+            let mut encoder = png::Encoder::new(&mut png_bytes, img.width as u32, img.height as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .ok()
+                .is_some_and(|mut writer| writer.write_image_data(&img.bytes).is_ok())
+        };
+        if encoded {
+            found = Some((png_bytes, "png"));
         }
     }
 

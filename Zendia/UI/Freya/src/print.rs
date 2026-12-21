@@ -487,22 +487,213 @@ fn preview_png(sheet: &SheetImage, sheet_rows: usize) -> (freya::prelude::Bytes,
     (freya::prelude::Bytes::from(out), width as u32, height as u32)
 }
 
-/// The CUPS printers (`lpstat -e`), none when CUPS is not there.
+/// Available system printers: Windows Print Spooler (`EnumPrintersW`) on Windows, CUPS (`lpstat -e`) elsewhere.
 pub fn list_printers() -> Vec<String> {
-    std::process::Command::new("lpstat")
-        .arg("-e")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    #[cfg(target_os = "windows")]
+    {
+        windows_list_printers()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("lpstat")
+            .arg("-e")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_list_printers() -> Vec<String> {
+    use windows_sys::Win32::Graphics::Printing::{
+        EnumPrintersW, GetDefaultPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
+    };
+
+    let mut default_len: u32 = 0;
+    let default_name = unsafe {
+        GetDefaultPrinterW(std::ptr::null_mut(), &mut default_len);
+        if default_len > 1 {
+            let mut buf = vec![0u16; default_len as usize];
+            if GetDefaultPrinterW(buf.as_mut_ptr(), &mut default_len) != 0 {
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                Some(String::from_utf16_lossy(&buf[..end]))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+    let mut needed: u32 = 0;
+    let mut returned: u32 = 0;
+    unsafe {
+        EnumPrintersW(flags, std::ptr::null_mut(), 4, std::ptr::null_mut(), 0, &mut needed, &mut returned);
+    }
+    if needed == 0 {
+        return default_name.into_iter().collect();
+    }
+    let mut buf = vec![0u8; needed as usize];
+    let ok = unsafe {
+        EnumPrintersW(
+            flags,
+            std::ptr::null_mut(),
+            4,
+            buf.as_mut_ptr(),
+            needed,
+            &mut needed,
+            &mut returned,
+        )
+    };
+    if ok == 0 {
+        return default_name.into_iter().collect();
+    }
+    let infos = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<PRINTER_INFO_4W>(), returned as usize) };
+    let mut names: Vec<String> = Vec::new();
+    for info in infos {
+        if info.pPrinterName.is_null() {
+            continue;
+        }
+        let mut len = 0usize;
+        while unsafe { *info.pPrinterName.add(len) } != 0 {
+            len += 1;
+        }
+        let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(info.pPrinterName, len) });
+        if !name.trim().is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if let Some(def) = default_name
+        && let Some(pos) = names.iter().position(|n| n.eq_ignore_ascii_case(&def))
+    {
+        let item = names.remove(pos);
+        names.insert(0, item);
+    }
+    names
+}
+
+#[cfg(target_os = "windows")]
+fn windows_print_sheets(
+    printer: &str,
+    sheets: &[SheetImage],
+    settings: &PrintSettings,
+    doc_title: &str,
+) -> Result<Option<String>, String> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DIB_RGB_COLORS, DeleteDC, GetDeviceCaps, HORZRES,
+        SRCCOPY, StretchDIBits, VERTRES,
+    };
+    use windows_sys::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+
+    let driver: Vec<u16> = "WINSPOOL\0".encode_utf16().collect();
+    let device: Vec<u16> = printer.encode_utf16().chain(std::iter::once(0)).collect();
+    let dc = unsafe { CreateDCW(driver.as_ptr(), device.as_ptr(), std::ptr::null(), std::ptr::null()) };
+    if dc.is_null() {
+        return Err(format!("Could not open Windows printer \u{201c}{printer}\u{201d}"));
+    }
+
+    let doc_name: Vec<u16> = doc_title.encode_utf16().chain(std::iter::once(0)).collect();
+    let doc_info = DOCINFOW {
+        cbSize: std::mem::size_of::<DOCINFOW>() as i32,
+        lpszDocName: doc_name.as_ptr(),
+        lpszOutput: std::ptr::null(),
+        lpszDatatype: std::ptr::null(),
+        fwType: 0,
+    };
+
+    if unsafe { StartDocW(dc, &doc_info) } <= 0 {
+        unsafe { DeleteDC(dc) };
+        return Err(format!("Could not start print job on \u{201c}{printer}\u{201d}"));
+    }
+
+    let page_w = unsafe { GetDeviceCaps(dc, HORZRES as i32) }.max(1);
+    let page_h = unsafe { GetDeviceCaps(dc, VERTRES as i32) }.max(1);
+    let copies = settings.copies.max(1);
+
+    for _ in 0..copies {
+        for sheet in sheets {
+            if unsafe { StartPage(dc) } <= 0 {
+                unsafe {
+                    EndDoc(dc);
+                    DeleteDC(dc);
+                }
+                return Err(format!("Failed while printing to \u{201c}{printer}\u{201d}"));
+            }
+            let src_w = sheet.width as i32;
+            let src_h = sheet.height as i32;
+            if src_w > 0 && src_h > 0 && sheet.rgb.len() >= (sheet.width * sheet.height * 3) as usize {
+                // Convert RGB24 -> top-down BGRA32 (and optionally grayscale).
+                let mut bgra = vec![0u8; (sheet.width * sheet.height * 4) as usize];
+                for (px, dst) in sheet.rgb.chunks_exact(3).zip(bgra.chunks_exact_mut(4)) {
+                    if settings.color {
+                        dst[0] = px[2];
+                        dst[1] = px[1];
+                        dst[2] = px[0];
+                    } else {
+                        let luma = ((u16::from(px[0]) * 77 + u16::from(px[1]) * 150 + u16::from(px[2]) * 29) >> 8) as u8;
+                        dst[0] = luma;
+                        dst[1] = luma;
+                        dst[2] = luma;
+                    }
+                    dst[3] = 255;
+                }
+                let scale = (page_w as f64 / src_w as f64).min(page_h as f64 / src_h as f64);
+                let dst_w = ((src_w as f64 * scale).round() as i32).max(1);
+                let dst_h = ((src_h as f64 * scale).round() as i32).max(1);
+                let dst_x = (page_w - dst_w) / 2;
+                let dst_y = (page_h - dst_h) / 2;
+
+                let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
+                bmi.bmiHeader = BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: src_w,
+                    biHeight: -src_h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                };
+                unsafe {
+                    StretchDIBits(
+                        dc,
+                        dst_x,
+                        dst_y,
+                        dst_w,
+                        dst_h,
+                        0,
+                        0,
+                        src_w,
+                        src_h,
+                        bgra.as_ptr().cast(),
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                }
+            }
+            unsafe { EndPage(dc) };
+        }
+    }
+
+    unsafe {
+        EndDoc(dc);
+        DeleteDC(dc);
+    }
+    Ok(Some(format!("Sent to {printer}")))
 }
 
 /// Saves job `job` as a PDF, or sends it to the printer, on a worker thread; tells the core.
@@ -556,35 +747,43 @@ fn output_job(job_id: u64, settings: &PrintSettings, title: &str, url: &str) -> 
             Ok(Some(format!("Saved \u{201c}{name}\u{201d}")))
         }
         Destination::Printer(printer) => {
-            let file = std::env::temp_dir().join(format!("zendia-print-{job_id}.pdf"));
-            std::fs::write(&file, &pdf).map_err(|error| format!("Could not prepare the printout: {error}"))?;
-            let output = std::process::Command::new("lp")
-                .arg("-d")
-                .arg(printer)
-                .arg("-n")
-                .arg(settings.copies.to_string())
-                .arg("-o")
-                .arg(format!("media={}", settings.paper.cups_media()))
-                .arg("-o")
-                .arg(format!("sides={}", settings.two_sided.cups_sides()))
-                .arg("-o")
-                .arg(if settings.color {
-                    "print-color-mode=color"
-                } else {
-                    "print-color-mode=monochrome"
-                })
-                .arg("-t")
-                .arg(if title.trim().is_empty() { url } else { title })
-                .arg(&file)
-                .output();
-            let _ = std::fs::remove_file(&file);
-            match output {
-                Ok(output) if output.status.success() => Ok(Some(format!("Sent to {printer}"))),
-                Ok(output) => Err(format!(
-                    "The printer did not take it: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                )),
-                Err(error) => Err(format!("Could not reach the printing system: {error}")),
+            #[cfg(target_os = "windows")]
+            {
+                let doc_title = if title.trim().is_empty() { url } else { title };
+                return windows_print_sheets(printer, &sheets, settings, doc_title);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let file = std::env::temp_dir().join(format!("zendia-print-{job_id}.pdf"));
+                std::fs::write(&file, &pdf).map_err(|error| format!("Could not prepare the printout: {error}"))?;
+                let output = std::process::Command::new("lp")
+                    .arg("-d")
+                    .arg(printer)
+                    .arg("-n")
+                    .arg(settings.copies.to_string())
+                    .arg("-o")
+                    .arg(format!("media={}", settings.paper.cups_media()))
+                    .arg("-o")
+                    .arg(format!("sides={}", settings.two_sided.cups_sides()))
+                    .arg("-o")
+                    .arg(if settings.color {
+                        "print-color-mode=color"
+                    } else {
+                        "print-color-mode=monochrome"
+                    })
+                    .arg("-t")
+                    .arg(if title.trim().is_empty() { url } else { title })
+                    .arg(&file)
+                    .output();
+                let _ = std::fs::remove_file(&file);
+                match output {
+                    Ok(output) if output.status.success() => Ok(Some(format!("Sent to {printer}"))),
+                    Ok(output) => Err(format!(
+                        "The printer did not take it: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )),
+                    Err(error) => Err(format!("Could not reach the printing system: {error}")),
+                }
             }
         }
     }

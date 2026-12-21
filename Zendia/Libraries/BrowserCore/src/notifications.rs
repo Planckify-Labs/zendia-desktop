@@ -344,8 +344,7 @@ pub fn create_platform_notification_backend(callback: NotificationBackendCallbac
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = callback;
-        Arc::new(windows::WindowsNotificationBackend)
+        Arc::new(windows::WindowsNotificationBackend::new(callback))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -403,14 +402,78 @@ mod macos {
     }
 }
 
+/// Sends a simple one-shot Windows desktop toast (used by `desktop::notify()` for download completions).
+#[cfg(target_os = "windows")]
+pub fn send_simple_windows_toast(title: &str, body: &str) {
+    windows::send_simple_toast(title, body);
+}
+
+/// Initializes Zendia's Windows AppUserModelID (`"Zendia"`) on the current process and `HKCU` registry so Windows
+/// Taskbar grouping, Jump Lists, and WinRT Toast notifications all bind to the same application identity.
+pub fn init_windows_aumid() {
+    #[cfg(target_os = "windows")]
+    windows::ensure_aumid_registered();
+}
+
 #[cfg(target_os = "windows")]
 mod windows {
     use super::*;
+    use std::io::{BufRead, BufReader};
     use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
 
-    /// Windows toast notification backend via WinRT `ToastNotificationManager`.
-    pub struct WindowsNotificationBackend;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const AUMID: &str = "Zendia";
+    const TOAST_GROUP: &str = "zendia-web";
+
+    pub(super) fn ensure_aumid_registered() {
+        static REGISTERED: OnceLock<()> = OnceLock::new();
+        REGISTERED.get_or_init(|| {
+            use windows_sys::Win32::System::Registry::{
+                HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+            };
+            use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+            let aumid_w: Vec<u16> = AUMID.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                let _ = SetCurrentProcessExplicitAppUserModelID(aumid_w.as_ptr());
+            }
+            let subkey: Vec<u16> = format!("Software\\Classes\\AppUserModelId\\{AUMID}")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut hkey: HKEY = std::ptr::null_mut();
+            let rc = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    KEY_WRITE,
+                    std::ptr::null(),
+                    &mut hkey,
+                    std::ptr::null_mut(),
+                )
+            };
+            if rc == 0 && !hkey.is_null() {
+                let name_w: Vec<u16> = "DisplayName\0".encode_utf16().collect();
+                let val_w: Vec<u16> = "Zendia\0".encode_utf16().collect();
+                unsafe {
+                    RegSetValueExW(
+                        hkey,
+                        name_w.as_ptr(),
+                        0,
+                        REG_SZ,
+                        val_w.as_ptr().cast(),
+                        (val_w.len() * 2) as u32,
+                    );
+                    RegCloseKey(hkey);
+                }
+            }
+        });
+    }
 
     fn xml_escape(input: &str) -> String {
         input
@@ -421,35 +484,198 @@ mod windows {
             .replace('\'', "&apos;")
     }
 
+    fn write_icon_bmp(id: u64, icon: &FaviconImage) -> Option<PathBuf> {
+        let w = icon.width;
+        let h = icon.height;
+        if w == 0 || h == 0 || icon.rgba.len() < (w as usize) * (h as usize) * 4 {
+            return None;
+        }
+        let pixel_bytes = (w * h * 4) as u32;
+        let file_size = 54 + pixel_bytes;
+        let mut bmp = Vec::with_capacity(file_size as usize);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&file_size.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&(w as i32).to_le_bytes());
+        bmp.extend_from_slice(&(-(h as i32)).to_le_bytes()); // top-down
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&32u16.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&pixel_bytes.to_le_bytes());
+        bmp.extend_from_slice(&2835i32.to_le_bytes());
+        bmp.extend_from_slice(&2835i32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        for px in icon.rgba.chunks_exact(4).take((w * h) as usize) {
+            bmp.push(px[2]);
+            bmp.push(px[1]);
+            bmp.push(px[0]);
+            bmp.push(px[3]);
+        }
+        let path = std::env::temp_dir().join(format!("zendia-notif-icon-{id}.bmp"));
+        std::fs::write(&path, &bmp).ok()?;
+        Some(path)
+    }
+
+    pub fn send_simple_toast(title: &str, body: &str) {
+        ensure_aumid_registered();
+        let title_xml = xml_escape(title);
+        let body_xml = xml_escape(body);
+        let xml = format!(
+            "<toast><visual><binding template=\"ToastGeneric\"><text>{title_xml}</text><text>{body_xml}</text></binding></visual></toast>"
+        );
+        let ps = format!(
+            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+             $x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('{}'); \
+             $t = [Windows.UI.Notifications.ToastNotification]::new($x); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{AUMID}').Show($t)",
+            xml.replace('\'', "''")
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+
+    /// Windows toast notification backend via WinRT `ToastNotificationManager` with click/close callbacks, icons,
+    /// silent/reminder support, and tag-based `close(id)`.
+    pub struct WindowsNotificationBackend {
+        callback: NotificationBackendCallback,
+        tags: Mutex<HashMap<u64, String>>,
+    }
+
+    impl WindowsNotificationBackend {
+        pub fn new(callback: NotificationBackendCallback) -> Self {
+            ensure_aumid_registered();
+            Self {
+                callback,
+                tags: Mutex::new(HashMap::new()),
+            }
+        }
+    }
+
     impl NotificationBackend for WindowsNotificationBackend {
         fn is_available(&self) -> bool {
             true
         }
 
         fn show(&self, notification: &WebNotification) -> Result<(), String> {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            ensure_aumid_registered();
+            let id = notification.id;
+            let tag = format!("n{id}");
+            self.tags
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, tag.clone());
+
             let title = xml_escape(&notification.title);
             let body = xml_escape(&notification.body);
+            let attr = xml_escape(&notification.attribution);
+            let scenario = if notification.require_interaction {
+                " scenario=\"reminder\""
+            } else {
+                ""
+            };
+            let audio = if notification.silent == Some(true) {
+                "<audio silent=\"true\"/>"
+            } else {
+                ""
+            };
+            let icon_path = notification.icon.as_ref().and_then(|img| write_icon_bmp(id, img));
+            let image_xml = icon_path
+                .as_ref()
+                .map(|p| {
+                    let uri = format!("file:///{}", p.to_string_lossy().replace('\\', "/"));
+                    format!("<image placement=\"appLogoOverride\" src=\"{}\"/>", xml_escape(&uri))
+                })
+                .unwrap_or_default();
+            let attr_xml = if attr.is_empty() {
+                String::new()
+            } else {
+                format!("<text placement=\"attribution\">{attr}</text>")
+            };
+
+            let xml = format!(
+                "<toast{scenario}><visual><binding template=\"ToastGeneric\">{image_xml}<text>{title}</text><text>{body}</text>{attr_xml}</binding></visual>{audio}</toast>"
+            );
+            let xml_ps = xml.replace('\'', "''");
+            let ps = format!(
+                "$ErrorActionPreference = 'Stop'; \
+                 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+                 $x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('{xml_ps}'); \
+                 $t = [Windows.UI.Notifications.ToastNotification]::new($x); \
+                 $t.Tag = '{tag}'; $t.Group = '{TOAST_GROUP}'; \
+                 $done = [System.Threading.ManualResetEventSlim]::new($false); \
+                 $script:evt = 'CLOSED_APP'; \
+                 $t.add_Activated({{ $script:evt = 'CLICKED'; $done.Set() }}); \
+                 $t.add_Dismissed({{ param($s,$e); if ($e.Reason -eq [Windows.UI.Notifications.ToastDismissalReason]::UserCanceled) {{ $script:evt = 'CLOSED_USER' }} else {{ $script:evt = 'CLOSED_APP' }}; $done.Set() }}); \
+                 $t.add_Failed({{ $script:evt = 'FAILED'; $done.Set() }}); \
+                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{AUMID}').Show($t); \
+                 [Console]::Out.WriteLine('SHOWN'); [Console]::Out.Flush(); \
+                 [void]$done.Wait(30000); \
+                 [Console]::Out.WriteLine($script:evt); [Console]::Out.Flush()"
+            );
+
+            let mut child = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Windows toast notification failed: {e}"))?;
+
+            let callback = Arc::clone(&self.callback);
+            if let Some(stdout) = child.stdout.take() {
+                let _ = std::thread::Builder::new()
+                    .name(format!("zendia-win-toast-{id}"))
+                    .spawn(move || {
+                        let reader = BufReader::new(stdout);
+                        for line in reader.lines().map_while(Result::ok) {
+                            match line.trim() {
+                                "SHOWN" => callback(NotificationBackendEvent::Shown(id)),
+                                "CLICKED" => callback(NotificationBackendEvent::Clicked(id)),
+                                "CLOSED_USER" => callback(NotificationBackendEvent::Closed { id, by_user: true }),
+                                "CLOSED_APP" => callback(NotificationBackendEvent::Closed { id, by_user: false }),
+                                "FAILED" => callback(NotificationBackendEvent::Failed(id)),
+                                _ => {}
+                            }
+                        }
+                        let _ = child.wait();
+                        if let Some(p) = icon_path {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    });
+            }
+            Ok(())
+        }
+
+        fn close(&self, id: u64) {
+            let tag = self
+                .tags
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id)
+                .unwrap_or_else(|| format!("n{id}"));
             let ps = format!(
                 "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
-                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
-                 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
-                 $xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{title}</text><text id=\"2\">{body}</text></binding></visual></toast>'); \
-                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
-                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Zendia').Show($toast)"
+                 [Windows.UI.Notifications.ToastNotificationManager]::History.Remove('{tag}', '{TOAST_GROUP}', '{AUMID}')"
             );
-            Command::new("powershell.exe")
+            let _ = Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| format!("Windows toast notification failed: {e}"))
+                .spawn();
         }
-
-        fn close(&self, _id: u64) {}
     }
 }
 

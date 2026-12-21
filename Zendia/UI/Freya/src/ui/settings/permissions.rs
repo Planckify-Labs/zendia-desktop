@@ -315,6 +315,13 @@ impl Component for PermissionsGroup {
                 )
                 .description("Websites without a saved exception will be denied microphone access automatically.")
                 .into_element(),
+                SettingsCheckboxRow::new(
+                    "Block new requests asking to access your camera",
+                    defaults.block_new_camera,
+                    toggle_policy(SitePermissionKind::Camera),
+                )
+                .description("Websites without a saved exception will be denied camera access automatically.")
+                .into_element(),
                 device_list,
             ]),
         ])

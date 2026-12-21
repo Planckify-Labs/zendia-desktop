@@ -34,6 +34,7 @@ public:
     // Whether the tab's pages hold the permission: its clients, present and future, learn the cameras' names only with
     // it, and the capture streams they have are closed without it.
     void set_capture_permission(u64 tab_id, bool granted);
+    void set_capture_muted(u64 tab_id, bool muted);
     void capture_decided(u64 request_id, bool allowed);
     // The camera every tab's clients take for the default one, while it is there.
     void set_preferred_device(ByteString device_id);
@@ -42,7 +43,9 @@ public:
     // device. Setting it is the Browser's grant; clearing it ends the tab's display streams.
     using DisplaySource = ZendiaDisplaySource;
     void zendia_set_display_source(u64 tab_id, int pipewire_fd, u32 node_id);
+    void zendia_set_display_source_target(u64 tab_id, ByteString target_id);
     void zendia_clear_display_source(u64 tab_id);
+    void zendia_set_camera_portal_fd(int pipewire_fd);
     Optional<DisplaySource> display_source(u64 tab_id) const { return m_display_sources.get(tab_id).copy(); }
 
 private:
@@ -62,6 +65,7 @@ private:
 
     HashMap<u64, HashMap<int, NonnullRefPtr<ServerConnection>>> m_tabs;
     HashTable<u64> m_tabs_with_capture_permission;
+    HashTable<u64> m_tabs_with_muted_capture;
     int m_next_client_id { 1 };
 
     WeakPtr<ControlConnection> m_control_connection;

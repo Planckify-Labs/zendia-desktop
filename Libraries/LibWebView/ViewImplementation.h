@@ -762,6 +762,9 @@ public:
     // Zendia: the screen or window the user shares with the tab (getDisplayMedia()), for the CameraServers of the
     // processes hosting its pages; a negative descriptor clears it. Takes the descriptor.
     void zendia_set_display_source(int pipewire_fd, u32 node_id);
+    void zendia_set_display_source_target(ByteString const& target_id);
+    void zendia_clear_display_source();
+    void zendia_set_capture_muted(bool is_camera, bool muted);
     // Zendia: a drag started in the page (see Page::page_did_start_drag).
     Function<void(Vector<String> const&, Vector<String> const&)> on_start_drag;
     Function<void()> on_leave_tooltip_area;

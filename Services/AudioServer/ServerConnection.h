@@ -38,6 +38,8 @@ public:
     // Whether the Browser says the client's tab holds the microphone permission. Without it the client learns of the
     // devices by their existence alone, and the capture streams it has are closed.
     void set_capture_permitted(bool);
+    void set_preferred_device(ByteString device_id);
+    void set_capture_muted(bool muted);
 
     // The mixer lost its device and every stream with it; the client hears so for each of its streams.
     void device_lost();
@@ -97,6 +99,8 @@ private:
     CapturePermissionRequest m_request_capture_permission;
     HashMap<u64, RecordStreamState> m_record_streams;
     bool m_capture_permitted { false };
+    bool m_capture_muted { false };
+    ByteString m_preferred_device_id;
 
     Optional<AudioDevices::ListenerId> m_devices_changed_listener_id;
     bool m_client_watches_devices { false };

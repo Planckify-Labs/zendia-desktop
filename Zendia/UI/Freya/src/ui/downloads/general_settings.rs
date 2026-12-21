@@ -437,7 +437,11 @@ impl Component for FinishingPage {
                 "Run a program",
                 Some("A program and its arguments, run without a shell; {file}, {folder}, {name} and {url} are filled in."),
                 command,
-                "/usr/bin/clamscan {file}",
+                if cfg!(target_os = "windows") {
+                    r"C:\Program Files\ClamAV\clamscan.exe {file}"
+                } else {
+                    "/usr/bin/clamscan {file}"
+                },
                 false,
                 palette,
             ),

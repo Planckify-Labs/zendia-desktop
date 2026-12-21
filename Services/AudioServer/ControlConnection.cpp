@@ -37,6 +37,16 @@ void ControlConnection::set_capture_permission(u64 tab_id, bool granted)
     Tabs::the().set_capture_permission(tab_id, granted);
 }
 
+void ControlConnection::set_preferred_device(ByteString device_id)
+{
+    Tabs::the().set_preferred_device(move(device_id));
+}
+
+void ControlConnection::zendia_set_capture_muted(u64 tab_id, bool muted)
+{
+    Tabs::the().set_capture_muted(tab_id, muted);
+}
+
 void ControlConnection::capture_decided(u64 request_id, bool allowed)
 {
     Tabs::the().capture_decided(request_id, allowed);

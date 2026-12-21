@@ -1950,10 +1950,14 @@ void WebContentPage::zendia_page_asks_embedder(u64 request_id, Web::HTML::CrossP
     details.set("isPrivate"sv, view->is_private() == IsPrivate::Yes);
 
     // https://w3c.github.io/web-share/#share-method
+    // https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia
     if (kind == "share"sv || kind == "displayMedia"sv) {
         // The renderer checked the permissions policy and consumed the activation the page had; the UI process holds it
         // to the activation it delivered itself.
-        if (!document->is_allowed_to_use(Web::PermissionsPolicy::PolicyControlledFeature::WebShare) || !consume_transient_user_activation()) {
+        auto feature = kind == "displayMedia"sv
+            ? Web::PermissionsPolicy::PolicyControlledFeature::DisplayCapture
+            : Web::PermissionsPolicy::PolicyControlledFeature::WebShare;
+        if (!document->is_allowed_to_use(feature) || !consume_transient_user_activation()) {
             answer(R"({"error":"NotAllowedError"})"sv);
             return;
         }
@@ -2349,11 +2353,16 @@ void WebContentPage::did_request_permission(u64 request_id, Web::HTML::CrossProc
         VERIFY_NOT_REACHED();
     }();
     PermissionPromptRequest request { *permission_name, *top_level_origin, is_file, show_os_hint };
-    // A page that names no camera gets the one the user chooses, where there are several to choose from.
+    // A page that names no camera/microphone gets the one the user chooses, where there are several to choose from.
     if (*permission_name == Web::Permissions::PermissionName::Camera && !names_device) {
         if (auto cameras = client().camera_devices(); cameras.size() > 1) {
             for (auto const& camera : cameras)
                 request.devices.append({ camera.dom_device_id, String::from_utf8_with_replacement_character(camera.label), camera.is_default });
+        }
+    } else if (*permission_name == Web::Permissions::PermissionName::Microphone && !names_device) {
+        if (auto microphones = client().microphone_devices(); microphones.size() > 1) {
+            for (auto const& mic : microphones)
+                request.devices.append({ mic.dom_device_id, String::from_utf8_with_replacement_character(mic.label), mic.is_default });
         }
     }
 

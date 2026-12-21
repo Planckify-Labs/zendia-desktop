@@ -45,6 +45,28 @@ if (APPLE)
     set_source_files_properties(AVFoundationCameraBackend.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     target_compile_definitions(cameraserverservice PRIVATE CAMERASERVER_PLATFORM_BACKEND=1)
     target_link_libraries(cameraserverservice PRIVATE "-framework AVFoundation" "-framework CoreMedia" "-framework CoreVideo" "-framework Foundation")
+elseif (WIN32)
+    target_sources(cameraserverservice PRIVATE
+        MediaFoundationCameraBackend.cpp
+        WindowsDisplayStream.cpp
+    )
+    target_compile_definitions(cameraserverservice PRIVATE
+        CAMERASERVER_PLATFORM_BACKEND=1
+        ZENDIA_CAMERASERVER_WINDOWS_DISPLAY=1
+    )
+    target_link_libraries(cameraserverservice PRIVATE
+        cfgmgr32
+        d3d11
+        dxgi
+        gdi32
+        mf
+        mfplat
+        mfreadwrite
+        mfuuid
+        ole32
+        runtimeobject
+        user32
+    )
 elseif (NOT WIN32)
     if (LINUX AND NOT ANDROID)
         pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)

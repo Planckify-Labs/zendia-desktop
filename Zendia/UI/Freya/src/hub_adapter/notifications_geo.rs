@@ -498,14 +498,52 @@ impl HubTabAdapter {
         }
     }
 
-    /// Handles Hub's `CaptureRequestAuthorization` message: on Linux the system has no consent of its own for capture
-    /// devices (desktop audio and video servers grant directly), so the browser is authorized at once. Each site still
-    /// asks through the permission prompt.
+    /// Handles Hub's `CaptureRequestAuthorization` message: re-checks OS-level capture privacy (Windows Privacy
+    /// Settings; on Linux desktop audio/video servers grant directly) and notifies Hub.
     pub fn on_capture_request_authorization(&self, device: WebView_CaptureDevice) {
-        hub::connection().post_or_log(server::CaptureAuthorizationChanged {
-            device,
-            authorization: WebView_CaptureAuthorization::Authorized,
-        });
+        #[cfg(target_os = "linux")]
+        if device == WebView_CaptureDevice::Camera && zendia_browser_core::permissions::is_running_in_flatpak() {
+            let _ = std::thread::Builder::new()
+                .name("zendia-camera-portal".into())
+                .spawn(move || {
+                    match zendia_browser_core::screen_capture::open_camera_portal_remote() {
+                        Ok(fd) => {
+                            zendia_browser_core::permissions::set_flatpak_camera_permission(true);
+                            hub::connection().post_or_log(server::ZendiaSetCameraPortalFd {
+                                pipewire_remote: libipc_rust::wire::File(fd),
+                            });
+                            hub::connection().post_or_log(server::CaptureAuthorizationChanged {
+                                device: WebView_CaptureDevice::Camera,
+                                authorization: WebView_CaptureAuthorization::Authorized,
+                            });
+                        }
+                        Err(err) => {
+                            eprintln!("zendia: Flatpak camera portal refused/unavailable: {err:?}");
+                            zendia_browser_core::permissions::set_flatpak_camera_permission(false);
+                            hub::connection().post_or_log(server::CaptureAuthorizationChanged {
+                                device: WebView_CaptureDevice::Camera,
+                                authorization: WebView_CaptureAuthorization::Denied,
+                            });
+                        }
+                    }
+                });
+            return;
+        }
+
+        let kind = match device {
+            WebView_CaptureDevice::Camera => zendia_browser_core::permissions::OsCaptureKind::Camera,
+            WebView_CaptureDevice::Microphone => zendia_browser_core::permissions::OsCaptureKind::Microphone,
+        };
+        let authorization = match zendia_browser_core::permissions::check_os_capture_permission(kind) {
+            zendia_browser_core::permissions::OsCapturePermission::Authorized => {
+                WebView_CaptureAuthorization::Authorized
+            }
+            zendia_browser_core::permissions::OsCapturePermission::Denied => WebView_CaptureAuthorization::Denied,
+            zendia_browser_core::permissions::OsCapturePermission::NotDetermined => {
+                WebView_CaptureAuthorization::NotDetermined
+            }
+        };
+        hub::connection().post_or_log(server::CaptureAuthorizationChanged { device, authorization });
     }
 
     /// Sends a per-site permission update to Hub, falling back to any open non-private view if no tab is currently
@@ -576,6 +614,7 @@ impl HubTabAdapter {
             SitePermissionKind::Notifications => "notifications",
             SitePermissionKind::Location => "geolocation",
             SitePermissionKind::Microphone => "microphone",
+            SitePermissionKind::Camera => "camera",
             _ => return,
         };
         let policy = if block_new { "block" } else { "ask" };

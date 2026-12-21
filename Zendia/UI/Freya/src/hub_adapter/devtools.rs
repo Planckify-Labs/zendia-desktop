@@ -141,6 +141,39 @@ fn sample_self_process_snapshot(prev: &mut UiCpuSample) -> ProcessSnapshot {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+        let proc_handle = unsafe { GetCurrentProcess() };
+        let mut creation: FILETIME = unsafe { std::mem::zeroed() };
+        let mut exit: FILETIME = unsafe { std::mem::zeroed() };
+        let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+        let mut user: FILETIME = unsafe { std::mem::zeroed() };
+        if unsafe { GetProcessTimes(proc_handle, &mut creation, &mut exit, &mut kernel, &mut user) } != 0 {
+            let ft_to_u64 = |ft: FILETIME| (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+            // 100-nanosecond ticks.
+            let total_ticks = ft_to_u64(kernel).saturating_add(ft_to_u64(user));
+            let now = std::time::Instant::now();
+            if let Some(last) = prev.sampled_at {
+                let dt = now.duration_since(last).as_secs_f64();
+                if dt > 0.05 && total_ticks >= prev.proc_ticks {
+                    let delta_secs = (total_ticks - prev.proc_ticks) as f64 / 10_000_000.0;
+                    cpu_percent = ((delta_secs / dt) * 100.0) as f32;
+                }
+            }
+            prev.proc_ticks = total_ticks;
+            prev.sampled_at = Some(now);
+        }
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if unsafe { K32GetProcessMemoryInfo(proc_handle, &mut pmc, pmc.cb) } != 0 {
+            memory_usage_bytes = pmc.WorkingSetSize as u64;
+        }
+    }
+
     ProcessSnapshot {
         child_id: 0,
         pid,

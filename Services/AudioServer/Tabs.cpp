@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <AK/AtomicRefCounted.h>
 #include <AK/NeverDestroyed.h>
 #include <AudioServer/ControlConnection.h>
@@ -39,6 +40,51 @@ Tabs::Tabs()
 void Tabs::set_control_connection(ControlConnection& connection)
 {
     m_control_connection = connection.make_weak_ptr<ControlConnection>();
+    if (!m_devices_changed_listener_id.has_value()) {
+        m_devices_changed_listener_id = Audio::AudioDevices::the().add_devices_changed_listener([this] {
+            report_input_devices();
+        });
+    }
+    if (Audio::AudioDevices::the().has_device_list())
+        report_input_devices();
+}
+
+void Tabs::report_input_devices()
+{
+    auto control_connection = m_control_connection.strong_ref();
+    if (!control_connection || !Audio::AudioDevices::the().has_device_list())
+        return;
+    auto inputs = Audio::AudioDevices::the().input_devices();
+    if (!m_preferred_device_id.is_empty() && any_of(inputs, [&](auto const& d) { return d.dom_device_id == m_preferred_device_id; })) {
+        for (auto& device : inputs)
+            device.is_default = device.dom_device_id == m_preferred_device_id;
+    }
+    control_connection->async_input_devices_changed(move(inputs));
+}
+
+void Tabs::set_preferred_device(ByteString device_id)
+{
+    if (m_preferred_device_id == device_id)
+        return;
+    m_preferred_device_id = move(device_id);
+    for (auto& [tab_id, tab] : m_tabs) {
+        for (auto& [client_id, connection] : tab.connections)
+            connection->set_preferred_device(m_preferred_device_id);
+    }
+    report_input_devices();
+}
+
+void Tabs::set_capture_muted(u64 tab_id, bool muted)
+{
+    if (muted)
+        m_tabs_with_muted_capture.set(tab_id);
+    else
+        m_tabs_with_muted_capture.remove(tab_id);
+    auto tab = m_tabs.get(tab_id);
+    if (!tab.has_value())
+        return;
+    for (auto& [client_id, connection] : tab->connections)
+        connection->set_capture_muted(muted);
 }
 
 // The null fallback needs the callback the failed platform stream was given, and the mixer's callback is not copyable.
@@ -170,6 +216,8 @@ ErrorOr<IPC::TransportHandle> Tabs::connect_client(u64 tab_id)
         Tabs::the().request_capture_permission(tab_id, device_id, group, move(on_decided));
     });
     connection->set_capture_permitted(m_tabs_with_capture_permission.contains(tab_id));
+    connection->set_preferred_device(m_preferred_device_id);
+    connection->set_capture_muted(m_tabs_with_muted_capture.contains(tab_id));
     connection->on_death = [tab_id, client_id] {
         Tabs::the().connection_died(tab_id, client_id);
     };

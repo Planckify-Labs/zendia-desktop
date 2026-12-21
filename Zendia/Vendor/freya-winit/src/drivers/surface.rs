@@ -15,7 +15,7 @@ use freya_engine::prelude::{
 };
 #[cfg(all(
     feature = "platform-text-gamma",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 use freya_engine::prelude::{
     PixelGeometry,
@@ -42,9 +42,21 @@ fn default_surface_props() -> Option<SurfaceProps> {
     ))
 }
 
+#[cfg(all(feature = "platform-text-gamma", target_os = "windows"))]
+fn default_surface_props() -> Option<SurfaceProps> {
+    // Windows ClearType-like contrast & gamma with `PixelGeometry::Unknown` to avoid LCD subpixel color fringes
+    // over translucent DWM / Liquid Glass surfaces.
+    Some(SurfaceProps::new_with_text_properties(
+        SurfacePropsFlags::default(),
+        PixelGeometry::Unknown,
+        0.5,
+        1.8,
+    ))
+}
+
 #[cfg(not(all(
     feature = "platform-text-gamma",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
 )))]
 fn default_surface_props() -> Option<SurfaceProps> {
     None

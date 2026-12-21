@@ -240,6 +240,8 @@ impl RendererContext<'_> {
         {
             x11_dnd.register_window(window_id, x11_win);
         }
+        #[cfg(target_os = "windows")]
+        crate::windows_dnd::register_windows_drop_target(&app_window.window, self.proxy.clone());
 
         self.proxy
             .send_event(NativeEvent::Window(NativeWindowEvent {
@@ -393,6 +395,8 @@ pub enum NativeEvent {
     WaylandPinch(crate::wayland_dnd::WaylandPinchEvent),
     #[cfg(target_os = "linux")]
     X11Dnd(crate::x11_dnd::X11DndEvent),
+    #[cfg(target_os = "windows")]
+    WindowsDnd(crate::windows_dnd::WindowsDndEvent),
     OutgoingDragStatus(crate::dnd::OutgoingDragStatus),
     VerticalSwipeGesture {
         window_id: WindowId,
@@ -511,6 +515,8 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 {
                     x11_dnd.register_window(wid, x11_win);
                 }
+                #[cfg(target_os = "windows")]
+                crate::windows_dnd::register_windows_drop_target(&app_window.window, self.proxy.clone());
                 self.proxy
                     .send_event(NativeEvent::Window(NativeWindowEvent {
                         window_id: wid,
@@ -674,6 +680,8 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             {
                                 x11_dnd.register_window(window_id, x11_win);
                             }
+                            #[cfg(target_os = "windows")]
+                            crate::windows_dnd::register_windows_drop_target(&app_window.window, self.proxy.clone());
                             let _ = self
                                 .proxy
                                 .send_event(NativeEvent::Window(NativeWindowEvent {
@@ -690,6 +698,8 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             }
                             Platform::get().unregister_window(window_id);
                             if let Some(app) = self.windows.remove(&window_id) {
+                                #[cfg(target_os = "windows")]
+                                crate::windows_dnd::unregister_windows_drop_target(&app.window);
                                 self.plugins.send(
                                     PluginEvent::WindowClosed {
                                         window: &app.window,
@@ -1187,6 +1197,80 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }
                 }
             }
+            #[cfg(target_os = "windows")]
+            NativeEvent::WindowsDnd(ev) => {
+                use crate::dnd::{
+                    ExternalDndEvent,
+                    ExternalDndPayload,
+                    ExternalDndPhase,
+                    file_paths_for_platform_event,
+                };
+                if let Some(app) = self.windows.get_mut(&ev.window_id) {
+                    let scale = app.effective_scale_factor().max(0.1);
+                    let cursor = CursorPoint::from((ev.phys_x, ev.phys_y));
+                    if ev.phase != ExternalDndPhase::Leave {
+                        app.position = cursor;
+                        app.cursor_in_window = true;
+                    }
+                    let logical_x = ev.phys_x / scale;
+                    let logical_y = ev.phys_y / scale;
+                    let file_paths_opt = file_paths_for_platform_event(&ev.payload);
+                    let hover_has_files = match &ev.payload {
+                        ExternalDndPayload::Files(_) => true,
+                        ExternalDndPayload::Pending(k) => k.has_files_or_uris,
+                        _ => false,
+                    };
+
+                    self.plugins.send(
+                        PluginEvent::ExternalDnd {
+                            window: &app.window,
+                            event: ExternalDndEvent {
+                                window_id: ev.window_id,
+                                phase: ev.phase,
+                                logical_x,
+                                logical_y,
+                                payload: ev.payload,
+                            },
+                        },
+                        PluginHandle::new(&self.proxy),
+                    );
+
+                    match ev.phase {
+                        ExternalDndPhase::Enter | ExternalDndPhase::Move => {
+                            if hover_has_files {
+                                app.queue_platform_events(vec![PlatformEvent::File {
+                                    name: FileEventName::FileHover,
+                                    file_paths: file_paths_opt.unwrap_or_default(),
+                                    cursor,
+                                }]);
+                            }
+                        }
+                        ExternalDndPhase::Leave => {
+                            app.queue_platform_events(vec![PlatformEvent::File {
+                                name: FileEventName::FileHoverCancelled,
+                                file_paths: Vec::new(),
+                                cursor,
+                            }]);
+                        }
+                        ExternalDndPhase::Drop => {
+                            if let Some(file_paths) = file_paths_opt {
+                                app.queue_platform_events(vec![
+                                    PlatformEvent::File {
+                                        name: FileEventName::FileDrop,
+                                        file_paths,
+                                        cursor,
+                                    },
+                                    PlatformEvent::File {
+                                        name: FileEventName::FileHoverCancelled,
+                                        file_paths: Vec::new(),
+                                        cursor,
+                                    },
+                                ]);
+                            }
+                        }
+                    }
+                }
+            }
             NativeEvent::OutgoingDragStatus(status) => {
                 if matches!(
                     status,
@@ -1379,6 +1463,8 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         }
                         Platform::get().unregister_window(window_id);
                         if let Some(app) = self.windows.remove(&window_id) {
+                            #[cfg(target_os = "windows")]
+                            crate::windows_dnd::unregister_windows_drop_target(&app.window);
                             self.plugins.send(
                                 PluginEvent::WindowClosed {
                                     window: &app.window,
