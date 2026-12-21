@@ -16,6 +16,7 @@ use crate::layout::value::Value;
 use crate::layout_forward::RawNativeFunctionPointer;
 use crate::runtime::abstract_operations::require_object_coercible;
 use crate::runtime::boolean_object::BooleanObject;
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::{Must, ThrowCompletionOr};
 use crate::runtime::error::ErrorKind;
 use crate::runtime::error_types::ErrorType;
@@ -35,7 +36,7 @@ use crate::runtime::value::same_value;
 use crate::utf16::{Utf16View, concatenate};
 
 /// %Object.prototype.toString%, which is_to_string_function() looks for.
-static TO_STRING_FUNCTION: RawNativeFunctionPointer = raw_native!(ObjectPrototype::to_string);
+pub(crate) static TO_STRING_FUNCTION: RawNativeFunctionPointer = raw_native!(ObjectPrototype::to_string);
 
 /// %Object.prototype.valueOf%, which is_value_of_function() looks for.
 static VALUE_OF_FUNCTION: RawNativeFunctionPointer = raw_native!(ObjectPrototype::value_of);
@@ -124,6 +125,8 @@ pub fn builtin_tag(object: &Object, is_array: bool) -> &'static str {
 
 /// The native function of Object.prototype.hasOwnProperty, which JIT code knows.
 pub(crate) static HAS_OWN_PROPERTY_FUNCTION: RawNativeFunctionPointer = raw_native!(ObjectPrototype::has_own_property);
+pub(crate) static IS_PROTOTYPE_OF_FUNCTION: RawNativeFunctionPointer = raw_native!(ObjectPrototype::is_prototype_of);
+pub(crate) static PROTO_GETTER: RawNativeFunctionPointer = raw_native!(ObjectPrototype::proto_getter);
 
 impl ObjectPrototype {
     pub fn new(vm: &Vm, realm: Gc<Realm>) -> ObjectPrototype {
@@ -137,7 +140,7 @@ impl ObjectPrototype {
     }
 
     fn initialize(object: &Object, vm: &Vm, realm: Gc<Realm>) {
-        let names = &vm.names;
+        let names = &NAMES;
 
         // This must be called after the constructor has returned, so that the below code
         // can find the ObjectPrototype through normal paths.
@@ -154,7 +157,7 @@ impl ObjectPrototype {
             raw_native!(ObjectPrototype::property_is_enumerable),
             1,
         );
-        define_native_function(&names.isPrototypeOf, raw_native!(ObjectPrototype::is_prototype_of), 1);
+        define_native_function(&names.isPrototypeOf, IS_PROTOTYPE_OF_FUNCTION, 1);
 
         // Annex B
         define_native_function(&names.__defineGetter__, raw_native!(ObjectPrototype::define_getter), 2);
@@ -165,7 +168,7 @@ impl ObjectPrototype {
             vm,
             realm,
             &names.__proto__,
-            raw_native!(ObjectPrototype::proto_getter),
+            PROTO_GETTER,
             raw_native!(ObjectPrototype::proto_setter),
             PropertyAttributes::new(Attribute::CONFIGURABLE),
         );
@@ -250,7 +253,7 @@ impl ObjectPrototype {
         let this_value = vm.this_value();
 
         // 2. Return ? Invoke(O, "toString").
-        this_value.invoke(vm, &vm.names.toString, &[])
+        this_value.invoke(vm, &NAMES.toString, &[])
     }
 
     // 20.1.3.6 Object.prototype.toString ( ), https://tc39.es/ecma262/#sec-object.prototype.tostring

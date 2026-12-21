@@ -12,9 +12,10 @@ use core::ffi::c_void;
 
 use libjs_rust::api::{Trace, Vm};
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::environment_settings_object::relevant_settings_object;
-use crate::bindings::interface::{Wrappable, allocate, cell_into_abi};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::interface::{Ref, Wrappable, allocate};
+use crate::bindings::world::BrandedCallContext;
 
 unsafe extern "C" {
     fn web_high_resolution_time_current_high_resolution_time(settings_object: *mut c_void) -> f64;
@@ -29,8 +30,12 @@ pub(crate) struct IdleDeadline {
 impl Wrappable for IdleDeadline {}
 
 impl IdleDeadline {
+    pub(crate) fn create(vm: &Vm, did_timeout: bool) -> Ref<Self> {
+        allocate(vm, |_| Self { did_timeout })
+    }
+
     // https://w3c.github.io/requestidlecallback/#dom-idledeadline-timeremaining
-    pub(crate) fn time_remaining(&self, cx: &mut CallContext) -> WebIdlResult<f64> {
+    pub(crate) fn time_remaining(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<f64> {
         if self.did_timeout {
             return Ok(0.0);
         }
@@ -60,13 +65,7 @@ impl IdleDeadline {
     }
 
     // https://w3c.github.io/requestidlecallback/#dom-idledeadline-didtimeout
-    pub(crate) fn did_timeout(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn did_timeout(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.did_timeout)
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn web_rust_idle_deadline_create(did_timeout: bool) -> *mut c_void {
-    let vm = Vm::of_this_thread();
-    cell_into_abi(allocate(vm, |_| IdleDeadline { did_timeout }))
 }

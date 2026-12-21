@@ -98,6 +98,7 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
     });
     let presentation_drm_format_modifiers = gpu_info.map(|info| info.drm_format_modifiers).unwrap_or_default();
     Hub_UIInfo {
+        browser_shortcuts: Vec::new(),
         ui_font_family: None,
         system_font_family: None,
         interface_color_scheme: Web_CSS_PreferredColorScheme::Auto,
@@ -123,6 +124,7 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         prefers_more_contrast,
         preferred_languages: vec![Utf8String::from(locale)],
         presentation_gpu_device,
+        presentation_render_node: None,
         presentation_drm_format_modifiers,
     }
 }

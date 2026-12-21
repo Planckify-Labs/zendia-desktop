@@ -236,6 +236,7 @@ pub struct HubTabAdapter {
     geolocation: Mutex<Option<Arc<dyn zendia_browser_core::geolocation::GeolocationBackend>>>,
     devtools: Mutex<devtools::DevToolsBridgeState>,
     media_state: Mutex<media::MediaAdapterState>,
+    select_dropdown_requests: Mutex<HashMap<u64, u64>>,
 }
 
 impl HubTabAdapter {
@@ -306,7 +307,15 @@ impl HubTabAdapter {
             geolocation: Mutex::new(None),
             devtools: Mutex::new(devtools::DevToolsBridgeState::default()),
             media_state: Mutex::new(media::MediaAdapterState::default()),
+            select_dropdown_requests: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_select_dropdown_request_id(&self, view_id: u64, request_id: u64) {
+        self.select_dropdown_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(view_id, request_id);
     }
 
     /// Tells the engine the window holds the pointer that the view's page asked to lock, so the page gets its lock.
@@ -1247,6 +1256,7 @@ impl HubTabAdapter {
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
                 owner_view_id: None,
+                page_host_id: None,
                 websites_prefer_dark: false,
                 is_tab: false,
             },
@@ -1305,6 +1315,7 @@ impl HubTabAdapter {
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
                 owner_view_id: None,
+                page_host_id: None,
                 websites_prefer_dark: false,
                 is_tab: false,
             },
@@ -1672,6 +1683,7 @@ impl HubTabAdapter {
                     r#type,
                     key,
                     physical_key: key,
+                    unmodified_key: key,
                     modifiers,
                     code_point,
                     repeat: false,
@@ -1899,6 +1911,7 @@ impl HubTabAdapter {
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
                 owner_view_id: None,
+                page_host_id: None,
                 websites_prefer_dark: false,
                 is_tab: false,
             },
@@ -1947,6 +1960,7 @@ impl HubTabAdapter {
                 system_theme: Core_AnonymousBuffer::default(),
                 screen_rects: None,
                 owner_view_id: None,
+                page_host_id: None,
                 websites_prefer_dark: false,
                 is_tab: false,
             },
@@ -2151,10 +2165,6 @@ impl HubTabAdapter {
             view_id,
             presents_from_cpu_memory,
         });
-        hub.post_or_log(server::ViewSetHostsRemoteLayer {
-            view_id,
-            hosts_remote_layer: false,
-        });
         hub.post_or_log(server::ViewSetReportsSessionHistory {
             view_id,
             reports_session_history,
@@ -2331,6 +2341,7 @@ impl HubTabAdapter {
             system_theme: crate::page_style::system_theme(),
             screen_rects: None,
             owner_view_id: None,
+            page_host_id: None,
             websites_prefer_dark: false,
             is_tab: true,
         };
@@ -2406,6 +2417,7 @@ impl HubTabAdapter {
                 system_theme: crate::page_style::system_theme(),
                 screen_rects: None,
                 owner_view_id: None,
+                page_host_id: None,
                 websites_prefer_dark: false,
                 is_tab: true,
             },
@@ -2693,6 +2705,7 @@ impl HubTabAdapter {
                     system_theme: crate::page_style::system_theme(),
                     screen_rects: None,
                     owner_view_id: None,
+                    page_host_id: None,
                     websites_prefer_dark: false,
                     is_tab: true,
                 },
@@ -2746,7 +2759,7 @@ impl HubTabAdapter {
 fn load_in_hub(view_id: u64, url: URL_URL) {
     hub::connection().post_or_log(server::ViewLoad {
         view_id,
-        url,
+        url: Some(url),
         history_behavior: Web_Bindings_NavigationHistoryBehavior::Auto,
     });
 }
@@ -2795,6 +2808,7 @@ fn click_event(
         wheel_delta_precision: Web_WheelDeltaPrecision::Discrete,
         scroll_gesture_phase: Web_ScrollGesturePhase::None,
         click_count: if r#type == Web_MouseEvent_Type::MouseMove { 0 } else { 1 },
+        ends_middle_button_scroll: false,
         async_scroll_performed_default_action: false,
         id: 0,
         scrollbar_dragged_by_compositor: None,
@@ -2818,6 +2832,7 @@ fn editing_key_event(
         },
         key: Web_UIEvents_KeyCode::Key_Backspace,
         physical_key: Web_UIEvents_KeyCode::Key_Backspace,
+        unmodified_key: Web_UIEvents_KeyCode::Key_Backspace,
         modifiers,
         code_point: 0x08,
         repeat: false,
@@ -3730,8 +3745,15 @@ impl TabSource for HubTabAdapter {
 
     fn select_dropdown_choose(&self, tab_id: TabId, item_id: Option<u32>) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "page.select_dropdown_choose")?;
+        let request_id = self
+            .select_dropdown_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&view_id)
+            .unwrap_or(0);
         hub::connection().post_or_log(server::ViewSelectDropdownClosed {
             view_id,
+            request_id,
             selected_item_id: item_id,
         });
         Ok(())

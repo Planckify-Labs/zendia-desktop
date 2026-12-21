@@ -13,7 +13,7 @@ use crate::bindings::conversions::{ToJs, UsvString};
 use crate::bindings::interface::{Ref, Wrappable, allocate, create_dictionary_object, set_dictionary_member};
 use crate::bindings::promise::create_promise;
 use crate::bindings::world::{self, BrandedCallContext, StoredPromise, StoredValue};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::WebIdlResult;
 use crate::push::base64url_encode;
 use crate::push::push_subscription_options::PushSubscriptionOptions;
 use crate::service_worker::service_worker_container::ServiceWorkerRequestKind;
@@ -75,17 +75,17 @@ impl PushSubscription {
     }
 
     // https://w3c.github.io/push-api/#dom-pushsubscription-endpoint
-    pub(crate) fn endpoint(&self, _: &mut CallContext) -> WebIdlResult<UsvString> {
+    pub(crate) fn endpoint(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
         Ok(UsvString::from_utf8(&self.endpoint))
     }
 
     // https://w3c.github.io/push-api/#dom-pushsubscription-expirationtime
-    pub(crate) fn expiration_time(&self, _: &mut CallContext) -> WebIdlResult<Option<u64>> {
+    pub(crate) fn expiration_time(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<u64>> {
         Ok(self.expiration_time)
     }
 
     // https://w3c.github.io/push-api/#dom-pushsubscription-options
-    pub(crate) fn options(&self, _: &mut CallContext) -> WebIdlResult<Ref<PushSubscriptionOptions>> {
+    pub(crate) fn options(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<PushSubscriptionOptions>> {
         Ok(self.options)
     }
 

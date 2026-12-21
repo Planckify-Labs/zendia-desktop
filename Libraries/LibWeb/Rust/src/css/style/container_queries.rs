@@ -400,21 +400,22 @@ impl RetainedState {
         ])
     }
 
-    /// Keep for the host what container-relative units of `unit_mask` read of the subject's
-    /// containers, for a subject whose inline axis is or is not the horizontal one.
-    pub(super) fn note_container_unit_reads_for_host(
+    pub(super) fn note_length_reads_for_host(
         &mut self,
         node: StyleNodeID,
-        unit_mask: u8,
-        inline_axis_is_horizontal: bool,
+        (reads_width, reads_height): (bool, bool),
         subject_is_pseudo_element: bool,
+        reads_viewport: bool,
     ) {
-        let (reads_width, reads_height) =
-            crate::css::style_compute::container_relative_axes_read(unit_mask, inline_axis_is_horizontal);
         let mut verdict = ContainerVerdict {
-            depends_on_size: true,
+            depends_on_size: reads_width || reads_height,
             ..Default::default()
         };
+        if reads_viewport {
+            verdict
+                .effects
+                .push((node, FfiContainerEffectKind::SubjectViewportDependency));
+        }
         for (reads, axis_is_horizontal) in [(reads_width, true), (reads_height, false)] {
             if !reads {
                 continue;
@@ -595,11 +596,32 @@ impl RetainedState {
                 );
             }
             let mut length = self.record_length_resolution_context(view.payloads, view.dependency_flags)?;
+            let mut root_metrics_zoom = document.root_effective_zoom;
             if let Some(root_font) = records.root_font() {
                 (
                     length.root_font_metrics,
                     length.root_font_metrics_depend_on_viewport_metrics,
                 ) = root_font.font_metrics();
+                root_metrics_zoom = root_font.effective_zoom();
+            }
+            // NB: The container's size is laid out with its effective zoom applied, and so are its font metrics, so
+            //     the query's lengths resolve with that zoom too, as the container's own lengths do. That compares
+            //     them in CSS pixels, as if neither were zoomed.
+            let zoom = f64::from(view.longhands().effective_zoom());
+            if self.projection.adjustment_facts(candidate) & bridge::element_adjustment_fact::IS_SVG_ELEMENT == 0 {
+                length.zoom = zoom;
+                // NB: The root font metrics are zoomed by the zoom of the record they come from.
+                let root_zoom = if root_metrics_zoom > 0.0 {
+                    zoom / root_metrics_zoom
+                } else {
+                    zoom
+                };
+                let root = &mut length.root_font_metrics;
+                root.font_size *= root_zoom;
+                root.x_height *= root_zoom;
+                root.cap_height *= root_zoom;
+                root.zero_advance *= root_zoom;
+                root.line_height *= root_zoom;
             }
             // A container-relative length in the query resolves against the container's own query
             // container, the nearest above it eligible for the axis, or the viewport.

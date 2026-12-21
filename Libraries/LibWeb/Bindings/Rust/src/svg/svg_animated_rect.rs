@@ -9,13 +9,13 @@
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
-use ak::Utf16FlyString;
 use libjs_rust::api::Trace;
 use libweb_rust::parse_svg_view_box;
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::dom_node::DomNode;
 use crate::bindings::interface::{Ref, Wrappable, allocate, cell_from_abi};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::dom::element::CppElement;
 use crate::geometry::dom_rect::DOMRect;
 use crate::svg::reflection::reflected_object;
@@ -53,7 +53,7 @@ impl SVGAnimatedRect {
         // 2. Let x, y, width and height be those corresponding components of value.
         let [x, y, width, height] = self
             .element
-            .get_attribute_ns(None, &Utf16FlyString::from_utf8("viewBox"))
+            .get_attribute_ns(None, &ak::fly_string!("viewBox"))
             .and_then(|value| parse_svg_view_box(value.as_units()))
             .unwrap_or_default();
 
@@ -63,11 +63,11 @@ impl SVGAnimatedRect {
         self.anim_val.set(x, y, width, height);
     }
 
-    pub(crate) fn base_val(&self, _: &mut CallContext) -> WebIdlResult<Ref<DOMRect>> {
+    pub(crate) fn base_val(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<DOMRect>> {
         Ok(self.base_val)
     }
 
-    pub(crate) fn anim_val(&self, _: &mut CallContext) -> WebIdlResult<Ref<DOMRect>> {
+    pub(crate) fn anim_val(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<DOMRect>> {
         Ok(self.anim_val)
     }
 }

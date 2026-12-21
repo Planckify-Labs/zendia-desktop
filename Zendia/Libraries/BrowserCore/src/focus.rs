@@ -1260,7 +1260,7 @@ mod tests {
         assert_eq!(neighbor_pane(&group, TabId(12), PaneDirection::Down), Some(TabId(11)));
 
         // `hjkl` picks a side of the aimed pane, the same side again the outer edge; `w` changes the pane (`WIN-03`).
-        let kind = |index: usize| targets[index].kind.clone();
+        let kind = |index: usize| targets[index].kind;
         let swap = targets
             .iter()
             .position(|t| matches!(t.kind, LandingKind::PaneSwap { .. }))

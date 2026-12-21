@@ -13,19 +13,26 @@ use libjs_rust::api::{Root, Throw, Value, Vm};
 use libweb_rust::dom::bindings::HookException;
 
 use crate::bindings::conversions::UsvString;
+use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::dom_event_target::DomEventTarget;
 use crate::bindings::dom_node::hook_exception;
-use crate::bindings::interface::{Ref, cell_from_abi};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::global_object::CppWorkerGlobalScope;
+use crate::bindings::interface::Ref;
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::{Exception, WebIdlResult};
 use crate::css::font_face_set::FontFaceSet;
 pub(crate) use crate::html::create_image_bitmap::{create_image_bitmap, create_image_bitmap_with_source_rectangle};
 use crate::html::running_scripts::run_a_classic_script;
-use crate::html::window_or_worker_global_scope::{GlobalScopeObject, global_scope_cell, global_scope_object};
 pub(crate) use crate::html::window_or_worker_global_scope::{
     atob, btoa, caches, clear_interval, clear_timeout, cross_origin_isolated, crypto, fetch, indexed_db,
     is_secure_context, origin, performance, queue_microtask, report_error, set_interval, set_timeout,
     structured_clone_member as structured_clone, trusted_types_member as trusted_types,
 };
+use crate::html::window_or_worker_global_scope::{
+    global_scope_cell, global_scope_object_in, relevant_settings_object_of, wrapped_global_scope_object,
+};
+use crate::html::worker_location::WorkerLocation;
+use crate::html::worker_navigator::WorkerNavigator;
 
 unsafe extern "C" {
     fn web_html_worker_global_scope_import_scripts(
@@ -36,28 +43,50 @@ unsafe extern "C" {
         run_classic_script: unsafe extern "C" fn(context: *mut c_void, script: NonNull<c_void>) -> bool,
         context: *mut c_void,
     ) -> bool;
-    fn web_html_worker_global_scope_fonts(worker_global_scope: *mut c_void) -> *mut c_void;
 }
 
 /// https://html.spec.whatwg.org/multipage/workers.html#dom-workerglobalscope-self
-pub(crate) fn self_(_: &DomEventTarget, cx: &mut CallContext) -> WebIdlResult<Value> {
+pub(crate) fn self_(_: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
     // The self attribute must return the WorkerGlobalScope object itself.
     // NB: The object is the global object of its realm.
     Ok(Value::from_object(cx.realm().global_object()))
 }
 
 /// https://html.spec.whatwg.org/multipage/workers.html#dom-workerglobalscope-location
-pub(crate) fn location(this: &DomEventTarget, cx: &mut CallContext) -> WebIdlResult<Value> {
-    global_scope_object(this, cx, GlobalScopeObject::WorkerLocation)
+pub(crate) fn location(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
+    // The location attribute must return the WorkerLocation object whose associated WorkerGlobalScope object is the WorkerGlobalScope object.
+    wrapped_global_scope_object(
+        this,
+        cx,
+        |objects| &objects.worker_location,
+        |vm, _| WorkerLocation::create(vm, worker_global_scope(this)),
+    )
 }
 
 /// https://html.spec.whatwg.org/multipage/workers.html#dom-worker-navigator
-pub(crate) fn navigator(this: &DomEventTarget, cx: &mut CallContext) -> WebIdlResult<Value> {
-    global_scope_object(this, cx, GlobalScopeObject::WorkerNavigator)
+pub(crate) fn navigator(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Value> {
+    // The navigator attribute of the WorkerGlobalScope interface must return an instance of the WorkerNavigator interface,
+    // which represents the identity and state of the user agent (the client).
+    wrapped_global_scope_object(
+        this,
+        cx,
+        |objects| &objects.worker_navigator,
+        |vm, _| WorkerNavigator::create(vm, worker_global_scope(this)),
+    )
+}
+
+/// The WorkerGlobalScope that the event target is.
+fn worker_global_scope(this: &DomEventTarget) -> CppWorkerGlobalScope {
+    // SAFETY: The event target is a live WorkerGlobalScope.
+    unsafe { CppWorkerGlobalScope::from_raw(global_scope_cell(this)) }
 }
 
 /// https://html.spec.whatwg.org/multipage/workers.html#dom-workerglobalscope-importscripts
-pub(crate) fn import_scripts(this: &DomEventTarget, cx: &mut CallContext, urls: Vec<UsvString>) -> WebIdlResult<()> {
+pub(crate) fn import_scripts(
+    this: &DomEventTarget,
+    cx: &BrandedCallContext<'_>,
+    urls: Vec<UsvString>,
+) -> WebIdlResult<()> {
     let urls: Vec<usize> = urls.iter().map(|url| url.as_utf16_string().raw_identity()).collect();
     let mut exception = HookException::new();
     let mut rethrown: Option<Root<'static, Value>> = None;
@@ -96,9 +125,20 @@ unsafe extern "C" fn run_classic_script_rethrowing_errors(context: *mut c_void, 
 }
 
 /// https://drafts.csswg.org/css-font-loading/#dom-fontfacesource-fonts
-pub(crate) fn fonts(this: &DomEventTarget, _: &mut CallContext) -> WebIdlResult<Ref<FontFaceSet>> {
-    // SAFETY: The global scope is a live WorkerGlobalScope, which keeps its FontFaceSet.
-    let fonts = unsafe { web_html_worker_global_scope_fonts(global_scope_cell(this)) };
-    // SAFETY: LibWeb returns the cell of a live FontFaceSet.
-    Ok(unsafe { cell_from_abi(fonts) })
+pub(crate) fn fonts(this: &DomEventTarget, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<FontFaceSet>> {
+    let vm = cx.vm();
+    let settings_object = relevant_settings_object_of(this);
+    let realm = settings_object.realm();
+    Ok(global_scope_object_in(
+        vm,
+        realm,
+        |objects| &objects.fonts,
+        || {
+            // SAFETY: The settings object is live.
+            let fonts = FontFaceSet::create(vm, realm, unsafe { CppCell::from_raw(settings_object.as_ptr()) });
+            // NB: A worker has no document to wait for, so its font source is never pending on the environment.
+            fonts.set_is_pending_on_the_environment(vm, false);
+            fonts
+        },
+    ))
 }

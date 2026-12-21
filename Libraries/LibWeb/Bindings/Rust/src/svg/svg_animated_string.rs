@@ -9,13 +9,12 @@
 use ak::{Utf16FlyString, Utf16String};
 use libjs_rust::api::Trace;
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::dom_node::DomNode;
 use crate::bindings::interface::{Ref, Wrappable, allocate};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::dom::element::CppElement;
 use crate::svg::reflection::reflected_object;
-
-const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
 
 /// The deprecated attribute that an SVGAnimatedString additionally reflects: ‘xlink:href’, the only one there is.
 #[derive(Clone)]
@@ -28,9 +27,9 @@ struct DeprecatedReflectedAttribute {
 impl DeprecatedReflectedAttribute {
     fn xlink_href() -> Self {
         Self {
-            local_name: Utf16FlyString::from_utf8("href"),
-            prefix: Utf16FlyString::from_utf8("xlink"),
-            namespace: Utf16FlyString::from_utf8(XLINK_NAMESPACE),
+            local_name: ak::fly_string!("href"),
+            prefix: ak::fly_string!("xlink"),
+            namespace: ak::fly_string!("http://www.w3.org/1999/xlink"),
         }
     }
 
@@ -96,12 +95,12 @@ impl SVGAnimatedString {
     }
 
     // https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedString__baseVal
-    pub(crate) fn base_val(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn base_val(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.value())
     }
 
     // https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedString__baseVal
-    pub(crate) fn set_base_val(&self, _: &mut CallContext, base_val: Utf16String) -> WebIdlResult<()> {
+    pub(crate) fn set_base_val(&self, _: &BrandedCallContext<'_>, base_val: Utf16String) -> WebIdlResult<()> {
         // 1. If the reflected attribute is not present, the SVGAnimatedString object is defined to additionally
         //    reflect a second, deprecated attribute, and that deprecated attribute is present, then set that
         //    deprecated attribute to the specified value.
@@ -124,7 +123,7 @@ impl SVGAnimatedString {
     }
 
     // https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedString__animVal
-    pub(crate) fn anim_val(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn anim_val(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.value())
     }
 }

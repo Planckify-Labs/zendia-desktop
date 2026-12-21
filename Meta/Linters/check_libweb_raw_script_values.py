@@ -8,19 +8,20 @@ checks the brand wherever the types name it, and this check keeps the code that 
 A file that is not on the list in libweb_raw_script_value_files.txt must not keep a raw script value in a struct or an
 enum, which would let it return the value to script of another world than the one that gave it. It keeps a value as
 StoredValue and a promise as StoredPromise instead. No file but the module of the brand converts values between
-worlds by hand or brands a raw value. No file loads a stored value while it holds a borrow of a cell: the load may
-run script, which can borrow the cell mutably. A stored value that a struct keeps on its own goes in a Cell rather
-than a GcRefCell. A file that is not on the list declares no type alias of a raw script value type either, as a
+worlds by hand or brands a raw value, and no file but the Internals object of tests hands script a value of another
+world on purpose. No file loads a stored value while it holds a borrow of a cell: the load may run script, which can
+borrow the cell mutably. A stored value that a struct keeps on its own goes in a Cell rather than a GcRefCell. A file that is not on the list declares no type alias of a raw script value type either, as a
 struct that kept a value of the alias would keep the raw type without naming it.
 
-The list only shrinks: a file on it that no longer names a raw script value type must leave it.
+The list only shrinks: a file on it that no longer keeps a raw script value, declares an alias of one, or settles a
+promise raw must leave it.
 
 The check reads the text of the files, without parsing them: it does not see a raw value that a struct keeps
 through a type alias of a file on the list or a type of another file, nor one in a `static`. Of the borrows that a
 `let` binds, it sees only those whose initializer ends in the borrow call, not `Some(cell.borrow())`, and it does not
 see a borrow that the scrutinee of a `match` or an `if let` holds across a load in one of its arms. Each run checks
 the check on the sources of SELF_TEST_FIELDS, SELF_TEST_ALIASES, SELF_TEST_LOADS, SELF_TEST_CELLS and
-SELF_TEST_COERCIONS first;
+SELF_TEST_COERCIONS, and on the lists of SELF_TEST_LISTS, first;
 --self-test runs only that.
 """
 
@@ -70,6 +71,11 @@ RAW_SCRIPT_VALUE_TYPE = re.compile(
 
 # What only the module of the brand may name: the conversions between worlds, and the brand of a raw value.
 BRAND_INTERNALS = re.compile(r"(?<!\bmod )\bworld_value\b|\bargument_unchecked\b")
+
+# The value that an operation that is [ReturnsValuesOfOtherWorlds] hands script of any world as it is, which only the
+# module of the brand and the Internals object of tests, whose evaluateInWorld() reaches into another world, may name.
+VALUE_OF_OTHER_WORLDS = re.compile(r"\bValueOfOtherWorlds\b")
+VALUE_OF_OTHER_WORLDS_FILES = {f"{SOURCE_DIRECTORY}/internals/internals.rs"}
 
 # The start of an inherent impl block of a branded type of the module of the brand. Such a block must define no
 # coercion (`fn to_*`): a value is converted to its IDL type in the realm that it comes from, before it crosses into
@@ -459,10 +465,19 @@ SELF_TEST_CELLS = (
     ("struct Event { state: GcRefCell<State> }", 0),
 )
 
+# Lists with the number of failures of their form that the check finds.
+SELF_TEST_LISTS = (
+    ("a.rs # reason\nb.rs # reason\n", 0),
+    ("b.rs # reason\n\n# Section\na.rs # reason\n", 0),
+    ("b.rs # reason\na.rs # reason\n", 1),
+    ("a.rs\nb.rs #\n", 2),
+    ("a.rs # reason\n\n# Section\na.rs # reason\n", 1),
+)
+
 
 def self_test():
     """The failures of the check on the sources of SELF_TEST_FIELDS, SELF_TEST_ALIASES, SELF_TEST_LOADS,
-    SELF_TEST_CELLS and SELF_TEST_COERCIONS."""
+    SELF_TEST_CELLS and SELF_TEST_COERCIONS, and on the lists of SELF_TEST_LISTS."""
     failures = []
     for source, expected in SELF_TEST_FIELDS:
         found = [field for _, field in raw_script_value_fields(source)]
@@ -484,6 +499,10 @@ def self_test():
         found = [method for _, method in coercions_of_branded_types(source)]
         if found != expected:
             failures.append(f"self-test: {source!r} coerces with {found}, not {expected}")
+    for text, expected in SELF_TEST_LISTS:
+        found = len(parse_list(text)[1])
+        if found != expected:
+            failures.append(f"self-test: the list {text!r} has {found} failures of its form, not {expected}")
     return failures
 
 
@@ -492,9 +511,56 @@ def tracked_source_paths():
     return sorted(output.splitlines())
 
 
+def parse_list(text):
+    """The paths of a list given as its text, and the failures of its form. Blank lines and comment lines separate the
+    list into sections, whose entries are sorted. Each entry gives its reason after a `#`, and no path is listed
+    twice."""
+    sections = [[]]
+    failures = []
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            sections.append([])
+            continue
+        path, _, reason = line.partition("#")
+        path = path.strip()
+        if not reason.strip():
+            failures.append(f"line {number}: `{path}` gives no reason after a `#`.")
+        sections[-1].append(path)
+    for section in sections:
+        if section != sorted(section):
+            failures.append(f"the section that starts with `{section[0]}` is not sorted.")
+    paths = [path for section in sections for path in section]
+    for path in sorted({path for path in paths if paths.count(path) > 1}):
+        failures.append(f"`{path}` is listed more than once.")
+    return paths, failures
+
+
 def listed_paths():
-    lines = LIST_PATH.read_text(encoding="utf-8").splitlines()
-    return [line.strip() for line in lines if line.strip() and not line.startswith("#")]
+    return parse_list(LIST_PATH.read_text(encoding="utf-8"))[0]
+
+
+def raw_script_values_kept(path, source, text):
+    """The failures of a file off the list, given as its path, its source and its text without comments and strings:
+    the promises that it settles raw, and the raw script values that its structs, its enums and its aliases keep."""
+    for match in RAW_SCRIPT_VALUE_DELIVERY.finditer(text):
+        line = text.count("\n", 0, match.start()) + 1
+        yield (
+            f"{path}:{line}: `{match.group(0)}` hands script a raw value without converting it for the world of "
+            "the script. Settle and react to the promise through StoredPromise, from crate::bindings::world."
+        )
+    for line, field in raw_script_value_fields(source):
+        yield (
+            f"{path}:{line}: a struct or an enum keeps the raw script value type `{field}`, which "
+            "the file could return to script of another wrapper world. Keep a value as StoredValue and a "
+            "promise as StoredPromise, from crate::bindings::world, and load() it with the context of the "
+            "call that returns it."
+        )
+    for line, aliased in raw_script_value_aliases(source):
+        yield (
+            f"{path}:{line}: a type alias names the raw script value type `{aliased}`, which hides it from this "
+            "check in the structs and the enums that use the alias. Name StoredValue or StoredPromise instead."
+        )
 
 
 def main():
@@ -504,10 +570,9 @@ def main():
             print(failure)
         return 1 if failures else 0
 
-    listed = listed_paths()
-
-    if listed != sorted(set(listed)):
-        failures.append(f"{LIST_PATH.relative_to(REPO_ROOT)}: keep the list sorted and without duplicates.")
+    listed, list_failures = parse_list(LIST_PATH.read_text(encoding="utf-8"))
+    for failure in list_failures:
+        failures.append(f"{LIST_PATH.relative_to(REPO_ROOT)}: {failure}")
 
     paths = tracked_source_paths()
     for path in sorted(set(listed) - set(paths)):
@@ -531,6 +596,13 @@ def main():
                 f"{path}:{line}: `{match.group(0)}` is internal to crate::bindings::world. Keep a value that outlives "
                 "a call as StoredValue or StoredPromise, whose load() converts it for the world of the call."
             )
+        if path not in VALUE_OF_OTHER_WORLDS_FILES:
+            for match in VALUE_OF_OTHER_WORLDS.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                failures.append(
+                    f"{path}:{line}: `ValueOfOtherWorlds` hands script a value of another world. Only the test hook "
+                    "Internals.evaluateInWorld() may, see [ReturnsValuesOfOtherWorlds] in REALM_POLICY.md."
+                )
         for line in loads_in_borrows(source):
             failures.append(
                 f"{path}:{line}: a stored value loads while a borrow of a cell is held. The load may run script, "
@@ -541,31 +613,15 @@ def main():
                 f"{path}:{line}: a stored value is kept on its own in a GcRefCell. Keep it in a Cell, whose get() "
                 "copies it out, so that no borrow is held when it loads."
             )
+        raw_value_failures = list(raw_script_values_kept(path, source, text))
         if path in listed:
-            if not any(pattern.search(text) for pattern in (RAW_SCRIPT_VALUE_TYPE, RAW_SCRIPT_VALUE_DELIVERY)):
+            if not raw_value_failures:
                 failures.append(
-                    f"{path}: the file names no raw script value type any more. Remove it from "
-                    f"{LIST_PATH.relative_to(REPO_ROOT)}, so that the bindings of its interfaces brand their values."
+                    f"{path}: the file keeps no raw script value and settles no promise raw any more. Remove it from "
+                    f"{LIST_PATH.relative_to(REPO_ROOT)}, so that it cannot start to again."
                 )
             continue
-        for match in RAW_SCRIPT_VALUE_DELIVERY.finditer(text):
-            line = text.count("\n", 0, match.start()) + 1
-            failures.append(
-                f"{path}:{line}: `{match.group(0)}` hands script a raw value without converting it for the world of "
-                "the script. Settle and react to the promise through StoredPromise, from crate::bindings::world."
-            )
-        for line, field in raw_script_value_fields(source):
-            failures.append(
-                f"{path}:{line}: a struct or an enum keeps the raw script value type `{field}`, which "
-                "the file could return to script of another wrapper world. Keep a value as StoredValue and a "
-                "promise as StoredPromise, from crate::bindings::world, and load() it with the context of the "
-                "call that returns it."
-            )
-        for line, aliased in raw_script_value_aliases(source):
-            failures.append(
-                f"{path}:{line}: a type alias names the raw script value type `{aliased}`, which hides it from this "
-                "check in the structs and the enums that use the alias. Name StoredValue or StoredPromise instead."
-            )
+        failures.extend(raw_value_failures)
 
     if failures:
         print("LibWeb's Rust bindings keep or convert raw script values outside of the brand of a wrapper world.")

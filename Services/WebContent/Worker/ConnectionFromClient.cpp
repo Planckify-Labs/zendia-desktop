@@ -10,7 +10,6 @@
 #include <LibFetch/Loader/LoaderConfig.h>
 #include <LibGC/Function.h>
 #include <LibImageDecoderClient/Client.h>
-#include <LibMediaClient/Client.h>
 #include <LibRequests/RequestClient.h>
 #include <LibWeb/ServiceWorker/ZendiaServiceWorker.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
@@ -20,6 +19,7 @@
 #include <LibWeb/DOMURL/DOMURL.h>
 #include <LibWeb/FileAPI/BlobURLStore.h>
 #include <LibWeb/HTML/BroadcastChannel.h>
+#include <LibWeb/HTML/DedicatedWorkerGlobalScope.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventLoop/Task.h>
 #include <LibWeb/HTML/EventNames.h>
@@ -31,6 +31,7 @@
 #include <LibWeb/HTML/WorkerAgentParent.h>
 #include <LibWeb/HTML/WorkerGlobalScope.h>
 #include <LibWeb/Loader/ResourceLoader.h>
+#include <LibWeb/MediaClient/Client.h>
 #include <LibWeb/PermissionsAPI/PermissionStore.h>
 #include <LibWeb/Platform/FontPlugin.h>
 #include <LibWeb/Platform/ImageCodecPlugin.h>
@@ -79,13 +80,13 @@ void ConnectionFromClient::simulate_request_server_connection_loss_and_reconnect
     connect_to_request_server(move(replacement_handle), client_id, move(top_level_site));
 }
 
-ErrorOr<NonnullOwnPtr<IPC::Transport>> ConnectionFromClient::request_media_server_transport()
+ErrorOr<IPC::TransportHandle> ConnectionFromClient::request_media_server_transport_handle()
 {
     async_request_media_server_connection();
     auto answer = wait_for_specific_endpoint_message<Messages::WebWorkerServer::MediaServerConnectionReady>(MayCancel::Yes);
     if (!answer || !answer->handle().has_value())
         return Error::from_string_literal("The Browser did not connect a media server");
-    return answer->take_handle()->create_transport();
+    return answer->take_handle().release_value();
 }
 
 void ConnectionFromClient::media_server_connection_ready(Optional<IPC::TransportHandle>)
@@ -104,12 +105,15 @@ ErrorOr<NonnullOwnPtr<IPC::Transport>> ConnectionFromClient::request_image_decod
 void ConnectionFromClient::connect_to_compositor()
 {
     // NB: This process may host a page too, so a worker without a compositor goes on without one.
-    auto response = send_sync_but_allow_failure<Messages::WebWorkerClient::RequestCompositorConnection>();
-    if (!response || !response->handle().has_value())
+    async_request_compositor_connection();
+    auto response = wait_for_specific_endpoint_message<Messages::WebWorkerServer::CompositorConnectionReady>(MayCancel::Yes);
+    if (!response)
         return;
-    m_compositor_generation = response->compositor_generation();
-    auto transport_or_error = response->take_handle()->create_transport();
+    auto previous_generation = exchange(m_compositor_generation, response->compositor_generation());
+    auto transport_or_error = response->take_handle().create_transport();
     if (transport_or_error.is_error()) {
+        if (previous_generation != m_compositor_generation)
+            m_did_ask_for_compositor_connection = false;
         dbgln("Failed to connect to the compositor: {}", transport_or_error.error());
         return;
     }
@@ -119,9 +123,14 @@ void ConnectionFromClient::connect_to_compositor()
     };
 }
 
+void ConnectionFromClient::compositor_connection_ready(IPC::TransportHandle, u64)
+{
+    dbgln("The Browser connected a compositor that nothing is waiting for");
+}
+
 void ConnectionFromClient::compositor_process_reconnected(u64 compositor_generation)
 {
-    if (!m_did_ask_for_compositor_connection || m_compositor_generation == compositor_generation)
+    if (!m_did_ask_for_compositor_connection || m_compositor_generation >= compositor_generation)
         return;
     // NB: The connection to the Compositor that went away may not have noticed yet, and must not later tell the page
     //     of a loss that this already did.
@@ -221,7 +230,7 @@ void ConnectionFromClient::set_up_agent_services()
     Web::IndexedDB::set_indexed_db_client(this);
 
     MediaClient::Client::set_transport_factory([this] {
-        return request_media_server_transport();
+        return request_media_server_transport_handle();
     });
 
     // Many workers never decode an image, so the Browser connects this one to a decoder when it first has one to decode.
@@ -262,6 +271,8 @@ void ConnectionFromClient::release_agent_state()
     m_transformers.clear();
     m_pending_transform_inits.clear();
     m_requested_files.clear();
+    // NB: The callbacks of extension file reads still pending hold roots in the heap, which goes away next.
+    m_requested_extension_resources.clear();
     m_request_server_died_callback_for_testing = nullptr;
     if (m_compositor_connection)
         m_compositor_connection->on_compositor_lost = nullptr;
@@ -284,6 +295,22 @@ void ConnectionFromClient::request_file(Web::FileRequest request)
     auto path = request.path();
     m_requested_files.set(request_id, move(request));
     async_did_request_file(path, request_id);
+}
+
+void ConnectionFromClient::request_extension_resource(URL::URL const& url, StringView method, Optional<URL::URL> const& url_that_redirected, StringView web_request_type, Web::PageClient::ExtensionResourceCallback on_complete)
+{
+    auto request_id = ++last_id;
+    m_requested_extension_resources.set(request_id, move(on_complete));
+    async_did_request_extension_resource(url, method, url_that_redirected, web_request_type, request_id);
+}
+
+void ConnectionFromClient::handle_extension_resource_return(i32 request_id, Optional<ByteBuffer> data, Vector<HTTP::Header> response_headers)
+{
+    // NB: The read is no longer pending once the agent shuts down.
+    auto on_complete = m_requested_extension_resources.take(request_id);
+    if (!on_complete.has_value())
+        return;
+    (*on_complete)(move(data), move(response_headers));
 }
 
 void ConnectionFromClient::blob_url_entry_removed(Utf16String url)
@@ -637,6 +664,25 @@ void ConnectionFromClient::rtc_transform_encoded_frame(u64 transform_id, Web::We
 
     if (!transformer->enqueue_encoded_frame(encoded_frame))
         dbgln_if(WEBRTC_DEBUG, "rtc_transform_encoded_frame: enqueue failed for transform_id={}", transform_id);
+}
+
+Web::HTML::DedicatedWorkerGlobalScope* ConnectionFromClient::dedicated_worker_global_scope()
+{
+    if (!m_worker_host)
+        return nullptr;
+    return as_if<Web::HTML::DedicatedWorkerGlobalScope>(m_worker_host->global_scope().ptr());
+}
+
+void ConnectionFromClient::display_ticked()
+{
+    if (auto* global_scope = dedicated_worker_global_scope())
+        global_scope->display_ticked();
+}
+
+void ConnectionFromClient::display_tick_was_refused()
+{
+    if (auto* global_scope = dedicated_worker_global_scope())
+        global_scope->display_tick_was_refused();
 }
 
 }

@@ -216,7 +216,7 @@ void PictureInPictureController::run_request_steps(Request const& request)
         return;
     }
 
-    auto traversable = HTML::LocalTraversableNavigable::create_for_new_web_view(move(new_web_view), nullptr);
+    auto traversable = HTML::LocalTraversableNavigable::create_for_new_web_view(move(new_web_view), nullptr, {});
     create_player(*traversable->active_document(), video);
     m_window_awaiting_open = WindowAwaitingOpen { request, traversable };
 }
@@ -485,7 +485,7 @@ void PictureInPictureController::request_document_window(HTML::Window& opener, G
         reject("Unable to open a Picture-in-Picture window"_utf16);
         return;
     }
-    auto traversable = HTML::LocalTraversableNavigable::create_for_new_web_view(move(new_web_view), opener.browsing_context());
+    auto traversable = HTML::LocalTraversableNavigable::create_for_new_web_view(move(new_web_view), opener.browsing_context(), opener.associated_document().active_sandboxing_flag_set());
     m_document_window_awaiting_open = DocumentWindow { opener.document_picture_in_picture(), opener, traversable, promise };
 }
 

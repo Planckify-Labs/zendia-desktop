@@ -48,6 +48,7 @@ public:
     virtual void close_worker() override;
 
     void request_file(Web::FileRequest);
+    void request_extension_resource(URL::URL const&, StringView method, Optional<URL::URL> const& url_that_redirected, StringView web_request_type, Web::PageClient::ExtensionResourceCallback);
 
     DedicatedWorkerThreadLink* dedicated_worker_thread_link() { return m_dedicated_worker_thread_link.ptr(); }
     NonnullRefPtr<Web::HTML::ScriptAbortHandle> script_abort_handle() const { return m_script_abort_handle; }
@@ -58,13 +59,16 @@ public:
     Web::Compositor::CompositorConnection* compositor_process_connection();
 
     // Asks the Browser to spawn this worker's MediaServer if it has none, and to connect a client to it.
-    ErrorOr<NonnullOwnPtr<IPC::Transport>> request_media_server_transport();
+    ErrorOr<IPC::TransportHandle> request_media_server_transport_handle();
     // Asks the Browser to connect this worker to the ImageDecoder of its process.
     ErrorOr<NonnullOwnPtr<IPC::Transport>> request_image_decoder_transport();
 
     void rtc_transform_init(u64 transform_id, Web::HTML::SerializedTransferRecord options_record);
     void rtc_transform_teardown(u64 transform_id);
     void rtc_transform_encoded_frame(u64 transform_id, Web::WebRTC::EncodedFrame);
+
+    void display_ticked();
+    void display_tick_was_refused();
 
 private:
     ConnectionFromClient(NonnullOwnPtr<IPC::Transport>, RefPtr<DedicatedWorkerThreadLink>);
@@ -90,9 +94,11 @@ private:
     virtual void start_service_worker(Web::ServiceWorker::ServiceWorkerStartRequest) override;
     virtual void connect_shared_worker(Web::HTML::TransferDataEncoder, Web::HTML::SerializedEnvironmentSettingsObject) override;
     virtual void handle_file_return(i32 error, Optional<IPC::File> file, i32 request_id) override;
+    virtual void handle_extension_resource_return(i32 request_id, Optional<ByteBuffer> data, Vector<HTTP::Header> response_headers) override;
     virtual void blob_url_entry_removed(Utf16String url) override;
     virtual void broadcast_channel_message(Web::HTML::BroadcastChannelMessage message) override;
     virtual void report_violation_of_environment(Web::HTML::EnvironmentId environment_id, u64 policy_index, Web::ContentSecurityPolicy::RemoteViolationDirective directive, URL::URL resource) override;
+    virtual void compositor_connection_ready(IPC::TransportHandle, u64 compositor_generation) override;
     virtual void compositor_process_reconnected(u64 compositor_generation) override;
     virtual void service_worker_job_settled(u64 request_id, Web::ServiceWorker::ServiceWorkerJobResult result) override;
     virtual void service_worker_registration_lookup_finished(u64 request_id, Vector<Web::ServiceWorker::ServiceWorkerRegistrationSnapshot> registrations) override;
@@ -130,6 +136,7 @@ private:
     // FIXME: Route console messages to the Browser UI using a ConsoleClient
 
     HashMap<int, Web::FileRequest> m_requested_files {};
+    HashMap<int, Web::PageClient::ExtensionResourceCallback> m_requested_extension_resources {};
     int last_id { 0 };
 
     RefPtr<DedicatedWorkerThreadLink> m_dedicated_worker_thread_link;
@@ -137,6 +144,7 @@ private:
     HashMap<u64, Web::HTML::SerializedTransferRecord> m_pending_transform_inits;
 
     void run_transform_init(u64 transform_id, Web::HTML::SerializedTransferRecord options_record);
+    Web::HTML::DedicatedWorkerGlobalScope* dedicated_worker_global_scope();
     void begin_closing();
     void release_agent_state();
     void finish_shutdown();

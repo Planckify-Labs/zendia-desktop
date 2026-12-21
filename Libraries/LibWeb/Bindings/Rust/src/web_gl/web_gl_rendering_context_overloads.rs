@@ -13,17 +13,18 @@ use libjs_rust::api::{Gc, TypedArrayBase, TypedArrayKind};
 use super::buffer_source::{destination_bytes, source_bytes, write_checked};
 use super::byte_ranges::size_of_zero_filled_texture;
 use super::constants::{
-    GL_ALPHA, GL_FLOAT, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_LUMINANCE, GL_LUMINANCE_ALPHA,
-    GL_OUT_OF_MEMORY, GL_RGB, GL_RGBA, GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT_4_4_4_4, GL_UNSIGNED_SHORT_5_5_5_1,
-    GL_UNSIGNED_SHORT_5_6_5,
+    GL_ALPHA, GL_FLOAT, GL_HALF_FLOAT_OES, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_LUMINANCE,
+    GL_LUMINANCE_ALPHA, GL_OUT_OF_MEMORY, GL_RGB, GL_RGBA, GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT_4_4_4_4,
+    GL_UNSIGNED_SHORT_5_5_5_1, GL_UNSIGNED_SHORT_5_6_5,
 };
 use super::proxy::recorder::Proxy;
 use super::state::{RenderingContext, TextureTargets, UploadSource, Version, WebGL1};
 use super::types::Float32List;
 use super::web_gl_uniform_location::WebGLUniformLocation;
+use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::{ArrayBufferView, BufferSource, CppInterface};
 use crate::bindings::interface::Ref;
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::html::image_bitmap::ImageBitmap;
 use crate::html::image_data::ImageData;
 use crate::html::offscreen_canvas::OffscreenCanvas;
@@ -52,7 +53,7 @@ pub(crate) enum Int32List {
 impl RenderingContext<WebGL1> {
     pub(crate) fn compressed_tex_image2d(
         &self,
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         internalformat: u32,
@@ -66,7 +67,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn compressed_tex_sub_image2d(
         &self,
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         xoffset: i32,
@@ -83,7 +84,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn read_pixels(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         x: i32,
         y: i32,
         width: i32,
@@ -115,7 +116,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn tex_image2d(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         internalformat: i32,
@@ -160,7 +161,7 @@ impl RenderingContext<WebGL1> {
 
         // https://registry.khronos.org/webgl/specs/latest/1.0/#TEXIMAGE2D
         // If pixels is null, a buffer of sufficient size initialized to 0 is passed.
-        if r#type == GL_FLOAT {
+        if r#type == GL_FLOAT || r#type == GL_HALF_FLOAT_OES {
             self.proxy.tex_image2d_robust_angle(
                 target,
                 level,
@@ -217,7 +218,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn tex_sub_image2d(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         xoffset: i32,
@@ -264,15 +265,19 @@ impl RenderingContext<WebGL1> {
     }
 
     fn validate_texture_upload_type(&self, r#type: u32, pixels: Option<ArrayBufferView>) -> bool {
-        if r#type != GL_FLOAT {
-            return true;
-        }
-
-        // https://registry.khronos.org/webgl/extensions/OES_texture_float/
-        // When this extension is enabled:
-        // The texImage2D and texSubImage2D entry points taking ArrayBufferView are extended to accept Float32Array
-        // with the pixel type FLOAT.
-        if !self.extension_enabled("OES_texture_float") {
+        let (extension, typed_array_kind) = match r#type {
+            // https://registry.khronos.org/webgl/extensions/OES_texture_float/
+            // When this extension is enabled:
+            // The texImage2D and texSubImage2D entry points taking ArrayBufferView are extended to accept Float32Array
+            // with the pixel type FLOAT.
+            GL_FLOAT => ("OES_texture_float", TypedArrayKind::Float32Array),
+            // https://registry.khronos.org/webgl/extensions/OES_texture_half_float/
+            // The texImage2D and texSubImage2D entry points taking ArrayBufferView are extended to accept Uint16Array
+            // with the pixel type HALF_FLOAT_OES.
+            GL_HALF_FLOAT_OES => ("OES_texture_half_float", TypedArrayKind::Uint16Array),
+            _ => return true,
+        };
+        if !self.extension_enabled(extension) {
             self.set_error(GL_INVALID_ENUM);
             return false;
         }
@@ -280,9 +285,9 @@ impl RenderingContext<WebGL1> {
         // https://registry.khronos.org/webgl/specs/latest/1.0/#TEXIMAGE2D
         // If pixels is non-null, the type of pixels must match the type of the data to be read.
         // If the types do not match, an INVALID_OPERATION error is generated.
-        if pixels.is_some_and(|pixels| {
-            !matches!(pixels, ArrayBufferView::TypedArray(array) if array.kind() == TypedArrayKind::Float32Array)
-        }) {
+        if pixels.is_some_and(
+            |pixels| !matches!(pixels, ArrayBufferView::TypedArray(array) if array.kind() == typed_array_kind),
+        ) {
             self.set_error(GL_INVALID_OPERATION);
             return false;
         }
@@ -291,7 +296,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform1fv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Float32List,
     ) -> WebIdlResult<()> {
@@ -301,7 +306,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform2fv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Float32List,
     ) -> WebIdlResult<()> {
@@ -311,7 +316,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform3fv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Float32List,
     ) -> WebIdlResult<()> {
@@ -321,7 +326,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform4fv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Float32List,
     ) -> WebIdlResult<()> {
@@ -331,7 +336,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform1iv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Int32List,
     ) -> WebIdlResult<()> {
@@ -341,7 +346,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform2iv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Int32List,
     ) -> WebIdlResult<()> {
@@ -351,7 +356,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform3iv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Int32List,
     ) -> WebIdlResult<()> {
@@ -361,7 +366,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform4iv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         v: Int32List,
     ) -> WebIdlResult<()> {
@@ -371,7 +376,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform_matrix2fv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         transpose: bool,
         value: Float32List,
@@ -384,7 +389,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform_matrix3fv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         transpose: bool,
         value: Float32List,
@@ -397,7 +402,7 @@ impl RenderingContext<WebGL1> {
 
     pub(crate) fn uniform_matrix4fv(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         location: Option<Ref<WebGLUniformLocation>>,
         transpose: bool,
         value: Float32List,
@@ -416,7 +421,7 @@ impl RenderingContext<WebGL1> {
 impl<V: Version> RenderingContext<V> {
     pub(crate) fn buffer_data_with_size(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         size: i64,
         usage: u32,
@@ -427,7 +432,7 @@ impl<V: Version> RenderingContext<V> {
 
     pub(crate) fn buffer_data(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         data: Option<AllowSharedBufferSource>,
         usage: u32,
@@ -465,7 +470,7 @@ impl<V: Version> RenderingContext<V> {
 
     pub(crate) fn buffer_sub_data(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         offset: i64,
         data: AllowSharedBufferSource,
@@ -497,7 +502,7 @@ impl<V: Version> RenderingContext<V> {
 
     pub(crate) fn tex_image2d_with_source(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         internalformat: i32,
@@ -518,7 +523,7 @@ impl<V: Version> RenderingContext<V> {
 
     pub(crate) fn tex_sub_image2d_with_source(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         xoffset: i32,
@@ -540,7 +545,7 @@ impl<V: Version> RenderingContext<V> {
 
     pub(crate) fn compressed_tex_image2d_with_offset(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         internalformat: u32,
@@ -583,7 +588,7 @@ impl<V: Version> RenderingContext<V> {
 
     pub(crate) fn compressed_tex_sub_image2d_with_offset(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         target: u32,
         level: i32,
         xoffset: i32,

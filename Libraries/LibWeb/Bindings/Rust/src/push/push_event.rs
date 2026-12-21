@@ -6,16 +6,16 @@
 
 //! PushEvent, https://w3c.github.io/push-api/#pushevent-interface
 
-use core::ffi::c_void;
-use core::ptr::NonNull;
+use core::mem::offset_of;
 
 use ak::Utf16String;
 use libjs_rust::api::{Gc, Realm, Trace, Vm};
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::{BufferSource, UsvString};
-use crate::bindings::event_target::CppEvent;
 use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::dom::event::Event;
 use crate::push::push_message_data::PushMessageData;
 use crate::service_worker::extendable_event::{ExtendableEvent, ExtendableEventInit};
 
@@ -33,18 +33,17 @@ pub(crate) struct PushEventInit {
 }
 
 #[derive(Trace)]
+#[repr(C)]
 pub(crate) struct PushEvent {
     extendable_event: ExtendableEvent,
     data: Option<Ref<PushMessageData>>,
 }
 
-impl Wrappable for PushEvent {
-    fn cpp_parent(&self) -> Option<NonNull<c_void>> {
-        self.extendable_event.cpp_parent()
-    }
-}
+impl Wrappable for PushEvent {}
 
 impl Inherits<ExtendableEvent> for PushEvent {
+    const PARENT_IS_AT_START: bool = offset_of!(Self, extendable_event) == 0;
+
     fn parent(&self) -> &ExtendableEvent {
         &self.extendable_event
     }
@@ -58,29 +57,17 @@ impl PushEvent {
         event_init: &ExtendableEventInit,
         data: Option<Vec<u8>>,
     ) -> Ref<Self> {
-        let event = CppEvent::create_for_owner(
-            realm,
-            event_type,
-            event_init.parent.bubbles,
-            event_init.parent.cancelable,
-            event_init.parent.composed,
-        );
+        let event = Event::new::<Self>(realm, event_type, &event_init.parent);
         let data = data.map(|bytes| PushMessageData::create(vm, realm, bytes));
-        let object = allocate(vm, |_| Self {
-            extendable_event: ExtendableEvent::new(vm, event),
+        allocate(vm, |_| Self {
+            extendable_event: ExtendableEvent::new(event),
             data,
-        });
-        object.extendable_event.event().set_owner(object);
-        object
+        })
     }
 
     // https://w3c.github.io/push-api/#dom-pushevent-pushevent
-    pub(crate) fn event(&self) -> &CppEvent {
-        self.extendable_event.event()
-    }
-
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         r#type: Utf16String,
         event_init_dict: PushEventInit,
     ) -> WebIdlResult<Ref<Self>> {
@@ -102,7 +89,7 @@ impl PushEvent {
     }
 
     // https://w3c.github.io/push-api/#dom-pushevent-data
-    pub(crate) fn data(&self, _: &mut CallContext) -> WebIdlResult<Option<Ref<PushMessageData>>> {
+    pub(crate) fn data(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<Ref<PushMessageData>>> {
         Ok(self.data)
     }
 }

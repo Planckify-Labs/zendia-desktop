@@ -7,6 +7,7 @@
 
 //! ResizeObserverEntry, https://drafts.csswg.org/resize-observer-1/#resize-observer-entry-interface
 
+use crate::bindings::world::on_main_thread;
 use core::ptr::NonNull;
 
 use libjs_rust::api::{MarkedVec, Trace, Vm};
@@ -15,11 +16,12 @@ use libweb_rust::dom::observer_geometry::{BoxSize, resize_observer_entry_geometr
 
 use super::resize_observation::element_node_cell;
 use super::resize_observer_size::ResizeObserverSize;
+use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::CppInterface;
 use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::dom_node::wrap_wrappable;
 use crate::bindings::interface::{Ref, Wrappable, allocate};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::geometry::dom_rect_read_only::DOMRectReadOnly;
 
 // https://drafts.csswg.org/resize-observer-1/#resize-observer-entry-interface
@@ -35,7 +37,10 @@ pub(crate) struct ResizeObserverEntry {
 
 impl Wrappable for ResizeObserverEntry {}
 
-fn size_list<'vm>(cx: &CallContext<'vm>, size: Ref<ResizeObserverSize>) -> MarkedVec<'vm, Ref<ResizeObserverSize>> {
+fn size_list<'vm>(
+    cx: &BrandedCallContext<'vm>,
+    size: Ref<ResizeObserverSize>,
+) -> MarkedVec<'vm, Ref<ResizeObserverSize>> {
     let sizes = MarkedVec::with_capacity(cx.vm(), 1);
     sizes.push(size);
     sizes
@@ -45,8 +50,7 @@ impl ResizeObserverEntry {
     // https://drafts.csswg.org/resize-observer-1/#create-and-populate-resizeobserverentry-h
     pub(crate) fn create_and_populate(vm: &Vm, target: CppCell) -> Ref<Self> {
         // NB: libweb_rust calculates the box sizes and the content rect, which steps 3 to 8 read from layout.
-        // SAFETY: The cell is a live Element, and observers run on the main thread.
-        let geometry = unsafe { resize_observer_entry_geometry(element_node_cell(&target)) };
+        let geometry = resize_observer_entry_geometry(on_main_thread(vm), element_node_cell(&target));
 
         // 3. Set this.borderBoxSize slot to result of calculating box size given target and observedBox of "border-box".
         let border_box_size = ResizeObserverSize::create(vm, geometry.border_box_size);
@@ -91,21 +95,21 @@ impl ResizeObserverEntry {
     }
 
     // https://drafts.csswg.org/resize-observer-1/#dom-resizeobserverentry-target
-    pub(crate) fn target(&self, cx: &mut CallContext) -> WebIdlResult<CppInterface> {
+    pub(crate) fn target(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
         let target = NonNull::new(self.target.as_ptr()).expect("an entry has a target");
         // SAFETY: The entry keeps its target alive, an Element, which is a Bindings::GCAllocatedWrappable.
         Ok(unsafe { CppInterface::from_wrapper(wrap_wrappable(cx, target)) })
     }
 
     // https://drafts.csswg.org/resize-observer-1/#dom-resizeobserverentry-contentrect
-    pub(crate) fn content_rect(&self, _: &mut CallContext) -> WebIdlResult<Ref<DOMRectReadOnly>> {
+    pub(crate) fn content_rect(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<DOMRectReadOnly>> {
         Ok(self.content_rect)
     }
 
     // https://drafts.csswg.org/resize-observer-1/#dom-resizeobserverentry-borderboxsize
     pub(crate) fn border_box_size<'vm>(
         &self,
-        cx: &mut CallContext<'vm>,
+        cx: &BrandedCallContext<'vm>,
     ) -> WebIdlResult<MarkedVec<'vm, Ref<ResizeObserverSize>>> {
         Ok(size_list(cx, self.border_box_size))
     }
@@ -113,7 +117,7 @@ impl ResizeObserverEntry {
     // https://drafts.csswg.org/resize-observer-1/#dom-resizeobserverentry-contentboxsize
     pub(crate) fn content_box_size<'vm>(
         &self,
-        cx: &mut CallContext<'vm>,
+        cx: &BrandedCallContext<'vm>,
     ) -> WebIdlResult<MarkedVec<'vm, Ref<ResizeObserverSize>>> {
         Ok(size_list(cx, self.content_box_size))
     }
@@ -121,7 +125,7 @@ impl ResizeObserverEntry {
     // https://drafts.csswg.org/resize-observer-1/#dom-resizeobserverentry-devicepixelcontentboxsize
     pub(crate) fn device_pixel_content_box_size<'vm>(
         &self,
-        cx: &mut CallContext<'vm>,
+        cx: &BrandedCallContext<'vm>,
     ) -> WebIdlResult<MarkedVec<'vm, Ref<ResizeObserverSize>>> {
         Ok(size_list(cx, self.device_pixel_content_box_size))
     }

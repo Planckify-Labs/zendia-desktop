@@ -7,9 +7,10 @@
 //! The members of SVGFETurbulenceElement that are implemented in Rust,
 //! https://drafts.fxtf.org/filter-effects/#InterfaceSVGFETurbulenceElement
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::dom_node::DomNode;
 use crate::bindings::interface::Ref;
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::svg::svg_animated_enumeration::{Keyword, SVGAnimatedEnumeration};
 use crate::svg::svg_animated_integer::SVGAnimatedInteger;
 use crate::svg::svg_animated_number::{self, SVGAnimatedNumber};
@@ -23,7 +24,7 @@ static STITCH_TILES_KEYWORDS: [Keyword; 2] = [Keyword::new("stitch", 1), Keyword
 static TYPE_KEYWORDS: [Keyword; 2] = [Keyword::new("fractalNoise", 1), Keyword::new("turbulence", 2)];
 
 /// https://drafts.fxtf.org/filter-effects/#dom-svgfeturbulenceelement-basefrequencyx
-pub(crate) fn base_frequency_x(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedNumber>> {
+pub(crate) fn base_frequency_x(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedNumber>> {
     Ok(SVGAnimatedNumber::reflect(
         this,
         "baseFrequency",
@@ -33,7 +34,7 @@ pub(crate) fn base_frequency_x(this: &DomNode, _: &mut CallContext) -> WebIdlRes
 }
 
 /// https://drafts.fxtf.org/filter-effects/#dom-svgfeturbulenceelement-basefrequencyy
-pub(crate) fn base_frequency_y(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedNumber>> {
+pub(crate) fn base_frequency_y(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedNumber>> {
     Ok(SVGAnimatedNumber::reflect(
         this,
         "baseFrequency",
@@ -43,17 +44,17 @@ pub(crate) fn base_frequency_y(this: &DomNode, _: &mut CallContext) -> WebIdlRes
 }
 
 /// https://drafts.fxtf.org/filter-effects/#dom-svgfeturbulenceelement-numoctaves
-pub(crate) fn num_octaves(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedInteger>> {
+pub(crate) fn num_octaves(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedInteger>> {
     Ok(SVGAnimatedInteger::reflect(this, "numOctaves", 1, None))
 }
 
 /// https://drafts.fxtf.org/filter-effects/#dom-svgfeturbulenceelement-seed
-pub(crate) fn seed(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedNumber>> {
+pub(crate) fn seed(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedNumber>> {
     Ok(SVGAnimatedNumber::reflect(this, "seed", 0.0, None))
 }
 
 /// https://drafts.fxtf.org/filter-effects/#dom-svgfeturbulenceelement-stitchtiles
-pub(crate) fn stitch_tiles(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
+pub(crate) fn stitch_tiles(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
     Ok(SVGAnimatedEnumeration::reflect(
         this,
         "stitchTiles",
@@ -63,6 +64,6 @@ pub(crate) fn stitch_tiles(this: &DomNode, _: &mut CallContext) -> WebIdlResult<
 }
 
 /// https://drafts.fxtf.org/filter-effects/#dom-svgfeturbulenceelement-type
-pub(crate) fn r#type(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
+pub(crate) fn r#type(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
     Ok(SVGAnimatedEnumeration::reflect(this, "type", &TYPE_KEYWORDS, 2))
 }

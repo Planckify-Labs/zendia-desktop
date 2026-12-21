@@ -135,7 +135,34 @@ wire_enum!(WebView_ProcessType: u8 {
     CameraServer,
     VideoDecoderServer,
     WebRTCClient,
+    CdmServer,
 });
+wire_enum!(Web_HTML_InputMode: u8 {
+    None,
+    Text,
+    Telephone,
+    Url,
+    Email,
+    Numeric,
+    Decimal,
+    Search,
+});
+
+/// `Gfx::DrmRenderNode`: DRM render node device numbers (`Libraries/LibGfx/DrmRenderNode.cpp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Encode, Decode)]
+pub struct Gfx_DrmRenderNode {
+    pub major: u32,
+    pub minor: u32,
+}
+
+/// `WebView::AccessibilityActionValue`: `Variant<Empty, double, Utf16String, AccessibilityTextRange>`.
+#[derive(Clone, Debug, PartialEq, Encode, Decode)]
+pub enum WebView_AccessibilityActionValue {
+    Empty,
+    Number(f64),
+    Text(Utf16String),
+    TextRange(WebView_AccessibilityTextRange),
+}
 wire_enum!(WebView_ProcessPageKind: u8 { TopLevel, Frame });
 wire_enum!(WebView_CaptureDevice: u8 { Microphone, Camera });
 wire_enum!(Core_GeolocationAuthorization: u8 { NotDetermined, Authorized, Denied, Unknown });

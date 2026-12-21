@@ -17,10 +17,11 @@ use libjs_rust::api::{ArrayBuffer, ArrayBufferShared, Gc, MarkedVec, Realm, Trac
 use libwasm_engine::module::{ExternalKind, ImportDescription};
 
 use crate::bindings::conversions::{BufferSource, UsvString};
-use crate::bindings::environment_settings_object::settings_object_of_realm;
+use crate::bindings::environment_settings_object::{current_settings_object, settings_object_of_realm};
 use crate::bindings::interface::{Ref, Wrappable};
 use crate::bindings::structured_data::{Serializable, SerializationReader, SerializationWriter};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::{Exception, WebIdlResult};
 use crate::web_assembly::builtins::{import_refers_to_a_builtin, validate_builtins_and_imported_strings};
 use crate::web_assembly::errors::{WebAssemblyError, throw_webassembly_error};
 use crate::web_assembly::web_assembly::WebAssemblyCompileOptions;
@@ -29,16 +30,9 @@ use crate::web_assembly::{
     stable_bytes_of,
 };
 
-unsafe extern "C" {
-    /// The current Realm's corresponding agent cluster, as the ID it has if it has one.
-    fn web_bindings_current_agent_cluster(agent_cluster: *mut u64) -> bool;
-
-}
-
+/// The current Realm's corresponding agent cluster, as the ID it has if it has one.
 fn current_agent_cluster() -> Option<u64> {
-    let mut agent_cluster = 0;
-    // SAFETY: The agent cluster is written if there is one.
-    unsafe { web_bindings_current_agent_cluster(&raw mut agent_cluster) }.then_some(agent_cluster)
+    current_settings_object(Vm::of_this_thread()).agent_cluster()
 }
 
 fn agent_cluster_of_realm(realm: Gc<Realm>) -> Option<u64> {
@@ -179,7 +173,7 @@ impl Module {
 
     // https://webassembly.github.io/spec/js-api/#dom-module-module
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         bytes: BufferSource,
         options: WebAssemblyCompileOptions,
     ) -> WebIdlResult<Self> {
@@ -242,7 +236,10 @@ impl Module {
     }
 
     // https://webassembly.github.io/spec/js-api/#dom-module-exports
-    pub(crate) fn exports(_: &mut CallContext, module_object: Ref<Self>) -> WebIdlResult<Vec<ModuleExportDescriptor>> {
+    pub(crate) fn exports(
+        _: &BrandedCallContext<'_>,
+        module_object: Ref<Self>,
+    ) -> WebIdlResult<Vec<ModuleExportDescriptor>> {
         // 1. Let module be moduleObject.[[Module]].
         // 2. Let exports be « ».
         // 3. For each (name, type) of module_exports(module),
@@ -269,7 +266,10 @@ impl Module {
     }
 
     // https://webassembly.github.io/spec/js-api/#dom-module-imports
-    pub(crate) fn imports(_: &mut CallContext, module_object: Ref<Self>) -> WebIdlResult<Vec<ModuleImportDescriptor>> {
+    pub(crate) fn imports(
+        _: &BrandedCallContext<'_>,
+        module_object: Ref<Self>,
+    ) -> WebIdlResult<Vec<ModuleImportDescriptor>> {
         // 1. Let module be moduleObject.[[Module]].
         let module = &module_object.shared.module;
 
@@ -314,7 +314,7 @@ impl Module {
 
     // https://webassembly.github.io/threads/js-api/index.html#dom-module-customsections
     pub(crate) fn custom_sections<'vm>(
-        cx: &mut CallContext<'vm>,
+        cx: &BrandedCallContext<'vm>,
         module_object: Ref<Self>,
         section_name: Utf16String,
     ) -> WebIdlResult<MarkedVec<'vm, Gc<ArrayBuffer>>> {
@@ -347,7 +347,7 @@ impl Serializable for Module {
     // https://webassembly.github.io/spec/web-api/#ref-for-serialization-steps
     fn serialization_steps(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         serialized: &mut SerializationWriter,
         for_storage: bool,
     ) -> WebIdlResult<()> {
@@ -385,7 +385,7 @@ impl Serializable for Module {
     }
 
     // https://webassembly.github.io/spec/web-api/#ref-for-deserialization-steps
-    fn deserialization_steps(cx: &mut CallContext, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
+    fn deserialization_steps(cx: &BrandedCallContext<'_>, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
         // 1. Let bytes be the sub-deserialization of serialized.[[Bytes]].
         // 2. Set value.[[Bytes]] to bytes.
         let bytes = serialized.read_borrowed_bytes()?;

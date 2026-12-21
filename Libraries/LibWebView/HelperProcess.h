@@ -12,7 +12,8 @@
 #include <LibGfx/DrmRenderNode.h>
 #include <LibGfx/GpuDeviceIdentity.h>
 #include <LibIPC/TransportHandle.h>
-#include <LibMediaClient/Client.h>
+#include <LibMediaClient/Forward.h>
+#include <LibMediaClient/MediaServerControllerClient.h>
 #include <LibRequests/RequestClient.h>
 #include <LibRequests/RequestControlClient.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
@@ -50,7 +51,7 @@ OwnPtr<typename RequestType::ResponseType> send_sync_to_helper(ClientType& clien
 
 WEBVIEW_API ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(BrowsingSession&, Web::PageId initial_page_id, Web::HTML::CrossProcessId root_navigable_id);
 
-WEBVIEW_API ErrorOr<NonnullRefPtr<MediaClient::Client>> launch_media_server_process(u64 owner_child_id, IsPrivate);
+WEBVIEW_API ErrorOr<NonnullRefPtr<MediaClient::MediaServerControllerClient>> launch_media_server_process(u64 owner_child_id, IsPrivate);
 WEBVIEW_API ErrorOr<NonnullRefPtr<MediaClient::CdmClient>> launch_cdm_server_process(u64 owner_child_id, IsPrivate, ByteString const& cdm_path, ByteString const& storage_dir);
 WEBVIEW_API ErrorOr<NonnullRefPtr<AudioServerControlClient>> launch_audio_server_process(u64 owner_child_id, IsPrivate);
 WEBVIEW_API ErrorOr<NonnullRefPtr<VideoDecoderServerControlClient>> launch_video_decoder_server_process(u64 owner_child_id, IsPrivate, Optional<Gfx::GpuDeviceIdentity> const&, Optional<Gfx::DrmRenderNode>);
@@ -102,6 +103,6 @@ struct MediaServerClientConnection {
     IPC::TransportHandle handle;
     int client_id { -1 };
 };
-WEBVIEW_API ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<MediaClient::Client>& controller, u64 owner_child_id, IsPrivate, Function<ErrorOr<IPC::TransportHandle>()> connect_audio_server);
+WEBVIEW_API ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<MediaClient::MediaServerControllerClient>& controller, u64 owner_child_id, IsPrivate, Function<ErrorOr<IPC::TransportHandle>()> connect_audio_server);
 
 }

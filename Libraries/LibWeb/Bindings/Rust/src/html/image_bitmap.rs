@@ -22,7 +22,8 @@ use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::structured_data::{
     Serializable, SerializationReader, SerializationWriter, TransferDataReader, TransferDataWriter, Transferable,
 };
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::{Exception, WebIdlResult};
 use crate::file_api::blob::AnyBlob;
 use crate::html::image_data::ImageData;
 use crate::html::offscreen_canvas::OffscreenCanvas;
@@ -385,7 +386,10 @@ fn read_transferred_bitmap_data(data_holder: &mut TransferDataReader) -> WebIdlR
 }
 
 /// Reads what serialize_bitmap_data() writes, and creates the bitmap data in the realm of the call context.
-fn deserialize_bitmap_data(cx: &CallContext, serialized: &mut SerializationReader) -> WebIdlResult<Option<BitmapData>> {
+fn deserialize_bitmap_data(
+    cx: &BrandedCallContext<'_>,
+    serialized: &mut SerializationReader,
+) -> WebIdlResult<Option<BitmapData>> {
     let kind = serialized.read_u8()?;
     if kind == BITMAP_KIND_NONE {
         return Ok(None);
@@ -715,12 +719,12 @@ impl ImageBitmap {
     }
 
     /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#dom-imagebitmap-width
-    pub(crate) fn width(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn width(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(self.width_of_bitmap())
     }
 
     /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#dom-imagebitmap-height
-    pub(crate) fn height(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn height(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(self.height_of_bitmap())
     }
 
@@ -743,7 +747,7 @@ impl ImageBitmap {
     }
 
     /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#dom-imagebitmap-close
-    pub(crate) fn close(&self, _: &mut CallContext) -> WebIdlResult<()> {
+    pub(crate) fn close(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<()> {
         self.close_bitmap();
         Ok(())
     }
@@ -761,7 +765,7 @@ impl Serializable for ImageBitmap {
     /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#the-imagebitmap-interface:serialization-steps
     fn serialization_steps(
         &self,
-        _: &mut CallContext,
+        _: &BrandedCallContext<'_>,
         serialized: &mut SerializationWriter,
         for_storage: bool,
     ) -> WebIdlResult<()> {
@@ -780,7 +784,7 @@ impl Serializable for ImageBitmap {
     }
 
     /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#the-imagebitmap-interface:deserialization-steps
-    fn deserialization_steps(cx: &mut CallContext, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
+    fn deserialization_steps(cx: &BrandedCallContext<'_>, serialized: &mut SerializationReader) -> WebIdlResult<Self> {
         // 1. Set value's bitmap data to serialized.[[BitmapData]].
         Ok(Self::new(deserialize_bitmap_data(cx, serialized)?))
     }
@@ -792,7 +796,11 @@ impl Transferable for ImageBitmap {
     }
 
     /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#the-imagebitmap-interface:transfer-steps
-    fn transfer_steps(this: &Ref<Self>, _: &mut CallContext, data_holder: &mut TransferDataWriter) -> WebIdlResult<()> {
+    fn transfer_steps(
+        this: &Ref<Self>,
+        _: &BrandedCallContext<'_>,
+        data_holder: &mut TransferDataWriter,
+    ) -> WebIdlResult<()> {
         // 1. If value's origin-clean flag is not set, then throw a "DataCloneError" DOMException.
         if !this.origin_clean.get() {
             return Err(Exception::Dom(
@@ -811,7 +819,10 @@ impl Transferable for ImageBitmap {
     }
 
     /// https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#the-imagebitmap-interface:transfer-receiving-steps
-    fn transfer_receiving_steps(cx: &mut CallContext, data_holder: &mut TransferDataReader) -> WebIdlResult<Ref<Self>> {
+    fn transfer_receiving_steps(
+        cx: &BrandedCallContext<'_>,
+        data_holder: &mut TransferDataReader,
+    ) -> WebIdlResult<Ref<Self>> {
         // 1. Set value's bitmap data to dataHolder.[[BitmapData]].
         let bitmap_data = read_transferred_bitmap_data(data_holder)?;
         Ok(allocate(cx.vm(), |_| Self::new(bitmap_data)))

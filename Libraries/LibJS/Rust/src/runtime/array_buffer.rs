@@ -7,7 +7,6 @@
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
-use core::num::NonZeroU64;
 use core::ops::Deref;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -18,7 +17,7 @@ use libgc_api::Trace;
 use libgc_api::capi::{GC_PRIMITIVE_STORAGE_NULL_HANDLE, GCPrimitiveStorageHandle, gc_cell_type_info};
 use num_bigint::BigInt as NumBigInt;
 
-use crate::gc::class::{ExternalMemorySize, Finalize, GcCell, define_cell};
+use crate::gc::class::{ExternalMemorySize, Finalize, GcCell, define_cell, downcast_ref};
 use crate::gc::foreign::ForeignCellSlot;
 use crate::gc::gc_ref_cell::GcRefCell;
 use crate::gc::heap::Heap;
@@ -27,11 +26,14 @@ use crate::gc::visitor::Visitor;
 use crate::gc::weak::GcWeak;
 use crate::interpreter::vm::Vm;
 use crate::layout::cell::Gc;
-use crate::layout::object::Object;
+use crate::layout::object::{Object, TYPED_ARRAY_CACHED_DATA_OFFSET_INVALID, ViewWindow};
 use crate::layout::value::Value;
 use crate::runtime::abstract_operations::ordinary_create_from_constructor_of;
 use crate::runtime::big_int::BigInt;
+use crate::runtime::byte_length::{ByteLength, ByteLengthSlot};
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::{Must, ThrowCompletionOr};
+use crate::runtime::data_view::DataView;
 use crate::runtime::error::ErrorKind;
 use crate::runtime::error_types::ErrorType;
 use crate::runtime::function_object::FunctionObject;
@@ -40,7 +42,7 @@ use crate::runtime::math_object::round_to_binary16;
 use crate::runtime::object::MayInterfereWithIndexedPropertyAccess;
 use crate::runtime::realm::Realm;
 use crate::runtime::shared_backing_store::SharedBackingStore;
-use crate::runtime::typed_array::TypedArrayBase;
+use crate::runtime::typed_array::typed_array_of_object;
 use crate::runtime::value::same_value;
 use crate::runtime::value_conversions;
 use crate::runtime::value_conversions::MAX_ARRAY_LIKE_INDEX;
@@ -153,25 +155,6 @@ impl OwnedBackingStore {
         Ok(Self {
             storage: Some(OwnedPrimitiveStorage::reserve(size, capacity, ZeroFillNewBytes::Yes)?),
         })
-    }
-
-    /// Takes over storage that an embedder gives up, or none for the null handle.
-    ///
-    /// # Safety
-    ///
-    /// A handle other than the null handle must name live storage that nothing else resizes or frees from now on.
-    pub unsafe fn adopt_handle(handle: GCPrimitiveStorageHandle) -> Self {
-        Self {
-            // SAFETY: The caller gives up the storage.
-            storage: NonZeroU64::new(handle).map(|handle| unsafe { OwnedPrimitiveStorage::adopt(handle) }),
-        }
-    }
-
-    /// Gives up the storage without freeing it, for an embedder that takes it over, and returns its handle, or the null
-    /// handle if there are no bytes.
-    pub fn into_handle(self) -> GCPrimitiveStorageHandle {
-        self.storage
-            .map_or(GC_PRIMITIVE_STORAGE_NULL_HANDLE, |storage| storage.into_handle().get())
     }
 
     /// The handle of the storage, or the null handle while there are no bytes.
@@ -722,7 +705,52 @@ pub struct ArrayBuffer {
     /// The views that cache the offset of this buffer's data in the cage, which has to be invalidated once the data
     /// moves or goes away.
     #[gc(untraced)]
-    cached_views: RefCell<Vec<GcWeak<TypedArrayBase>>>,
+    cached_views: RefCell<Vec<GcWeak<Object>>>,
+}
+
+impl ViewWindow {
+    pub fn new(length: ByteLength, byte_offset: usize) -> Self {
+        Self {
+            length: ByteLengthSlot::new(length),
+            byte_offset: Cell::new(byte_offset),
+            cached_data_offset: Cell::new(TYPED_ARRAY_CACHED_DATA_OFFSET_INVALID),
+        }
+    }
+
+    /// The window of `view` if it is a typed array or a DataView, with the buffer it views.
+    fn of_view(view: &Object) -> Option<(&ViewWindow, Gc<ArrayBuffer>)> {
+        if view.is_typed_array() {
+            let typed_array = typed_array_of_object(view);
+            return Some((&typed_array.window, typed_array.viewed_array_buffer()));
+        }
+        let data_view = downcast_ref::<Object, DataView>(view)?;
+        Some((data_view.window(), data_view.viewed_array_buffer()))
+    }
+
+    /// Caches the offset of the data of `buffer`, the buffer of the view `view` whose window this is, where the buffer
+    /// can say where that is, and registers the view with the buffer so that the buffer invalidates it once the data
+    /// moves or goes away. Invalidates the cached offset otherwise. The code that makes a view calls this once all its
+    /// slots are set, and so does code that changes them.
+    pub fn update_cached_data_offset(&self, vm: &Vm, view: Gc<Object>, buffer: Option<Gc<ArrayBuffer>>) {
+        // NB: Compiled code takes the length it reads where the offset is cached as the length of the view, which it
+        //     is for views of fixed-length buffers, whose length is never auto.
+        let Some((buffer, cached_data_offset)) = buffer
+            .filter(|_| !self.length.get().is_auto())
+            .and_then(|buffer| Some((buffer, buffer.cacheable_view_data_offset(self.byte_offset.get())?)))
+        else {
+            self.invalidate_cached_data_offset();
+            return;
+        };
+        // NB: A view with a cached offset is registered with its buffer, so only one without needs registering.
+        if self.cached_data_offset.get() == TYPED_ARRAY_CACHED_DATA_OFFSET_INVALID {
+            buffer.register_cached_view(GcWeak::new(vm.heap(), view));
+        }
+        self.cached_data_offset.set(cached_data_offset);
+    }
+
+    pub fn invalidate_cached_data_offset(&self) {
+        self.cached_data_offset.set(TYPED_ARRAY_CACHED_DATA_OFFSET_INVALID);
+    }
 }
 
 define_cell!(
@@ -1182,8 +1210,7 @@ impl ArrayBuffer {
         self.max_byte_length.get().is_none()
     }
 
-    pub fn register_cached_typed_array_view(&self, vm: &Vm, view: Gc<TypedArrayBase>) {
-        let view = GcWeak::new(vm.heap(), view);
+    fn register_cached_view(&self, view: GcWeak<Object>) {
         let mut cached_views = self.cached_views.borrow_mut();
         // NB: Views that died stay in the list until it is full, which keeps registering amortized constant time.
         if cached_views.len() == cached_views.capacity() {
@@ -1194,13 +1221,31 @@ impl ArrayBuffer {
 
     fn invalidate_cached_typed_array_view_offsets(&self) {
         let cached_views = self.cached_views.replace(Vec::new());
-        for cached_view in &cached_views {
-            if let Some(view) = cached_view.get()
-                && core::ptr::eq(view.viewed_array_buffer().as_ptr(), self)
+        for view in cached_views.iter().filter_map(GcWeak::get) {
+            // NB: A typed array may view another buffer by now, with which it registered then.
+            if let Some((window, buffer)) = ViewWindow::of_view(&view)
+                && core::ptr::eq(buffer.as_ptr(), self)
             {
-                view.invalidate_cached_data_offset();
+                window.invalidate_cached_data_offset();
             }
         }
+    }
+
+    /// The offset in the cage of the data at `byte_offset` of this buffer, which a view at that offset may cache, if
+    /// it may cache one (see `can_cache_typed_array_view_data_offset()`).
+    fn cacheable_view_data_offset(&self, byte_offset: usize) -> Option<usize> {
+        if !self.can_cache_typed_array_view_data_offset() {
+            return None;
+        }
+        let data_offset = self.data_offset();
+        if data_offset == INVALID_DATA_OFFSET {
+            return None;
+        }
+        Some(
+            data_offset
+                .checked_add(byte_offset)
+                .expect("the cached data offset does not overflow"),
+        )
     }
 
     pub fn can_cache_typed_array_view_data_offset(&self) -> bool {
@@ -1761,7 +1806,7 @@ pub fn get_array_buffer_max_byte_length_option(vm: &Vm, options: Value) -> Throw
     }
 
     // 2. Let maxByteLength be ? Get(options, "maxByteLength").
-    let max_byte_length = options.as_object().get(vm, &vm.names.maxByteLength)?;
+    let max_byte_length = options.as_object().get(vm, &NAMES.maxByteLength)?;
 
     // 3. If maxByteLength is undefined, return empty.
     if max_byte_length.is_undefined() {

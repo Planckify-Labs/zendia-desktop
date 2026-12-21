@@ -21,7 +21,7 @@ use crate::bindings::interface::{
 };
 use crate::bindings::promise::{WebIdlPromise, create_promise, reject_promise_with_exception, resolve_promise};
 use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::{Exception, WebIdlResult};
 use crate::encrypted_media_extensions::clear_key::KeyId;
 use crate::encrypted_media_extensions::media_key_session::{MediaKeySession, MediaKeySessionClosedReason};
 use crate::encrypted_media_extensions::media_key_system_access::MediaKeySessionType;
@@ -178,7 +178,7 @@ impl MediaKeys {
     // https://w3c.github.io/encrypted-media/#dom-mediakeys-createsession
     pub(crate) fn create_session(
         &self,
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         session_type: MediaKeySessionType,
     ) -> WebIdlResult<Ref<MediaKeySession>> {
         let this = self.this.get().expect("MediaKeys refer to themselves");
@@ -215,7 +215,7 @@ impl MediaKeys {
         Ok(StoredPromise::from(promise).load(cx))
     }
 
-    fn set_server_certificate_steps(&self, cx: &CallContext, server_certificate: BufferSource) -> WebIdlPromise {
+    fn set_server_certificate_steps(&self, cx: &BrandedCallContext<'_>, server_certificate: BufferSource) -> WebIdlPromise {
         let promise = create_promise(cx.vm(), self.realm);
         // SAFETY: Copying bytes neither runs script nor allocates a cell.
         let bytes = unsafe { server_certificate.with_bytes(<[u8]>::to_vec) };
@@ -455,7 +455,7 @@ impl MediaKeys {
 }
 
 // https://w3c.github.io/encrypted-media/#dom-htmlmediaelement-mediakeys
-pub(crate) fn media_keys(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Option<Ref<MediaKeys>>> {
+pub(crate) fn media_keys(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<Ref<MediaKeys>>> {
     // SAFETY: The node is a live media element, and holds a MediaKeys cell or none.
     Ok(unsafe {
         let cell = web_html_media_element_zendia_media_keys(this.as_ptr());
@@ -468,11 +468,11 @@ pub(crate) fn media_keys(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Op
 }
 
 // https://w3c.github.io/encrypted-media/#dom-htmlmediaelement-setmediakeys
-pub(crate) fn set_media_keys(
+pub(crate) fn set_media_keys<'w>(
     this: &DomNode,
-    cx: &mut CallContext,
+    cx: &mut BrandedCallContext<'w>,
     media_keys: Option<Ref<MediaKeys>>,
-) -> WebIdlResult<WebIdlPromise> {
+) -> WebIdlResult<world::Promise<'w>> {
     let vm = cx.vm();
     let promise = create_promise(vm, cx.realm());
     let element = this.as_ptr();
@@ -483,7 +483,7 @@ pub(crate) fn set_media_keys(
         && new.as_ptr() == old.as_ptr()
     {
         resolve_promise(vm, promise, Value::UNDEFINED);
-        return Ok(promise);
+        return Ok(StoredPromise::from(promise).load(cx));
     }
 
     // 5.1. If mediaKeys is already in use by another media element, reject with QuotaExceededError.
@@ -498,7 +498,7 @@ pub(crate) fn set_media_keys(
                 Utf16String::from_utf8("The MediaKeys are in use by another media element"),
             ),
         );
-        return Ok(promise);
+        return Ok(StoredPromise::from(promise).load(cx));
     }
 
     // 5.2. Dissociate previous MediaKeys.
@@ -518,5 +518,5 @@ pub(crate) fn set_media_keys(
     }
 
     resolve_promise(vm, promise, Value::UNDEFINED);
-    Ok(promise)
+    Ok(StoredPromise::from(promise).load(cx))
 }

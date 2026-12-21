@@ -20,11 +20,14 @@ use libjs_rust::api::{ArrayBuffer, ArrayBufferShared, Gc, Object, PrimitiveStrin
 use crate::bindings::conversions::{BufferSource, UsvString};
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
-use crate::bindings::event_target::{CppEvent, CppEventTarget, GetTheParent};
+use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::interface::{
     InterfaceCell, Wrappable, allocate, cell_from_abi, cell_into_abi, with_temporary_execution_context, wrap,
 };
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::world::with_call_context;
+use crate::bindings::{Exception, WebIdlResult};
+use crate::dom::event::Event;
 use crate::file_api::blob::{AnyBlob, Blob};
 use crate::html::message_event::{MessageEvent, MessageEventInit};
 use crate::web_sockets::web_socket::BinaryType;
@@ -130,72 +133,72 @@ impl GetTheParent for RTCDataChannel {
 
 impl RTCDataChannel {
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-label
-    pub(crate) fn label(&self, _: &mut CallContext) -> WebIdlResult<UsvString> {
+    pub(crate) fn label(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
         Ok(UsvString::from_utf16_string(&self.label))
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-ordered
-    pub(crate) fn ordered(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn ordered(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.ordered)
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-maxpacketlifetime
-    pub(crate) fn max_packet_life_time(&self, _: &mut CallContext) -> WebIdlResult<Option<u16>> {
+    pub(crate) fn max_packet_life_time(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<u16>> {
         Ok(self.max_packet_life_time)
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-maxretransmits
-    pub(crate) fn max_retransmits(&self, _: &mut CallContext) -> WebIdlResult<Option<u16>> {
+    pub(crate) fn max_retransmits(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<u16>> {
         Ok(self.max_retransmits)
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-protocol
-    pub(crate) fn protocol(&self, _: &mut CallContext) -> WebIdlResult<UsvString> {
+    pub(crate) fn protocol(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
         Ok(UsvString::from_utf16_string(&self.protocol))
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-negotiated
-    pub(crate) fn negotiated(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn negotiated(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.negotiated)
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-id
-    pub(crate) fn id(&self, _: &mut CallContext) -> WebIdlResult<Option<u16>> {
+    pub(crate) fn id(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<u16>> {
         Ok(self.id)
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-readystate
-    pub(crate) fn ready_state(&self, _: &mut CallContext) -> WebIdlResult<RTCDataChannelState> {
+    pub(crate) fn ready_state(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<RTCDataChannelState> {
         Ok(self.ready_state.get())
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-bufferedamount
-    pub(crate) fn buffered_amount(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn buffered_amount(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(self.buffered_amount.get())
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-bufferedamountlowthreshold
-    pub(crate) fn buffered_amount_low_threshold(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn buffered_amount_low_threshold(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(self.buffered_amount_low_threshold.get())
     }
 
-    pub(crate) fn set_buffered_amount_low_threshold(&self, _: &mut CallContext, value: u32) -> WebIdlResult<()> {
+    pub(crate) fn set_buffered_amount_low_threshold(&self, _: &BrandedCallContext<'_>, value: u32) -> WebIdlResult<()> {
         self.buffered_amount_low_threshold.set(value);
         Ok(())
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-datachannel-binarytype
-    pub(crate) fn binary_type(&self, _: &mut CallContext) -> WebIdlResult<BinaryType> {
+    pub(crate) fn binary_type(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<BinaryType> {
         Ok(self.binary_type.get())
     }
 
-    pub(crate) fn set_binary_type(&self, _: &mut CallContext, binary_type: BinaryType) -> WebIdlResult<()> {
+    pub(crate) fn set_binary_type(&self, _: &BrandedCallContext<'_>, binary_type: BinaryType) -> WebIdlResult<()> {
         self.binary_type.set(binary_type);
         Ok(())
     }
 
     // https://w3c.github.io/webrtc-pc/#dom-rtcdatachannel-close
-    pub(crate) fn close(&self, _: &mut CallContext) -> WebIdlResult<()> {
+    pub(crate) fn close(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<()> {
         if matches!(
             self.ready_state.get(),
             RTCDataChannelState::Closing | RTCDataChannelState::Closed
@@ -211,7 +214,7 @@ impl RTCDataChannel {
     }
 
     // https://www.w3.org/TR/webrtc/#dom-rtcdatachannel-send
-    pub(crate) fn send(&self, _: &mut CallContext, data: USVStringOrBlobOrBufferSource) -> WebIdlResult<()> {
+    pub(crate) fn send(&self, _: &BrandedCallContext<'_>, data: USVStringOrBlobOrBufferSource) -> WebIdlResult<()> {
         // 1. Let channel be the RTCDataChannel object on which data is to be sent.
         // 2. Set channel.[[IsTransferable]] to false.
         self.is_transferable.set(false);
@@ -263,7 +266,7 @@ impl RTCDataChannel {
 
     fn fire_simple_event(&self, event_name: &str) {
         self.event_target
-            .dispatch_event(&CppEvent::create(self.realm, event_name, false, false, false));
+            .dispatch_event(Event::create(self.realm, event_name, false, false, false));
     }
 }
 
@@ -376,7 +379,7 @@ pub unsafe extern "C" fn web_rust_rtc_data_channel_on_message(
         } else if !blob.is_null() {
             // SAFETY: The caller passes the live cell of a Blob.
             let blob = unsafe { cell_from_abi::<Blob>(blob) };
-            Value::from_object(wrap(&CallContext::new(vm, realm), blob))
+            Value::from_object(with_call_context(vm, realm, |cx| wrap(cx, blob)))
         } else {
             Value::from_object(
                 ArrayBuffer::create_from_bytes(vm, realm, bytes.as_slice(), ArrayBufferShared::No).upcast::<Object>(),
@@ -385,6 +388,6 @@ pub unsafe extern "C" fn web_rust_rtc_data_channel_on_message(
         let mut event_init = MessageEventInit::new(vm);
         event_init.data = data.into();
         let event = MessageEvent::create(vm, realm, &Utf16String::from_ascii(b"message"), event_init, None);
-        channel.event_target.dispatch_event(event.event());
+        channel.event_target.dispatch_event(event);
     });
 }

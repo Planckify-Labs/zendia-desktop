@@ -19,11 +19,11 @@ use libjs_rust::api::{Gc, Realm, Trace, Value, Vm};
 use crate::bindings::conversions::{CppInterface, window_proxy_of_realm};
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
-use crate::bindings::event_target::{CppEventTarget, GetTheParent, current_high_resolution_time};
+use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate, cell_into_abi};
 use crate::bindings::promise::{WebIdlPromise, create_promise, promise_from_abi, resolve_promise};
 use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::{Exception, WebIdlResult};
 use crate::dom::event::EventInit;
 use crate::picture_in_picture::document_picture_in_picture_event::DocumentPictureInPictureEvent;
 
@@ -162,7 +162,7 @@ impl DocumentPictureInPicture {
     }
 
     /// https://wicg.github.io/document-picture-in-picture/#dom-documentpictureinpicture-window
-    pub(crate) fn window(&self, cx: &mut CallContext) -> WebIdlResult<Option<CppInterface>> {
+    pub(crate) fn window(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<Option<CppInterface>> {
         // The window getter steps are: If this's last-opened window is not null and its navigable is not null, return
         // it; otherwise return null.
         // SAFETY: The Window is live; LibWeb returns null or a live WindowProxy.
@@ -187,7 +187,7 @@ impl DocumentPictureInPicture {
         resolve_promise(vm, promise, Value::from_object(window.wrapper()));
         let event = DocumentPictureInPictureEvent::create(
             vm,
-            current_high_resolution_time(self.realm),
+            self.realm,
             &Utf16String::from_utf8(ENTER),
             &EventInit {
                 bubbles: false,
@@ -196,7 +196,7 @@ impl DocumentPictureInPicture {
             },
             window,
         );
-        self.event_target.dispatch_event(event.event());
+        self.event_target.dispatch_event(event);
     }
 }
 

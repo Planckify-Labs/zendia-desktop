@@ -13,4 +13,5 @@ pub(crate) enum PolicyControlledFeature {
     Geolocation = 7,
     PublickeyCredentialsCreate = 10,
     PublickeyCredentialsGet = 11,
+    WebShare = 13,
 }

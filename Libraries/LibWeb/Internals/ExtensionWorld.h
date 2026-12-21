@@ -59,6 +59,18 @@ public:
     static JS::Value wrap_in_realm(JS::Realm&, Bindings::Wrappable&);
     // Invokes a callback with one string argument, reporting what it throws.
     static void invoke_with_string(WebIDL::CallbackType&, Utf16View);
+    // Helpers bridging to LibJS Rust for extension & embedder worlds.
+    static JS::Value make_string(Utf16View);
+    static bool is_function(JS::Value);
+    static JS::ThrowCompletionOr<JS::Value> call(JS::Value function, JS::Value this_value, ReadonlySpan<JS::Value> arguments = {});
+    static void delete_property(JS::Object&, Utf16View key);
+    enum class PromiseState : u8 {
+        Pending = 0,
+        Fulfilled = 1,
+        Rejected = 2,
+    };
+    static Optional<PromiseState> inspect_promise(JS::Value, JS::Value& result_out);
+    static void perform_promise_then(JS::Value promise, JS::Value on_fulfilled, JS::Value on_rejected);
     Bindings::WrapperWorld& wrapper_world() const { return m_wrapper_world; }
     // The WindowProxy that is this world's `window`.
     JS::Object& window_proxy_object() const;

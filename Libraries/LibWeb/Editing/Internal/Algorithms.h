@@ -6,117 +6,12 @@
 
 #pragma once
 
-#include <AK/Utf16FlyString.h>
-#include <AK/Vector.h>
-#include <LibGC/RootVector.h>
-#include <LibWeb/DOM/Range.h>
+#include <AK/RefPtr.h>
+#include <LibGC/Ptr.h>
 #include <LibWeb/Forward.h>
-#include <LibWeb/Selection/Selection.h>
 
 namespace Web::Editing {
 
-// https://w3c.github.io/editing/docs/execCommand/#record-the-values
-struct RecordedNodeValue {
-    GC::Ref<DOM::Node> node;
-    Utf16FlyString command;
-    Optional<Utf16String> specified_command_value;
-
-    void visit_edges(GC::Cell::Visitor& visitor) { visitor.visit(node); }
-};
-
-// https://w3c.github.io/editing/docs/execCommand/#record-current-states-and-values
-struct RecordedOverride {
-    Utf16FlyString command;
-    Variant<Utf16String, bool> value;
-};
-
-// https://w3c.github.io/editing/docs/execCommand/#selection's-list-state
-enum class SelectionsListState : u8 {
-    Ol,
-    Ul,
-    Mixed,
-    MixedOl,
-    MixedUl,
-    None,
-};
-
-using Selection::Selection;
-
-inline DOM::BoundaryPoint equivalent_point(DOM::BoundaryPoint point, DOM::RustFFI::EquivalentPoint which)
-{
-    DOM::RustFFI::EditingBoundaryPoint result {};
-    DOM::RustFFI::rust_editing_equivalent_point(point.node.ptr(), point.offset, which, &result);
-    return { *result.node, result.offset };
-}
-
-inline DOM::BoundaryPoint end_boundary_of_node(DOM::Node& node)
-{
-    DOM::RustFFI::EditingBoundaryPoint result {};
-    DOM::RustFFI::rust_editing_end_boundary_of_node(&node, &result);
-    return { *result.node, result.offset };
-}
-
-inline void canonicalize_whitespace(DOM::BoundaryPoint point, DOM::RustFFI::CanonicalizeWhitespaceMode mode)
-{
-    DOM::RustFFI::rust_editing_canonicalize_whitespace(point.node.ptr(), point.offset, mode);
-}
-
-// Below algorithms are specified here:
-// https://w3c.github.io/editing/docs/execCommand/#assorted-common-algorithms
-
-GC::Ptr<DOM::Range> active_range(DOM::Document const&);
-void autolink(DOM::BoundaryPoint);
-bool element_changes_formatting(DOM::Element&);
-void canonicalize_collapsed_selection_for_editing(Selection&);
-bool white_space_is_from_default_style(GC::Ref<DOM::Node>);
-GC::RootVector<GC::Ref<DOM::Node>> clear_the_value(Utf16FlyString const&, GC::Ref<DOM::Element>);
-Optional<Utf16String> effective_command_value(GC::Ptr<DOM::Node>, Utf16FlyString const& command);
-void delete_the_selection(Selection&, bool block_merging = true, bool strip_wrappers = true, Selection::Direction = Selection::Direction::Forwards);
-void fix_disallowed_ancestors_of_node(GC::Ref<DOM::Node>);
-void force_the_value(GC::Ref<DOM::Node>, Utf16FlyString const&, Optional<Utf16View>);
-void indent(GC::RootVector<GC::Ref<DOM::Node>>);
-struct CaretTextPosition {
-    GC::Ref<DOM::Text> text;
-    size_t offset { 0 };
-    bool is_collapsed { false };
-};
-Optional<CaretTextPosition> caret_text_position(DOM::Document&);
-Optional<Utf16FlyString const&> formattable_block_name_from_utf16(Utf16View);
-void justify_the_selection(DOM::Document&, DOM::RustFFI::JustifyAlignment);
-void move_node_preserving_ranges(GC::Ref<DOM::Node>, GC::Ref<DOM::Node> new_parent, u32 new_index);
-void unwrap_node_preserving_ranges(GC::Ref<DOM::Node>);
-void normalize_sublists_in_node(GC::Ref<DOM::Node>);
-void outdent(GC::Ref<DOM::Node>);
-void push_down_values(Utf16FlyString const&, GC::Ref<DOM::Node>, Optional<Utf16View>);
-Vector<RecordedOverride> record_current_overrides(DOM::Document const&);
-void restore_overrides_that_add_formatting(DOM::Document&, Vector<RecordedOverride> const&);
-Vector<RecordedOverride> record_current_states_and_values(DOM::Document const&);
-GC::RootVector<RecordedNodeValue> record_the_values_of_nodes(Vector<GC::Ref<DOM::Node>> const&);
-void remove_node_preserving_its_descendants(GC::Ref<DOM::Node>);
-void reorder_modifiable_descendants(GC::Ref<DOM::Node>, Utf16FlyString const&, Optional<Utf16View>);
-void restore_states_and_values(DOM::Document&, Vector<RecordedOverride> const&);
-void restore_the_values_of_nodes(Vector<RecordedNodeValue> const&);
-SelectionsListState selections_list_state(DOM::Document const&);
-void set_the_selections_value(DOM::Document&, Utf16FlyString const&, Optional<Utf16View>);
-GC::Ref<DOM::Element> set_the_tag_name(GC::Ref<DOM::Element>, Utf16FlyString const&);
-Optional<Utf16String> specified_command_value(GC::Ref<DOM::Element>, Utf16FlyString const& command);
-void split_the_parent_of_nodes(Vector<GC::Ref<DOM::Node>> const&);
-void toggle_lists(DOM::Document&, Utf16FlyString const&);
-bool values_are_equivalent(Utf16FlyString const&, Optional<Utf16View>, Optional<Utf16View>);
-bool values_are_loosely_equivalent(Utf16FlyString const&, Optional<Utf16View>, Optional<Utf16View>, GC::Ref<DOM::Node> context);
-enum class PreservePrecedingLineBreak {
-    No,
-    Yes,
-};
-GC::Ptr<DOM::Node> wrap(GC::RootVector<GC::Ref<DOM::Node>>, Function<bool(GC::Ref<DOM::Node>)> sibling_criteria, Function<GC::Ptr<DOM::Node>()> new_parent_instructions, PreservePrecedingLineBreak = PreservePrecedingLineBreak::No);
-
-// Utility methods:
-
-void for_each_node_effectively_contained_in_range(GC::Ptr<DOM::Range>, DOM::RustFFI::EffectivelyContainedFilter, Function<TraversalDecision(GC::Ref<DOM::Node>)>);
-Array<Utf16View, 7> named_font_sizes();
-Optional<CSS::Display> resolved_display(GC::Ref<DOM::Node>);
-Optional<CSS::Keyword> resolved_keyword(GC::Ref<DOM::Node>, CSS::PropertyID);
 RefPtr<CSS::StyleValue const> resolved_value(GC::Ref<DOM::Node>, CSS::PropertyID);
-void take_the_action_for_command(DOM::Document&, Utf16FlyString const&, Utf16View);
 
 }

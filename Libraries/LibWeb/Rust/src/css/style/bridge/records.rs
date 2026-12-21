@@ -8,22 +8,12 @@ use super::*;
 use crate::css::ffi_support::{ArcRef, OwnedArc};
 use crate::css::style::pipeline::Record;
 
-/// The record the host holds for a base or live animation-overlay record, which the engine holds while it holds the
-/// identity, or null for an identity it does not hold. The host counts a reference to it to hold it longer.
+/// Whether a box with these groups loads or observes images, when the caller has no record flags.
 #[unsafe(no_mangle)]
-pub extern "C" fn style_engine_host_record(
-    host: &DocumentHost,
-    read: &crate::render_state::BegunRead,
-    style_record: u64,
-) -> *const Record {
-    if let Some(record) = crate::css::style::engine_calls::known_host_record(host, style_record) {
-        return record;
-    }
-    let record = with_engine(read, host, |engine| host_record(engine, style_record));
-    if !record.is_null() {
-        host.engine_memo().views.set(style_record, record);
-    }
-    record
+pub extern "C" fn style_engine_groups_hold_image_values(
+    groups: Option<&crate::css::computed_value_views::StyleRecordGroups>,
+) -> bool {
+    groups.is_some_and(|groups| groups.0.holds_image_values())
 }
 
 /// The record `engine` holds for the host for `style_record`, or null.
@@ -191,10 +181,15 @@ pub enum FfiPseudoElementRecordDemand {
     CssomRead,
     /// A read-only read of what the pseudo-element computes to, whether or not it generates a box.
     ReadOnly,
+    /// A read-only read of the starting style of a pseudo-element that generates a box: what it
+    /// computes to with the rules inside `@starting-style` applied as well, against its element's
+    /// after-change style.
+    /// https://drafts.csswg.org/css-transitions-2/#starting-style
+    StartingStyle,
 }
 
 impl FfiPseudoElementRecordDemand {
-    const ALL: [Self; 2] = [Self::CssomRead, Self::ReadOnly];
+    const ALL: [Self; 3] = [Self::CssomRead, Self::ReadOnly, Self::StartingStyle];
 
     /// The demand numbered `raw`, as the host passes it.
     pub(crate) fn from_raw(raw: u32) -> Option<Self> {

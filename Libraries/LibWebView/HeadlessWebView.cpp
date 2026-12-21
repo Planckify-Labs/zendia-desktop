@@ -5,6 +5,7 @@
  */
 
 #include <LibCore/EventLoop.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/PictureInPictureWindow.h>
 
@@ -54,22 +55,24 @@ NonnullOwnPtr<PictureInPictureWindow> HeadlessWebView::create_picture_in_picture
     return make<HeadlessPictureInPictureWindow>(size, move(view));
 }
 
-ErrorOr<NonnullOwnPtr<HeadlessWebView>> HeadlessWebView::try_create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, IsPrivate is_private)
+ErrorOr<NonnullOwnPtr<HeadlessWebView>> HeadlessWebView::try_create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, IsPrivate is_private, bool is_extension_background_page)
 {
     auto view = adopt_own(*new HeadlessWebView(move(theme), window_size, is_private));
+    view->m_is_extension_background_page = is_extension_background_page;
     TRY(view->initialize_tab(Web::HTML::VisibilityState::Visible));
 
     return view;
 }
 
-NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, IsPrivate is_private)
+NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, IsPrivate is_private, bool is_extension_background_page)
 {
-    return MUST(try_create(move(theme), window_size, is_private));
+    return MUST(try_create(move(theme), window_size, is_private, is_extension_background_page));
 }
 
 NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create_child(HeadlessWebView& parent, CanonicalTraversable& traversable, IsOwnedByParent is_owned_by_parent)
 {
     auto view = adopt_own(*new HeadlessWebView(parent.m_theme, parent.m_viewport_size, parent.is_private()));
+    view->set_echo_server_hostname(parent.echo_server_hostname());
     if (is_owned_by_parent == IsOwnedByParent::Yes)
         view->set_owner_view(parent);
 
@@ -85,6 +88,8 @@ HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSi
 {
     // A headless window is exactly its viewport, so every page gets the viewport as its window size.
     m_window_size = viewport_size.to_type<int>();
+    // NB: A headless view is a window of its own, and the one tab of a window is its current tab.
+    set_current_tab_of_window(true);
 
     on_new_web_view = [this](auto, auto, CanonicalTraversable& traversable) {
         auto web_view = HeadlessWebView::create_child(*this, traversable);
@@ -140,6 +145,13 @@ HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSi
 
     on_request_alert = [this](auto const&) {
         m_pending_dialog = Web::PendingDialog::Alert;
+    };
+
+    // The prompt stays open in a browser that WebDriver controls, like the dialog of a page. Any other browser without
+    // a UI has nobody to give credentials.
+    on_request_authentication = [this](auto request_id, auto const&, auto) {
+        if (!Application::browser_options().webdriver_browser_endpoint.has_value())
+            authentication_closed(request_id, {});
     };
 
     on_request_confirm = [this](auto const&) {
@@ -248,6 +260,7 @@ ViewImplementation* HeadlessWebView::create_view_for_new_tab_or_window(IsPrivate
         dbgln("Failed to create a view for a new tab or window: {}", view.error());
         return nullptr;
     }
+    view.value()->set_echo_server_hostname(echo_server_hostname());
     return &adopt_child_web_view(view.release_value());
 }
 

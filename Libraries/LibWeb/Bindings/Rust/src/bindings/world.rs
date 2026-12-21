@@ -37,13 +37,13 @@
 //! - The conversions of `world_value`, and `unsafe` code anywhere in the crate.
 
 use core::marker::PhantomData;
-use core::ops::Deref;
 
 use ak::{Utf16FlyString, Utf16String};
 use libjs_rust::api::{
     self as raw, Array, Gc, MarkedVec, PropertyKey, ThrowCompletionOr, Trace, Visitor, Vm,
     create_iterator_result_object,
 };
+use libweb_rust::dom::bindings::OnMainThreadByContract;
 
 use crate::bindings::conversions::{ByteString, CppInterface, ToJs, UsvString};
 use crate::bindings::dom_node::{DomNode, wrap_node};
@@ -54,7 +54,9 @@ use crate::bindings::promise::{
 };
 use crate::bindings::realm_data::is_of_another_world;
 use crate::bindings::world_value::{
-    operation_promise_object_for_world_of_call, promise_object_for_world_of_call, value_for_world_of_call,
+    operation_promise_object_for_world_of_call, promise_object_for_world_of_call,
+    same_platform_object_in_realm as same_platform_object_in_realm_of, set_value_for_world_of_call,
+    value_for_world_of_call,
 };
 use crate::bindings::{CallContext, Exception, WebIdlResult};
 
@@ -70,7 +72,7 @@ pub(crate) struct Value<'w> {
     brand: Brand<'w>,
 }
 
-impl Value<'_> {
+impl<'w> Value<'w> {
     pub(crate) const UNDEFINED: Self = Self::new(raw::Value::UNDEFINED);
     pub(crate) const NULL: Self = Self::new(raw::Value::NULL);
 
@@ -89,6 +91,11 @@ impl Value<'_> {
 
     pub(crate) fn is_undefined(self) -> bool {
         self.value.is_undefined()
+    }
+
+    /// The object that the value is, which is of the world of the value too.
+    pub(crate) fn as_object(self) -> Option<Object<'w>> {
+        self.value.is_object().then(|| Object::new(self.value.as_object()))
     }
 }
 
@@ -125,22 +132,47 @@ impl<T> Object<'_, T> {
 /// A Promise object of the wrapper world of the call whose context has the brand `'w`.
 pub(crate) type Promise<'w> = Object<'w, raw::Promise>;
 
-/// The context of a call whose values are branded with `'w`: a `CallContext`, which unbranded code takes as it is, and
-/// the brand. There is only ever one context of a brand, which `CallContext::with_brand()` creates.
-// NB: The context derefs to the CallContext but does not deref mutably, as replacing it through a mutable reference
-//     would change the realm, and with it the world, that the values of the brand are of.
+/// The context of a call whose values are branded with `'w`: a `CallContext`, which only the bindings see, and the
+/// brand. There is only ever one context of a brand, which `CallContext::with_brand()` creates.
+// NB: The context gives no mutable access to its CallContext, as replacing it would change the realm, and with it the
+//     world, that the values of the brand are of.
 pub(crate) struct BrandedCallContext<'w> {
     call_context: CallContext<'w>,
     brand: Brand<'w>,
 }
 
-impl<'w> Deref for BrandedCallContext<'w> {
-    type Target = CallContext<'w>;
+impl<'w> BrandedCallContext<'w> {
+    /// The VM of the call.
+    pub(crate) fn vm(&self) -> &'w Vm {
+        self.call_context.vm()
+    }
 
-    fn deref(&self) -> &CallContext<'w> {
+    /// The realm that the call creates its results in.
+    pub(crate) fn realm(&self) -> Gc<raw::Realm> {
+        self.call_context.realm()
+    }
+
+    /// Runs the steps with a context of the same realm whose values carry a brand that no other call has.
+    pub(crate) fn with_brand<R>(&self, steps: impl for<'v> FnOnce(&mut BrandedCallContext<'v>) -> R) -> R {
+        self.call_context.with_brand(steps)
+    }
+
+    /// The context without its brand, for the code of the bindings that does not take branded values yet.
+    pub(in crate::bindings) fn call_context(&self) -> &CallContext<'w> {
         &self.call_context
     }
 }
+
+/// The proof that a call that holds `_vm` runs on the main thread: a VM is neither Send nor Sync, so it is reached only
+/// on the thread that owns it, the main thread of the agent, whose DOM the bindings reach.
+pub(crate) fn on_main_thread(_vm: &Vm) -> OnMainThreadByContract {
+    // SAFETY: See above.
+    unsafe { OnMainThreadByContract::new() }
+}
+
+// SAFETY: A context borrows the VM of the call, which is neither Send nor Sync, so it exists only on the thread that
+//         owns the VM: the main thread of the agent, whose DOM the bindings reach.
+unsafe impl libweb_rust::dom::bindings::OnMainThread for &BrandedCallContext<'_> {}
 
 impl CallContext<'_> {
     /// Runs the steps with a context of the same realm whose values carry a brand that no other call has.
@@ -150,6 +182,16 @@ impl CallContext<'_> {
             brand: PhantomData,
         })
     }
+}
+
+/// Runs the steps with a context of the realm whose values carry a brand that no other call has, for the steps that
+/// run outside a call of the bindings, such as those of a task.
+pub(crate) fn with_call_context<R>(
+    vm: &Vm,
+    realm: Gc<raw::Realm>,
+    steps: impl for<'w> FnOnce(&BrandedCallContext<'w>) -> R,
+) -> R {
+    CallContext::new(vm, realm).with_brand(|cx| steps(cx))
 }
 
 impl<'w> BrandedCallContext<'w> {
@@ -163,16 +205,45 @@ impl<'w> BrandedCallContext<'w> {
         Value::new(argument)
     }
 
+    /// The object of an argument of the call, branded as an object of its world.
+    ///
+    /// # Safety
+    ///
+    /// As argument_unchecked(): the object must be the value of an argument that script passed to the call.
+    pub(in crate::bindings) unsafe fn object_argument_unchecked(&self, argument: Gc<raw::Object>) -> Object<'w> {
+        Object::new(argument)
+    }
+
     /// The promise that the C++ steps of an operation return, which is for the call alone, as script of the world of
     /// the call sees it: the promise itself if it is of that world, and else the promise of the realm of the call that
     /// mirrors it, which reports its rejection in place of the promise. Only the bindings call this.
     pub(in crate::bindings) fn operation_promise(&self, promise: Gc<raw::Promise>) -> Promise<'w> {
-        Object::new(operation_promise_object_for_world_of_call(self, promise))
+        Object::new(operation_promise_object_for_world_of_call(self.call_context(), promise))
     }
 
     /// The JS value of a result of the call, for the generated bindings to return to script.
     pub(in crate::bindings) fn return_value(&self, result: impl ReturnValue<'w>) -> raw::Value {
         result.into_raw_value()
+    }
+}
+
+/// A script value of any wrapper world, which an operation that is [ReturnsValuesOfOtherWorlds] returns to script of
+/// the world of the call as it is, see Meta/Generators/libweb_bindings/REALM_POLICY.md: a test hook that reaches into
+/// another world on purpose.
+// NB: It is no ReturnValue, so that no other member can return it: the generated bindings take it only from such an
+//     operation. Meta/Linters/check_libweb_raw_script_values.py allows only this module and the Internals object of
+//     tests to name it.
+pub(crate) struct ValueOfOtherWorlds(raw::Value);
+
+impl ValueOfOtherWorlds {
+    pub(crate) fn new(value: raw::Value) -> Self {
+        Self(value)
+    }
+
+    /// The JS value, for the generated bindings of an operation that is [ReturnsValuesOfOtherWorlds] alone to return to
+    /// script as it is.
+    pub(in crate::bindings) fn into_value_for_script(self) -> raw::Value {
+        self.0
     }
 }
 
@@ -231,7 +302,14 @@ impl StoredValue {
     ///
     /// This may run script, as the structured clone runs getters: hold no borrow across it.
     pub(crate) fn load<'w>(self, cx: &BrandedCallContext<'w>) -> Value<'w> {
-        Value::new(value_for_world_of_call(cx, self.0))
+        Value::new(value_for_world_of_call(cx.call_context(), self.0))
+    }
+
+    /// Makes `object`, an object of the realm of the call, what load() returns there from now on in place of the clone
+    /// of the value, which is a value of another world that cannot be cloned, as for an attribute that is [SameObject]
+    /// and returns an object of its own then.
+    pub(crate) fn keep_in_place_of_clone(self, cx: &BrandedCallContext<'_>, object: Gc<raw::Object>) {
+        set_value_for_world_of_call(cx.call_context(), self.0, raw::Value::from_object(object));
     }
 
     /// The value as load() returns it, except that a Promise is the promise that StoredPromise::load() returns. This
@@ -240,7 +318,10 @@ impl StoredValue {
         if self.0.is_object()
             && let Some(promise) = self.0.as_object().downcast::<raw::Promise>()
         {
-            return Value::new(raw::Value::from_object(promise_object_for_world_of_call(cx, promise)));
+            return Value::new(raw::Value::from_object(promise_object_for_world_of_call(
+                cx.call_context(),
+                promise,
+            )));
         }
         self.load(cx)
     }
@@ -257,6 +338,12 @@ impl StoredValue {
     pub(crate) fn raw(self) -> raw::Value {
         self.0
     }
+
+    /// The values without a world, as raw() returns each, without a copy.
+    pub(crate) fn raw_values(values: &[Self]) -> &[raw::Value] {
+        // SAFETY: StoredValue is a transparent wrapper of a raw value.
+        unsafe { ak::slice_from_raw_parts(values.as_ptr().cast::<raw::Value>(), values.len()) }
+    }
 }
 
 /// NB: Storing a value of any world is safe, as loading it converts it for the world that loads it.
@@ -268,14 +355,14 @@ impl From<raw::Value> for StoredValue {
 
 /// A stored value converted for the world of the realm of the context.
 impl ToJs for StoredValue {
-    fn to_js(self, cx: &CallContext) -> ThrowCompletionOr<raw::Value> {
+    fn to_js(self, cx: &BrandedCallContext<'_>) -> ThrowCompletionOr<raw::Value> {
         Ok(cx.with_brand(|cx| self.load(cx).raw()))
     }
 }
 
 /// A promise that an object keeps beyond the call that created it, which it returns to script of every world as that
 /// world may see it.
-#[derive(Clone, Copy, Trace)]
+#[derive(Clone, Copy, PartialEq, Eq, Trace)]
 #[repr(transparent)]
 pub(crate) struct StoredPromise(WebIdlPromise);
 
@@ -285,10 +372,35 @@ impl StoredPromise {
         Self(create_promise(vm, realm))
     }
 
+    /// A new promise in the realm, resolved with the value, https://webidl.spec.whatwg.org/#a-promise-resolved-with
+    pub(crate) fn create_resolved(vm: &Vm, realm: Gc<raw::Realm>, value: impl ToWorldValue) -> Self {
+        let promise = Self::create(vm, realm);
+        promise.resolve(vm, value);
+        promise
+    }
+
+    /// A new promise in the realm, rejected with the reason, https://webidl.spec.whatwg.org/#a-promise-rejected-with
+    pub(crate) fn create_rejected(vm: &Vm, realm: Gc<raw::Realm>, reason: impl ToWorldValue) -> Self {
+        let promise = Self::create(vm, realm);
+        promise.reject(vm, reason);
+        promise
+    }
+
+    /// A new promise in the realm, rejected with the exception, which is created in that realm,
+    /// https://webidl.spec.whatwg.org/#a-promise-rejected-with
+    pub(crate) fn create_rejected_with_exception(vm: &Vm, realm: Gc<raw::Realm>, exception: Exception) -> Self {
+        let promise = Self::create(vm, realm);
+        promise.reject_with_exception(vm, exception);
+        promise
+    }
+
     /// The promise as script of the world of the call sees it: the promise itself if it is of that world, and else the
     /// promise of the realm of the call that mirrors it.
     pub(crate) fn load<'w>(self, cx: &BrandedCallContext<'w>) -> Promise<'w> {
-        Object::new(promise_object_for_world_of_call(cx, promise_object(self.0)))
+        Object::new(promise_object_for_world_of_call(
+            cx.call_context(),
+            promise_object(self.0),
+        ))
     }
 
     /// The realm of the promise, which its reactions run in.
@@ -328,7 +440,7 @@ impl StoredPromise {
         on_rejected: Option<ReactionSteps<C>>,
     ) -> Self {
         fn upon_fulfillment<C: Copy>(
-            cx: &CallContext,
+            cx: &BrandedCallContext<'_>,
             reaction: Reaction<C>,
             value: raw::Value,
         ) -> WebIdlResult<raw::Value> {
@@ -338,7 +450,7 @@ impl StoredPromise {
             cx.with_brand(|cx| Ok(steps(cx, reaction.captures, value.to_world_value(cx))?.value))
         }
         fn upon_rejection<C: Copy>(
-            cx: &CallContext,
+            cx: &BrandedCallContext<'_>,
             reaction: Reaction<C>,
             reason: raw::Value,
         ) -> WebIdlResult<raw::Value> {
@@ -413,7 +525,7 @@ impl From<WebIdlPromise> for StoredPromise {
 }
 
 impl ToJs for StoredPromise {
-    fn to_js(self, cx: &CallContext) -> ThrowCompletionOr<raw::Value> {
+    fn to_js(self, cx: &BrandedCallContext<'_>) -> ThrowCompletionOr<raw::Value> {
         Ok(cx.with_brand(|cx| raw::Value::from_object(self.load(cx).raw())))
     }
 }
@@ -526,13 +638,14 @@ impl<T: ToWorldValue + Trace + Clone + 'static> ToWorldValue for &MarkedVec<'_, 
     }
 }
 
-/// Types whose ToJs conversion makes a primitive, which is of every world.
+/// Types whose ToJs conversion makes a primitive, which is of every world. `$reason` is why the conversion does not
+/// throw.
 macro_rules! primitive_to_world_value {
-    ($($type:ty),*) => {
+    ($reason:literal: $($type:ty),*) => {
         $(
             impl ToWorldValue for $type {
                 fn to_world_value<'w>(self, cx: &BrandedCallContext<'w>) -> Value<'w> {
-                    Value::new(self.to_js(cx).expect("converting a primitive to a JS value does not throw"))
+                    Value::new(self.to_js(cx).expect($reason))
                 }
             }
         )*
@@ -540,6 +653,7 @@ macro_rules! primitive_to_world_value {
 }
 
 primitive_to_world_value!(
+    "converting a primitive other than a string to a JS value does not throw":
     (),
     bool,
     u8,
@@ -550,7 +664,13 @@ primitive_to_world_value!(
     i64,
     u64,
     f32,
-    f64,
+    f64
+);
+
+// NB: Converting a string throws if it is longer than a JS string can be. This conversion cannot throw, so such a
+//     string aborts here, as it does wherever a string is created without checking its length first.
+primitive_to_world_value!(
+    "a string converted for a world is within the length limit of a JS string":
     Utf16String,
     Utf16FlyString,
     UsvString,
@@ -604,9 +724,7 @@ impl<'a> CallbackArguments for &'a [StoredValue] {
     type Values = ListValues<'a>;
 
     fn to_world_values(self, cx: &BrandedCallContext<'_>) -> Self::Values {
-        // SAFETY: StoredValue is a transparent wrapper of a raw value.
-        let values = unsafe { ak::slice_from_raw_parts(self.as_ptr().cast::<raw::Value>(), self.len()) };
-        values.to_world_values(cx)
+        StoredValue::raw_values(self).to_world_values(cx)
     }
 }
 
@@ -689,4 +807,13 @@ impl<T: ToWorldValue> ToWorldValue for IteratorResult<T> {
 /// promises they wait for in a promise of the realm, and for the values that exceptions throw into the realm.
 pub(in crate::bindings) fn value_for_world_of_realm(vm: &Vm, realm: Gc<raw::Realm>, value: raw::Value) -> raw::Value {
     CallContext::new(vm, realm).with_brand(|cx| value.to_world_value(cx).value)
+}
+
+/// The wrapper in the realm of the same platform object as the object, if it is one, which no script runs to find.
+pub(crate) fn same_platform_object_in_realm(
+    vm: &Vm,
+    realm: Gc<raw::Realm>,
+    object: Gc<raw::Object>,
+) -> Option<Gc<raw::Object>> {
+    same_platform_object_in_realm_of(vm, realm, object)
 }

@@ -6,6 +6,7 @@
 
 use core::fmt::Write;
 use core::ops::Deref;
+use liballocator::Vector;
 
 use ak::Utf16String;
 use libgc_api::Trace;
@@ -16,6 +17,7 @@ use crate::layout::cell::Gc;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::runtime::abstract_operations::{CallerMode, perform_eval};
+use crate::runtime::common_property_names::NAMES;
 use crate::runtime::completion::ThrowCompletionOr;
 use crate::runtime::error::ErrorKind;
 use crate::runtime::error_types::ErrorType;
@@ -24,7 +26,7 @@ use crate::runtime::object::{MayInterfereWithIndexedPropertyAccess, NativeIntrin
 use crate::runtime::primitive_string::PrimitiveString;
 use crate::runtime::property_attributes::{Attribute, PropertyAttributes};
 use crate::runtime::property_key::PropertyKey;
-use crate::runtime::realm::Realm;
+use crate::runtime::realm::{Realm, SharedArrayBufferBinding};
 use crate::runtime::string_conversions::parse_first_number_f64;
 use crate::runtime::value_conversions::is_js_whitespace;
 use crate::utf16::Utf16View;
@@ -57,8 +59,8 @@ impl GlobalObject {
 }
 
 // 9.3.3 SetDefaultGlobalBindings ( realmRec ), https://tc39.es/ecma262/#sec-setdefaultglobalbindings
-pub fn set_default_global_bindings(vm: &Vm, realm: Gc<Realm>) {
-    let names = &vm.names;
+pub fn set_default_global_bindings(vm: &Vm, realm: Gc<Realm>, shared_array_buffer: SharedArrayBufferBinding) {
+    let names = &NAMES;
 
     // 1. Let global be realmRec.[[GlobalObject]].
     let global = realm.global_object();
@@ -197,9 +199,11 @@ pub fn set_default_global_bindings(vm: &Vm, realm: Gc<Realm>) {
     define_intrinsic_accessor(&names.Set, |vm, realm| {
         Value::from_object(realm.intrinsics().set_constructor(vm))
     });
-    define_intrinsic_accessor(&names.SharedArrayBuffer, |vm, realm| {
-        Value::from_object(realm.intrinsics().shared_array_buffer_constructor(vm))
-    });
+    if shared_array_buffer == SharedArrayBufferBinding::Exposed {
+        define_intrinsic_accessor(&names.SharedArrayBuffer, |vm, realm| {
+            Value::from_object(realm.intrinsics().shared_array_buffer_constructor(vm))
+        });
+    }
     define_intrinsic_accessor(&names.String, |vm, realm| {
         Value::from_object(realm.intrinsics().string_constructor(vm))
     });
@@ -501,8 +505,16 @@ impl GlobalObject {
 
         // 1. Let inputString be ? ToString(string).
         let input_string = string.to_utf16_string(vm)?;
-        let input_string = Utf16View::of_string(&input_string);
 
+        // NB: Step 6 runs before steps 2 to 5, which run no code.
+        // 6. Let R be ℝ(? ToInt32(radix)).
+        let radix = vm.argument(1).to_i32(vm)?;
+
+        Ok(Self::parse_int_string(Utf16View::of_string(&input_string), radix))
+    }
+
+    /// Steps 2 to 16 of parseInt for the string `inputString` and R, which run no code and make no cell.
+    pub(crate) fn parse_int_string(input_string: Utf16View, mut radix: i32) -> Value {
         // 2. Let S be ! TrimString(inputString, start).
         // OPTIMIZATION: We can skip the trimming step when the value already starts with an alphanumeric ASCII character.
         let trimmed_string = if input_string.is_empty() || is_ascii_alphanumeric(input_string.code_unit_at(0)) {
@@ -526,9 +538,6 @@ impl GlobalObject {
             trimmed_view = trimmed_view.substring_view(1, trimmed_view.length_in_code_units() - 1);
         }
 
-        // 6. Let R be ℝ(? ToInt32(radix)).
-        let mut radix = vm.argument(1).to_i32(vm)?;
-
         // 7. Let stripPrefix be true.
         let mut strip_prefix = true;
 
@@ -536,7 +545,7 @@ impl GlobalObject {
         if radix != 0 {
             // a. If R < 2 or R > 36, return NaN.
             if !(2..=36).contains(&radix) {
-                return Ok(js_nan());
+                return js_nan();
             }
 
             // b. If R ≠ 16, set stripPrefix to false.
@@ -589,7 +598,7 @@ impl GlobalObject {
             .take_while(|&code_unit| parse_digit(code_unit).is_some())
             .count();
         if digit_count == 0 {
-            return Ok(js_nan());
+            return js_nan();
         }
         let digits = trimmed_view
             .code_units()
@@ -614,7 +623,7 @@ impl GlobalObject {
         // a. If sign = -1, return -0𝔽.
         // b. Return +0𝔽.
         // 16. Return 𝔽(sign × mathInt).
-        Ok(Value::from_f64(f64::from(sign) * number))
+        Value::from_f64(f64::from(sign) * number)
     }
 
     // 19.2.6.1 decodeURI ( encodedURI ), https://tc39.es/ecma262/#sec-decodeuri-encodeduri
@@ -897,7 +906,7 @@ fn decode_percent_encoded_byte(vm: &Vm, string: Utf16View<'_>, percent_index: us
 // 19.2.6.6 Decode ( string, preserveEscapeSet ), https://tc39.es/ecma262/#sec-decode
 // FIXME: Add spec comments to this implementation. It deviates a lot, so that's a bit tricky.
 fn decode(vm: &Vm, string: Utf16View<'_>, reserved_set: &str) -> ThrowCompletionOr<Utf16String> {
-    let mut decoded_builder = Vec::with_capacity(string.length_in_code_units());
+    let mut decoded_builder = Vector::with_capacity(string.length_in_code_units());
     let mut k = 0;
     while k < string.length_in_code_units() {
         let code_unit = string.code_unit_at(k);

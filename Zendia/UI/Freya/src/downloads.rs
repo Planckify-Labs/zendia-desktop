@@ -446,7 +446,7 @@ impl DownloadAdapter {
                 reason: error_msg.unwrap_or_else(|| "Download failed".to_string()),
             },
         };
-        let created_unix = (dl.created_time / 1_000_000_000).max(0) as u64;
+        let created_unix = dl.created_time.seconds_since_epoch().max(0) as u64;
         self.core.feed_page_download_upsert(
             dl.id,
             url,

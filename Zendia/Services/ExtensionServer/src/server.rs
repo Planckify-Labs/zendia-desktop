@@ -950,10 +950,15 @@ impl ServerState {
                 let url = frame.json.get("url").and_then(Value::as_str).unwrap_or("");
                 let is_top_frame = frame.json.get("isTopFrame").and_then(Value::as_bool).unwrap_or(true);
                 let incognito = frame.json.get("incognito").and_then(Value::as_bool).unwrap_or(false);
+                let fallback_url = frame
+                    .json
+                    .get("fallbackUrl")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
                 let programs = if self.dispatcher.extension_for_url(url).is_some() {
                     Value::Array(Vec::new())
                 } else {
-                    let mut list = self.dispatcher.content_script_programs(url, is_top_frame, None);
+                    let mut list = self.dispatcher.content_script_programs(url, is_top_frame, fallback_url);
                     if let Some(arr) = list.as_array_mut() {
                         arr.retain(|entry| {
                             let ext_id = entry.get("extensionId").and_then(Value::as_str).unwrap_or("");
@@ -1109,6 +1114,10 @@ impl ServerState {
         let tab_id = req.get("tabId").and_then(Value::as_i64);
         let is_popup = req.get("isPopup").and_then(Value::as_bool).unwrap_or(false);
         let has_injection_grant = req.get("hasInjectionGrant").and_then(Value::as_bool).unwrap_or(false);
+        let fallback_url = req
+            .get("fallbackUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
 
         if bridge_key == STORE_BRIDGE_KEY {
             let store = store_for_url(url);
@@ -1171,7 +1180,7 @@ impl ServerState {
             let target = Target {
                 url,
                 is_top_frame,
-                fallback_url: None,
+                fallback_url,
             };
             let matches = self
                 .dispatcher

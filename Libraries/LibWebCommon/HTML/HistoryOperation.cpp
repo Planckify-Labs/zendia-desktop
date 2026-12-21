@@ -62,7 +62,6 @@ ErrorOr<void> IPC::encode(Encoder& encoder, Web::TraverseByDeltaHistoryOperation
     TRY(encoder.encode(parameters.delta));
     TRY(encoder.encode(parameters.initiator_to_check));
     TRY(encoder.encode(parameters.source_snapshot_params));
-    TRY(encoder.encode(parameters.user_involvement));
     return {};
 }
 
@@ -71,9 +70,8 @@ ErrorOr<Web::TraverseByDeltaHistoryOperationParameters> IPC::decode(Decoder& dec
 {
     return Web::TraverseByDeltaHistoryOperationParameters {
         .delta = TRY(decoder.decode<i32>()),
-        .initiator_to_check = TRY(decoder.decode<Optional<Web::HTML::CrossProcessId>>()),
-        .source_snapshot_params = TRY(decoder.decode<Optional<Web::HTML::NavigationSourceSnapshot>>()),
-        .user_involvement = TRY(decoder.decode<Web::HTML::UserNavigationInvolvement>()),
+        .initiator_to_check = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
+        .source_snapshot_params = TRY(decoder.decode<Web::HTML::NavigationSourceSnapshot>()),
     };
 }
 
@@ -83,7 +81,6 @@ ErrorOr<void> IPC::encode(Encoder& encoder, Web::NavigationAPITraverseHistoryOpe
     TRY(encoder.encode(parameters.navigable_id));
     TRY(encoder.encode(parameters.key));
     TRY(encoder.encode(parameters.source_snapshot_params));
-    TRY(encoder.encode(parameters.user_involvement));
     return {};
 }
 
@@ -94,7 +91,6 @@ ErrorOr<Web::NavigationAPITraverseHistoryOperationParameters> IPC::decode(Decode
         .navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
         .key = TRY(decoder.decode<Utf16String>()),
         .source_snapshot_params = TRY(decoder.decode<Web::HTML::NavigationSourceSnapshot>()),
-        .user_involvement = TRY(decoder.decode<Web::HTML::UserNavigationInvolvement>()),
     };
 }
 
@@ -118,40 +114,6 @@ ErrorOr<Web::ResumeTraverseHistoryOperationParameters> IPC::decode(Decoder& deco
 }
 
 template<>
-ErrorOr<void> IPC::encode(Encoder& encoder, Web::NavigableCreationHistoryOperationParameters const& parameters)
-{
-    TRY(encoder.encode(parameters.navigable_id));
-    return {};
-}
-
-template<>
-ErrorOr<Web::NavigableCreationHistoryOperationParameters> IPC::decode(Decoder& decoder)
-{
-    return Web::NavigableCreationHistoryOperationParameters {
-        .navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-    };
-}
-
-template<>
-ErrorOr<void> IPC::encode(Encoder& encoder, Web::NavigableDestructionHistoryOperationParameters const& parameters)
-{
-    TRY(encoder.encode(parameters.parent_navigable_id));
-    TRY(encoder.encode(parameters.parent_document_state_id));
-    TRY(encoder.encode(parameters.navigable_id));
-    return {};
-}
-
-template<>
-ErrorOr<Web::NavigableDestructionHistoryOperationParameters> IPC::decode(Decoder& decoder)
-{
-    return Web::NavigableDestructionHistoryOperationParameters {
-        .parent_navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-        .parent_document_state_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-        .navigable_id = TRY(decoder.decode<Web::HTML::CrossProcessId>()),
-    };
-}
-
-template<>
 ErrorOr<void> IPC::encode(Encoder& encoder, Web::FinalizeSameDocumentNavigationHistoryOperationParameters const& parameters)
 {
     TRY(encoder.encode(parameters.navigable_id));
@@ -161,6 +123,7 @@ ErrorOr<void> IPC::encode(Encoder& encoder, Web::FinalizeSameDocumentNavigationH
     TRY(encoder.encode(parameters.previous_entry_persisted_state));
     TRY(encoder.encode(parameters.history_handling));
     TRY(encoder.encode(parameters.user_involvement));
+    TRY(encoder.encode(parameters.kind));
     return {};
 }
 
@@ -175,6 +138,7 @@ ErrorOr<Web::FinalizeSameDocumentNavigationHistoryOperationParameters> IPC::deco
         .previous_entry_persisted_state = TRY(decoder.decode<Optional<Web::HTML::SessionHistoryEntryPersistedState>>()),
         .history_handling = TRY(decoder.decode<Web::HTML::HistoryHandlingBehavior>()),
         .user_involvement = TRY(decoder.decode<Web::HTML::UserNavigationInvolvement>()),
+        .kind = TRY(decoder.decode<Web::SameDocumentNavigationKind>()),
     };
 }
 
@@ -188,18 +152,6 @@ template<>
 ErrorOr<Web::NavigationAPITraversalRejected> IPC::decode(Decoder&)
 {
     return Web::NavigationAPITraversalRejected {};
-}
-
-template<>
-ErrorOr<void> IPC::encode(Encoder&, Web::CloseTopLevelTraversableHistoryOperationParameters const&)
-{
-    return {};
-}
-
-template<>
-ErrorOr<Web::CloseTopLevelTraversableHistoryOperationParameters> IPC::decode(Decoder&)
-{
-    return Web::CloseTopLevelTraversableHistoryOperationParameters {};
 }
 
 template<>

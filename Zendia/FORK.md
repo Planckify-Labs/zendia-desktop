@@ -30,9 +30,7 @@ Rust, so their extension checks are in the Rust bindings, which ask C++ through 
 (`a32b8164bc8`), so Zendia's own checks there were dropped on 2026-12-11 (they kept the events from the extension's
 world too).
 
-- `Libraries/LibFetch/ContentSecurityPolicy/FetchIntegration.cpp`
 - `Libraries/LibWeb/Bindings/Rust/src/bindings/environment_settings_object.rs`
-- `Libraries/LibWeb/Bindings/Rust/src/html/host_hooks.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/mod.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/zendia_worlds.rs`
 - `Libraries/LibWeb/CMakeLists.txt`
@@ -41,14 +39,12 @@ world too).
 - `Libraries/LibWeb/Forward.h`
 - `Libraries/LibWeb/HTML/LocalNavigable.cpp`
 - `Libraries/LibWeb/HTML/Parser/HTMLParser.cpp`
-- `Libraries/LibWeb/HTML/WindowOrWorkerGlobalScope.cpp`
 - `Libraries/LibWeb/Internals/ExtensionBridge.cpp`
 - `Libraries/LibWeb/Internals/ExtensionBridge.h`
 - `Libraries/LibWeb/Internals/ExtensionBridge.idl`
 - `Libraries/LibWeb/Internals/ExtensionWorld.cpp`
 - `Libraries/LibWeb/Internals/ExtensionWorld.h`
 - `Libraries/LibWeb/Page/Page.h`
-- `Libraries/LibWeb/TrustedTypes/TrustedTypePolicy.cpp`
 - `Libraries/LibWeb/idl_files.cmake`
 
 ### Module schemes and network hook (seams)
@@ -72,12 +68,11 @@ does.
 - `Libraries/LibFetch/Fetch/Infrastructure/HTTP/Requests.cpp`
 - `Libraries/LibFetch/Fetch/Infrastructure/HTTP/Requests.h`
 - `Libraries/LibURL/Rust/src/origin.rs`
+- `Libraries/LibURL/Rust/src/url/scheme.rs`
 - `Libraries/LibWeb/Loader/ExtensionNetwork.cpp`
 - `Libraries/LibWeb/Loader/ExtensionNetwork.h`
-- `Libraries/LibWebCommon/Fetch/Infrastructure/URL.h`
 - `Libraries/LibWebCommon/Loader/SiteCompatibility.cpp`
 - `Libraries/LibWebCommon/Loader/SiteCompatibility.h`
-- `Libraries/LibWebCommon/SecureContexts/AbstractOperations.cpp`
 - `Libraries/LibWebView/NavigationParamsCreation.cpp`
 
 ### Embedder channel in the Hub, LibWebView and WebContent (seam)
@@ -100,6 +95,8 @@ reserves for user gestures without a synthetic click into the page. Only the emb
 - `Libraries/LibWebView/CMakeLists.txt`
 - `Libraries/LibWebView/EmbedderExtensionBridge.cpp`
 - `Libraries/LibWebView/EmbedderExtensionBridge.h`
+- `Libraries/LibWebView/HeadlessWebView.cpp`
+- `Libraries/LibWebView/HeadlessWebView.h`
 - `Libraries/LibWebView/ViewImplementation.cpp`
 - `Libraries/LibWebView/ViewImplementation.h`
 - `Libraries/LibWebView/WebContentClient.cpp`
@@ -107,9 +104,12 @@ reserves for user gestures without a synthetic click into the page. Only the emb
 - `Libraries/LibWebView/WebContentPage.cpp`
 - `Libraries/LibWebView/WebContentPage.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
+- `Services/Hub/Operations.cpp`
+- `Services/Hub/Rust/generate_bindings.py`
+- `Services/Hub/Rust/src/browser.rs`
+- `Services/Hub/Rust/src/commands.rs`
 - `UI/Qt/HubConnection.h`
 - `Services/Hub/View.cpp`
 - `Services/WebContent/ConnectionFromClient.cpp`
@@ -131,7 +131,6 @@ them, while `blob:`, `data:`, `POST`, renderer-owned downloads and declined offe
 - `Libraries/LibWebView/ViewImplementation.cpp`
 - `Libraries/LibWebView/WebContentPage.cpp`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `UI/Qt/HubConnection.h`
@@ -146,7 +145,6 @@ renderer's document screenshot, as `take_screenshot` does.
 - `Libraries/LibWebView/ViewImplementation.cpp`
 - `Libraries/LibWebView/ViewImplementation.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `UI/Qt/HubConnection.h`
@@ -165,7 +163,6 @@ what a site stores (cookies, and how many bytes of web storage). Upstream clears
 - `Libraries/LibWebView/StorageJar.cpp`
 - `Libraries/LibWebView/StorageJar.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubServer.ipc`
 
 ### Importing cookies (seam)
@@ -176,7 +173,6 @@ imports (Firefox's own profile migrator copies them) go into the engine's cookie
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubServer.ipc`
 
 ### Engine settings and browsing data for Zendia's settings window (seam)
@@ -186,7 +182,6 @@ and its per-site switch), `zendia_estimate_browsing_data` and `zendia_clear_brow
 native settings use the engine settings and the clearing that Ladybird's `about:settings` uses, with the same JSON.
 
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `UI/Qt/HubConnection.h`
@@ -221,7 +216,6 @@ WebContent's existing extension-stage message to `WebContentPage`. The view asks
 - `Libraries/LibWebView/WebContentPage.cpp`
 - `Services/Hub/Application.cpp`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `Services/Hub/View.cpp`
@@ -236,7 +230,6 @@ passkeys of the engine's built-in authenticator and removes them, as `about:sett
 ceremonies themselves are upstream's messages (`view_request_passkey_choice` and the rest), unchanged.
 
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `UI/Qt/HubConnection.h`
@@ -252,7 +245,6 @@ does for a DevTools client but without the DevTools server (an unauthenticated l
 - `Libraries/LibWebView/ViewImplementation.h`
 - `Libraries/LibWebView/WebContentPage.cpp`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `UI/Qt/HubConnection.h`
@@ -265,7 +257,7 @@ a link's text), as `view_did_start_drag`, so Zendia carries the drag onto its ow
 …) or out of the window to other applications; it ends the page's drag with a `MouseCancel` when the drop happens
 elsewhere.
 
-- `Libraries/LibWeb/Page/DragAndDropEventHandler.cpp`
+- `Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs`
 - `Libraries/LibWeb/Page/Page.h`
 - `Libraries/LibWebView/ViewImplementation.cpp`
 - `Libraries/LibWebView/ViewImplementation.h`
@@ -304,7 +296,6 @@ card's buttons back with `zendia_view_media_session_action` (`handle_action_for_
 - `Libraries/LibWebView/MediaSessionCoordinator.cpp`
 - `Libraries/LibWebView/MediaSessionCoordinator.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `Services/Hub/Proxies.cpp`
@@ -366,11 +357,12 @@ delivered), and the UI answers with JSON (`zendia_page_request` / `zendia_answer
   (`HTML/Keyboard.cpp`). Zendia holds the lock while the page is fullscreen: the locked keys go to the page before the
   browser's shortcuts, and a held Escape leaves fullscreen.
 
+- `Libraries/LibWeb/Bindings/Rust/src/permissions_policy/permissions_policy.rs`
+- `Libraries/LibWeb/Bindings/RustBindingsServices.cpp`
 - `Libraries/LibWeb/DOM/Document.cpp`
 - `Libraries/LibWeb/DOM/Document.h`
 - `Libraries/LibWeb/DOM/Document.idl`
 - `Libraries/LibWeb/HTML/Navigator.cpp`
-- `Libraries/LibWeb/HTML/Navigator.h`
 - `Libraries/LibWeb/HTML/Navigator.idl`
 - `Libraries/LibWeb/Page/Page.cpp`
 - `Libraries/LibWeb/Page/Page.h`
@@ -385,7 +377,6 @@ delivered), and the UI answers with JSON (`zendia_page_request` / `zendia_answer
 - `Libraries/LibWebView/WebContentPage.cpp`
 - `Libraries/LibWebView/WebContentPage.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `Services/Hub/View.cpp`
@@ -447,9 +438,9 @@ browser leaves on a held Escape).
 - `Libraries/LibWeb/HTML/Keyboard.h`
 - `Libraries/LibWeb/HTML/Keyboard.idl`
 - `Libraries/LibWeb/HTML/Navigator.cpp`
-- `Libraries/LibWeb/HTML/Navigator.h`
 - `Libraries/LibWeb/HTML/Navigator.idl`
 - `Libraries/LibWeb/Page/EventHandler.cpp`
+- `Libraries/LibWeb/Rust/src/html/key_input.rs`
 - `Libraries/LibWeb/idl_files.cmake`
 
 ### Screen sharing (seam)
@@ -460,9 +451,12 @@ connection and the stream's node to the Hub (`zendia_set_display_source`), which
 The CameraServer offers the stream as the device `zendia-display` (`PipeWireDisplayStream.cpp`), which the page's video
 track opens like a camera; `zendia_clear_display_source` ends the sharing, and the track ends with it.
 
+- `Libraries/LibWeb/Bindings/Rust/src/media_capture/media_devices.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/media_capture/media_stream_constraints.rs`
 - `Libraries/LibWeb/MediaCapture/MediaDevices.cpp`
 - `Libraries/LibWeb/MediaCapture/MediaDevices.h`
 - `Libraries/LibWeb/MediaCapture/MediaDevices.idl`
+- `Libraries/LibWeb/MediaCapture/MediaStreamConstraints.idl`
 - `Libraries/LibWebView/ViewImplementation.cpp`
 - `Libraries/LibWebView/ViewImplementation.h`
 - `Libraries/LibWebView/WebContentClient.cpp`
@@ -479,7 +473,6 @@ track opens like a camera; `zendia_clear_display_source` ends the sharing, and t
 - `Services/CameraServer/Tabs.cpp`
 - `Services/CameraServer/Tabs.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubServer.ipc`
 
 ### Push and the notifications of service workers (seam)
@@ -528,6 +521,7 @@ makes it useful: `ServiceWorkerRegistration.showNotification()` and `getNotifica
 - `Libraries/LibWeb/Push/PushSubscriptionChangeEvent.idl` (new)
 - `Libraries/LibWeb/Push/PushSubscriptionOptions.idl` (new)
 - `Libraries/LibWeb/ServiceWorker/Clients.idl`
+- `Libraries/LibWeb/ServiceWorker/EventNames.h`
 - `Libraries/LibWeb/ServiceWorker/ServiceWorkerGlobalScope.idl`
 - `Libraries/LibWeb/ServiceWorker/ServiceWorkerRegistration.idl`
 - `Libraries/LibWeb/ServiceWorker/WindowClient.idl`
@@ -549,7 +543,6 @@ makes it useful: `ServiceWorkerRegistration.showNotification()` and `getNotifica
 - `Services/Hub/Application.cpp`
 - `Services/Hub/Application.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
 - `Services/WebContent/ConnectionFromClient.cpp`
@@ -582,30 +575,19 @@ element's MediaKeys sent to the media process (`zendia_set_decryption_key`), wai
 process reports encrypted tracks and waits back (`zendia_playback_session_encrypted`, `..._waiting_for_key`).
 Widevine is not here: it needs Google's licence.
 
-- `Libraries/LibMedia/CENC.cpp` (new)
-- `Libraries/LibMedia/CENC.h` (new)
-- `Libraries/LibMedia/CMakeLists.txt`
-- `Libraries/LibMedia/Containers/ISOBMFF/BoxTypes.h`
-- `Libraries/LibMedia/Containers/ISOBMFF/Boxes.h`
-- `Libraries/LibMedia/Containers/ISOBMFF/FragmentSampleIterator.cpp`
-- `Libraries/LibMedia/Containers/ISOBMFF/FragmentSampleIterator.h`
-- `Libraries/LibMedia/Containers/ISOBMFF/ISOBMFFDemuxer.cpp`
-- `Libraries/LibMedia/Containers/ISOBMFF/Reader.cpp`
-- `Libraries/LibMedia/Containers/ISOBMFF/SampleIterator.cpp`
-- `Libraries/LibMedia/DecryptingDemuxer.cpp` (new)
-- `Libraries/LibMedia/DecryptingDemuxer.h` (new)
-- `Libraries/LibMedia/MediaSourceExtensions/ISOBMFFByteStreamParser.cpp`
-- `Libraries/LibMedia/MediaSourceExtensions/SourceBufferDemuxer.cpp` (the frame it rebuilds with a codec configuration keeps its encryption)
-- `Libraries/LibMedia/MediaSourceExtensions/SourceBufferDemuxer.h`
-- `Libraries/LibMedia/PlaybackManager.cpp`
-- `Libraries/LibMedia/PlaybackManager.h`
-- `Libraries/LibMedia/Track.h`
-- `Libraries/LibMediaClient/Client.cpp`
-- `Libraries/LibMediaClient/Client.h`
-- `Libraries/LibMediaClient/RemotePlaybackManager.cpp`
-- `Libraries/LibMediaClient/RemotePlaybackManager.h`
-- `Libraries/LibMediaCodecs/CodedFrame.h`
-- `Libraries/LibMediaCodecs/SampleEncryption.h` (new)
+- `Libraries/LibMedia/Rust/src/cenc.rs` (new)
+- `Libraries/LibMedia/Rust/src/coded_frame.rs`
+- `Libraries/LibMedia/Rust/src/containers/isobmff/box_types.rs`
+- `Libraries/LibMedia/Rust/src/containers/isobmff/boxes.rs`
+- `Libraries/LibMedia/Rust/src/containers/isobmff/fragment_sample_iterator.rs`
+- `Libraries/LibMedia/Rust/src/containers/isobmff/isobmff_demuxer.rs`
+- `Libraries/LibMedia/Rust/src/containers/isobmff/reader.rs`
+- `Libraries/LibMedia/Rust/src/containers/isobmff/sample_iterator.rs`
+- `Libraries/LibMedia/Rust/src/lib.rs`
+- `Libraries/LibMedia/Rust/src/track.rs`
+- `Libraries/LibMediaClient/Rust/src/client.rs`
+- `Libraries/LibMediaClient/Rust/src/ffi.rs`
+- `Libraries/LibMediaClient/Rust/src/remote_playback_manager.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/clear_key.rs` (new)
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_encrypted_event.rs` (new)
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_message_event.rs` (new)
@@ -621,20 +603,23 @@ Widevine is not here: it needs Google's licence.
 - `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeyStatusMap.idl` (new)
 - `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeySystemAccess.idl`
 - `Libraries/LibWeb/EncryptedMediaExtensions/MediaKeys.idl` (new)
+- `Libraries/LibWeb/HTML/EventNames.h`
 - `Libraries/LibWeb/HTML/HTMLMediaElement.cpp`
 - `Libraries/LibWeb/HTML/HTMLMediaElement.h`
 - `Libraries/LibWeb/HTML/HTMLMediaElement.idl`
+- `Libraries/LibWeb/MediaClient/RemotePlaybackManager.cpp`
+- `Libraries/LibWeb/MediaClient/RemotePlaybackManager.h`
 - `Libraries/LibWeb/idl_files.cmake`
-- `Services/MediaServer/ConnectionFromClient.cpp`
-- `Services/MediaServer/ConnectionFromClient.h`
 - `Services/MediaServer/MediaClient.ipc`
 - `Services/MediaServer/MediaServer.ipc`
-- `Services/MediaServer/PlaybackSession.cpp`
+- `Services/MediaServer/Rust/src/connection_from_client.rs`
+- `Services/MediaServer/Rust/src/media_source_extensions/isobmff_byte_stream_parser.rs`
+- `Services/MediaServer/Rust/src/media_source_extensions/source_buffer_demuxer.rs`
+- `Services/MediaServer/Rust/src/playback_manager.rs`
+- `Services/MediaServer/Rust/src/playback_session.rs`
 - `Tests/LibMedia/CMakeLists.txt`
-- `Tests/LibMedia/TestCENC.cpp` (new)
 - `Tests/LibMedia/cenc_red.mp4` (new)
 - `Tests/LibMedia/cenc_red_decrypted.mp4` (new)
-- `Tests/LibMedia/TestISOBMFF.cpp`
 
 ### Dragging selected text
 
@@ -643,10 +628,10 @@ A press in the selection keeps it, and moving the pointer drags the selection: t
 click in the selection that doesn't drag collapses it on release, as Gecko does. `dragstart` goes to the Text node the
 selection starts in, as HTML says.
 
-- `Libraries/LibWeb/Page/DragAndDropEventHandler.cpp`
-- `Libraries/LibWeb/Page/DragAndDropEventHandler.h`
+- `Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs`
 - `Libraries/LibWeb/Page/EventHandler.cpp`
 - `Libraries/LibWeb/Page/EventHandler.h`
+- `Libraries/LibWeb/Rust/src/html/mouse_selection.rs`
 
 ### Containers (seam)
 
@@ -663,7 +648,6 @@ view's session. Clearing site data and browsing data reaches every container, op
 - `Libraries/LibWebView/ViewImplementation.cpp`
 - `Libraries/LibWebView/ViewImplementation.h`
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubServer.ipc` (appended)
 - `Services/Hub/View.cpp`
 - `Services/Hub/View.h`
@@ -686,12 +670,8 @@ Inserting or removing a CSS rule reads the document's font rules again only when
 `@font-face`, `@font-feature-values` or `@import` rule (`rust_rule_may_hold_font_rules`), so a page that inserts many
 style rules stays fast.
 
-- `Libraries/LibWeb/CSS/CSSGroupingRule.cpp`
-- `Libraries/LibWeb/CSS/RustRule.h`
-- `Libraries/LibWeb/CSS/StyleSheetState.cpp`
-- `Libraries/LibWeb/Rust/src/css/rule.rs`
 - `Libraries/LibWeb/Rust/src/css/rule/compilation.rs`
-- `Libraries/LibWeb/Rust/src/css/rule/read.rs`
+- `Libraries/LibWeb/Rust/src/css/style/sheet_input.rs`
 
 ### Widevine Content Decryption Module (seam)
 
@@ -703,17 +683,16 @@ release builds without a licence) and the `widevine` Cargo feature.
 
 - `Base/res/ladybird/about-pages/support.html` (Media — Content Decryption Modules section)
 - `CMakeLists.txt` (`option(ZENDIA_WIDEVINE ...)`)
-- `Libraries/LibMedia/CENC.cpp`
-- `Libraries/LibMedia/CENC.h` (`ContentDecryptor` external decryptor interface)
-- `Libraries/LibMedia/DecryptingDemuxer.cpp` (routes encrypted samples to external `ContentDecryptor` when attached)
+- `Libraries/LibMedia/Rust/src/cenc.rs` (`ContentDecryptor` external decryptor interface)
 - `Libraries/LibMediaClient/CMakeLists.txt`
 - `Libraries/LibMediaClient/CdmClient.cpp` (new)
 - `Libraries/LibMediaClient/CdmClient.h` (new)
-- `Libraries/LibMediaClient/Client.cpp`
-- `Libraries/LibMediaClient/Client.h`
 - `Libraries/LibMediaClient/Forward.h`
-- `Libraries/LibMediaClient/RemotePlaybackManager.cpp`
-- `Libraries/LibMediaClient/RemotePlaybackManager.h`
+- `Libraries/LibMediaClient/MediaServerControllerClient.cpp`
+- `Libraries/LibMediaClient/MediaServerControllerClient.h`
+- `Libraries/LibMediaClient/Rust/src/client.rs`
+- `Libraries/LibMediaClient/Rust/src/ffi.rs`
+- `Libraries/LibMediaClient/Rust/src/remote_playback_manager.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/algorithms.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/encrypted_media_extensions.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/key_system.rs`
@@ -756,16 +735,22 @@ release builds without a licence) and the `widevine` Cargo feature.
 - `Services/CdmServer/SandboxLinux.cpp` (new)
 - `Services/CdmServer/SandboxPolicy.h` (new)
 - `Services/CdmServer/SandboxStub.cpp` (new)
+- `Services/CdmServer/SampleEncryption.h` (new)
 - `Services/CdmServer/main.cpp` (new)
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubClient.ipc` (appended: `zendia_widevine_crashed`)
 - `Services/Hub/HubServer.ipc` (appended: `zendia_set_widevine_cdm`)
 - `Services/Hub/View.cpp`
-- `Services/MediaServer/ConnectionFromClient.cpp`
-- `Services/MediaServer/ConnectionFromClient.h`
 - `Services/MediaServer/MediaClient.ipc` (appended)
 - `Services/MediaServer/MediaServer.ipc` (appended)
+- `Services/MediaServer/MediaServerControl.ipc` (appended)
+- `Services/MediaServer/MediaServerControlClient.ipc` (appended)
+- `Services/MediaServer/Rust/build.rs`
+- `Services/MediaServer/Rust/src/cdm_decryptor.rs` (new)
+- `Services/MediaServer/Rust/src/connection_from_client.rs`
+- `Services/MediaServer/Rust/src/connection_from_controller.rs`
+- `Services/MediaServer/Rust/src/ipc_types.rs`
+- `Services/MediaServer/Rust/src/lib.rs`
 - `Services/WebContent/ConnectionFromClient.cpp`
 - `Services/WebContent/ConnectionFromClient.h`
 - `Services/WebContent/PageClient.cpp`
@@ -801,7 +786,6 @@ release builds without a licence) and the `widevine` Cargo feature.
 - `Libraries/LibWeb/DOM/Document.cpp`
 - `Libraries/LibWeb/Forward.h`
 - `Libraries/LibWeb/HTML/Navigator.cpp`
-- `Libraries/LibWeb/HTML/Navigator.h`
 - `Libraries/LibWeb/HTML/Navigator.idl`
 - `Libraries/LibWeb/HTML/WakeLock.cpp` (new)
 - `Libraries/LibWeb/HTML/WakeLock.h` (new)
@@ -821,7 +805,6 @@ process over `ui-handle-broker`, watches `--ui-pid` on Windows, and exposes a Ru
 - `Libraries/LibIPC/Rust/src/attachment.rs`
 - `Libraries/LibIPC/Rust/src/handle_broker.rs`
 - `Libraries/LibIPC/Rust/src/lib.rs`
-- `Services/Hub/main.cpp`
 
 ### Windows Microphone, Camera, Screen Sharing & Camera Sandbox
 
@@ -872,7 +855,6 @@ video })`, `enumerateDevices()`, and `getDisplayMedia()` work on Windows:
 - `Services/AudioServer/AudioDevicesWasapi.cpp` (new)
 - `Services/AudioServer/AudioServerControl.ipc`
 - `Services/AudioServer/AudioServerControlClient.ipc`
-- `Services/AudioServer/CMakeLists.txt`
 - `Services/AudioServer/CaptureDevices.cpp`
 - `Services/AudioServer/CaptureDevices.h`
 - `Services/AudioServer/ControlConnection.cpp`
@@ -889,10 +871,14 @@ video })`, `enumerateDevices()`, and `getDisplayMedia()` work on Windows:
 - `Services/CameraServer/CaptureSession.h`
 - `Services/CameraServer/ControlConnection.cpp`
 - `Services/CameraServer/ControlConnection.h`
-- `Services/CameraServer/FrameConversion.cpp`
 - `Services/CameraServer/MediaFoundationCameraBackend.cpp` (new)
 - `Services/CameraServer/PipeWireCameraBackend.cpp`
 - `Services/CameraServer/PipeWireDisplayStream.cpp`
+- `Services/CameraServer/Rust/src/conversion.rs`
+- `Services/CameraServer/Rust/src/ffi.rs`
+- `Services/CameraServer/Rust/src/input.rs`
+- `Services/CameraServer/Rust/src/libyuv.rs`
+- `Services/CameraServer/Rust/src/session.rs`
 - `Services/CameraServer/ServerConnection.cpp`
 - `Services/CameraServer/ServerConnection.h`
 - `Services/CameraServer/Tabs.cpp`
@@ -900,5 +886,4 @@ video })`, `enumerateDevices()`, and `getDisplayMedia()` work on Windows:
 - `Services/CameraServer/WindowsDisplayStream.cpp` (new)
 - `Services/CameraServer/WindowsDisplayStream.h` (new)
 - `Services/Hub/ConnectionFromUI.cpp`
-- `Services/Hub/ConnectionFromUI.h`
 - `Services/Hub/HubServer.ipc`

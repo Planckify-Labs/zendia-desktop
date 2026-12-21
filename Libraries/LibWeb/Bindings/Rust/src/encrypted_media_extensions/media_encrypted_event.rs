@@ -8,17 +8,18 @@
 //! fires for the initialization data of its encrypted media.
 
 use core::ffi::c_void;
-use core::ptr::NonNull;
+use core::mem::offset_of;
 
 use ak::Utf16String;
-use libjs_rust::api::{ArrayBuffer, ArrayBufferShared, Gc, Trace, Vm};
+use libjs_rust::api::{ArrayBuffer, ArrayBufferShared, Gc, Realm, Trace, Vm};
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::settings_object_argument;
-use crate::bindings::event_target::{CppEvent, CppEventTarget, current_high_resolution_time};
-use crate::bindings::interface::{Ref, Wrappable, allocate, with_temporary_execution_context_and_callbacks};
-use crate::bindings::{CallContext, WebIdlResult};
-use crate::dom::event::EventInit;
+use crate::bindings::event_target::CppEventTarget;
+use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate, with_temporary_execution_context_and_callbacks};
+use crate::bindings::world::BrandedCallContext;
+use crate::dom::event::{Event, EventInit};
 
 /// The dictionary MediaEncryptedEventInit of EncryptedMediaExtensions/MediaEncryptedEvent.idl.
 pub(crate) struct MediaEncryptedEventInit {
@@ -28,52 +29,49 @@ pub(crate) struct MediaEncryptedEventInit {
 }
 
 #[derive(Trace)]
+#[repr(C)]
 pub(crate) struct MediaEncryptedEvent {
-    event: CppEvent,
+    event: Event,
     #[gc(untraced)]
     init_data_type: Utf16String,
     init_data: Option<Gc<ArrayBuffer>>,
 }
 
-impl Wrappable for MediaEncryptedEvent {
-    fn cpp_parent(&self) -> Option<NonNull<c_void>> {
-        self.event.as_cpp_parent()
+impl Inherits<Event> for MediaEncryptedEvent {
+    const PARENT_IS_AT_START: bool = offset_of!(Self, event) == 0;
+
+    fn parent(&self) -> &Event {
+        &self.event
     }
 }
+
+impl Wrappable for MediaEncryptedEvent {}
 
 impl MediaEncryptedEvent {
     pub(crate) fn create(
         vm: &Vm,
-        time_stamp: f64,
+        realm: Gc<Realm>,
         event_name: &Utf16String,
         event_init: &EventInit,
         init_data_type: Utf16String,
         init_data: Option<Gc<ArrayBuffer>>,
     ) -> Ref<Self> {
-        let event = CppEvent::create_for_owner_at(
-            time_stamp,
-            event_name,
-            event_init.bubbles,
-            event_init.cancelable,
-            event_init.composed,
-        );
-        let object = allocate(vm, |_| Self {
+        let event = Event::new::<Self>(realm, event_name, event_init);
+        allocate(vm, |_| Self {
             event,
             init_data_type,
             init_data,
-        });
-        object.event.set_owner(object);
-        object
+        })
     }
 
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         r#type: Utf16String,
         event_init_dict: MediaEncryptedEventInit,
     ) -> WebIdlResult<Ref<Self>> {
         Ok(Self::create(
             cx.vm(),
-            current_high_resolution_time(cx.realm()),
+            cx.realm(),
             &r#type,
             &event_init_dict.parent,
             event_init_dict.init_data_type,
@@ -81,15 +79,15 @@ impl MediaEncryptedEvent {
         ))
     }
 
-    pub(crate) fn event(&self) -> &CppEvent {
+    pub(crate) fn event(&self) -> &Event {
         &self.event
     }
 
-    pub(crate) fn init_data_type(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn init_data_type(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.init_data_type.clone())
     }
 
-    pub(crate) fn init_data(&self, _: &mut CallContext) -> WebIdlResult<Option<Gc<ArrayBuffer>>> {
+    pub(crate) fn init_data(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<Gc<ArrayBuffer>>> {
         Ok(self.init_data)
     }
 }
@@ -119,7 +117,7 @@ pub unsafe extern "C" fn web_rust_eme_fire_encrypted(
         let buffer = ArrayBuffer::create_from_bytes(vm, realm, &init_data, ArrayBufferShared::No);
         let event = MediaEncryptedEvent::create(
             vm,
-            current_high_resolution_time(realm),
+            realm,
             &Utf16String::from_utf8("encrypted"),
             &EventInit {
                 bubbles: false,
@@ -129,8 +127,7 @@ pub unsafe extern "C" fn web_rust_eme_fire_encrypted(
             init_data_type,
             Some(buffer),
         );
-        let cpp_event = event.event().clone();
-        cpp_event.set_is_trusted(true);
-        element.dispatch_event(&cpp_event);
+        event.event().core().set_is_trusted(true);
+        element.dispatch_event(event);
     });
 }

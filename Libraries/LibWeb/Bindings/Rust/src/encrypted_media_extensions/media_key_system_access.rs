@@ -12,9 +12,10 @@ use libjs_rust::api::{Trace, Vm};
 
 use super::key_system::KeySystem;
 use super::widevine;
+use crate::bindings::WebIdlResult;
 use crate::bindings::cpp_cell::CppCell;
 use crate::bindings::interface::{Ref, Wrappable, allocate};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 
 // https://w3c.github.io/encrypted-media/#dom-mediakeysrequirement
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,11 +118,11 @@ impl MediaKeySystemAccess {
         })
     }
 
-    pub(crate) fn key_system(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn key_system(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.key_system.clone())
     }
 
-    pub(crate) fn get_configuration(&self, _: &mut CallContext) -> WebIdlResult<MediaKeySystemConfiguration> {
+    pub(crate) fn get_configuration(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<MediaKeySystemConfiguration> {
         Ok(self.configuration.clone())
     }
 

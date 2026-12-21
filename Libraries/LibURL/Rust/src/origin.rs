@@ -6,7 +6,7 @@
 
 use std::ffi::c_void;
 
-use crate::url::{BasicParseOptions, HostKind, Url, basic_parse};
+use crate::url::{BasicParseOptions, BlobUrlEntrySlot, HostKind, Url, basic_parse, is_extension_scheme};
 
 unsafe extern "C" {
     // NB: LibWeb's library links its own copy of this crate, so process-wide state lives in LibURL's C++.
@@ -65,6 +65,15 @@ pub enum OpaqueOriginKind {
 
 pub type Nonce = [u8; 16];
 
+// https://html.spec.whatwg.org/multipage/browsers.html#concept-origin-tuple
+#[derive(Clone, Debug)]
+pub struct Tuple {
+    pub scheme: String,
+    pub host: Host,
+    pub port: Option<u16>,
+    pub domain: Option<Host>,
+}
+
 // https://html.spec.whatwg.org/multipage/browsers.html#concept-origin
 #[derive(Clone, Debug)]
 pub enum Origin {
@@ -72,6 +81,8 @@ pub enum Origin {
     Opaque {
         nonce: Nonce,
         kind: OpaqueOriginKind,
+        // https://whatpr.org/html/13110/browsers.html#concept-origin-precursor
+        precursor: Option<Tuple>,
     },
     // https://html.spec.whatwg.org/multipage/browsers.html#concept-origin-tuple
     Tuple {
@@ -92,7 +103,11 @@ impl Origin {
     pub fn new_opaque(kind: OpaqueOriginKind) -> Self {
         let mut nonce = Nonce::default();
         getrandom::fill(&mut nonce).expect("the platform CSPRNG fills buffers");
-        Self::Opaque { nonce, kind }
+        Self::Opaque {
+            nonce,
+            kind,
+            precursor: None,
+        }
     }
 
     fn new_tuple(scheme: &str, host: Host, port: Option<u16>) -> Self {
@@ -129,6 +144,35 @@ impl Origin {
                     ..
                 },
             ) => scheme_a == scheme_b && port_a == port_b && host_a == host_b,
+            // 3. Return false.
+            _ => false,
+        }
+    }
+
+    // https://html.spec.whatwg.org/multipage/browsers.html#same-origin-domain
+    pub fn is_same_origin_domain(&self, other: &Self) -> bool {
+        match (self, other) {
+            // 1. If A and B are the same opaque origin, then return true.
+            (Self::Opaque { nonce: a, .. }, Self::Opaque { nonce: b, .. }) => a == b,
+            // 2. If A and B are both tuple origins:
+            (
+                Self::Tuple {
+                    scheme: scheme_a,
+                    domain: domain_a,
+                    ..
+                },
+                Self::Tuple {
+                    scheme: scheme_b,
+                    domain: domain_b,
+                    ..
+                },
+            ) => match (domain_a, domain_b) {
+                // 1. If A and B's schemes are identical, and their domains are identical and non-null, then return true.
+                (Some(domain_a), Some(domain_b)) => scheme_a == scheme_b && domain_a == domain_b,
+                // 2. Otherwise, if A and B are same origin and their domains are both null, return true.
+                (None, None) => self.is_same_origin(other),
+                _ => false,
+            },
             // 3. Return false.
             _ => false,
         }
@@ -208,7 +252,7 @@ impl Origin {
     }
 }
 
-impl<Serialization: AsRef<str>, BlobUrlEntrySlot> Url<Serialization, BlobUrlEntrySlot> {
+impl<Serialization: AsRef<str>, Slot: BlobUrlEntrySlot> Url<Serialization, Slot> {
     fn host(&self) -> Host {
         Host {
             kind: self.host_kind(),
@@ -217,12 +261,16 @@ impl<Serialization: AsRef<str>, BlobUrlEntrySlot> Url<Serialization, BlobUrlEntr
     }
 
     // https://url.spec.whatwg.org/#concept-url-origin
-    // NB: A URL of this crate has no blob URL entry, so the caller runs step 1 of "blob".
     pub fn origin(&self) -> Origin {
         // The origin of a URL url is the origin returned by running these steps, switching on url’s scheme:
         match self.scheme() {
             // -> "blob"
             "blob" => {
+                // 1. If url’s blob URL entry is non-null, then return url’s blob URL entry’s environment’s origin.
+                if let Some(blob_url_entry) = self.blob_url_entry.entry() {
+                    return blob_url_entry.environment_origin();
+                }
+
                 // 2. Let pathURL be the result of parsing the result of URL path serializing url.
                 let Some(path_url) = basic_parse(self.serialize_path(), BasicParseOptions::new()) else {
                     // 3. If pathURL is failure, then return a new opaque origin.
@@ -230,7 +278,8 @@ impl<Serialization: AsRef<str>, BlobUrlEntrySlot> Url<Serialization, BlobUrlEntr
                 };
 
                 // 4. If pathURL’s scheme is "http", "https", or "file", then return pathURL’s origin.
-                if matches!(path_url.scheme(), "http" | "https" | "file") {
+                // AD-HOC: So is the origin of a WebExtension's URL, since the extension's pages make blob: URLs too.
+                if matches!(path_url.scheme(), "http" | "https" | "file") || is_extension_scheme(path_url.scheme()) {
                     return path_url.origin();
                 }
 
@@ -247,9 +296,15 @@ impl<Serialization: AsRef<str>, BlobUrlEntrySlot> Url<Serialization, BlobUrlEntr
             // AD-HOC: resource:// URLs are internal browser resources; give them a shared tuple origin
             // so that same-origin checks pass between any two resource:// documents or worker scripts.
             "resource" => Origin::new_tuple("resource", empty_host(), None),
-            // AD-HOC: Extension pages (chrome-extension://<id>/, moz-extension://<uuid>/) each have a tuple origin of their own,
-            // so that they get storage, same-origin checks and a CSP "self", and so that one extension cannot read another.
-            "chrome-extension" | "moz-extension" => Origin::new_tuple(self.scheme(), self.host(), self.port()),
+            // AD-HOC: A WebExtension's URL has the tuple origin of the extension, which the host of the URL names. A URL
+            //         of the scheme with no such host, or with a port, is no extension's.
+            scheme if is_extension_scheme(scheme) => {
+                if self.host_kind() == HostKind::Opaque && !self.has_empty_host() && self.port().is_none() {
+                    Origin::new_tuple(scheme, self.host(), None)
+                } else {
+                    Origin::new_opaque(OpaqueOriginKind::Standard)
+                }
+            }
             // -> "file"
             "file" => {
                 // Unfortunate as it is, this is left as an exercise to the reader. When in doubt, return a new opaque origin.
@@ -282,5 +337,106 @@ fn empty_host() -> Host {
     Host {
         kind: HostKind::Domain,
         serialization: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::url::{BlobUrlEntry, ExtensionFlavor};
+
+    const EXTENSION_ID: &str = "0b4e6b7a-6c1e-4f43-a8cf-7a5e2f2c8a51";
+
+    fn origin_of(input: &str) -> Origin {
+        basic_parse(input, BasicParseOptions::new())
+            .unwrap_or_else(|| panic!("{input} parses"))
+            .origin()
+    }
+
+    #[test]
+    fn extension_urls_have_the_tuple_origin_of_their_host() {
+        let origin = origin_of(&format!("moz-extension://{EXTENSION_ID}/pages/options.html?x#y"));
+        assert!(!origin.is_opaque());
+        assert_eq!(origin.serialize(), format!("moz-extension://{EXTENSION_ID}"));
+        assert!(origin.is_same_origin(&origin_of(&format!("moz-extension://{EXTENSION_ID}/other.js"))));
+        assert!(origin.is_same_origin(&origin_of(&format!("moz-extension://user:password@{EXTENSION_ID}/"))));
+        assert!(!origin.is_same_origin(&origin_of(
+            "moz-extension://8f1c0a4e-2b0d-4a8e-9e5b-3c7d1f0e6a29/other.js"
+        )));
+        assert!(!origin.is_same_origin(&origin_of(&format!("http://{EXTENSION_ID}/"))));
+    }
+
+    #[test]
+    fn extension_url_hosts_are_not_case_folded() {
+        // NB: The host of a URL of a scheme that is not special is opaque, so another case is another extension.
+        let upper = EXTENSION_ID.to_ascii_uppercase();
+        assert!(
+            !origin_of(&format!("moz-extension://{upper}/"))
+                .is_same_origin(&origin_of(&format!("moz-extension://{EXTENSION_ID}/")))
+        );
+    }
+
+    #[test]
+    fn extension_urls_that_name_no_extension_have_an_opaque_origin() {
+        for input in [
+            "moz-extension:///path",
+            "moz-extension:path",
+            "moz-extension:",
+            "moz-extension://[::1]/",
+            "moz-extension://0b4e6b7a-6c1e-4f43-a8cf-7a5e2f2c8a51:8080/",
+            "MOZ-EXTENSION:",
+        ] {
+            assert!(origin_of(input).is_opaque(), "{input}");
+        }
+        // NB: The URL parser lowercases the scheme.
+        assert!(!origin_of(&format!("MOZ-EXTENSION://{EXTENSION_ID}/")).is_opaque());
+    }
+
+    #[test]
+    fn urls_of_schemes_that_no_flavor_has_are_no_extension_urls() {
+        // NB: No extension that the browser loads has these schemes, so their URLs have the opaque origin of any
+        //     other scheme that is not special.
+        for scheme in ["ladybird-extension"] {
+            assert!(!is_extension_scheme(scheme), "{scheme}");
+            assert!(
+                origin_of(&format!("{scheme}://{EXTENSION_ID}/")).is_opaque(),
+                "{scheme}"
+            );
+            assert!(
+                origin_of(&format!("blob:{scheme}://{EXTENSION_ID}/x")).is_opaque(),
+                "{scheme}"
+            );
+        }
+        assert!(is_extension_scheme("chrome-extension"));
+        assert!(!origin_of(&format!("chrome-extension://{EXTENSION_ID}/")).is_opaque());
+        assert_eq!(
+            ExtensionFlavor::of_scheme("moz-extension"),
+            Some(ExtensionFlavor::Firefox)
+        );
+        assert_eq!(ExtensionFlavor::Firefox.scheme(), "moz-extension");
+    }
+
+    #[test]
+    fn blob_urls_of_extension_pages_have_the_extension_origin() {
+        let origin = origin_of(&format!(
+            "blob:moz-extension://{EXTENSION_ID}/5d6f4a3e-0000-4000-8000-000000000000"
+        ));
+        assert_eq!(origin.serialize(), format!("moz-extension://{EXTENSION_ID}"));
+        assert!(origin_of("blob:moz-extension:///5d6f4a3e-0000-4000-8000-000000000000").is_opaque());
+    }
+
+    #[test]
+    fn blob_urls_have_the_origin_of_the_environment_of_their_entry() {
+        let environment_origin = origin_of("resource://ladybird/page.html");
+        let mut url = basic_parse(
+            "blob:resource:///5d6f4a3e-0000-4000-8000-000000000000",
+            BasicParseOptions::new(),
+        )
+        .expect("the URL parses");
+        assert!(url.origin().is_opaque());
+
+        // SAFETY: The entry of a unit test is a live origin.
+        url.blob_url_entry = unsafe { BlobUrlEntry::from_borrowed((&raw const environment_origin).cast()) };
+        assert!(url.origin().is_same_origin(&environment_origin));
     }
 }

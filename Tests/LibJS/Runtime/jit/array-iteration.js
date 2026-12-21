@@ -27,6 +27,44 @@ test("for-of and destructuring step through packed and holey arrays", () => {
     expect(jit.exitCount(collect)).toBe(0);
 });
 
+test("destructuring stays done when a default initializer grows the array", () => {
+    function unpack() {
+        const array = [];
+        const [first = array.push(1, 2), , third] = array;
+        return [first, third];
+    }
+    compileIteration(unpack);
+    expect(unpack()).toEqual([2, undefined]);
+});
+
+test("an elision reads an array element even when its value is discarded", () => {
+    function skipFirst(iterable) {
+        const [, second] = iterable;
+        return second;
+    }
+
+    compileIteration(skipFirst, [1, 2]);
+    const array = [, 2];
+    let reads = 0;
+    let fromArray, fromIterator;
+    Object.defineProperty(Array.prototype, 0, {
+        configurable: true,
+        get() {
+            ++reads;
+            return 1;
+        },
+    });
+    try {
+        fromArray = skipFirst(array);
+        fromIterator = skipFirst(array.values());
+    } finally {
+        delete Array.prototype[0];
+    }
+    expect(fromArray).toBe(2);
+    expect(fromIterator).toBe(2);
+    expect(reads).toBe(2);
+});
+
 test("holes read the prototype chain", () => {
     compileIteration(collect, [1, 2, 3]);
     Array.prototype[1] = "from prototype";
@@ -35,6 +73,43 @@ test("holes read the prototype chain", () => {
     } finally {
         delete Array.prototype[1];
     }
+});
+
+test("holes of arrays whose prototypes have elements", () => {
+    compileIteration(collect, [1, , 3]);
+    const inheriting = [1, , 3];
+    Object.setPrototypeOf(inheriting, Object.setPrototypeOf({ 1: "inherited" }, Array.prototype));
+    expect(collect(inheriting)).toEqual([1, "inherited", 3]);
+
+    Object.prototype[1] = "from Object.prototype";
+    try {
+        expect(collect([1, , 3])).toEqual([1, "from Object.prototype", 3]);
+        expect(collect(new Array(2))).toEqual([undefined, "from Object.prototype"]);
+    } finally {
+        delete Object.prototype[1];
+    }
+    expect(collect([1, , 3])).toEqual([1, undefined, 3]);
+});
+
+test("a prototype gets an element during the iteration", () => {
+    function forEachValue(array, visit) {
+        for (const value of array) {
+            visit(value);
+        }
+    }
+    compileIteration(forEachValue, [1, , , 4], () => {});
+    const seen = [];
+    try {
+        forEachValue([1, , , 4], value => {
+            seen.push(value);
+            if (seen.length === 2) {
+                Array.prototype[2] = "added";
+            }
+        });
+    } finally {
+        delete Array.prototype[2];
+    }
+    expect(seen).toEqual([1, undefined, "added", 4]);
 });
 
 test("holey arrays iterate up to their length past their storage", () => {
@@ -152,4 +227,33 @@ test("array-likes iterate up to their length property", () => {
         return arguments;
     })(1, 2, 3);
     expect(collect(argumentsWithLength)).toEqual([1]);
+});
+
+test("a guarded element load still checks for holes and inherited elements after warmup", () => {
+    function lookup(array, index) {
+        if (index in array) return array[index];
+        return "absent";
+    }
+    compileIteration(lookup, [1, 2, 3], 1);
+    expect(lookup([1, undefined], 1)).toBeUndefined();
+    expect(lookup([1], 1)).toBe("absent");
+    expect(lookup([1, , 3], 1)).toBe("absent");
+    const array = [1, , 3];
+    Object.setPrototypeOf(array, { 1: "inherited" });
+    expect(lookup(array, 1)).toBe("inherited");
+
+    const log = [];
+    const proxy = new Proxy([1, 2], {
+        has(target, key) {
+            log.push("has " + key);
+            return key === "1";
+        },
+        get(target, key) {
+            log.push("get " + key);
+            return target[key];
+        },
+    });
+    expect(lookup(proxy, 0)).toBe("absent");
+    expect(lookup(proxy, 1)).toBe(2);
+    expect(log).toEqual(["has 0", "has 1", "get 1"]);
 });

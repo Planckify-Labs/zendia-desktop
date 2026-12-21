@@ -1,30 +1,20 @@
 /*
  * Copyright (c) 2026-present, the Ladybird developers.
- * Copyright (c) 2026-present, the Zendia developers.
  *
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/Atomic.h>
-#include <AK/AtomicRefCounted.h>
-#include <AK/ByteString.h>
-#include <AK/Format.h>
-#include <AK/Math.h>
+#include <AK/Array.h>
 #include <AK/ScopeGuard.h>
-#include <AK/Time.h>
 #include <AK/Vector.h>
-#include <AK/WeakPtr.h>
-#include <AK/Weakable.h>
 #include <AudioServer/PlatformAudio.h>
-#include <LibAudio/ChannelMap.h>
 #include <LibAudio/RecordStream.h>
-#include <LibAudio/SampleSpecification.h>
-#include <LibCore/EventLoop.h>
 #include <LibThreading/Thread.h>
 
 #include <AK/Windows.h>
 #include <audioclient.h>
 #include <avrt.h>
+#include <ksmedia.h>
 #include <mmdeviceapi.h>
 #include <wrl/client.h>
 
@@ -32,451 +22,219 @@ namespace Audio {
 
 using Microsoft::WRL::ComPtr;
 
-namespace {
+#define TRY_HR(expression)                                                        \
+    ({                                                                            \
+        AK_IGNORE_DIAGNOSTIC("-Wshadow", HRESULT&& _temporary_hr = (expression)); \
+        if (FAILED(_temporary_hr)) [[unlikely]]                                   \
+            return Error::from_windows_error(_temporary_hr);                      \
+    })
 
-constexpr GUID k_subtype_pcm = {
-    0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
-};
-
-constexpr GUID k_subtype_ieee_float = {
-    0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 }
-};
-
-enum class CaptureSampleEncoding : u8 {
-    Float32,
-    Pcm8Unsigned,
-    Pcm16Signed,
-    Pcm24Signed,
-    Pcm32Signed,
-};
-
-static Vector<wchar_t> utf8_to_wide(StringView utf8)
+static ErrorOr<void> initialize_com_on_this_thread()
 {
-    if (utf8.is_empty())
+    static thread_local bool s_initialized = false;
+    if (s_initialized)
         return {};
-    int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.characters_without_null_termination(), static_cast<int>(utf8.length()), nullptr, 0);
-    if (needed <= 0)
-        return {};
-    Vector<wchar_t> out;
-    out.resize(static_cast<size_t>(needed) + 1);
-    int written = MultiByteToWideChar(CP_UTF8, 0, utf8.characters_without_null_termination(), static_cast<int>(utf8.length()), out.data(), needed);
-    if (written <= 0)
-        return {};
-    out[static_cast<size_t>(written)] = L'\0';
-    return out;
+    auto result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(result) && result != RPC_E_CHANGED_MODE)
+        return Error::from_windows_error(result);
+    s_initialized = true;
+    return {};
 }
 
-static ErrorOr<CaptureSampleEncoding> determine_sample_encoding(WAVEFORMATEX const& format)
+static bool is_active_capture_endpoint(IMMDevice& device)
 {
-    bool is_float = false;
-    bool is_pcm = false;
-
-    if (format.wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
-        is_float = true;
-    } else if (format.wFormatTag == WAVE_FORMAT_PCM) {
-        is_pcm = true;
-    } else if (format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && format.cbSize >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) {
-        auto const& extensible = *reinterpret_cast<WAVEFORMATEXTENSIBLE const*>(&format);
-        if (IsEqualGUID(extensible.SubFormat, k_subtype_ieee_float))
-            is_float = true;
-        else if (IsEqualGUID(extensible.SubFormat, k_subtype_pcm))
-            is_pcm = true;
-    }
-
-    if (is_float && format.wBitsPerSample == 32)
-        return CaptureSampleEncoding::Float32;
-    if (is_pcm) {
-        switch (format.wBitsPerSample) {
-        case 8:
-            return CaptureSampleEncoding::Pcm8Unsigned;
-        case 16:
-            return CaptureSampleEncoding::Pcm16Signed;
-        case 24:
-            return CaptureSampleEncoding::Pcm24Signed;
-        case 32:
-            return CaptureSampleEncoding::Pcm32Signed;
-        default:
-            break;
-        }
-    }
-    return Error::from_string_literal("Unsupported WASAPI capture sample format");
+    DWORD state = 0;
+    if (FAILED(device.GetState(&state)) || state != DEVICE_STATE_ACTIVE)
+        return false;
+    ComPtr<IMMEndpoint> endpoint;
+    EDataFlow flow = eRender;
+    if (FAILED(device.QueryInterface(IID_PPV_ARGS(&endpoint))) || FAILED(endpoint->GetDataFlow(&flow)))
+        return false;
+    return flow == eCapture;
 }
 
-static float read_sample_as_float(u8 const* sample_ptr, CaptureSampleEncoding encoding)
+static ErrorOr<ComPtr<IMMDevice>> find_input_device(IMMDeviceEnumerator& enumerator, StringView device_id)
 {
-    switch (encoding) {
-    case CaptureSampleEncoding::Float32: {
-        float value = 0.0f;
-        __builtin_memcpy(&value, sample_ptr, sizeof(float));
-        return value;
+    constexpr auto wasapi_input_prefix = "wasapi:input:"sv;
+    if (device_id.starts_with(wasapi_input_prefix)) {
+        auto endpoint_id = TRY(to_wide_string(device_id.substring_view(wasapi_input_prefix.length())));
+        ComPtr<IMMDevice> device;
+        if (SUCCEEDED(enumerator.GetDevice(endpoint_id.data(), &device)) && is_active_capture_endpoint(*device.Get()))
+            return device;
     }
-    case CaptureSampleEncoding::Pcm8Unsigned:
-        return (static_cast<float>(sample_ptr[0]) - 128.0f) / 128.0f;
-    case CaptureSampleEncoding::Pcm16Signed: {
-        i16 value = 0;
-        __builtin_memcpy(&value, sample_ptr, sizeof(i16));
-        return static_cast<float>(value) / 32768.0f;
-    }
-    case CaptureSampleEncoding::Pcm24Signed: {
-        i32 value = static_cast<i32>(sample_ptr[0])
-            | (static_cast<i32>(sample_ptr[1]) << 8)
-            | (static_cast<i32>(static_cast<i8>(sample_ptr[2])) << 16);
-        return static_cast<float>(value) / 8388608.0f;
-    }
-    case CaptureSampleEncoding::Pcm32Signed: {
-        i32 value = 0;
-        __builtin_memcpy(&value, sample_ptr, sizeof(i32));
-        return static_cast<float>(static_cast<double>(value) / 2147483648.0);
-    }
-    }
-    return 0.0f;
+
+    ComPtr<IMMDevice> device;
+    TRY_HR(enumerator.GetDefaultAudioEndpoint(eCapture, eConsole, &device));
+    return device;
 }
 
-class RecordStreamWasapi;
+static MonotonicTime monotonic_time_at_performance_counter_position(u64 position_in_hundreds_of_nanoseconds)
+{
+    auto now = MonotonicTime::now();
+    LARGE_INTEGER counter {};
+    LARGE_INTEGER frequency {};
+    QueryPerformanceCounter(&counter);
+    QueryPerformanceFrequency(&frequency);
+    auto counter_now = AK::Duration::from_time_units(counter.QuadPart, 1, static_cast<u32>(frequency.QuadPart));
+    auto position = AK::Duration::from_nanoseconds(static_cast<i64>(position_in_hundreds_of_nanoseconds) * 100);
+    return now - (counter_now - position);
+}
 
-struct WasapiCaptureState : public AtomicRefCounted<WasapiCaptureState> {
-    WasapiCaptureState(ByteString endpoint_id, RecordStream::RecordCallback callback, Core::EventLoop* owner_loop)
-        : endpoint_id(move(endpoint_id))
-        , callback(move(callback))
-        , owner_loop(owner_loop)
-    {
-        stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        capture_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    }
-
-    ~WasapiCaptureState()
-    {
-        if (capture_event)
-            CloseHandle(capture_event);
-        if (stop_event)
-            CloseHandle(stop_event);
-    }
-
-    ByteString endpoint_id;
-    RecordStream::RecordCallback callback;
-    Core::EventLoop* owner_loop { nullptr };
-    SampleSpecification output_specification;
-    HANDLE stop_event { nullptr };
-    HANDLE capture_event { nullptr };
-    Atomic<bool> stop_requested { false };
-    RefPtr<Threading::Thread> capture_thread;
-    WeakPtr<RecordStreamWasapi> weak_stream;
-};
-
-class RecordStreamWasapi final : public RecordStream
-    , public Weakable<RecordStreamWasapi> {
+class RecordStreamWasapi final : public RecordStream {
 public:
-    using State = WasapiCaptureState;
-
-    explicit RecordStreamWasapi(NonnullRefPtr<State> state)
-        : m_state(move(state))
+    static ErrorOr<NonnullRefPtr<RecordStreamWasapi>> create(SampleSpecification const& requested_specification, StringView device_id, RecordCallback callback)
     {
+        auto stream = TRY(adopt_nonnull_ref_or_enomem(new (nothrow) RecordStreamWasapi(move(callback))));
+        TRY(stream->initialize(requested_specification, device_id));
+        return stream;
     }
 
     virtual ~RecordStreamWasapi() override
     {
-        m_state->stop_requested.store(true, MemoryOrder::memory_order_release);
-        if (m_state->stop_event)
-            SetEvent(m_state->stop_event);
-        if (m_state->capture_thread)
-            (void)m_state->capture_thread->join();
+        if (m_capture_thread) {
+            SetEvent(m_stop_event);
+            (void)m_capture_thread->join();
+        }
+        if (m_audio_client)
+            m_audio_client->Stop();
+        if (m_buffer_event)
+            CloseHandle(m_buffer_event);
+        if (m_stop_event)
+            CloseHandle(m_stop_event);
     }
 
-    virtual SampleSpecification const& sample_specification() const override
+    virtual SampleSpecification const& sample_specification() const override { return m_specification; }
+
+private:
+    explicit RecordStreamWasapi(RecordCallback callback)
+        : m_callback(move(callback))
     {
-        return m_state->output_specification;
     }
 
-    static ErrorOr<void> open_and_run_capture(
-        NonnullRefPtr<State> state,
-        Function<void(ErrorOr<void>)> on_initialized)
+    ErrorOr<void> initialize(SampleSpecification const& requested_specification, StringView device_id)
     {
-        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        bool com_initialized = SUCCEEDED(hr);
-        ScopeGuard uninit_com { [&] {
-            if (com_initialized)
-                CoUninitialize();
-        } };
-        if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
-
-        if (!state->stop_event || !state->capture_event) {
-            auto error = Error::from_string_literal("Failed to create WASAPI capture synchronization events");
-            on_initialized(Error::copy(error));
-            return error;
-        }
+        TRY(initialize_com_on_this_thread());
 
         ComPtr<IMMDeviceEnumerator> enumerator;
-        hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator));
-        if (FAILED(hr) || !enumerator) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
+        TRY_HR(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)));
+        auto device = TRY(find_input_device(*enumerator.Get(), device_id));
+        TRY_HR(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &m_audio_client));
 
-        ComPtr<IMMDevice> device;
-        if (!state->endpoint_id.is_empty()) {
-            auto wide_id = utf8_to_wide(state->endpoint_id);
-            if (!wide_id.is_empty())
-                (void)enumerator->GetDevice(wide_id.data(), &device);
-        }
-        if (!device) {
-            hr = enumerator->GetDefaultAudioEndpoint(eCapture, eConsole, &device);
-            if (FAILED(hr) || !device) {
-                auto error = Error::from_windows_error(hr);
-                on_initialized(Error::copy(error));
-                return error;
-            }
-        }
+        u32 channel_count = clamp(requested_specification.channel_count(), u8 { 1 }, u8 { 2 });
+        m_specification = SampleSpecification(requested_specification.sample_rate(), channel_count == 1 ? ChannelMap::mono() : ChannelMap::stereo());
 
-        ComPtr<IAudioClient> audio_client;
-        hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &audio_client);
-        if (FAILED(hr) || !audio_client) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
+        WAVEFORMATEXTENSIBLE format {};
+        auto block_align = channel_count * sizeof(float);
+        format.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        format.Format.nChannels = static_cast<WORD>(channel_count);
+        format.Format.nSamplesPerSec = m_specification.sample_rate();
+        format.Format.nAvgBytesPerSec = static_cast<DWORD>(m_specification.sample_rate() * block_align);
+        format.Format.nBlockAlign = static_cast<WORD>(block_align);
+        format.Format.wBitsPerSample = 32;
+        format.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+        format.Samples.wValidBitsPerSample = 32;
+        format.dwChannelMask = channel_count == 1 ? KSAUDIO_SPEAKER_MONO : KSAUDIO_SPEAKER_STEREO;
+        format.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 
-        WAVEFORMATEX* mix_format = nullptr;
-        hr = audio_client->GetMixFormat(&mix_format);
-        if (FAILED(hr) || !mix_format) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
-        ScopeGuard free_mix_format { [&] { CoTaskMemFree(mix_format); } };
+        DWORD stream_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | AUDCLNT_STREAMFLAGS_NOPERSIST;
+        TRY_HR(m_audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags, 0, 0, &format.Format, nullptr));
+        TRY_HR(m_audio_client->GetService(IID_PPV_ARGS(&m_capture_client)));
 
-        auto encoding_or_error = determine_sample_encoding(*mix_format);
-        if (encoding_or_error.is_error()) {
-            auto error = encoding_or_error.release_error();
-            on_initialized(Error::copy(error));
-            return error;
-        }
-        auto encoding = encoding_or_error.value();
+        m_buffer_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (m_buffer_event == nullptr)
+            return Error::from_windows_error();
+        m_stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (m_stop_event == nullptr)
+            return Error::from_windows_error();
+        TRY_HR(m_audio_client->SetEventHandle(m_buffer_event));
 
-        u32 sample_rate = mix_format->nSamplesPerSec;
-        u32 device_channels = mix_format->nChannels;
-        if (sample_rate == 0 || device_channels == 0) {
-            auto error = Error::from_string_literal("WASAPI input device reported invalid audio format");
-            on_initialized(Error::copy(error));
-            return error;
-        }
-
-        u32 output_channels = min(device_channels, 2u);
-        auto channel_map = output_channels == 1 ? ChannelMap::mono() : ChannelMap::stereo();
-        state->output_specification = SampleSpecification(sample_rate, channel_map);
-
-        // Request a 100 ms shared-mode buffer; WASAPI delivers packets every engine period (~10 ms).
-        constexpr REFERENCE_TIME buffer_duration = 100 * 10000;
-        hr = audio_client->Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            buffer_duration,
-            0,
-            mix_format,
-            nullptr);
-        if (FAILED(hr)) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
-
-        hr = audio_client->SetEventHandle(state->capture_event);
-        if (FAILED(hr)) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
-
-        ComPtr<IAudioCaptureClient> capture_client;
-        hr = audio_client->GetService(IID_PPV_ARGS(&capture_client));
-        if (FAILED(hr) || !capture_client) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
-
-        hr = audio_client->Start();
-        if (FAILED(hr)) {
-            auto error = Error::from_windows_error(hr);
-            on_initialized(Error::copy(error));
-            return error;
-        }
-        ScopeGuard stop_audio_client { [&] { (void)audio_client->Stop(); } };
-
-        DWORD mmcss_task_index = 0;
-        HANDLE mmcss_handle = AvSetMmThreadCharacteristicsW(L"Audio", &mmcss_task_index);
-        ScopeGuard revert_mmcss { [&] {
-            if (mmcss_handle)
-                AvRevertMmThreadCharacteristics(mmcss_handle);
-        } };
-
-        size_t bytes_per_sample = mix_format->wBitsPerSample / 8;
-        size_t frame_stride = mix_format->nBlockAlign;
-        if (frame_stride < device_channels * bytes_per_sample)
-            frame_stride = device_channels * bytes_per_sample;
-
-        on_initialized({});
-
-        Vector<float> converted;
-        HANDLE wait_handles[2] = { state->stop_event, state->capture_event };
-        bool device_lost = false;
-
-        while (!state->stop_requested.load(MemoryOrder::memory_order_acquire)) {
-            DWORD wait_result = WaitForMultipleObjects(2, wait_handles, FALSE, 50);
-            if (wait_result == WAIT_OBJECT_0)
-                break;
-            if (wait_result != WAIT_OBJECT_0 + 1 && wait_result != WAIT_TIMEOUT)
-                break;
-
-            while (!state->stop_requested.load(MemoryOrder::memory_order_acquire)) {
-                UINT32 packet_frames = 0;
-                hr = capture_client->GetNextPacketSize(&packet_frames);
-                if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING) {
-                    device_lost = true;
-                    break;
-                }
-                if (FAILED(hr) || packet_frames == 0)
-                    break;
-
-                BYTE* data = nullptr;
-                UINT32 num_frames = 0;
-                DWORD flags = 0;
-                hr = capture_client->GetBuffer(&data, &num_frames, &flags, nullptr, nullptr);
-                if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING) {
-                    device_lost = true;
-                    break;
-                }
-                if (FAILED(hr))
-                    break;
-
-                auto captured_at = MonotonicTime::now() - AK::Duration::from_time_units(num_frames, 1, sample_rate);
-                if (num_frames > 0 && state->callback) {
-                    size_t total_out_samples = static_cast<size_t>(num_frames) * output_channels;
-                    if (flags & AUDCLNT_BUFFERFLAGS_SILENT || data == nullptr) {
-                        converted.resize(total_out_samples);
-                        __builtin_memset(converted.data(), 0, total_out_samples * sizeof(float));
-                        state->callback(ReadonlyBytes { converted.data(), total_out_samples * sizeof(float) }, state->output_specification, captured_at);
-                    } else if (encoding == CaptureSampleEncoding::Float32 && device_channels == output_channels && frame_stride == output_channels * sizeof(float)) {
-                        state->callback(ReadonlyBytes { data, total_out_samples * sizeof(float) }, state->output_specification, captured_at);
-                    } else {
-                        converted.resize(total_out_samples);
-                        for (UINT32 frame = 0; frame < num_frames; ++frame) {
-                            u8 const* frame_ptr = data + static_cast<size_t>(frame) * frame_stride;
-                            for (u32 ch = 0; ch < output_channels; ++ch) {
-                                converted[static_cast<size_t>(frame) * output_channels + ch] = read_sample_as_float(frame_ptr + ch * bytes_per_sample, encoding);
-                            }
-                        }
-                        state->callback(ReadonlyBytes { converted.data(), total_out_samples * sizeof(float) }, state->output_specification, captured_at);
-                    }
-                }
-
-                hr = capture_client->ReleaseBuffer(num_frames);
-                if (hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING) {
-                    device_lost = true;
-                    break;
-                }
-            }
-
-            if (device_lost)
-                break;
-        }
-
-        if (device_lost && state->owner_loop && !state->stop_requested.load(MemoryOrder::memory_order_acquire)) {
-            state->owner_loop->deferred_invoke([state] {
-                if (auto stream = state->weak_stream.strong_ref()) {
-                    if (stream->on_capture_lost)
-                        stream->on_capture_lost();
-                }
-            });
-        }
+        auto capture_thread = TRY(Threading::Thread::try_create("Audio Capture"sv, [this] {
+            capture_until_stopped();
+            return 0;
+        }));
+        TRY_HR(m_audio_client->Start());
+        capture_thread->start();
+        m_capture_thread = move(capture_thread);
         return {};
     }
 
-private:
-    NonnullRefPtr<State> m_state;
+    void capture_until_stopped()
+    {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)))
+            return;
+        ScopeGuard uninitialize_com { [] { CoUninitialize(); } };
+
+        DWORD task_index = 0;
+        HANDLE task_handle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_index);
+        ScopeGuard revert_thread_characteristics { [&] {
+            if (task_handle != nullptr)
+                AvRevertMmThreadCharacteristics(task_handle);
+        } };
+
+        Array handles { m_stop_event, m_buffer_event };
+        while (true) {
+            auto result = WaitForMultipleObjects(handles.size(), handles.data(), FALSE, INFINITE);
+            if (result != WAIT_OBJECT_0 + 1)
+                return;
+            if (auto delivered = deliver_available_packets(); delivered.is_error()) {
+                dbgln("Audio capture stopped: {}", delivered.error());
+                return;
+            }
+        }
+    }
+
+    ErrorOr<void> deliver_available_packets()
+    {
+        auto channel_count = m_specification.channel_count();
+        while (true) {
+            UINT32 packet_frame_count = 0;
+            TRY_HR(m_capture_client->GetNextPacketSize(&packet_frame_count));
+            if (packet_frame_count == 0)
+                return {};
+
+            BYTE* data = nullptr;
+            UINT32 frame_count = 0;
+            DWORD flags = 0;
+            UINT64 position_in_hundreds_of_nanoseconds = 0;
+            TRY_HR(m_capture_client->GetBuffer(&data, &frame_count, &flags, nullptr, &position_in_hundreds_of_nanoseconds));
+            ScopeGuard release_buffer { [&] { m_capture_client->ReleaseBuffer(frame_count); } };
+            if (frame_count == 0)
+                continue;
+
+            auto captured_at = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)
+                ? MonotonicTime::now() - AK::Duration::from_time_units(frame_count, 1, m_specification.sample_rate())
+                : monotonic_time_at_performance_counter_position(position_in_hundreds_of_nanoseconds);
+
+            auto sample_count = static_cast<size_t>(frame_count) * channel_count;
+            ReadonlyBytes samples { data, sample_count * sizeof(float) };
+            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                if (m_silence.size() < sample_count)
+                    m_silence.resize(sample_count);
+                samples = ReadonlyBytes { m_silence.data(), sample_count * sizeof(float) };
+            }
+            m_callback(samples, m_specification, captured_at);
+        }
+    }
+
+    RecordCallback m_callback;
+    SampleSpecification m_specification;
+
+    ComPtr<IAudioClient> m_audio_client;
+    ComPtr<IAudioCaptureClient> m_capture_client;
+    HANDLE m_buffer_event { nullptr };
+    HANDLE m_stop_event { nullptr };
+    RefPtr<Threading::Thread> m_capture_thread;
+
+    Vector<float> m_silence;
 };
 
-}
-
-NonnullRefPtr<RecordStream::CreatePromise> create_platform_record_stream(SampleSpecification const&, u32, StringView device_id, RecordStream::RecordCallback callback)
+NonnullRefPtr<RecordStream::CreatePromise> create_platform_record_stream(SampleSpecification const& specification, u32, StringView device_id, RecordStream::RecordCallback callback)
 {
-    auto promise = RecordStream::CreatePromise::construct();
-
-    constexpr auto wasapi_input_prefix = "wasapi:input:"sv;
-    ByteString endpoint_id;
-    if (device_id.starts_with(wasapi_input_prefix))
-        endpoint_id = device_id.substring_view(wasapi_input_prefix.length());
-
-    Core::EventLoop* owner_loop = Core::EventLoop::is_running() ? &Core::EventLoop::current() : nullptr;
-    auto state = make_ref_counted<RecordStreamWasapi::State>(move(endpoint_id), move(callback), owner_loop);
-
-    if (!owner_loop) {
-        // Synchronous initialization path for tests without a running EventLoop.
-        HANDLE init_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!init_done) {
-            promise->reject(Error::from_windows_error());
-            return promise;
-        }
-        ScopeGuard close_init_done { [&] { CloseHandle(init_done); } };
-
-        Optional<Error> init_error;
-        auto thread_or_error = Threading::Thread::try_create("AudioCaptureWASAPI"sv, [state, init_done, &init_error]() mutable {
-            (void)RecordStreamWasapi::open_and_run_capture(state, [&](ErrorOr<void> result) {
-                if (result.is_error())
-                    init_error = result.release_error();
-                SetEvent(init_done);
-            });
-            return 0;
-        });
-        if (thread_or_error.is_error()) {
-            promise->reject(thread_or_error.release_error());
-            return promise;
-        }
-        state->capture_thread = thread_or_error.release_value();
-        state->capture_thread->start();
-        WaitForSingleObject(init_done, INFINITE);
-
-        if (init_error.has_value()) {
-            (void)state->capture_thread->join();
-            state->capture_thread = nullptr;
-            promise->reject(init_error.release_value());
-            return promise;
-        }
-        auto stream = adopt_ref(*new RecordStreamWasapi(state));
-        state->weak_stream = stream->make_weak_ptr<RecordStreamWasapi>();
-        promise->resolve(move(stream));
-        return promise;
-    }
-
-    auto thread_or_error = Threading::Thread::try_create("AudioCaptureWASAPI"sv, [state, owner_loop, promise]() mutable {
-        (void)RecordStreamWasapi::open_and_run_capture(state, [state, owner_loop, promise](ErrorOr<void> result) mutable {
-            owner_loop->deferred_invoke([state, promise, result = move(result)]() mutable {
-                if (result.is_error()) {
-                    if (state->capture_thread) {
-                        (void)state->capture_thread->join();
-                        state->capture_thread = nullptr;
-                    }
-                    promise->reject(result.release_error());
-                    return;
-                }
-                auto stream = adopt_ref(*new RecordStreamWasapi(state));
-                state->weak_stream = stream->make_weak_ptr<RecordStreamWasapi>();
-                promise->resolve(move(stream));
-            });
-        });
-        return 0;
-    });
-    if (thread_or_error.is_error()) {
-        promise->reject(thread_or_error.release_error());
-        return promise;
-    }
-    state->capture_thread = thread_or_error.release_value();
-    state->capture_thread->start();
-    return promise;
+    auto stream_or_error = RecordStreamWasapi::create(specification, device_id, move(callback));
+    if (stream_or_error.is_error())
+        return RecordStream::CreatePromise::rejected(stream_or_error.release_error());
+    NonnullRefPtr<RecordStream> stream = stream_or_error.release_value();
+    return RecordStream::CreatePromise::resolved(move(stream));
 }
 
 }

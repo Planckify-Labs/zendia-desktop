@@ -15,7 +15,7 @@ use super::harness::{
 use super::scripted_http_server::{ScriptedHttpServer, ServerResponse};
 use crate::ipc_types::{
     HTTP_Cookie_IncludeCredentials, HTTP_NetworkIsolationKey, RequestServer_SiteBinding, Requests_CertificateError,
-    Requests_ExportedRequest, request_server, request_server_control,
+    Requests_ExportedRequest, request_client, request_server, request_server_control,
 };
 use crate::server::Options;
 
@@ -94,16 +94,6 @@ fn adopt(
     });
 }
 
-async fn export(client: &mut TestClient, request_id: u64) -> Option<Requests_ExportedRequest> {
-    client.post(request_server::messages::ExportRequest { request_id });
-    client
-        .wait_for_response(|response| match response {
-            request_server::Message::ExportRequestResponse(response) => Some(response.exported_request),
-            _ => None,
-        })
-        .await
-}
-
 fn import(client: &TestClient, request_id: u64, exported_request: Requests_ExportedRequest) {
     client.post(request_server::messages::ImportRequest {
         request_id,
@@ -137,7 +127,7 @@ async fn fetch_and_export(source: &mut TestService, url: &str) -> (TestClient, T
     adopt(&source_ui, &navigator, 1, 10, true);
     source_ui.wait_for_headers(10).await;
 
-    let exported = export(&mut source_ui, 10).await.expect("the response is exported");
+    let exported = source_ui.export_request(10).await.expect("the response is exported");
     (navigator, source_ui, exported)
 }
 
@@ -219,6 +209,43 @@ fn exported_response_is_delivered_and_cached_by_the_importing_request_server() {
 }
 
 #[test]
+fn exported_response_read_from_the_disk_cache_is_delivered_by_the_importing_request_server() {
+    run_test_with_source_and_target(async |mut source, mut target_service| {
+        let http_server = start_dripping_server(2 * MIB, 64 * KIB, Duration::from_millis(1));
+        let url = http_server.url("/document");
+
+        let mut client = connect(&mut source).await;
+        start(&client, 1, &url, false);
+        let finished = client.wait_for_request_to_finish(1).await;
+        assert_eq!(finished.cache_status.as_deref(), Some("written-to-cache"));
+
+        let (_navigator, _source_ui, exported) = fetch_and_export(&mut source, &url).await;
+
+        let mut target_ui = connect_without_reading_bodies(&mut target_service).await;
+        let mut target = connect(&mut target_service).await;
+        import_and_adopt(&mut target_ui, 20, exported, &target, 30).await;
+
+        let body_file = target
+            .wait_for(|message| match message {
+                request_client::Message::RequestBodyFileAvailable(available) if available.request_id == 30 => {
+                    Some(available)
+                }
+                _ => None,
+            })
+            .await;
+        let mut body = vec![0; 2 * MIB];
+        std::os::unix::fs::FileExt::read_exact_at(&std::fs::File::from(body_file.fd.0), &mut body, body_file.offset)
+            .expect("the file holds the body");
+        assert_eq!(body_file.size, 2 * MIB as u64);
+        assert!(body == patterned_body(2 * MIB));
+
+        let finished = target.wait_for_request_to_finish(30).await;
+        assert_eq!(finished.network_error, None);
+        assert_eq!(http_server.connection_count(), 1);
+    });
+}
+
+#[test]
 fn imported_response_whose_transfer_failed_is_not_cached() {
     run_test_with_source_and_target(async |mut source, mut target_service| {
         let http_server =
@@ -260,6 +287,37 @@ fn exporter_reports_a_response_from_a_server_with_a_certificate_exception() {
 
         let (_navigator, _ui, exported) = fetch_and_export(&mut service, &url).await;
         assert!(exported.may_rely_on_certificate_exception);
+    });
+}
+
+#[test]
+fn exporter_reports_a_response_from_the_disk_cache_that_is_to_credentials() {
+    run_test_with_disk_cache(async |mut service| {
+        let http_server = start_dripping_server(KIB, KIB, Duration::from_millis(2));
+
+        for (path, authorization, is_to_credentials) in [
+            ("/with-credentials", Some("Basic dXNlcjpwYXNzd29yZA=="), true),
+            ("/anonymous", None, false),
+        ] {
+            let url = http_server.url(path);
+            let mut request_headers = vec![header(TEST_CACHE_ENABLED_HEADER, "1")];
+            if let Some(authorization) = authorization {
+                request_headers.push(header("Authorization", authorization));
+            }
+            let mut client = connect(&mut service).await;
+            client.post(request_server::messages::StartRequest {
+                request_headers,
+                network_isolation_key: Some(navigation_key()),
+                include_credentials: HTTP_Cookie_IncludeCredentials::No,
+                ..start_request(1, &url)
+            });
+            let finished = client.wait_for_request_to_finish(1).await;
+            assert_eq!(finished.cache_status.as_deref(), Some("written-to-cache"));
+
+            let (_navigator, _ui, exported) = fetch_and_export(&mut service, &url).await;
+            assert_eq!(exported.sent_stored_authorization, is_to_credentials, "{path}");
+        }
+        assert_eq!(http_server.connection_count(), 2);
     });
 }
 
@@ -327,14 +385,7 @@ fn stopping_an_imported_request_aborts_the_transfer() {
         target
             .read_messages_until(|target| target.body_size_so_far(30) >= 16 * KIB)
             .await;
-        target.post(request_server::messages::StopRequest { request_id: 30 });
-        let stopped = target
-            .wait_for_response(|response| match response {
-                request_server::Message::StopRequestResponse(response) => Some(response),
-                _ => None,
-            })
-            .await;
-        assert!(stopped.success);
+        assert!(target.stop_request(30).await);
 
         http_server.wait_until_peer_closed(0).await;
         assert_eq!(http_server.connection_count_when_finished(0), None);
@@ -354,7 +405,7 @@ fn only_unrestricted_clients_may_move_responses() {
         let mut navigator = connect_without_reading_bodies(&mut service).await;
         start(&navigator, 1, &url, true);
         navigator.wait_for_headers(1).await;
-        let exported = export(&mut navigator, 1).await.expect("the response is exported");
+        let exported = navigator.export_request(1).await.expect("the response is exported");
 
         let mut importer = service.connect_client(RequestServer_SiteBinding::Bound).await;
         import(&importer, 2, exported);

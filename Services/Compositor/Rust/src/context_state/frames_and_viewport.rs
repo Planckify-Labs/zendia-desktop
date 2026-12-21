@@ -268,6 +268,15 @@ impl ContextState {
         self.overlays.set_compositor_layers_overlay_needs_frames_until(until);
     }
 
+    pub fn drag_image(&self) -> Option<&DragImage> {
+        self.overlays.drag_image()
+    }
+
+    /// Answers whether what the drag image draws changed.
+    pub fn set_drag_image(&mut self, drag_image: Option<DragImage>) -> bool {
+        self.overlays.set_drag_image(drag_image)
+    }
+
     /// Advances the fades of the overlays to a frame, and answers whether any of them changed. The frame finds what
     /// changed by comparing what the overlays draw over it with what they drew over the frame before.
     pub fn advance_overlay_fades(&mut self, frame_time: MonotonicTime) -> bool {
@@ -312,10 +321,9 @@ impl ContextState {
 
     pub(crate) fn with_layer_plan_viewport<R>(
         &mut self,
-        viewport: Option<IntRect>,
-        choose: impl FnOnce(&mut ContextScene, Option<IntRect>, &[FloatPoint]) -> R,
+        viewport: IntRect,
+        choose: impl FnOnce(&mut ContextScene, IntRect, &[FloatPoint]) -> R,
     ) -> R {
-        let viewport = viewport.filter(|_| self.scene.can_plan_for_frame(self.viewport_rect()));
         self.tell_scene_the_scrollers_in_use();
         // A plan holds wherever the document's scroller, the scrollers in use and the sticky nodes are, and is made for
         // the scroll offset that a frame presents of every other scroll node.
@@ -330,7 +338,12 @@ impl ContextState {
         )
     }
 
-    fn frame_inputs_as_presented_now(&mut self, now: MonotonicTime, layer_plan: LayerPlanForFrame) -> FrameInputs {
+    fn frame_inputs_as_presented_now(
+        &mut self,
+        now: MonotonicTime,
+        layer_plan: LayerPlanForFrame,
+        viewport_to_frame: AffineTransform,
+    ) -> FrameInputs {
         assert!(!self.sticky_offsets_are_stale);
         let stretched_scroll_state_snapshot = self.scroll_state_snapshot_stretched_by_elastic_overscrolls();
         let presented_scroll_state_snapshot =
@@ -343,7 +356,7 @@ impl ContextState {
             self.device_pixel_ratio,
             &self.host.overlay_label_shaper(self.context_id),
         );
-        let raster = self.scene.raster_of_frame(self.viewport_rect());
+        let raster = self.scene.raster_of_frame(viewport_to_frame);
         FrameInputs {
             visual_context_tree: raster.visual_context_tree,
             raster_to_frame: raster.raster_to_frame,
@@ -406,12 +419,18 @@ impl ContextState {
     }
 
     /// Each frame shows the scrollbars as of when it is painted, so this updates which of them are shown. Empty until a
-    /// display list is installed.
-    pub(crate) fn frame_inputs(&mut self, now: MonotonicTime, layer_plan: LayerPlanForFrame) -> Option<FrameInputs> {
+    /// display list is installed. `viewport_to_frame` places the viewport in the pixels of the frame.
+    pub(crate) fn frame_inputs(
+        &mut self,
+        now: MonotonicTime,
+        layer_plan: Option<LayerPlanForFrame>,
+        viewport_to_frame: AffineTransform,
+    ) -> Option<FrameInputs> {
         self.update_scrollbar_visibility(now);
         self.scene.display_list().as_ref()?;
+        let layer_plan = layer_plan.expect("a scene with a display list has a plan of layers for its frames");
         self.ask_render_clock_for_display_list_where_scrolled_past_its_window();
-        Some(self.frame_inputs_as_presented_now(now, layer_plan))
+        Some(self.frame_inputs_as_presented_now(now, layer_plan, viewport_to_frame))
     }
 
     fn ask_render_clock_for_display_list_where_scrolled_past_its_window(&mut self) {
@@ -446,7 +465,10 @@ impl ContextState {
         }
     }
 
-    pub fn frame_inputs_for_screenshot(&mut self, now: MonotonicTime, viewport: Option<IntRect>) -> ScreenshotInputs {
+    /// The inputs of a screenshot of `rect_shown` of the viewport, in its device pixels. That can reach past the viewport
+    /// the compositor knows of on any side, as a full-page screenshot of a scrolled page or one taken after the page
+    /// changes its device pixel ratio does, so the screenshot is planned for a viewport that holds both.
+    pub fn frame_inputs_for_screenshot(&mut self, now: MonotonicTime, rect_shown: IntRect) -> ScreenshotInputs {
         assert!(self.scene.display_list().is_some());
         // Screenshot requests can arrive between display ticks, so sample animations and scrollbar visibility at capture
         // time.
@@ -454,12 +476,11 @@ impl ContextState {
         self.advance_visual_animations(capture_time);
         self.update_scrollbar_visibility(now);
         let scrollbar_fades_changed = self.advance_scrollbar_fades(capture_time);
-        // A capture at another size uses its own raster, as does a capture at a nonzero origin.
-        let viewport = viewport.filter(|&viewport| viewport == self.viewport_rect());
+        let viewport = self.viewport_rect().united(rect_shown);
         let layer_plan = self.with_layer_plan_viewport(viewport, |scene, viewport, offsets| {
-            let Some((list, wanted)) = viewport.and_then(|viewport| scene.wanted_layer_plan(viewport, offsets)) else {
-                return LayerPlanForFrame::NotDrawnAsPlanned;
-            };
+            let (list, wanted) = scene
+                .wanted_layer_plan(viewport, offsets)
+                .expect("a scene with a display list has a tree");
             LayerPlanForFrame::Held(
                 scene
                     .reuse_layer_plan(&list, &wanted)
@@ -467,7 +488,11 @@ impl ContextState {
             )
         });
         ScreenshotInputs {
-            frame_inputs: self.frame_inputs_as_presented_now(capture_time, layer_plan),
+            frame_inputs: self.frame_inputs_as_presented_now(
+                capture_time,
+                layer_plan,
+                AffineTransform::identity().translated(-rect_shown.x as f32, -rect_shown.y as f32),
+            ),
             scrollbar_fades_changed,
         }
     }

@@ -16,7 +16,7 @@ use libjs_rust::api::{
 use crate::bindings::conversions::UsvString;
 use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::WebIdlResult;
 use crate::file_api::blob::Blob;
 
 #[derive(Trace)]
@@ -55,7 +55,7 @@ impl PushMessageData {
     }
 
     // https://w3c.github.io/push-api/#dom-pushmessagedata-blob
-    pub(crate) fn blob(&self, cx: &mut CallContext) -> WebIdlResult<Ref<Blob>> {
+    pub(crate) fn blob(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<Ref<Blob>> {
         // The blob() method steps are to return a new Blob object whose contents are this's bytes.
         Ok(allocate(cx.vm(), |_| {
             Blob::new(self.bytes.clone(), Utf16String::from_utf8(""))
@@ -86,7 +86,7 @@ impl PushMessageData {
     }
 
     // https://w3c.github.io/push-api/#dom-pushmessagedata-text
-    pub(crate) fn text(&self, _: &mut CallContext) -> WebIdlResult<UsvString> {
+    pub(crate) fn text(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<UsvString> {
         // The text() method steps are to return the result of running UTF-8 decode on this's bytes.
         Ok(UsvString::from_utf16_string(&self.utf8_decoded()))
     }

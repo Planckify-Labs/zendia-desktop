@@ -14,10 +14,12 @@ use ak::Utf16String;
 use libjs_rust::api::{Gc, Realm, Trace, Vm};
 
 use super::cache::{CacheQueryOptions, construct_request};
+use crate::bindings::WebIdlResult;
 use crate::bindings::environment_settings_object::settings_object_of_realm;
-use crate::bindings::interface::{Ref, Wrappable, allocate, cell_into_abi};
-use crate::bindings::promise::{WebIdlPromise, reject_promise_with_exception};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::interface::{Ref, Wrappable, allocate};
+use crate::bindings::world::BrandedCallContext;
+use crate::bindings::world::StoredPromise;
+use crate::fetch::infrastructure::http::requests::materialize;
 use crate::fetch::request::RequestInfo;
 use crate::service_worker::service_worker_container::{ServiceWorkerRequestKind, add_pending_request};
 
@@ -70,11 +72,15 @@ pub(crate) struct CacheStorage {}
 impl Wrappable for CacheStorage {}
 
 impl CacheStorage {
+    pub(crate) fn create(vm: &Vm) -> Ref<Self> {
+        allocate(vm, |_| CacheStorage {})
+    }
+
     // https://w3c.github.io/ServiceWorker/#cache-storage-match
     pub(crate) fn r#match(
         _: &Ref<Self>,
-        cx: &mut CallContext,
-        promise: WebIdlPromise,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
         request: RequestInfo,
         options: MultiCacheQueryOptions,
     ) -> WebIdlResult<()> {
@@ -92,7 +98,7 @@ impl CacheStorage {
             //    2. If r's method is not `GET` and options.ignoreMethod is false, return a promise resolved with an
             //       empty array.
             // NB: The Hub finds no response for such a request.
-            RequestInfo::Request(request) => request.request().clone(),
+            RequestInfo::Request(request) => materialize(request.request()),
             // 2. Else if request is a string, then:
             //    1. Set r to the associated request of the result of invoking the initial value of Request as
             //       constructor with request as its argument. If this throws an exception, return a promise rejected
@@ -100,7 +106,7 @@ impl CacheStorage {
             request @ RequestInfo::USVString(_) => match construct_request(vm, realm, &request) {
                 Ok(inner_request) => inner_request,
                 Err(exception) => {
-                    reject_promise_with_exception(vm, promise, exception);
+                    promise.reject_with_exception(vm, exception);
                     return Ok(());
                 }
             },
@@ -151,8 +157,8 @@ impl CacheStorage {
     // https://w3c.github.io/ServiceWorker/#cache-storage-has
     pub(crate) fn has(
         _: &Ref<Self>,
-        cx: &mut CallContext,
-        promise: WebIdlPromise,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
         cache_name: Utf16String,
     ) -> WebIdlResult<()> {
         // 1. Let promise be a new promise.
@@ -175,8 +181,8 @@ impl CacheStorage {
     // https://w3c.github.io/ServiceWorker/#cache-storage-open
     pub(crate) fn open(
         _: &Ref<Self>,
-        cx: &mut CallContext,
-        promise: WebIdlPromise,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
         cache_name: Utf16String,
     ) -> WebIdlResult<()> {
         // 1. Let promise be a new promise.
@@ -205,8 +211,8 @@ impl CacheStorage {
     // https://w3c.github.io/ServiceWorker/#cache-storage-delete
     pub(crate) fn delete(
         _: &Ref<Self>,
-        cx: &mut CallContext,
-        promise: WebIdlPromise,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
         cache_name: Utf16String,
     ) -> WebIdlResult<()> {
         // 1. Let promise be the result of running the algorithm specified in has(cacheName) method with cacheName.
@@ -231,7 +237,7 @@ impl CacheStorage {
     }
 
     // https://w3c.github.io/ServiceWorker/#cache-storage-keys
-    pub(crate) fn keys(_: &Ref<Self>, cx: &mut CallContext, promise: WebIdlPromise) -> WebIdlResult<()> {
+    pub(crate) fn keys(_: &Ref<Self>, cx: &BrandedCallContext<'_>, promise: StoredPromise) -> WebIdlResult<()> {
         // 1. Let promise be a new promise.
         // 2. Run the following substeps in parallel:
         //    1. Let cacheKeys be the result of getting the keys of the relevant name to cache map.
@@ -252,7 +258,7 @@ impl CacheStorage {
 fn perform_name_operation(
     vm: &Vm,
     realm: Gc<Realm>,
-    promise: WebIdlPromise,
+    promise: StoredPromise,
     kind: ServiceWorkerRequestKind,
     operation: NameOperation,
     cache_name: Option<&Utf16String>,
@@ -272,10 +278,4 @@ fn perform_name_operation(
             cache_name_length,
         );
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn web_rust_service_worker_cache_storage_create() -> *mut c_void {
-    let vm = Vm::of_this_thread();
-    cell_into_abi(allocate(vm, |_| CacheStorage {}))
 }

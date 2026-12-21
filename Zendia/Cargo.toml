@@ -41,6 +41,7 @@ license = "BSD-2-Clause"
 
 [workspace.dependencies]
 # The engine's crates, used by path so that we share its code instead of copying it.
+ak = { path = "../AK/Rust" }
 libipc_rust = { path = "../Libraries/LibIPC/Rust" }
 
 hub-protocol = { path = "Libraries/HubProtocol" }

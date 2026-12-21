@@ -4,48 +4,23 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <AK/Array.h>
-#include <AK/Debug.h>
-#include <AK/GenericShorthands.h>
-#include <AK/Math.h>
-#include <AK/NeverDestroyed.h>
-#include <AK/NumericLimits.h>
-#include <AK/Variant.h>
-#include <LibUnicode/CharacterTypes.h>
 #include <LibWeb/CSS/ComputedValues.h>
-#include <LibWeb/CSS/Display.h>
 #include <LibWeb/CSS/InstalledStyle.h>
-#include <LibWeb/CSS/LengthBox.h>
 #include <LibWeb/CSS/StyleComputer.h>
-#include <LibWeb/CSS/StyleValues/CalculatedStyleValue.h>
-#include <LibWeb/DOM/AbstractElement.h>
+#include <LibWeb/CSS/StyleValues/URLStyleValue.h>
 #include <LibWeb/DOM/CommitMessages.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/DOM/Node.h>
-#include <LibWeb/DOM/ShadowRoot.h>
-#include <LibWeb/HTML/AttributeNames.h>
-#include <LibWeb/HTML/FormAssociatedElement.h>
-#include <LibWeb/HTML/HTMLElement.h>
-#include <LibWeb/HTML/HTMLTableCellElement.h>
-#include <LibWeb/HTML/HTMLTableColElement.h>
-#include <LibWeb/HTML/Numbers.h>
-#include <LibWeb/Layout/Box.h>
-#include <LibWeb/Layout/ImageProvider.h>
 #include <LibWeb/Layout/LayoutRustBridge.h>
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Layout/NodeArena.h>
-#include <LibWeb/Layout/TextNode.h>
-#include <LibWeb/Layout/Viewport.h>
-#include <LibWeb/Painting/PaintableTypes.h>
 #include <LibWeb/Painting/ScrollSnap.h>
 #include <LibWeb/SVG/FragmentIdentifier.h>
 #include <LibWeb/SVG/SVGClipPathElement.h>
-#include <LibWeb/SVG/SVGImageElement.h>
-#include <LibWeb/SVG/SVGMaskElement.h>
 #include <LibWeb/SVG/SVGSVGElement.h>
-#include <LibWeb/SVG/SVGTextElement.h>
-#include <LibWeb/SVG/SVGUseElement.h>
 
 namespace Web::Layout {
 
@@ -64,9 +39,8 @@ static_assert(to_underlying(CSS::StyleGroupIndex::BoxValues) == RustFFI::STYLE_G
 
 // The element a reference that a graphics element's style carries names, as the style mirror's id index can answer for
 // it: the URL's decoded fragment, interned as the atom the element's id is indexed under.
-// `SVGGraphicsElement::resolve_url_to_element(CSS::URL const&)` takes the text after the first `#` of the URL as
-// written, with no base-URL resolution, so `url(other.svg#shape)` names `#shape` in this document. Reproduced here as
-// written.
+// The fragment is the text after the first `#` of the URL as written, with no base-URL resolution, so
+// `url(other.svg#shape)` names `#shape` in this document.
 // FIXME: Complete and use the entire URL, not just the fragment.
 static Optional<Utf16FlyString> svg_style_reference_fragment(Optional<CSS::URL> const& url)
 {
@@ -81,31 +55,6 @@ static Optional<Utf16FlyString> svg_style_reference_fragment(Optional<CSS::URL> 
     return Utf16FlyString::from_utf16(fragment.utf16_view());
 }
 
-static CSS::StyleAtomID svg_style_reference_fragment_atom(DOM::Element& element, Optional<CSS::URL> const& url)
-{
-    auto fragment = svg_style_reference_fragment(url);
-    if (!fragment.has_value())
-        return {};
-    return element.document().style_computer().style_engine().intern_atom(*fragment);
-}
-
-// The four resources `mask`, `clip-path`, `fill` and `stroke` name. Read from the record's group payloads rather than
-// through a materialized view: this runs for every SVG graphics element whose style record is replaced, and pinning a
-// record to look at four properties is most of the cost of looking at them.
-static Array<Optional<CSS::URL>, 4> svg_style_reference_urls(CSS::ComputedValuesFFI::StyleRecordGroups const* record_groups)
-{
-    if (!record_groups)
-        return {};
-    auto const& mask = CSS::style_record_group<CSS::ComputedValues::MaskValues>(record_groups);
-    auto const& svg = CSS::style_record_group<CSS::ComputedValues::InheritedSVGValues>(record_groups);
-    return {
-        mask.mask_url_value(),
-        mask.clip_path_value(),
-        svg.fill_url_value(),
-        svg.stroke_url_value(),
-    };
-}
-
 static Optional<CSS::URL> clip_path_url(CSS::ComputedValuesFFI::StyleRecordGroups const* record_groups)
 {
     if (!record_groups)
@@ -113,40 +62,44 @@ static Optional<CSS::URL> clip_path_url(CSS::ComputedValuesFFI::StyleRecordGroup
     return CSS::style_record_group<CSS::ComputedValues::MaskValues>(record_groups).clip_path_value();
 }
 
-static Optional<CSS::URL> css_box_clip_path_url(DOM::Element const& element, Optional<CSS::PseudoElement> pseudo_element = {})
+static Optional<CSS::URL> mask_source_url(CSS::ComputedValuesFFI::StyleRecordGroups const* record_groups)
 {
-    auto url = clip_path_url(element.style_record_groups(pseudo_element));
+    if (!record_groups)
+        return {};
+    return CSS::style_record_group<CSS::ComputedValues::MaskValues>(record_groups).mask_source_url();
+}
+
+// The URL each mask layer of mask-image names, if it names one, in layer order.
+static Vector<Optional<CSS::URL>> mask_layer_urls(CSS::ComputedValuesFFI::StyleRecordGroups const* record_groups)
+{
+    Vector<Optional<CSS::URL>> urls;
+    if (!record_groups)
+        return urls;
+    auto const* value = static_cast<CSS::StyleValueFFI::StyleValueData const*>(CSS::style_record_group<CSS::ComputedValues::MaskValues>(record_groups).mask_image.pointer);
+    VERIFY(value);
+    auto append_url = [&](CSS::StyleValueFFI::StyleValueData const& item) {
+        if (item.tag == CSS::StyleValueFFI::StyleValueData::Tag::Url)
+            urls.append(CSS::url_from_rust_data(item.url._0->url, item.url._0->url_type, item.url._0->modifiers));
+        else
+            urls.append({});
+    };
+    if (value->tag == CSS::StyleValueFFI::StyleValueData::Tag::ValueList) {
+        for (size_t i = 0; i < value->value_list.values.length(); ++i)
+            append_url(*static_cast<CSS::StyleValueFFI::StyleValueData const*>(value->value_list.values.pointer[i].pointer));
+    } else {
+        append_url(*value);
+    }
+    return urls;
+}
+
+static Optional<CSS::URL> local_resource_url(DOM::Element const& element, Optional<CSS::URL> url)
+{
     if (!url.has_value() || url->url().starts_with('#'))
         return url;
     auto resolved_url = element.document().encoding_parse_url(url->url());
     if (!resolved_url.has_value() || !resolved_url->equals(element.document().url(), URL::ExcludeFragment::Yes))
         return {};
     return url;
-}
-
-static Array<CSS::StyleAtomID, 4> svg_style_reference_atoms(DOM::Element& element)
-{
-    if (!is<SVG::SVGElement>(element)) {
-        Array<CSS::StyleAtomID, 4> atoms {};
-        atoms[1] = svg_style_reference_fragment_atom(element, css_box_clip_path_url(element));
-        return atoms;
-    }
-    // NB: A <clipPath> is clipped by the clipping path its own clip-path references.
-    //     https://drafts.fxtf.org/css-masking/#ClipPathElement
-    if (is<SVG::SVGClipPathElement>(element)) {
-        Array<CSS::StyleAtomID, 4> atoms {};
-        atoms[1] = svg_style_reference_fragment_atom(element, clip_path_url(element.style_record_groups()));
-        return atoms;
-    }
-    if (!is<SVG::SVGGraphicsElement>(element))
-        return {};
-    auto urls = svg_style_reference_urls(element.style_record_groups());
-    return {
-        svg_style_reference_fragment_atom(element, urls[0]),
-        svg_style_reference_fragment_atom(element, urls[1]),
-        svg_style_reference_fragment_atom(element, urls[2]),
-        svg_style_reference_fragment_atom(element, urls[3]),
-    };
 }
 
 bool element_publishes_svg_style_references(DOM::Element const& element)
@@ -159,204 +112,40 @@ bool clip_path_is_url(CSS::InstalledStyle const& style)
     return clip_path_url(style.groups()).has_value();
 }
 
+bool references_svg_resource(CSS::InstalledStyle const& style)
+{
+    return clip_path_is_url(style) || any_of(mask_layer_urls(style.groups()), [](auto const& url) { return url.has_value(); });
+}
+
+static Optional<Utf16FlyString> css_box_mask_fragment(DOM::Element const& element)
+{
+    return svg_style_reference_fragment(local_resource_url(element, mask_source_url(element.style_record_groups())));
+}
+
+// The fragments of the local URLs that the mask layers of a box name, in layer order.
+static Vector<Utf16FlyString> css_box_mask_layer_fragments(DOM::Element const& element)
+{
+    Vector<Utf16FlyString> fragments;
+    for (auto& url : mask_layer_urls(element.style_record_groups())) {
+        if (!url.has_value())
+            continue;
+        if (auto fragment = svg_style_reference_fragment(local_resource_url(element, url)); fragment.has_value())
+            fragments.append(fragment.release_value());
+    }
+    return fragments;
+}
+
 static Optional<Utf16FlyString> css_box_clip_path_fragment(DOM::Element const& element, Optional<CSS::PseudoElement> pseudo_element = {})
 {
-    return svg_style_reference_fragment(css_box_clip_path_url(element, pseudo_element));
+    return svg_style_reference_fragment(local_resource_url(element, clip_path_url(element.style_record_groups(pseudo_element))));
 }
 
-bool css_box_references_clip_path(DOM::Element const& element, Utf16FlyString const& id)
+bool css_box_references_svg_resource(DOM::Element const& element, Utf16FlyString const& id)
 {
-    return css_box_clip_path_fragment(element) == id
+    return css_box_mask_layer_fragments(element).contains_slow(id)
+        || css_box_clip_path_fragment(element) == id
         || css_box_clip_path_fragment(element, CSS::PseudoElement::Before) == id
         || css_box_clip_path_fragment(element, CSS::PseudoElement::After) == id;
-}
-
-bool svg_style_references_differ(DOM::Element const& element, CSS::InstalledStyle const& old_style, CSS::InstalledStyle const& new_style)
-{
-    auto const* old_groups = old_style.groups();
-    auto const* new_groups = new_style.groups();
-    if (old_groups && new_groups
-        && CSS::style_record_group_payload<CSS::ComputedValues::MaskValues::style_group_index>(old_groups) == CSS::style_record_group_payload<CSS::ComputedValues::MaskValues::style_group_index>(new_groups)
-        && CSS::style_record_group_payload<CSS::ComputedValues::InheritedSVGValues::style_group_index>(old_groups) == CSS::style_record_group_payload<CSS::ComputedValues::InheritedSVGValues::style_group_index>(new_groups))
-        return false;
-
-    if (!is<SVG::SVGElement>(element)) {
-        auto old_url = clip_path_url(old_groups);
-        auto new_url = clip_path_url(new_groups);
-        return old_url.has_value() != new_url.has_value() || (old_url.has_value() && old_url->url() != new_url->url());
-    }
-
-    auto old_urls = svg_style_reference_urls(old_groups);
-    auto new_urls = svg_style_reference_urls(new_groups);
-    for (size_t i = 0; i < old_urls.size(); ++i) {
-        if (old_urls[i].has_value() != new_urls[i].has_value())
-            return true;
-        if (old_urls[i].has_value() && old_urls[i]->url() != new_urls[i]->url())
-            return true;
-    }
-    return false;
-}
-
-// The SVG attributes an element parses, as the layout stage reads them.
-static RustFFI::FfiSvgAttributeFacts build_svg_attribute_facts(DOM::Element& dom_node)
-{
-    auto const* svg_element = as_if<SVG::SVGElement>(dom_node);
-    if (!svg_element)
-        return {};
-    // The resources an element's style names. They live with the presentation attributes because both are read as a
-    // box is built, but they change with the element's style rather than with an attribute, so they have a
-    // republication of their own.
-    auto style_references = svg_style_reference_atoms(dom_node);
-
-    // What an <svg>'s natural size is negotiated from: its width and height where they are a <length>, which layout
-    // resolves against the box's style, and the aspect ratio its active SVG view or viewBox gives it.
-    RustFFI::FfiSvgLengthValue natural_width { .value = 0, .kind = RustFFI::SVG_LENGTH_KIND_NONE, .unit = 0 };
-    RustFFI::FfiSvgLengthValue natural_height { .value = 0, .kind = RustFFI::SVG_LENGTH_KIND_NONE, .unit = 0 };
-    Optional<CSSPixelFraction> view_box_aspect_ratio;
-    Optional<RustFFI::FfiSvgViewBox> active_view_box;
-    if (auto const* svg_element = as_if<SVG::SVGSVGElement>(dom_node)) {
-        auto to_ffi_length = [](Optional<CSS::Length> const& length) -> RustFFI::FfiSvgLengthValue {
-            if (!length.has_value())
-                return { .value = 0, .kind = RustFFI::SVG_LENGTH_KIND_NONE, .unit = 0 };
-            return { .value = length->raw_value(), .kind = RustFFI::SVG_LENGTH_KIND_LENGTH, .unit = static_cast<u8>(to_underlying(length->unit())) };
-        };
-        natural_width = to_ffi_length(svg_element->width_attribute_length());
-        natural_height = to_ffi_length(svg_element->height_attribute_length());
-        view_box_aspect_ratio = SVG::SVGSVGElement::view_box_natural_aspect_ratio(*svg_element);
-        active_view_box = svg_element->active_view_box();
-    }
-
-    return {
-        .is_graphics_element = is<SVG::SVGGraphicsElement>(dom_node),
-        .is_use_element = is<SVG::SVGUseElement>(dom_node),
-        .is_text_element = is<SVG::SVGTextElement>(dom_node),
-        // NB: rust_svg_publish_attribute_facts() writes whether an element fits its content into a viewport, by which
-        //     view box and preserveAspectRatio, but for the active view box of an <svg>.
-        .is_fit_to_view_box = false,
-        .has_active_view_box = active_view_box.has_value(),
-        .active_view_box = active_view_box.value_or({}),
-        .preserve_aspect_ratio_align = 0,
-        .preserve_aspect_ratio_meet_or_slice = 0,
-        // NB: rust_svg_publish_attribute_facts() writes the areas and coordinate systems of a <mask>, <clipPath> or
-        //     <pattern>.
-        .content_units = 0,
-        .pattern_units = 0,
-        .pattern_width = {},
-        .pattern_height = {},
-        .mask_units = 0,
-        .mask_x = {},
-        .mask_y = {},
-        .mask_width = {},
-        .mask_height = {},
-        // NB: rust_svg_publish_attribute_facts() writes the geometry of a shape element.
-        .geometry_kind = 0,
-        .line_x1 = {},
-        .line_y1 = {},
-        .line_x2 = {},
-        .line_y2 = {},
-        .has_path_length = false,
-        .path_length = 0,
-        // NB: rust_svg_publish_attribute_facts() writes what positions, fits and references text, and the pattern a
-        //     <pattern> references.
-        .text_length = {},
-        .text_length_adjusts_glyphs = false,
-        .reference_fragment_atom = 0,
-        .mask_reference_atom = style_references[0].value(),
-        .clip_path_reference_atom = style_references[1].value(),
-        .fill_reference_atom = style_references[2].value(),
-        .stroke_reference_atom = style_references[3].value(),
-        .before_clip_path_reference_atom = 0,
-        .after_clip_path_reference_atom = 0,
-        .text_path_start_offset = {},
-        .natural_width = natural_width,
-        .natural_height = natural_height,
-        .has_view_box_aspect_ratio = view_box_aspect_ratio.has_value(),
-        .view_box_aspect_ratio_numerator = view_box_aspect_ratio.has_value() ? view_box_aspect_ratio->numerator() : 0,
-        .view_box_aspect_ratio_denominator = view_box_aspect_ratio.has_value() ? view_box_aspect_ratio->denominator() : 0,
-    };
-}
-
-// The answer moves only when the focused area does, or when a node arrives in the focused control's shadow tree, and a
-// node in no user agent shadow tree never holds it, so the published set holds one control's shadow tree at a time.
-void publish_is_in_focused_text_control(DOM::Node const& node)
-{
-    auto identity = Node::style_node_of(&node);
-    if (identity.value() == 0)
-        return;
-    auto shadow_root = node.containing_shadow_root();
-    auto value = shadow_root
-        && shadow_root->is_user_agent_internal()
-        && is<HTML::FormAssociatedTextControlElement>(shadow_root->host())
-        && shadow_root->host()->is_focused();
-    auto* arena = const_cast<DOM::Document&>(node.document()).layout_node_arena_if_created();
-    if (!arena) {
-        if (!value)
-            return;
-        arena = &const_cast<DOM::Document&>(node.document()).layout_node_arena();
-    }
-    RustFFI::render_state_set_identity_in_focused_text_control(arena->host(), identity.value(), value);
-}
-
-void publish_element_scroll_offset(DOM::Element const& element)
-{
-    if (element.style_node_id().value() == 0)
-        return;
-    auto& document = const_cast<DOM::Document&>(element.document());
-    auto offset = element.scroll_offset({});
-    // Nothing has scrolled anything before a layout tree exists, so there is no offset to forget.
-    if (!document.layout_node_arena_if_created() && offset.is_zero())
-        return;
-    RustFFI::render_state_set_element_scroll_offset(document.layout_node_arena().host(), element.style_node_id().value(), offset);
-}
-
-void publish_writing_suggestion(DOM::Document& document, DOM::Text const* text, size_t offset, Utf16View remainder)
-{
-    // A text node without a style node identity has no box to show a suggestion in, so it publishes that none shows.
-    auto identity = text ? text->style_node_id().value() : 0;
-    // Nothing is published before a layout tree exists, so there's nothing to withdraw.
-    if (identity == 0 && !document.layout_node_arena_if_created())
-        return;
-    Vector<u16> code_units;
-    code_units.ensure_capacity(remainder.length_in_code_units());
-    for (size_t i = 0; i < remainder.length_in_code_units(); ++i)
-        code_units.unchecked_append(remainder.code_unit_at(i));
-    RustFFI::render_state_set_writing_suggestion(document.layout_node_arena().host(), identity, offset, code_units.span());
-}
-
-// https://html.spec.whatwg.org/multipage/tables.html#dom-colgroup-span
-// NB: The span of a column or column group element, which the table forming algorithm reads, is the value its span IDL
-//     attribute reflects.
-static WebIDL::UnsignedLong table_column_span(HTML::HTMLTableColElement const& column)
-{
-    // The span IDL attribute must reflect the content attribute of the same name. It is clamped to the range [1, 1000], and its default value is 1.
-    if (auto span_string = column.get_attribute(HTML::AttributeNames::span); span_string.has_value()) {
-        if (auto span_digits = HTML::parse_non_negative_integer_digits(*span_string); span_digits.has_value()) {
-            auto span = span_digits->to_number<i64>();
-            // NB: If span has no value at this point, its magnitude is larger than NumericLimits<i64>::max(). The digits
-            //     can have a minus sign in front of leading zeros, and a negative value is clamped to 1 like any other.
-            if (!span.has_value())
-                return span_digits->code_unit_at(0) == '-' ? 1 : 1000;
-            return clamp(*span, 1, 1000);
-        }
-    }
-    return 1;
-}
-
-void publish_table_spans(DOM::Element const& element)
-{
-    if (element.style_node_id().value() == 0)
-        return;
-    u16 column_span = 1;
-    u16 row_span = 1;
-    if (auto const* cell = as_if<HTML::HTMLTableCellElement>(element)) {
-        column_span = static_cast<u16>(HTML::table_cell_column_span(cell->get_attribute(HTML::AttributeNames::colspan)));
-        row_span = static_cast<u16>(HTML::table_cell_row_span(cell->get_attribute(HTML::AttributeNames::rowspan)));
-    } else if (auto const* column = as_if<HTML::HTMLTableColElement>(element)) {
-        column_span = static_cast<u16>(table_column_span(*column));
-    } else {
-        return;
-    }
-    CSS::StyleEngineFFI::style_engine_set_element_table_spans(const_cast<DOM::Document&>(element.document()).style_computer().style_engine().host(), element.style_node_id(), column_span, row_span);
 }
 
 // The publication is keyed by the element's style node rather than by a row, because an element that draws nothing
@@ -364,28 +153,62 @@ void publish_table_spans(DOM::Element const& element)
 void publish_svg_attribute_facts(DOM::Element& element)
 {
     VERIFY(element.style_node_id() != 0);
-    auto facts = build_svg_attribute_facts(element);
-    RustFFI::rust_svg_publish_attribute_facts(element.document().layout_node_arena().host(), &element, &facts);
+    RustFFI::rust_svg_publish_attribute_facts(element.document().layout_node_arena().host(), &element);
 }
 
-// Republished on its own when an element's style record is replaced: the presentation attributes it sits beside are
-// unchanged, and parsing all of them again for four names would make every style change on every SVG element pay for
-// it.
-void publish_svg_style_references(DOM::Element& element)
+bool publish_svg_style_references(DOM::Element& element, CSS::InstalledStyle const& old_style)
 {
     VERIFY(element.style_node_id() != 0);
-    auto references = svg_style_reference_atoms(element);
-    if (!is<SVG::SVGElement>(element)) {
-        if (auto fragment = css_box_clip_path_fragment(element); fragment.has_value())
-            element.document().register_css_box_clip_path_referrer(*fragment, element);
+    auto* host = element.document().layout_node_arena().host();
+    if (is<SVG::SVGElement>(element)) {
+        // NB: An outermost svg element is a CSS box to the masks its mask layers name, so a mask that is inserted later
+        //     has to rebuild it as it does a CSS box.
+        if (is<SVG::SVGSVGElement>(element)) {
+            for (auto& fragment : css_box_mask_layer_fragments(element))
+                element.document().register_css_box_svg_resource_referrer(fragment, element);
+        }
+        return RustFFI::rust_svg_publish_style_references(host, &element, old_style.groups());
     }
-    RustFFI::render_state_set_svg_style_references(
-        element.document().layout_node_arena().host(),
-        element.style_node_id().value(),
-        references[0].value(),
-        references[1].value(),
-        references[2].value(),
-        references[3].value());
+
+    auto register_reference = [&](Optional<Utf16FlyString> const& fragment) -> CSS::StyleAtomID {
+        if (!fragment.has_value())
+            return {};
+        element.document().register_css_box_svg_resource_referrer(*fragment, element);
+        return element.document().style_computer().style_engine().intern_atom(*fragment);
+    };
+    for (auto& fragment : css_box_mask_layer_fragments(element))
+        register_reference(fragment);
+    auto mask = register_reference(css_box_mask_fragment(element));
+    auto clip = register_reference(css_box_clip_path_fragment(element));
+    RustFFI::render_state_set_svg_style_references(host, element.style_node_id().value(), mask.value(), clip.value(), 0, 0);
+
+    auto const* old_groups = old_style.groups();
+    if (!old_groups)
+        return false;
+    auto const* new_groups = element.style_record_groups();
+    if (new_groups
+        && CSS::style_record_group_payload<CSS::ComputedValues::MaskValues::style_group_index>(old_groups) == CSS::style_record_group_payload<CSS::ComputedValues::MaskValues::style_group_index>(new_groups)
+        && CSS::style_record_group_payload<CSS::ComputedValues::InheritedSVGValues::style_group_index>(old_groups) == CSS::style_record_group_payload<CSS::ComputedValues::InheritedSVGValues::style_group_index>(new_groups))
+        return false;
+    auto changed = [&](auto get_url) {
+        auto old_url = get_url(old_groups);
+        auto new_url = get_url(new_groups);
+        return old_url.has_value() != new_url.has_value() || (old_url.has_value() && old_url->url() != new_url->url());
+    };
+    if (changed(clip_path_url))
+        return true;
+    // NB: Layout tells each mask box which layers paint it, so the URL a layer names matters at the layer's index.
+    auto old_mask_urls = mask_layer_urls(old_groups);
+    auto new_mask_urls = mask_layer_urls(new_groups);
+    if (old_mask_urls.size() != new_mask_urls.size())
+        return true;
+    for (size_t i = 0; i < old_mask_urls.size(); ++i) {
+        auto const& old_url = old_mask_urls[i];
+        auto const& new_url = new_mask_urls[i];
+        if (old_url.has_value() != new_url.has_value() || (old_url.has_value() && old_url->url() != new_url->url()))
+            return true;
+    }
+    return false;
 }
 
 void publish_pseudo_element_clip_path_references(DOM::Element& element)
@@ -397,7 +220,7 @@ void publish_pseudo_element_clip_path_references(DOM::Element& element)
         auto fragment = css_box_clip_path_fragment(element, pseudo_elements[i]);
         if (!fragment.has_value())
             continue;
-        element.document().register_css_box_clip_path_referrer(*fragment, element);
+        element.document().register_css_box_svg_resource_referrer(*fragment, element);
         references[i] = element.document().style_computer().style_engine().intern_atom(*fragment);
     }
     RustFFI::render_state_set_pseudo_element_clip_path_references(
@@ -428,37 +251,7 @@ void register_layout_host(NodeArena& arena, DOM::Document& document)
 
 }
 
-extern "C" WEB_API Web::Layout::RustFFI::FfiCodePointCategoryFacts ladybird_layout_code_point_category_facts(u32 code_point)
-{
-    static auto const ps = Unicode::general_category_from_string("Ps"sv).value();
-    static auto const pd = Unicode::general_category_from_string("Pd"sv).value();
-    return {
-        .is_space_separator = Unicode::code_point_has_space_separator_general_category(code_point),
-        .is_punctuation = Unicode::code_point_has_punctuation_general_category(code_point),
-        .is_letter = Unicode::code_point_has_letter_general_category(code_point),
-        .is_number = Unicode::code_point_has_number_general_category(code_point),
-        .is_symbol = Unicode::code_point_has_symbol_general_category(code_point),
-        .is_open_punctuation = Unicode::code_point_has_general_category(code_point, ps),
-        .is_dash_punctuation = Unicode::code_point_has_general_category(code_point, pd),
-    };
-}
-
 extern "C" WEB_API void ladybird_layout_node_shell_destroy(void* shell)
 {
     Web::Layout::Node::delete_arena_owned_shell(*static_cast<Web::Layout::Node*>(shell));
-}
-
-extern "C" WEB_API void ladybird_layout_owned_image_provider_destroy(void* image_provider)
-{
-    delete static_cast<Web::Layout::ImageProvider*>(image_provider);
-}
-
-extern "C" WEB_API void ladybird_layout_owned_image_provider_notify_detach(void* image_provider)
-{
-    static_cast<Web::Layout::ImageProvider*>(image_provider)->layout_node_was_detached();
-}
-
-extern "C" WEB_API void ladybird_layout_image_observers_destroy(void* image_observers)
-{
-    delete static_cast<Web::Layout::NodeWithStyle::ImageObserverSlots*>(image_observers);
 }

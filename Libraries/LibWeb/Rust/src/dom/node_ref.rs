@@ -47,6 +47,8 @@ use super::node::NodeCell;
 use super::node::compress;
 use super::node::decompress;
 use super::node_class::NodeClassId;
+use super::node_core::CPP_NODE_HAS_ASSIGNED_SLOT;
+use super::node_core::CppNodeFlags;
 use super::node_core::DocumentCore;
 use super::node_core::DocumentFragmentCore;
 use super::node_core::DocumentTypeCore;
@@ -69,6 +71,8 @@ use super::prefix::prefix_of;
 use super::slots::ShadowRootCore;
 use super::slots::SlotCore;
 use super::slots::is_slot;
+use crate::animations::element_animations::ElementAnimations;
+use crate::css::style::tree::StyleNodeID;
 use crate::stage::MainThread;
 
 /// A node held by code that changes the DOM, valid across tree changes, allocation and script for as long as it is
@@ -211,7 +215,7 @@ impl NodeRef {
 
     /// The number of animations associated with the elements of the node's shadow-including inclusive subtree.
     #[inline(always)]
-    pub(super) fn associated_animation_count_in_subtree(&self) -> &Cell<u32> {
+    pub(crate) fn associated_animation_count_in_subtree(&self) -> &Cell<u32> {
         // SAFETY: Every node starts with a NodePrefix, which Node.h asserts, and the node is alive for as long as the
         //         reference is held.
         &unsafe { prefix_of::<NodePrefix, _>(self.pinned_cell()) }.associated_animation_count_in_subtree
@@ -251,6 +255,12 @@ impl NodeRef {
         self.node_type() == NodeType::ELEMENT_NODE
     }
 
+    /// https://dom.spec.whatwg.org/#concept-document
+    #[inline(always)]
+    pub fn is_document(self) -> bool {
+        self.node_type() == NodeType::DOCUMENT_NODE
+    }
+
     /// https://dom.spec.whatwg.org/#concept-shadow-root
     #[inline(always)]
     pub fn is_shadow_root(self) -> bool {
@@ -281,6 +291,36 @@ impl NodeRef {
         Self::follow(self.core().parent())
     }
 
+    /// https://dom.spec.whatwg.org/#concept-tree-child
+    #[inline(always)]
+    pub fn children(self) -> impl Iterator<Item = NodeRef> + Clone {
+        core::iter::successors(self.first_child(), |child| child.next_sibling())
+    }
+
+    /// The ancestors of this node, from its parent up.
+    /// https://dom.spec.whatwg.org/#concept-tree-ancestor
+    pub(crate) fn ancestors(self) -> impl Iterator<Item = NodeRef> {
+        core::iter::successors(self.parent(), |node| node.parent())
+    }
+
+    /// This node and its ancestors, from the node up.
+    /// https://dom.spec.whatwg.org/#concept-tree-inclusive-ancestor
+    pub(crate) fn inclusive_ancestors(self) -> impl Iterator<Item = NodeRef> {
+        core::iter::successors(Some(self), |node| node.parent())
+    }
+
+    /// The descendants of this node, in tree order.
+    /// https://dom.spec.whatwg.org/#concept-tree-descendant
+    pub(crate) fn descendants(self) -> impl Iterator<Item = NodeRef> {
+        core::iter::successors(self.first_child(), move |node| node.next_in_subtree(self))
+    }
+
+    /// This node and its descendants, in tree order.
+    /// https://dom.spec.whatwg.org/#concept-tree-inclusive-descendant
+    pub(crate) fn inclusive_descendants(self) -> impl Iterator<Item = NodeRef> {
+        core::iter::successors(Some(self), move |node| node.next_in_subtree(self))
+    }
+
     /// https://dom.spec.whatwg.org/#concept-tree-first-child
     #[inline(always)]
     pub fn first_child(self) -> Option<NodeRef> {
@@ -303,6 +343,16 @@ impl NodeRef {
     #[inline(always)]
     pub fn previous_sibling(self) -> Option<NodeRef> {
         Self::follow(self.core().previous_sibling())
+    }
+
+    /// https://dom.spec.whatwg.org/#concept-tree-ancestor
+    pub fn is_ancestor_of(self, other: NodeRef) -> bool {
+        core::iter::successors(other.parent(), |node| node.parent()).any(|node| node == self)
+    }
+
+    /// https://dom.spec.whatwg.org/#concept-tree-inclusive-ancestor
+    pub fn is_inclusive_ancestor_of(self, other: NodeRef) -> bool {
+        other == self || self.is_ancestor_of(other)
     }
 
     /// https://dom.spec.whatwg.org/#concept-tree-root
@@ -328,6 +378,20 @@ impl NodeRef {
         }
         // SAFETY: Every element starts with an ElementPrefix, which Element.cpp asserts.
         Some(&unsafe { prefix_of::<ElementPrefix, _>(self.pinned_cell()) }.core)
+    }
+
+    /// The element's lists of its animations, read for as long as the reference is borrowed, during which nothing may
+    /// call into C++, or none for a node that is no element or holds no animation yet.
+    #[inline(always)]
+    pub(crate) fn element_animations(&self) -> Option<&ElementAnimations> {
+        if !self.is_element() {
+            return None;
+        }
+        // SAFETY: Every element starts with an ElementPrefix, which Element.cpp asserts, and C++ changes the slot only as
+        //         it creates or destroys the lists.
+        let [address] = unsafe { prefix_of::<ElementPrefix, _>(self.pinned_cell()).animations.read() };
+        // SAFETY: The slot holds null or lists animations_element_animations_create() handed out.
+        unsafe { core::ptr::with_exposed_provenance::<ElementAnimations>(address as usize).as_ref() }
     }
 
     /// The Attr node's core, read for as long as the reference is borrowed, during which nothing may call into C++, or
@@ -380,7 +444,7 @@ impl NodeRef {
         // NB: A map is a cell like a node, which a compressed pointer names alike.
         let map = decompress(NodePointer::from_compressed(compressed));
         // SAFETY: An element keeps its map alive, which embeds its core NAMED_NODE_MAP_CORE_OFFSET bytes into its cell,
-        //         which NamedNodeMap.cpp asserts.
+        //         which named_node_map.rs asserts.
         Some(unsafe {
             &*map
                 .as_ptr()
@@ -411,7 +475,7 @@ impl NodeRef {
     /// The core of the node's node document, read for as long as the reference is borrowed, during which nothing may
     /// call into C++.
     #[inline(always)]
-    pub(super) fn document_core(&self) -> &DocumentCore {
+    pub(crate) fn document_core(&self) -> &DocumentCore {
         // SAFETY: A live node keeps its node document alive.
         let document = unsafe { Self::decode(self.core().document()) };
         // SAFETY: Every document starts with a DocumentPrefix, which Document.cpp asserts, and the document lives for as
@@ -445,6 +509,9 @@ impl NodeRef {
     /// https://dom.spec.whatwg.org/#slotable-assigned-slot
     #[inline(always)]
     pub fn assigned_slot(self) -> Option<NodeRef> {
+        if !self.cpp_flags().has(CPP_NODE_HAS_ASSIGNED_SLOT) {
+            return None;
+        }
         match self.node_type() {
             NodeType::ELEMENT_NODE => Self::follow(self.element_core()?.assigned_slot()),
             NodeType::TEXT_NODE | NodeType::CDATA_SECTION_NODE => {
@@ -453,6 +520,40 @@ impl NodeRef {
             }
             _ => None,
         }
+    }
+
+    /// The maximum length of the text of the form control whose value this node holds, which DOM::Text keeps in the
+    /// core in its rare data, if it is a Text node and has one.
+    #[inline(always)]
+    pub(crate) fn text_max_length(self) -> Option<u32> {
+        if !matches!(self.node_type(), NodeType::TEXT_NODE | NodeType::CDATA_SECTION_NODE) {
+            return None;
+        }
+        // SAFETY: The node is a Text node.
+        unsafe { self.rare_data().text_core() }?.max_length()
+    }
+
+    /// Marks this node, a Text node, as one that holds the value of a password input, or not.
+    pub(crate) fn set_is_password_input_text(self, value: bool) {
+        self.core().set_is_password_input_text(value);
+    }
+
+    /// Sets the maximum length of the text of the form control whose value this node, a Text node, holds.
+    pub(crate) fn set_text_max_length(self, main_thread: &mut MainThread<'_>, max_length: Option<u32>) {
+        debug_assert!(matches!(
+            self.node_type(),
+            NodeType::TEXT_NODE | NodeType::CDATA_SECTION_NODE
+        ));
+        // NB: A Text node without rare data has no maximum length.
+        // SAFETY: The node is a Text node.
+        if max_length.is_none() && unsafe { self.rare_data().text_core() }.is_none() {
+            return;
+        }
+        super::hooks::ensure_rare_data(main_thread, self);
+        // SAFETY: The node is a Text node, which now has its rare data.
+        unsafe { self.rare_data().text_core() }
+            .expect("a Text node with rare data has a core")
+            .set_max_length(max_length);
     }
 
     /// The node after this one in tree order that is a descendant of `root`, an inclusive ancestor of it, or none.
@@ -530,12 +631,74 @@ impl NodeRef {
     /// The core of a shadow root, read for as long as the reference is borrowed, during which nothing may call into
     /// C++, or none for a node that is no shadow root.
     #[inline(always)]
-    pub(super) fn shadow_root_core(&self) -> Option<&ShadowRootCore> {
+    pub(crate) fn shadow_root_core(&self) -> Option<&ShadowRootCore> {
         if !self.is_shadow_root() {
             return None;
         }
         // SAFETY: Every shadow root starts with a ShadowRootPrefix, which ShadowRoot.cpp asserts.
         Some(&unsafe { prefix_of::<ShadowRootPrefix, _>(self.pinned_cell()) }.core)
+    }
+
+    /// Whether the node is a shadow root that is user-agent internal, which DOM::ShadowRoot keeps right after the
+    /// ShadowRootPrefix it starts with.
+    #[inline(always)]
+    pub(crate) fn is_user_agent_internal_shadow_root(&self) -> bool {
+        if !self.is_shadow_root() {
+            return false;
+        }
+        // SAFETY: Every shadow root starts with a ShadowRootPrefix, right after which DOM::ShadowRoot keeps the bool
+        //         m_user_agent_internal, which ShadowRoot.cpp asserts.
+        unsafe {
+            self.pinned_cell()
+                .cast::<u8>()
+                .add(size_of::<ShadowRootPrefix>())
+                .cast::<bool>()
+                .read()
+        }
+    }
+
+    /// The CPP_NODE_* flags of the node.
+    #[inline(always)]
+    pub(crate) fn cpp_flags(&self) -> &CppNodeFlags {
+        self.core().cpp_flags()
+    }
+
+    /// The node's identity in its document's style engine, where it took one.
+    #[inline(always)]
+    pub(crate) fn style_node_id(self) -> Option<StyleNodeID> {
+        self.core().style_node_id()
+    }
+
+    pub(crate) fn set_style_node_id(self, style_node: Option<StyleNodeID>) {
+        self.core().set_style_node_id(style_node);
+    }
+
+    pub(crate) fn is_password_input_text(self) -> bool {
+        self.core().is_password_input_text()
+    }
+
+    /// Whether the element is in its document's set of elements with rendered text.
+    /// https://w3c.github.io/paint-timing/#set-of-elements-with-rendered-text
+    #[inline(always)]
+    pub(crate) fn is_in_set_of_elements_with_rendered_text(self) -> bool {
+        self.core().cpp_flags().is_in_set_of_elements_with_rendered_text()
+    }
+
+    #[inline(always)]
+    pub(crate) fn append_to_set_of_elements_with_rendered_text(self) {
+        self.core().cpp_flags().append_to_set_of_elements_with_rendered_text();
+    }
+
+    /// Whether the node is a Text node that holds spelling markers.
+    #[inline(always)]
+    pub(crate) fn has_spelling_markers(self) -> bool {
+        self.core().has_spelling_markers()
+    }
+
+    /// Notes whether the node is a Text node that holds spelling markers.
+    #[inline(always)]
+    pub(crate) fn set_has_spelling_markers(self, value: bool) {
+        self.core().set_has_spelling_markers(value);
     }
 
     /// The host of a DocumentFragment node, which DOM::DocumentFragment keeps in its core, or none for any other node.
@@ -551,6 +714,15 @@ impl NodeRef {
                 .core
                 .host(),
         )
+    }
+
+    /// The parent of the node, or its host where it is a shadow root.
+    #[inline(always)]
+    pub fn parent_or_shadow_host(self) -> Option<NodeRef> {
+        match self.is_shadow_root() {
+            true => self.host(),
+            false => self.parent(),
+        }
     }
 }
 

@@ -7,8 +7,6 @@
 
 //! CredentialsContainer, https://w3c.github.io/webappsec-credential-management/#credentialscontainer
 
-use core::ffi::c_void;
-
 use ak::Utf16String;
 use libjs_rust::api::{CellRoot, ErrorKind, ErrorType, Trace, Value, Vm};
 
@@ -20,12 +18,11 @@ use crate::bindings::conversions::UsvString;
 use crate::bindings::environment_settings_object::current_settings_object;
 use crate::bindings::global_object::window_from_global_object;
 use crate::bindings::interface::{
-    Ref, Wrappable, allocate, cell_into_abi, with_temporary_execution_context_and_callbacks, wrap,
+    Ref, Wrappable, with_temporary_execution_context_and_callbacks, wrap,
 };
-use crate::bindings::promise::{
-    WebIdlPromise, promise_realm, reject_promise, reject_promise_with_exception, resolve_promise,
-};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::promise::{promise_realm, resolve_promise};
+use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
+use crate::bindings::{Exception, WebIdlResult};
 use crate::dom::abort_signal::AbortSignal;
 use crate::permissions_policy::permissions_policy::PolicyControlledFeature;
 use crate::web_authentication::ceremony::{
@@ -58,11 +55,11 @@ pub(crate) struct CredentialsContainer;
 
 impl Wrappable for CredentialsContainer {}
 
-fn reject_not_implemented_promise(vm: &Vm, promise: WebIdlPromise, operation: &str) {
+fn reject_not_implemented_promise(vm: &Vm, promise: StoredPromise, operation: &str) {
     let throw = vm
         .throw_completion::<()>(ErrorKind::InternalError, ErrorType::NotImplemented, &[&operation])
         .expect_err("throwing a completion throws");
-    reject_promise_with_exception(vm, promise, Exception::from(throw));
+    promise.reject_with_exception(vm, Exception::from(throw));
 }
 
 fn not_supported_error(message: &str) -> Exception {
@@ -73,8 +70,8 @@ impl CredentialsContainer {
     // https://w3c.github.io/webappsec-credential-management/#dom-credentialscontainer-get
     pub(crate) fn get(
         &self,
-        cx: &mut CallContext,
-        promise: WebIdlPromise,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
         options: CredentialRequestOptions<'_>,
     ) -> WebIdlResult<()> {
         // https://w3c.github.io/webappsec-credential-management/#abstract-opdef-request-a-credential
@@ -105,7 +102,7 @@ impl CredentialsContainer {
         if let Some(signal) = &options.signal
             && signal.aborted()
         {
-            reject_promise(vm, promise, signal.reason());
+            promise.reject(vm, signal.reason());
             return Ok(());
         }
 
@@ -129,7 +126,7 @@ impl CredentialsContainer {
                     CredentialMediationRequirement::Conditional => "conditional",
                     CredentialMediationRequirement::Required => "required",
                 };
-                let promise_root = CellRoot::new(promise);
+                let promise_root = CellRoot::new(promise.raw());
                 let signal_root = options.signal.map(CellRoot::new);
                 crate::encrypted_media_extensions::widevine::ask_embedder_json(
                     document.as_ptr(),
@@ -140,13 +137,13 @@ impl CredentialsContainer {
                     }),
                     move |answer| {
                         let vm = Vm::of_this_thread();
-                        let promise = promise_root.cell();
-                        let realm = promise_realm(promise);
+                        let promise = StoredPromise::from(promise_root.cell());
+                        let realm = promise.realm();
                         with_temporary_execution_context_and_callbacks(realm, || {
                             if let Some(signal) = &signal_root
                                 && signal.cell().aborted()
                             {
-                                reject_promise(vm, promise, signal.cell().reason());
+                                promise.reject(vm, signal.cell().reason());
                                 return;
                             }
                             let id = answer.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -155,7 +152,7 @@ impl CredentialsContainer {
                                 .and_then(serde_json::Value::as_str)
                                 .unwrap_or_default();
                             if id.is_empty() || password.is_empty() {
-                                resolve_promise(vm, promise, Value::NULL);
+                                promise.resolve(vm, Value::NULL);
                                 return;
                             }
                             let data = PasswordCredentialData {
@@ -176,11 +173,12 @@ impl CredentialsContainer {
                             };
                             match create_password_credential_from_data(vm, data, origin) {
                                 Ok(credential) => {
-                                    let call_cx = CallContext::new(vm, realm);
-                                    let wrapped = Value::from_object(wrap(&call_cx, credential));
-                                    resolve_promise(vm, promise, wrapped);
+                                    let wrapped = crate::bindings::world::with_call_context(vm, realm, |call_cx| {
+                                        Value::from_object(wrap(call_cx, credential))
+                                    });
+                                    promise.resolve(vm, wrapped);
                                 }
-                                Err(err) => reject_promise_with_exception(vm, promise, err),
+                                Err(err) => promise.reject_with_exception(vm, err),
                             }
                         });
                     },
@@ -228,7 +226,7 @@ impl CredentialsContainer {
         // NB: PublicKeyCredential's [[CollectFromCredentialStore]] returns an empty set.
         //     4. If options' mediation is "silent", resolve p with null, and skip the remaining steps.
         if matches!(options.mediation, CredentialMediationRequirement::Silent) {
-            resolve_promise(vm, promise, Value::NULL);
+            promise.resolve(vm, world::Value::NULL);
             return Ok(());
         }
         //     5. Let result be the result of asking the user to choose a Credential, given options and credentials.
@@ -244,8 +242,8 @@ impl CredentialsContainer {
     // https://w3c.github.io/webappsec-credential-management/#dom-credentialscontainer-store
     pub(crate) fn store(
         &self,
-        cx: &mut CallContext,
-        promise: WebIdlPromise,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
         credential: AnyCredential,
     ) -> WebIdlResult<()> {
         // https://w3c.github.io/webauthn/#sctn-storeCredential
@@ -268,7 +266,7 @@ impl CredentialsContainer {
             ));
         }
         if let AnyCredential::PasswordCredential(password_cred) = credential {
-            let promise_root = CellRoot::new(promise);
+            let promise_root = CellRoot::new(promise.raw());
             let details = serde_json::json!({
                 "id": password_cred.id_utf8(),
                 "password": password_cred.password_utf8(),
@@ -282,10 +280,10 @@ impl CredentialsContainer {
                 &details,
                 move |_| {
                     let vm = Vm::of_this_thread();
-                    let promise = promise_root.cell();
-                    let realm = promise_realm(promise);
+                    let promise = StoredPromise::from(promise_root.cell());
+                    let realm = promise.realm();
                     with_temporary_execution_context_and_callbacks(realm, || {
-                        resolve_promise(vm, promise, Value::UNDEFINED);
+                        promise.resolve(vm, Value::UNDEFINED);
                     });
                 },
             );
@@ -299,8 +297,8 @@ impl CredentialsContainer {
     // https://w3c.github.io/webappsec-credential-management/#dom-credentialscontainer-create
     pub(crate) fn create(
         &self,
-        cx: &mut CallContext,
-        promise: WebIdlPromise,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
         options: CredentialCreationOptions<'_>,
     ) -> WebIdlResult<()> {
         // https://w3c.github.io/webappsec-credential-management/#abstract-opdef-create-a-credential
@@ -333,7 +331,7 @@ impl CredentialsContainer {
         if let Some(signal) = &options.signal
             && signal.aborted()
         {
-            reject_promise(vm, promise, signal.reason());
+            promise.reject(vm, signal.reason());
             return Ok(());
         }
 
@@ -370,9 +368,9 @@ impl CredentialsContainer {
             match credential {
                 Ok(credential) => {
                     let wrapped = Value::from_object(wrap(cx, credential));
-                    resolve_promise(vm, promise, wrapped);
+                    promise.resolve(vm, wrapped);
                 }
-                Err(err) => reject_promise_with_exception(vm, promise, err),
+                Err(err) => promise.reject_with_exception(vm, err),
             }
             return Ok(());
         }
@@ -420,7 +418,11 @@ impl CredentialsContainer {
     }
 
     // https://w3c.github.io/webappsec-credential-management/#dom-credentialscontainer-preventsilentaccess
-    pub(crate) fn prevent_silent_access(&self, cx: &mut CallContext, promise: WebIdlPromise) -> WebIdlResult<()> {
+    pub(crate) fn prevent_silent_access(
+        &self,
+        cx: &BrandedCallContext<'_>,
+        promise: StoredPromise,
+    ) -> WebIdlResult<()> {
         let vm = cx.vm();
         let settings = current_settings_object(vm);
         let Some(window) = window_from_global_object(settings.global_object()) else {
@@ -433,7 +435,7 @@ impl CredentialsContainer {
                 Utf16String::from_utf8("The document is not fully active"),
             ));
         }
-        let promise_root = CellRoot::new(promise);
+        let promise_root = CellRoot::new(promise.raw());
         crate::encrypted_media_extensions::widevine::ask_embedder_json(
             document.as_ptr(),
             "credentials.preventSilentAccess",
@@ -449,10 +451,4 @@ impl CredentialsContainer {
         );
         Ok(())
     }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn web_rust_credentials_container_create() -> *mut c_void {
-    let vm = Vm::of_this_thread();
-    cell_into_abi(allocate(vm, |_| CredentialsContainer))
 }

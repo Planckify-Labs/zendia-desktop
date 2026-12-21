@@ -13,6 +13,7 @@
 #include <AK/Utf16FlyString.h>
 #include <AK/Utf16String.h>
 #include <LibCore/AnonymousBuffer.h>
+#include <LibIPC/BufferCopiedOnReceipt.h>
 #include <LibIPC/Decoder.h>
 #include <LibIPC/File.h>
 #include <LibURL/Parser.h>
@@ -158,15 +159,21 @@ ErrorOr<URL::Origin> decode(Decoder& decoder)
     if (is_opaque) {
         auto nonce = TRY(decoder.decode<URL::Origin::OpaqueData::Nonce>());
         auto type = TRY(decoder.decode<URL::Origin::OpaqueData::Type>());
-        return URL::Origin { URL::Origin::OpaqueData { nonce, type } };
+        auto precursor = TRY(decoder.decode<Optional<URL::Origin::Tuple>>());
+        return URL::Origin { URL::Origin::OpaqueData { nonce, type, move(precursor) } };
     }
 
+    return URL::Origin { TRY(decoder.decode<URL::Origin::Tuple>()) };
+}
+
+template<>
+ErrorOr<URL::Origin::Tuple> decode(Decoder& decoder)
+{
     auto scheme = TRY(decoder.decode<Optional<String>>());
     auto host = TRY(decoder.decode<URL::Host>());
     auto port = TRY(decoder.decode<Optional<u16>>());
     auto domain = TRY(decoder.decode<Optional<URL::Host>>());
-
-    return URL::Origin { move(scheme), move(host), port, move(domain) };
+    return URL::Origin::Tuple { move(scheme), move(host), port, move(domain) };
 }
 
 template<>
@@ -209,6 +216,21 @@ ErrorOr<Core::AnonymousBuffer> decode(Decoder& decoder)
     auto buffer = TRY(Core::AnonymousBuffer::create_from_handle(anon_file.take_handle(), size));
     TRY(buffer.validate_backing_size());
     return buffer;
+}
+
+template<>
+ErrorOr<BufferCopiedOnReceipt> decode(Decoder& decoder)
+{
+    auto shared_buffer = TRY(decoder.decode<Core::AnonymousBuffer>());
+    if (!shared_buffer.is_valid())
+        return BufferCopiedOnReceipt {};
+    // A buffer the receiver cannot copy fails its one request, not the whole connection.
+    if (shared_buffer.size() > BufferCopiedOnReceipt::MAX_SIZE)
+        return BufferCopiedOnReceipt {};
+    auto copy = shared_buffer.snapshot();
+    if (copy.is_error())
+        return BufferCopiedOnReceipt {};
+    return BufferCopiedOnReceipt { copy.release_value() };
 }
 
 }

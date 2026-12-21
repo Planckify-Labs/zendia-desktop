@@ -21,12 +21,12 @@ use crate::surfaces::painting_surface::{PaintingSurface, PixelRange};
 use crate::surfaces::presentable_surface::{PresentableSurface, PresentableSurfacePool};
 use libcompositing_rust::display_list::effect_geometry::mask_rect_in_raster_space;
 use libcompositing_rust::display_list::layers::{
-    CompositingIdentity, GroupIndex, LayerPresentation, LayerStack, SpaceToFrame,
+    CompositeClipPath, CompositingIdentity, GroupIndex, LayerPresentation, LayerStack, SpaceToFrame,
 };
 use libcompositing_rust::display_list::placement::RasterSpaceGeometry;
 use libcompositing_rust::display_list::reach::Reach;
 use libcompositing_rust::visual_context::VisualContextTree;
-use libgfx_rust::{Color, IntPoint, IntRect, IntSize};
+use libgfx_rust::{Color, IntPoint, IntRect, IntSize, translation_matrix};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -141,6 +141,12 @@ impl HasherOfSurfaceContent {
         self.write(rect.map(|rect| rect.translated(-top_left.x, -top_left.y)));
     }
 
+    fn write_path_in_raster(&mut self, path: &CompositeClipPath) {
+        let top_left = self.top_left_in_raster;
+        path.translated(-top_left.x as f32, -top_left.y as f32)
+            .hash_into(&mut self.hasher);
+    }
+
     fn write_space_to_frame(&mut self, space_to_frame: SpaceToFrame) {
         let top_left = self.top_left_in_raster;
         self.write(std::mem::discriminant(&space_to_frame));
@@ -149,6 +155,10 @@ impl HasherOfSurfaceContent {
             SpaceToFrame::Transform(transform) => {
                 let [a, b, c, d, e, f] = transform.values;
                 self.write([a, b, c, d, e - top_left.x as f32, f - top_left.y as f32].map(f32::to_bits));
+            }
+            SpaceToFrame::Projective(matrix) => {
+                let from_top_left = translation_matrix(-top_left.x as f32, -top_left.y as f32, 0.0).multiplied(matrix);
+                self.write(from_top_left.elements.map(|row| row.map(f32::to_bits)));
             }
         }
     }
@@ -244,20 +254,22 @@ impl ContextPresenting {
     ) {
         let raster = env.raster;
         let rect_in_raster = precomposited.rect_in_raster;
-        let save_count = raster.save(surface);
         raster.clear(surface, Color::TRANSPARENT);
-        raster.translate(surface, -rect_in_raster.x as f32, -rect_in_raster.y as f32);
-        raster.clip_rect(surface, rect_in_raster);
-        self.composite_layers_above_base_of_stack(
-            env,
-            surface,
-            frame,
-            rect_in_raster,
-            &layer_update.layers,
-            &layer_update.composited_filter_read_reach_by_layer,
-            LayersToComposite::InsidePrecompositedEffect(precomposited.group_index),
-        );
-        raster.restore_to_count(surface, save_count);
+        let state = surface
+            .target_state()
+            .translated(-rect_in_raster.x as f32, -rect_in_raster.y as f32)
+            .clipped(rect_in_raster);
+        surface.with_target_state(state, || {
+            self.composite_layers_above_base_of_stack(
+                env,
+                surface,
+                frame,
+                rect_in_raster,
+                &layer_update.layers,
+                &layer_update.composited_filter_read_reach_by_layer,
+                LayersToComposite::InsidePrecompositedEffect(precomposited.group_index),
+            );
+        });
     }
 
     /// A hash of what precompositing the effect composites into its surface: of each layer inside the effect, where it
@@ -305,6 +317,9 @@ impl ContextPresenting {
             for (rounded_clip_rect, corner_radii) in &compositing.rounded_composite_clips {
                 hasher.write_rect_in_raster(Some(*rounded_clip_rect));
                 hasher.write(corner_radii);
+            }
+            for path in &compositing.paths_of_composite_clips {
+                hasher.write_path_in_raster(path);
             }
             match painted.media_replayed_by_identity.get(&compositing.identity) {
                 Some(media_replayed) => hasher.write(media_replayed.content_hash),

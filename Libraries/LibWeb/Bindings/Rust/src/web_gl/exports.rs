@@ -37,6 +37,7 @@ pub(super) fn create_remote_context(
             height: drawing_buffer_dimension(height),
         },
         alpha: context_attributes.alpha,
+        premultiplied_alpha: context_attributes.premultiplied_alpha,
         depth: context_attributes.depth,
         stencil: context_attributes.stencil,
         antialias: context_attributes.antialias,
@@ -116,6 +117,11 @@ pub extern "C" fn web_webgl_context_set_size(context: &InterfaceCell, width: i32
             .proxy
             .set_drawing_buffer_size(drawing_buffer_dimension(width), drawing_buffer_dimension(height));
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn web_webgl_context_flush_commands(context: &InterfaceCell) {
+    with_context(context, |context| context.proxy.flush_commands());
 }
 
 #[unsafe(no_mangle)]

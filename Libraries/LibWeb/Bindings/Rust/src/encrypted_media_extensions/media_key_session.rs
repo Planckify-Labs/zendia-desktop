@@ -14,14 +14,14 @@ use ak::Utf16String;
 use libjs_rust::api::{ArrayBuffer, ArrayBufferShared, Gc, Realm, Trace, Value, Vm};
 
 use crate::bindings::conversions::{BufferSource, ToJs};
-use crate::bindings::event_target::{CppEvent, CppEventTarget, GetTheParent, current_high_resolution_time};
+use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::interface::{Ref, Wrappable, allocate, with_temporary_execution_context_and_callbacks};
 use crate::bindings::promise::{
     TaskSource, WebIdlPromise, create_promise, queue_a_global_task, reject_promise_with_exception, resolve_promise,
 };
-use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
-use crate::dom::event::EventInit;
+use crate::bindings::world::{self, BrandedCallContext, StoredPromise, with_call_context};
+use crate::bindings::{Exception, WebIdlResult};
+use crate::dom::event::{Event, EventInit};
 use crate::encrypted_media_extensions::clear_key::{self, KeyId};
 use crate::encrypted_media_extensions::media_key_message_event::{MediaKeyMessageEvent, MediaKeyMessageType};
 use crate::encrypted_media_extensions::media_key_status_map::{MediaKeyStatus, MediaKeyStatusMap};
@@ -183,15 +183,15 @@ impl MediaKeySession {
         !current.is_empty() && *current == session_id
     }
 
-    pub(crate) fn session_id(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn session_id(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.session_id.borrow().clone())
     }
 
-    pub(crate) fn expiration(&self, _: &mut CallContext) -> WebIdlResult<f64> {
+    pub(crate) fn expiration(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<f64> {
         Ok(self.expiration_ms.get())
     }
 
-    pub(crate) fn key_statuses(&self, _: &mut CallContext) -> WebIdlResult<Ref<MediaKeyStatusMap>> {
+    pub(crate) fn key_statuses(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<MediaKeyStatusMap>> {
         Ok(self.key_statuses)
     }
 
@@ -258,7 +258,7 @@ impl MediaKeySession {
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-generaterequest
     pub(crate) fn generate_request_steps(
         this: Ref<Self>,
-        cx: &CallContext,
+        cx: &BrandedCallContext<'_>,
         init_data_type: Utf16String,
         init_data: BufferSource,
     ) -> WebIdlPromise {
@@ -348,7 +348,7 @@ impl MediaKeySession {
                     resolve_promise(vm, promise, Value::UNDEFINED);
                     let event = MediaKeyMessageEvent::create(
                         vm,
-                        current_high_resolution_time(this.realm),
+                        this.realm,
                         &Utf16String::from_utf8("message"),
                         &EventInit {
                             bubbles: false,
@@ -358,9 +358,8 @@ impl MediaKeySession {
                         MediaKeyMessageType::LicenseRequest,
                         message,
                     );
-                    let cpp_event = event.event().clone();
-                    cpp_event.set_is_trusted(true);
-                    this.event_target.dispatch_event(&cpp_event);
+                    event.event().core().set_is_trusted(true);
+                    this.event_target.dispatch_event(event);
                 });
             },
         );
@@ -368,7 +367,7 @@ impl MediaKeySession {
     }
 
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-load
-    pub(crate) fn load_steps(this: Ref<Self>, cx: &CallContext, session_id: Utf16String) -> WebIdlPromise {
+    pub(crate) fn load_steps(this: Ref<Self>, cx: &BrandedCallContext<'_>, session_id: Utf16String) -> WebIdlPromise {
         let vm = cx.vm();
         if !this.is_widevine || !matches!(this.session_type, MediaKeySessionType::PersistentLicense) {
             return this.rejected(
@@ -424,7 +423,7 @@ impl MediaKeySession {
     }
 
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-update
-    pub(crate) fn update_steps(this: Ref<Self>, cx: &CallContext, response: BufferSource) -> WebIdlPromise {
+    pub(crate) fn update_steps(this: Ref<Self>, cx: &BrandedCallContext<'_>, response: BufferSource) -> WebIdlPromise {
         let vm = cx.vm();
         if this.closing_or_closed.get() || this.uninitialized.get() {
             return this.rejected(
@@ -505,9 +504,9 @@ impl MediaKeySession {
             (this, promise),
             |vm, (this, promise)| {
                 with_temporary_execution_context_and_callbacks(this.realm, || {
-                    let event = CppEvent::create(this.realm, "keystatuseschange", false, false, false);
-                    event.set_is_trusted(true);
-                    this.event_target.dispatch_event(&event);
+                    let event = Event::create(this.realm, "keystatuseschange", false, false, false);
+                    event.core().set_is_trusted(true);
+                    this.event_target.dispatch_event(event);
                     resolve_promise(vm, promise, Value::UNDEFINED);
                 });
             },
@@ -522,7 +521,7 @@ impl MediaKeySession {
         with_temporary_execution_context_and_callbacks(this.realm, || {
             let event = MediaKeyMessageEvent::create(
                 vm,
-                current_high_resolution_time(this.realm),
+                this.realm,
                 &Utf16String::from_utf8("message"),
                 &EventInit {
                     bubbles: false,
@@ -532,9 +531,8 @@ impl MediaKeySession {
                 msg_type,
                 buffer,
             );
-            let cpp_event = event.event().clone();
-            cpp_event.set_is_trusted(true);
-            this.event_target.dispatch_event(&cpp_event);
+            event.event().core().set_is_trusted(true);
+            this.event_target.dispatch_event(event);
         });
     }
 
@@ -545,9 +543,9 @@ impl MediaKeySession {
                 .set_status_bytes(key_id.clone(), cdm_key_status(*status_code));
         }
         with_temporary_execution_context_and_callbacks(self.realm, || {
-            let event = CppEvent::create(self.realm, "keystatuseschange", false, false, false);
-            event.set_is_trusted(true);
-            self.event_target.dispatch_event(&event);
+            let event = Event::create(self.realm, "keystatuseschange", false, false, false);
+            event.core().set_is_trusted(true);
+            self.event_target.dispatch_event(event);
         });
     }
 
@@ -574,7 +572,6 @@ impl MediaKeySession {
             self.media_keys.key_removed(&key_id);
         }
         self.key_statuses.clear();
-        let cx = CallContext::new(vm, self.realm);
         let reason = match reason {
             MediaKeySessionClosedReason::InternalError => "internal-error",
             MediaKeySessionClosedReason::ClosedByApplication => "closed-by-application",
@@ -582,15 +579,13 @@ impl MediaKeySession {
             MediaKeySessionClosedReason::HardwareContextReset => "hardware-context-reset",
             MediaKeySessionClosedReason::ResourceEvicted => "resource-evicted",
         };
-        resolve_promise(
-            vm,
-            self.closed,
-            Utf16String::from_utf8(reason).to_js(&cx).unwrap_or(Value::UNDEFINED),
-        );
+        let value = with_call_context(vm, self.realm, |cx| Utf16String::from_utf8(reason).to_js(cx))
+            .unwrap_or(Value::UNDEFINED);
+        resolve_promise(vm, self.closed, value);
     }
 
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-close
-    pub(crate) fn close_steps(this: Ref<Self>, cx: &CallContext) -> WebIdlPromise {
+    pub(crate) fn close_steps(this: Ref<Self>, cx: &BrandedCallContext<'_>) -> WebIdlPromise {
         let vm = cx.vm();
         let promise = create_promise(vm, this.realm);
         if this.closing_or_closed.get() {
@@ -635,7 +630,7 @@ impl MediaKeySession {
     }
 
     // https://w3c.github.io/encrypted-media/#dom-mediakeysession-remove
-    pub(crate) fn remove_steps(this: Ref<Self>, cx: &CallContext) -> WebIdlPromise {
+    pub(crate) fn remove_steps(this: Ref<Self>, cx: &BrandedCallContext<'_>) -> WebIdlPromise {
         let vm = cx.vm();
         if this.closing_or_closed.get() || this.uninitialized.get() {
             return this.rejected(

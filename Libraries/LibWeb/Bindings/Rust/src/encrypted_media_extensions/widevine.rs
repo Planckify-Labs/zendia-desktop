@@ -43,8 +43,6 @@ unsafe extern "C" {
         allow_distinctive_identifier: bool,
         allow_persistent_state: bool,
     );
-    #[allow(dead_code)]
-    pub(crate) fn web_page_zendia_cdm_destroy(page: *mut c_void, instance_id: u64);
     pub(crate) fn web_page_zendia_cdm_set_server_certificate(
         page: *mut c_void,
         instance_id: u64,
@@ -445,8 +443,9 @@ pub extern "C" fn web_rust_eme_embedder_answered(callback_id: u64, answer_json: 
                     implementation,
                     Some(pending.document),
                 );
-                let mut cx = crate::bindings::CallContext::new(vm, realm);
-                let value = libjs_rust::api::Value::from_object(wrap(&mut cx, access));
+                let value = crate::bindings::world::with_call_context(vm, realm, |cx| {
+                    libjs_rust::api::Value::from_object(wrap(cx, access))
+                });
                 resolve_promise(vm, promise, value);
                 return;
             }
@@ -493,8 +492,9 @@ pub extern "C" fn web_rust_eme_cdm_created(request_id: u64, instance_id: u64, ok
             pending.allow_persistent_license,
         );
         register_live_instance(instance_id, media_keys);
-        let mut cx = crate::bindings::CallContext::new(vm, realm);
-        let value = libjs_rust::api::Value::from_object(wrap(&mut cx, media_keys));
+        let value = crate::bindings::world::with_call_context(vm, realm, |cx| {
+            libjs_rust::api::Value::from_object(wrap(cx, media_keys))
+        });
         resolve_promise(vm, promise, value);
     });
 }

@@ -13,11 +13,13 @@ use core::ptr::NonNull;
 use libgfx_rust::IntSize;
 use libjs_rust::api::{Gc, Realm, Trace, Vm};
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
-use crate::bindings::event_target::{CppEvent, CppEventTarget, GetTheParent};
+use crate::bindings::event_target::{CppEventTarget, GetTheParent};
 use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate, cell_into_abi};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::dom::element::CppElement;
+use crate::dom::event::Event;
 
 const RESIZE: &str = "resize";
 
@@ -88,18 +90,18 @@ impl PictureInPictureWindow {
     fn fire_resize_event(&self) {
         let realm = self.video.relevant_settings_object().realm();
         self.event_target
-            .dispatch_event(&CppEvent::create(realm, RESIZE, false, false, false));
+            .dispatch_event(Event::create(realm, RESIZE, false, false, false));
     }
 
     /// https://w3c.github.io/picture-in-picture/#dom-pictureinpicturewindow-width
-    pub(crate) fn width(&self, _: &mut CallContext) -> WebIdlResult<i32> {
+    pub(crate) fn width(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<i32> {
         // The width attribute MUST return the width in CSS pixels of the Picture-in-Picture window associated with
         // pictureInPictureElement if the state is opened. Otherwise, it MUST return 0.
         Ok(if self.is_open() { self.size.get().width } else { 0 })
     }
 
     /// https://w3c.github.io/picture-in-picture/#dom-pictureinpicturewindow-height
-    pub(crate) fn height(&self, _: &mut CallContext) -> WebIdlResult<i32> {
+    pub(crate) fn height(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<i32> {
         // The height attribute MUST return the height in CSS pixels of the Picture-in-Picture window associated with
         // pictureInPictureElement if the state is opened. Otherwise, it MUST return 0.
         Ok(if self.is_open() { self.size.get().height } else { 0 })

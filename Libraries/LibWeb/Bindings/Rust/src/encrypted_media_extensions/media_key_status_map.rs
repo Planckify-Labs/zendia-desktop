@@ -15,7 +15,7 @@ use crate::bindings::conversions::{BufferSource, ToJs};
 use crate::bindings::interface::{Ref, Wrappable, allocate, implementation_of};
 use crate::bindings::iterable::{IterationKind, PairIterable};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::WebIdlResult;
 use crate::encrypted_media_extensions::clear_key::KeyId;
 
 // https://w3c.github.io/encrypted-media/#dom-mediakeystatus
@@ -82,12 +82,12 @@ impl MediaKeyStatusMap {
     }
 
     // https://w3c.github.io/encrypted-media/#dom-mediakeystatusmap-size
-    pub(crate) fn size(&self, _: &mut CallContext) -> WebIdlResult<u32> {
+    pub(crate) fn size(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<u32> {
         Ok(u32::try_from(self.statuses.borrow().len()).unwrap_or(u32::MAX))
     }
 
     // https://w3c.github.io/encrypted-media/#dom-mediakeystatusmap-has
-    pub(crate) fn has(&self, _: &mut CallContext, key_id: BufferSource) -> WebIdlResult<bool> {
+    pub(crate) fn has(&self, _: &BrandedCallContext<'_>, key_id: BufferSource) -> WebIdlResult<bool> {
         Ok(self.status_of(&key_id).is_some())
     }
 
@@ -106,7 +106,7 @@ impl MediaKeyStatusMap {
 }
 
 impl ToJs for MediaKeyStatus {
-    fn to_js(self, cx: &CallContext) -> ThrowCompletionOr<Value> {
+    fn to_js(self, cx: &BrandedCallContext<'_>) -> ThrowCompletionOr<Value> {
         let name = match self {
             Self::Usable => "usable",
             Self::Expired => "expired",
@@ -123,7 +123,7 @@ impl ToJs for MediaKeyStatus {
 
 // NB: The key ids an iteration gives, each a new ArrayBuffer.
 impl ToJs for BufferSource {
-    fn to_js(self, _: &CallContext) -> ThrowCompletionOr<Value> {
+    fn to_js(self, _: &BrandedCallContext<'_>) -> ThrowCompletionOr<Value> {
         Ok(match self {
             BufferSource::ArrayBuffer(buffer) => Value::from_object(buffer.upcast::<Object>()),
             BufferSource::DataView(view) => Value::from_object(view.upcast::<Object>()),
@@ -137,7 +137,7 @@ impl PairIterable for MediaKeyStatusMap {
     type Value = MediaKeyStatus;
     type Target = Ref<MediaKeyStatusMap>;
 
-    fn iteration_target(_: &CallContext, wrapper: Gc<Object>, _: IterationKind) -> Self::Target {
+    fn iteration_target(_: &BrandedCallContext<'_>, wrapper: Gc<Object>, _: IterationKind) -> Self::Target {
         implementation_of(wrapper)
     }
 

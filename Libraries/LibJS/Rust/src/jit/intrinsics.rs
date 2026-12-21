@@ -18,6 +18,7 @@ use crate::layout::cell::Gc;
 use crate::layout::object::Object;
 use crate::layout::value::Value;
 use crate::runtime::array::Array;
+use crate::runtime::array_prototype::has_unobservable_element_writes;
 use crate::runtime::completion::Must;
 use crate::runtime::ecmascript_function_object::as_ecmascript_function_object;
 use crate::runtime::module_namespace_object::ModuleNamespaceObject;
@@ -28,6 +29,19 @@ use crate::runtime::shape::ShapeKey;
 use crate::runtime::string_object::StringObject;
 use crate::runtime::typed_array::{ContentType, TypedArrayBase};
 use crate::utf16::{has_fly_string_storage, to_utf16_fly_string};
+
+/// The key snapshot of a for-in loop, where the receiver's shape already has one.
+#[jit_abi]
+pub extern "C" fn libjs_jit_open_property_iteration(_vm: &Vm, receiver: u64) -> u64 {
+    use crate::interpreter::slow_paths::property_access::cached_property_iterator_for_shape;
+    let receiver = Value::from_bits(receiver);
+    if receiver.is_object()
+        && let Some(keys) = cached_property_iterator_for_shape(receiver.as_object())
+    {
+        return Value::with_cell_tag(libjs_abi::value::IS_CELL_BIT, keys).0;
+    }
+    Value::EMPTY.0
+}
 
 /// The packed-array path of Array.prototype.splice, without coercions or
 /// calls of species constructors. All checks precede its observable work.
@@ -54,11 +68,8 @@ pub unsafe extern "C" fn libjs_jit_array_splice(
     };
     let realm = vm.current_realm().expect("JIT code runs in a realm");
     if array.realm() != realm
-        || !array.is_simple_packed_array()
-        || !array.extensible()
-        || !array.length_is_writable()
+        || !has_unobservable_element_writes(&array)
         || array.shape().property_count() != 0
-        || !array.default_prototype_chain_intact()
         || !realm_watchpoints::array_species_is_unchanged(vm, realm)
     {
         return Value::EMPTY.0;
@@ -85,7 +96,7 @@ pub unsafe extern "C" fn libjs_jit_array_splice(
     // SAFETY: The caller keeps these values on its native stack, which GC
     // scans while allocating the result. Element storage growth does not collect.
     let items = unsafe { ak::slice_from_raw_parts(items, item_count as usize) };
-    array.splice_packed_indexed_elements(start, delete_count, items);
+    array.splice_packed_indexed_elements(start, delete_count, items.iter().copied());
     Value::from_object(removed).0
 }
 
@@ -108,13 +119,13 @@ fn has_ordinary_lookups(object: Gc<Object>) -> bool {
 }
 
 /// Whether the object is an ECMAScript function that has the property `key` without having made it yet.
-fn has_lazy_function_property(vm: &Vm, object: Gc<Object>, key: &PropertyKey) -> bool {
-    as_ecmascript_function_object(object).is_some_and(|function| function.has_lazy_property(vm, key))
+fn has_lazy_function_property(object: Gc<Object>, key: &PropertyKey) -> bool {
+    as_ecmascript_function_object(object).is_some_and(|function| function.has_lazy_property(key))
 }
 
 /// Whether looking up the property `key` of the object creates nothing.
-fn lookup_creates_nothing(vm: &Vm, object: Gc<Object>, key: &PropertyKey) -> bool {
-    if has_lazy_function_property(vm, object, key) {
+fn lookup_creates_nothing(object: Gc<Object>, key: &PropertyKey) -> bool {
+    if has_lazy_function_property(object, key) {
         return false;
     }
     if key.is_number() {
@@ -127,10 +138,10 @@ fn lookup_creates_nothing(vm: &Vm, object: Gc<Object>, key: &PropertyKey) -> boo
 }
 
 /// Whether looking up the property `key` creates nothing in the object or in its prototypes.
-fn prototype_chain_lookup_creates_nothing(vm: &Vm, object: Gc<Object>, key: &PropertyKey) -> bool {
+fn prototype_chain_lookup_creates_nothing(object: Gc<Object>, key: &PropertyKey) -> bool {
     let mut holder = Some(object);
     while let Some(current) = holder {
-        if !lookup_creates_nothing(vm, current, key) {
+        if !lookup_creates_nothing(current, key) {
             return false;
         }
         holder = current.prototype();
@@ -209,10 +220,10 @@ pub extern "C" fn libjs_jit_has_own_property(vm: &Vm, object: u64, key: u64) -> 
         return Value::EMPTY.0;
     };
     let object = object.as_object();
-    if has_lazy_function_property(vm, object, &key) {
+    if has_lazy_function_property(object, &key) {
         return Value::TRUE.0;
     }
-    if !lookup_creates_nothing(vm, object, &key) {
+    if !lookup_creates_nothing(object, &key) {
         return Value::EMPTY.0;
     }
     object
@@ -242,7 +253,7 @@ pub extern "C" fn libjs_jit_has_property(vm: &Vm, key: u64, object: u64) -> u64 
     }
     if index_key {
         let key = PropertyKey::from(key_value.as_i32().cast_unsigned());
-        if !prototype_chain_lookup_creates_nothing(vm, object.as_object(), &key) {
+        if !prototype_chain_lookup_creates_nothing(object.as_object(), &key) {
             return Value::EMPTY.0;
         }
         return object
@@ -264,10 +275,10 @@ pub extern "C" fn libjs_jit_has_property(vm: &Vm, key: u64, object: u64) -> u64 
                 let Some(key) = string_or_symbol_key(vm, key_value) else {
                     return Value::EMPTY.0;
                 };
-                if has_lazy_function_property(vm, current, &key) {
+                if has_lazy_function_property(current, &key) {
                     return Value::TRUE.0;
                 }
-                if !prototype_chain_lookup_creates_nothing(vm, current, &key) {
+                if !prototype_chain_lookup_creates_nothing(current, &key) {
                     return Value::EMPTY.0;
                 }
                 return current.has_property(vm, &key).map_or(Value::EMPTY, Value::from_bool).0;

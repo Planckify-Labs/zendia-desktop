@@ -1,0 +1,4 @@
+# Zendia's workspace has its own UI/service crates that do not depend on Ladybird's
+# deterministic engine math (ak::math). Override the repository root clippy.toml so
+# standard Rust f32/f64 math methods stay available in Zendia/.
+disallowed-methods = []

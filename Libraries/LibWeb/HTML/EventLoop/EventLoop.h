@@ -64,11 +64,23 @@ struct MicrotaskCheckpointState {
     // NB: Style and layout run no script. A temporary execution context they use ends with an empty stack, which would
     //     otherwise perform a checkpoint in the middle of them, for microtasks queued outside any script.
     u32 microtask_checkpoint_deferrals { 0 };
+    // How many HTML::ForbidScript scopes are open. Checkpoints wait, and a script or callback that starts asserts.
+    u32 script_forbidden_depth { 0 };
     // How many microtasks have run so far, which tells one microtask from the next.
     u64 microtasks_run { 0 };
     // The size of the microtask queue, https://html.spec.whatwg.org/multipage/webappapis.html#microtask-queue
     u64 microtask_queue_size { 0 };
+    // NB: A microtask that runs in the middle of a task sets the currently running task back to null after it, so the
+    //     task is only the currently running one while no microtask has run since it started.
+    u64 microtasks_run_when_task_started { 0 };
+    // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timer-nesting-level
+    // NB: That of the task that runs, which the microtasks of its checkpoint carry as well.
+    u32 timer_nesting_level { 0 };
+    // Whether the event loop has a currently running task, https://html.spec.whatwg.org/multipage/webappapis.html#currently-running-task
+    bool has_currently_running_task { false };
 };
+
+class ForbidScript;
 
 class WEB_API EventLoop : public GC::Cell {
     GC_CELL(EventLoop, GC::Cell);
@@ -156,8 +168,6 @@ public:
 
     // https://html.spec.whatwg.org/multipage/webappapis.html#currently-running-task
     Optional<TaskID> currently_running_task_id();
-    // https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timer-nesting-level
-    u32 timer_nesting_level_of_currently_running_task() const;
 
     u64 task_generation() const { return m_task_generation; }
 
@@ -177,6 +187,13 @@ public:
     {
         VERIFY(m_microtask_checkpoint_state.microtask_checkpoint_deferrals > 0);
         --m_microtask_checkpoint_state.microtask_checkpoint_deferrals;
+    }
+
+    void forbid_script(Badge<ForbidScript>) { ++m_microtask_checkpoint_state.script_forbidden_depth; }
+    void allow_script(Badge<ForbidScript>)
+    {
+        VERIFY(m_microtask_checkpoint_state.script_forbidden_depth > 0);
+        --m_microtask_checkpoint_state.script_forbidden_depth;
     }
 
     void register_document(Badge<DOM::Document>, DOM::Document&);
@@ -291,7 +308,6 @@ private:
     void note_clock_lanes(ClockAnimations);
 
     Type m_type { Type::Window };
-    u32 m_timer_nesting_level_for_microtasks { 0 };
 
     Vector<GC::Ref<GC::Function<void()>>> m_reached_step_1_tasks;
 
@@ -299,9 +315,6 @@ private:
 
     // https://html.spec.whatwg.org/multipage/webappapis.html#currently-running-task
     GC::Ptr<Task> m_currently_running_task { nullptr };
-    // NB: A microtask that runs in the middle of a task sets the currently running task back to null after it, so the
-    //     task is only the currently running one while no microtask has run since it started.
-    u64 m_microtasks_run_when_task_started { 0 };
     // NB: The id of the microtask that runs, which it gets when first asked.
     u64 m_microtask_with_id { 0 };
     TaskID m_microtask_id {};
@@ -377,6 +390,27 @@ private:
 
     bool m_destruction_requested { false };
     Function<void()> m_on_destroyed;
+};
+
+class [[nodiscard]] ForbidScript {
+    AK_MAKE_NONCOPYABLE(ForbidScript);
+    AK_MAKE_NONMOVABLE(ForbidScript);
+
+public:
+    explicit ForbidScript(EventLoop& event_loop)
+        : m_event_loop(event_loop)
+    {
+        m_event_loop->forbid_script({});
+    }
+
+    ~ForbidScript() { m_event_loop->allow_script({}); }
+
+    // Forbids script from one call until a later one, for a caller that cannot hold a ForbidScript across the two.
+    static void begin(EventLoop& event_loop) { event_loop.forbid_script({}); }
+    static void end(EventLoop& event_loop) { event_loop.allow_script({}); }
+
+private:
+    GC::Ref<EventLoop> m_event_loop;
 };
 
 // The event loop of the window agent, from that agent's thread only. Code that a worker can reach has to use

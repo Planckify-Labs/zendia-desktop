@@ -4,13 +4,14 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/Assertions.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/DOM/Document.h>
+#include <LibWeb/DOM/Element.h>
 #include <LibWeb/DOM/Node.h>
 #include <LibWeb/HTML/HTMLEmbedElement.h>
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Layout/NodeArena.h>
+#include <LibWeb/Layout/RenderDocument.h>
 #include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/Painting/PaintingRustBridge.h>
 
@@ -24,9 +25,18 @@ NodeArena::NodeArena(RenderDocument& render_document)
 
 NodeArena::~NodeArena() = default;
 
-void NodeArena::free_subtree(Layout::BegunRead const& read, Compositing::RustFFI::NodeSlotId root)
+Optional<CSSPixelSize> NodeArena::size_of_content() const
 {
-    RustFFI::render_state_drop_subtree(host(), &read, root);
+    if (!m_document)
+        return {};
+    auto const* document_element = m_document->document_element();
+    if (!document_element)
+        return {};
+    ForcedReadScope read { *m_document };
+    CSSPixelSize size;
+    if (!RustFFI::render_state_size_of_content(host(), read, document_element->style_node_id().value(), &size))
+        return {};
+    return size;
 }
 
 Node* NodeArena::node_if_live(Layout::BegunRead const& read, Compositing::RustFFI::NodeSlotId slot) const
@@ -43,7 +53,8 @@ void NodeArena::start_reporting_box_presence(Badge<DOM::Document>)
 {
     RustFFI::render_state_set_box_presence_host(host(), this, [](void* context, u32 style_node, u8 bits) {
         auto& document = *static_cast<NodeArena*>(context)->m_document;
-        // The document has no StyleNodeID; it is named by 0.
+        // Rust writes the flags on ordinary nodes. The document has no style node ID,
+        // and an embed element may need to run its rendering change steps here.
         GC::Ptr<DOM::Node> node = &document;
         if (style_node != 0)
             node = document.style_computer().node_for_style_node(CSS::StyleNodeID { style_node });
@@ -52,7 +63,7 @@ void NodeArena::start_reporting_box_presence(Badge<DOM::Document>)
             bool changed = node->has_layout_box() != has_layout_box;
             node->set_box_presence({}, has_layout_box, bits & RustFFI::BOX_PRESENCE_HAS_COMMITTED_BOX);
             if (changed && is<HTML::HTMLEmbedElement>(*node))
-                as<HTML::HTMLEmbedElement>(*node).rendering_changed();
+                DOM::RustFFI::rust_html_embed_element_rendering_changed(node.ptr());
         }
     });
 }

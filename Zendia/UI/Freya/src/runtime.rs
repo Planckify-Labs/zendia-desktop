@@ -1114,7 +1114,7 @@ impl BrowserRuntime {
                             view_id: ev.view_id,
                             node_id: ev.engine_node_id,
                             action: libipc_rust::wire::Utf8String::from(action.as_hub_action()),
-                            value: None,
+                            value: hub_protocol::WebView_AccessibilityActionValue::Empty,
                         });
                     }
                 }
@@ -2585,26 +2585,6 @@ impl BrowserRuntime {
                     let _ = adapter.open_url_tab(Some(url), None, false);
                 }
             }
-            HubMessage::AppActivateOrOpenTabWithUrl(client::AppActivateOrOpenTabWithUrl { url }) => {
-                // Firefox's `switchToTabHavingURI`: an open tab with this URL is selected (never a private one from
-                // here), otherwise the URL opens in a new tab.
-                let existing = {
-                    let model = self.core.model();
-                    model
-                        .tabs
-                        .iter()
-                        .find(|tab| tab.url == url.as_str() && !model.private_tabs.contains(&tab.id))
-                        .map(|tab| tab.id)
-                };
-                match existing {
-                    Some(tab_id) => {
-                        let _ = self.core.invoke(Command::TabActivate { tab_id });
-                    }
-                    None => {
-                        let _ = adapter.open_url_tab(Some(url), None, true);
-                    }
-                }
-            }
             HubMessage::AppOpenUrlInNewTab(client::AppOpenUrlInNewTab {
                 url,
                 activate_tab,
@@ -2817,15 +2797,20 @@ impl BrowserRuntime {
             }
             HubMessage::ViewRequestSelectDropdown(client::ViewRequestSelectDropdown {
                 view_id,
-                content_position,
-                minimum_width,
+                request_id,
+                select_rect,
+                item_font_size: _,
                 items,
             }) => {
+                adapter.set_select_dropdown_request_id(view_id, request_id);
                 if let Some(tx) = self.sender_for_view(view_id) {
                     let _ = tx.try_send(WindowInboxMsg::SelectDropdown {
                         view_id,
-                        content_position,
-                        minimum_width,
+                        content_position: hub_protocol::Gfx_IntPoint {
+                            x: select_rect.x,
+                            y: select_rect.y + select_rect.height,
+                        },
+                        minimum_width: select_rect.width,
                         items,
                     });
                 }
@@ -3082,7 +3067,7 @@ impl BrowserRuntime {
             }) => {
                 adapter.on_before_browser_initiated_navigation(view_id);
             }
-            HubMessage::ViewTopLevelNavigationCommit(client::ViewTopLevelNavigationCommit { view_id })
+            HubMessage::ViewTopLevelNavigationCommit(client::ViewTopLevelNavigationCommit { view_id, .. })
             | HubMessage::ViewBrowserHistoryTraversalComplete(client::ViewBrowserHistoryTraversalComplete {
                 view_id,
             }) => {
@@ -3229,7 +3214,8 @@ impl BrowserRuntime {
                 }
             }
             HubMessage::AppDidClearHistorySince(client::AppDidClearHistorySince { since }) => {
-                let since_secs = (since > 0).then_some((since / 1_000_000_000) as u64);
+                let secs = since.seconds_since_epoch();
+                let since_secs = (secs > 0).then_some(secs as u64);
                 core.feed_engine_history_cleared_since(since_secs);
             }
             HubMessage::AppDisplayErrorDialog(client::AppDisplayErrorDialog { message }) => {

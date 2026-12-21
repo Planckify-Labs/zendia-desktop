@@ -16,12 +16,13 @@ use ak::Utf16String;
 use libjs_rust::api::{DeferGc, ForeignCellSlot, Gc, GcRefCell, Realm, Trace, Visitor, Vm};
 
 use super::buffer_source::{NumberList, list_bytes};
-use super::canvas::{Canvas, TexImageSourceKind, texture_image_frame};
+use super::canvas::{Canvas, TexImageSourceKind, texture_canvas_2d_source, texture_image_frame};
 use super::constants::{
-    GL_BROWSER_DEFAULT_WEBGL, GL_BYTE, GL_CONTEXT_LOST_WEBGL, GL_FLOAT, GL_HALF_FLOAT, GL_INT, GL_INT_2_10_10_10_REV,
-    GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE, GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,
-    GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, GL_MAX_UNIFORM_BUFFER_BINDINGS, GL_MAX_VERTEX_ATTRIBS, GL_NO_ERROR,
-    GL_SHORT, GL_TEXTURE_2D, GL_TEXTURE_2D_ARRAY, GL_TEXTURE_3D, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z,
+    GL_BROWSER_DEFAULT_WEBGL, GL_BYTE, GL_CONTEXT_LOST_WEBGL, GL_DRAW_FRAMEBUFFER, GL_FLOAT, GL_HALF_FLOAT,
+    GL_HALF_FLOAT_OES, GL_INT, GL_INT_2_10_10_10_REV, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE,
+    GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, GL_MAX_DRAW_BUFFERS, GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS,
+    GL_MAX_UNIFORM_BUFFER_BINDINGS, GL_MAX_VERTEX_ATTRIBS, GL_NO_ERROR, GL_READ_FRAMEBUFFER, GL_SHORT, GL_TEXTURE_2D,
+    GL_TEXTURE_2D_ARRAY, GL_TEXTURE_3D, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z,
     GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, GL_UNSIGNED_BYTE, GL_UNSIGNED_INT,
     GL_UNSIGNED_INT_2_10_10_10_REV, GL_UNSIGNED_SHORT,
 };
@@ -254,6 +255,8 @@ pub(crate) struct ContextState {
     #[gc(untraced)]
     max_combined_texture_image_units: Cell<Option<u32>>,
     #[gc(untraced)]
+    max_draw_buffers: Cell<Option<u32>>,
+    #[gc(untraced)]
     max_uniform_buffer_bindings: Cell<Option<u32>>,
     #[gc(untraced)]
     max_transform_feedback_separate_attribs: Cell<Option<u32>>,
@@ -320,6 +323,7 @@ impl ContextState {
             current_vertex_attrib_value_types: RefCell::new(HashMap::new()),
             max_vertex_attribs: Cell::new(None),
             max_combined_texture_image_units: Cell::new(None),
+            max_draw_buffers: Cell::new(None),
             max_uniform_buffer_bindings: Cell::new(None),
             max_transform_feedback_separate_attribs: Cell::new(None),
             uniform_buffer_offset_alignment: Cell::new(None),
@@ -472,6 +476,10 @@ impl ContextState {
         )
     }
 
+    pub(crate) fn max_draw_buffers(&self) -> u32 {
+        self.limit(&self.max_draw_buffers, GL_MAX_DRAW_BUFFERS)
+    }
+
     pub(crate) fn max_uniform_buffer_bindings(&self) -> u32 {
         self.limit(&self.max_uniform_buffer_bindings, GL_MAX_UNIFORM_BUFFER_BINDINGS)
     }
@@ -563,13 +571,21 @@ impl ContextState {
         r#type: u32,
     ) -> WebIdlResult<Option<(Frame, FrameUpload)>> {
         let format_and_type_upload_images = texture_export_format(format, r#type).is_some();
-        // https://registry.khronos.org/webgl/extensions/OES_texture_float/
-        // When this extension is enabled:
-        // The texImage2D and texSubImage2D entry points taking ImageData, HTMLImageElement, HTMLCanvasElement and
-        // HTMLVideoElement are extended to accept the pixel type FLOAT.
-        if self.version() == WebGLVersion::WebGL1
-            && r#type == GL_FLOAT
-            && (!self.extension_enabled("OES_texture_float") || !format_and_type_upload_images)
+        let extension_for_type = match r#type {
+            // https://registry.khronos.org/webgl/extensions/OES_texture_float/
+            // When this extension is enabled:
+            // The texImage2D and texSubImage2D entry points taking ImageData, HTMLImageElement, HTMLCanvasElement and
+            // HTMLVideoElement are extended to accept the pixel type FLOAT.
+            GL_FLOAT => Some("OES_texture_float"),
+            // https://registry.khronos.org/webgl/extensions/OES_texture_half_float/
+            // The texImage2D and texSubImage2D entry points taking ImageData, HTMLImageElement, HTMLCanvasElement and
+            // HTMLVideoElement are extended to accept the pixel type HALF_FLOAT_OES.
+            GL_HALF_FLOAT_OES => Some("OES_texture_half_float"),
+            _ => None,
+        };
+        if let Some(extension) = extension_for_type
+            && self.version() == WebGLVersion::WebGL1
+            && (!self.extension_enabled(extension) || !format_and_type_upload_images)
         {
             self.set_error(GL_INVALID_ENUM);
             return Ok(None);
@@ -609,7 +625,13 @@ impl ContextState {
                 .then(|| texture_image_frame(object, TexImageSourceKind::HTMLImageElement).map(Frame::Image))
                 .flatten(),
             TexImageSource::HTMLCanvasElement(object) => format_and_type_upload_images
-                .then(|| texture_image_frame(object, TexImageSourceKind::HTMLCanvasElement).map(Frame::Image))
+                .then(|| {
+                    texture_canvas_2d_source(object, TexImageSourceKind::HTMLCanvasElement)
+                        .map(Frame::Canvas2D)
+                        .or_else(|| {
+                            texture_image_frame(object, TexImageSourceKind::HTMLCanvasElement).map(Frame::Image)
+                        })
+                })
                 .flatten(),
             TexImageSource::OffscreenCanvas(object) => format_and_type_upload_images
                 .then(|| object.get_srgb_frame_from_surface().map(Frame::Image))
@@ -803,8 +825,22 @@ impl ContextState {
         }
     }
 
+    /// Marks the canvas for presenting at the next compositing after a draw operation into the framebuffer bound to the
+    /// target, if that's the drawing buffer — a draw into a framebuffer object changes nothing the canvas shows.
+    /// https://registry.khronos.org/webgl/specs/latest/1.0/#THE_DRAWING_BUFFER
+    pub(crate) fn did_draw_into_framebuffer_bound_to(&self, target: u32) {
+        let framebuffer = if target == GL_READ_FRAMEBUFFER {
+            self.read_framebuffer_binding.get()
+        } else {
+            self.draw_framebuffer_binding.get()
+        };
+        if framebuffer.is_none() {
+            self.canvas.did_change_content();
+        }
+    }
+
     pub(crate) fn did_update_canvas_content(&self) {
-        self.canvas.did_change_content();
+        self.did_draw_into_framebuffer_bound_to(GL_DRAW_FRAMEBUFFER);
     }
 
     /// https://registry.khronos.org/webgl/specs/latest/1.0/#CONTEXT_LOST
@@ -830,6 +866,9 @@ impl ContextState {
     pub(crate) fn restore(&self, transport: RemoteContext, supported_opengl_extensions: Vec<Vec<u8>>) {
         self.proxy.restore(transport);
         self.supported_opengl_extensions.replace(supported_opengl_extensions);
+        self.enabled_extensions.replace(Vec::new());
+        self.enabled_empty_extensions.replace(Vec::new());
+        self.enabled_compressed_texture_formats.replace(Vec::new());
 
         self.context_generation.set(self.context_generation.get() + 1);
         self.unpack_state.set(PixelUnpackState::default());
@@ -865,6 +904,7 @@ impl ContextState {
         self.current_vertex_attrib_value_types.borrow_mut().clear();
         self.max_vertex_attribs.set(None);
         self.max_combined_texture_image_units.set(None);
+        self.max_draw_buffers.set(None);
         self.max_uniform_buffer_bindings.set(None);
         self.max_transform_feedback_separate_attribs.set(None);
         self.uniform_buffer_offset_alignment.set(None);

@@ -903,10 +903,10 @@ pub fn detect_linux_install_kind() -> InstallKind {
         };
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(detected) = detect_install_kind_for_exe(&exe) {
-            return detected;
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(detected) = detect_install_kind_for_exe(&exe)
+    {
+        return detected;
     }
 
     if let Ok(exe) = std::env::current_exe()

@@ -7,16 +7,17 @@
 //! PictureInPictureEvent, https://w3c.github.io/picture-in-picture/#pictureinpictureevent
 
 use core::ffi::c_void;
-use core::ptr::NonNull;
+use core::mem::offset_of;
 
 use ak::Utf16String;
 use libjs_rust::api::{Trace, Vm};
 
-use crate::bindings::event_target::{CppEvent, current_high_resolution_time};
-use crate::bindings::interface::{InterfaceCell, Ref, Wrappable, allocate};
+use crate::bindings::WebIdlResult;
+use crate::bindings::event_target::current_high_resolution_time;
+use crate::bindings::interface::{Inherits, InterfaceCell, Ref, Wrappable, allocate, cell_into_abi};
 use crate::bindings::lent_string::LentUtf16FlyString;
-use crate::bindings::{CallContext, WebIdlResult};
-use crate::dom::event::EventInit;
+use crate::bindings::world::BrandedCallContext;
+use crate::dom::event::{Event, EventInit};
 use crate::picture_in_picture::picture_in_picture_window::PictureInPictureWindow;
 
 /// The dictionary PictureInPictureEventInit of PictureInPicture/PictureInPictureEvent.idl.
@@ -27,16 +28,21 @@ pub(crate) struct PictureInPictureEventInit {
 
 // https://w3c.github.io/picture-in-picture/#pictureinpictureevent
 #[derive(Trace)]
+#[repr(C)]
 pub(crate) struct PictureInPictureEvent {
-    event: CppEvent,
+    event: Event,
     picture_in_picture_window: Ref<PictureInPictureWindow>,
 }
 
-impl Wrappable for PictureInPictureEvent {
-    fn cpp_parent(&self) -> Option<NonNull<c_void>> {
-        self.event.as_cpp_parent()
+impl Inherits<Event> for PictureInPictureEvent {
+    const PARENT_IS_AT_START: bool = offset_of!(Self, event) == 0;
+
+    fn parent(&self) -> &Event {
+        &self.event
     }
 }
+
+impl Wrappable for PictureInPictureEvent {}
 
 impl PictureInPictureEvent {
     pub(crate) fn create(
@@ -46,23 +52,15 @@ impl PictureInPictureEvent {
         event_init: &EventInit,
         picture_in_picture_window: Ref<PictureInPictureWindow>,
     ) -> Ref<PictureInPictureEvent> {
-        let event = CppEvent::create_for_owner_at(
-            time_stamp,
-            event_name,
-            event_init.bubbles,
-            event_init.cancelable,
-            event_init.composed,
-        );
-        let object = allocate(vm, |_| PictureInPictureEvent {
+        let event = Event::new_at::<PictureInPictureEvent>(time_stamp, event_name, event_init);
+        allocate(vm, |_| PictureInPictureEvent {
             event,
             picture_in_picture_window,
-        });
-        object.event.set_owner(object);
-        object
+        })
     }
 
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         r#type: Utf16String,
         event_init_dict: PictureInPictureEventInit,
     ) -> WebIdlResult<Ref<PictureInPictureEvent>> {
@@ -75,16 +73,14 @@ impl PictureInPictureEvent {
         ))
     }
 
-    pub(crate) fn event(&self) -> &CppEvent {
-        &self.event
-    }
-
-    pub(crate) fn picture_in_picture_window(&self, _: &mut CallContext) -> WebIdlResult<Ref<PictureInPictureWindow>> {
+    pub(crate) fn picture_in_picture_window(
+        &self,
+        _: &BrandedCallContext<'_>,
+    ) -> WebIdlResult<Ref<PictureInPictureWindow>> {
         Ok(self.picture_in_picture_window)
     }
 }
 
-/// The Event of a new trusted PictureInPictureEvent, for the implementation to fire.
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_picture_in_picture_event_create(
     time_stamp: f64,
@@ -108,5 +104,5 @@ pub extern "C" fn web_rust_picture_in_picture_event_create(
         &event_init,
         window.object::<PictureInPictureWindow>(),
     );
-    event.event().as_ptr()
+    cell_into_abi(event)
 }

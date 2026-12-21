@@ -418,7 +418,7 @@ ByteBuffer EmbedderExtensionBridge::serve_resource(URL::URL const& url, StringVi
     return buffer;
 }
 
-String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_top_frame, bool incognito)
+String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_top_frame, bool incognito, Optional<StringView> fallback_url)
 {
     if (!is_connected())
         return "[]"_string;
@@ -428,6 +428,8 @@ String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_
     req.set("isTopFrame"sv, is_top_frame);
     // AD-HOC (Zendia): Extensions not allowed in private windows get no content scripts there.
     req.set("incognito"sv, incognito);
+    if (fallback_url.has_value() && !fallback_url->is_empty())
+        req.set("fallbackUrl"sv, MUST(String::from_utf8(*fallback_url)));
 
     auto reply = send_sync(req);
     if (!reply.has_value() || !reply->json.get_bool("ok"sv).value_or(false))
@@ -446,7 +448,8 @@ EmbedderExtensionBridge::ContextInitResult EmbedderExtensionBridge::context_init
     i64 frame_id,
     Optional<i64> tab_id,
     bool is_popup,
-    bool has_injection_grant)
+    bool has_injection_grant,
+    Optional<StringView> fallback_url)
 {
     if (!is_connected())
         return {};
@@ -461,6 +464,8 @@ EmbedderExtensionBridge::ContextInitResult EmbedderExtensionBridge::context_init
         req.set("tabId"sv, *tab_id);
     req.set("isPopup"sv, is_popup);
     req.set("hasInjectionGrant"sv, has_injection_grant);
+    if (fallback_url.has_value() && !fallback_url->is_empty())
+        req.set("fallbackUrl"sv, MUST(String::from_utf8(*fallback_url)));
 
     auto reply = send_sync(req);
     if (!reply.has_value() || !reply->json.get_bool("ok"sv).value_or(false))
@@ -586,6 +591,14 @@ static bool set_extension_frame_details(EmbedderExtensionBridge& bridge, Canonic
     // Zendia: extensions are told a private window's requests are incognito.
     details.set("incognito"sv, view->is_private() == IsPrivate::Yes);
     details.set("parentFrameId"sv, parent_frame_id);
+    JsonArray frame_ancestors;
+    for (auto const* ancestor = navigable.parent(); ancestor; ancestor = ancestor->parent()) {
+        JsonObject entry;
+        entry.set("url"sv, ancestor->active_document_url().serialize());
+        entry.set("frameId"sv, ancestor->is_top_level_traversable() ? 0 : static_cast<i64>(ancestor->id().local_id));
+        frame_ancestors.must_append(move(entry));
+    }
+    details.set("frameAncestors"sv, move(frame_ancestors));
     return is_tab;
 }
 
@@ -828,7 +841,7 @@ void EmbedderExtensionBridge::handle_start_background_page(ByteString const& ext
         return;
     }
 
-    auto view = HeadlessWebView::create(theme.value(), { 800, 600 });
+    auto view = HeadlessWebView::create(theme.value(), { 800, 600 }, IsPrivate::No, /* is_extension_background_page */ true);
     view->on_load_finish = [weak = make_weak_ptr(), extension_id, fired = false](URL::URL const&) mutable {
         if (exchange(fired, true) || !weak)
             return;

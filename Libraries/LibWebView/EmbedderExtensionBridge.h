@@ -61,7 +61,7 @@ public:
     ByteBuffer serve_resource(URL::URL const& url, StringView initiator_origin);
 
     // JSON array of content-script programs matching a document.
-    String content_script_programs(StringView url, bool is_top_frame, bool incognito);
+    String content_script_programs(StringView url, bool is_top_frame, bool incognito, Optional<StringView> fallback_url = {});
 
     struct ContextInitResult {
         bool ok { false };
@@ -78,7 +78,8 @@ public:
         i64 frame_id,
         Optional<i64> tab_id,
         bool is_popup,
-        bool has_injection_grant);
+        bool has_injection_grant,
+        Optional<StringView> fallback_url = {});
 
     void context_destroyed(u64 context_id);
 

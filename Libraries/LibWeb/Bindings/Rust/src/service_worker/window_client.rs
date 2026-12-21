@@ -17,11 +17,10 @@ use crate::bindings::environment_settings_object::settings_object_of_realm;
 use crate::bindings::interface::{
     Inherits, Ref, Wrappable, allocate, with_temporary_execution_context_and_callbacks, wrap,
 };
-use crate::bindings::promise::{
-    TaskSource, WebIdlPromise, create_promise, create_rejected_promise_from_exception, promise_realm,
-    queue_a_global_task, reject_promise_with_exception, resolve_promise,
-};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::promise::{TaskSource, queue_a_global_task};
+use crate::bindings::world::with_call_context;
+use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
+use crate::bindings::{Exception, WebIdlResult};
 use crate::dom::document::DocumentVisibilityState;
 use crate::service_worker::client::{Client, ServiceWorkerClientSnapshot};
 use crate::service_worker::service_worker_container::{
@@ -101,26 +100,26 @@ impl WindowClient {
     }
 
     // https://w3c.github.io/ServiceWorker/#client-visibilitystate
-    pub(crate) fn visibility_state(&self, _: &mut CallContext) -> WebIdlResult<DocumentVisibilityState> {
+    pub(crate) fn visibility_state(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<DocumentVisibilityState> {
         // The visibilityState getter steps are to return this's visibility state.
         Ok(self.visibility_state)
     }
 
     // https://w3c.github.io/ServiceWorker/#client-focused
-    pub(crate) fn focused(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn focused(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         // The focused getter steps are to return this's focus state.
         Ok(self.focus_state)
     }
 
     // https://w3c.github.io/ServiceWorker/#client-ancestororigins
-    pub(crate) fn ancestor_origins(&self, _: &mut CallContext) -> WebIdlResult<Vec<UsvString>> {
+    pub(crate) fn ancestor_origins(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Vec<UsvString>> {
         // The ancestorOrigins getter steps are to return this's associated ancestor origins array.
         Ok(self.ancestor_origins.clone())
     }
 
     // https://w3c.github.io/ServiceWorker/#client-navigate
     // Zendia: https://w3c.github.io/ServiceWorker/#client-focus
-    pub(crate) fn focus(&self, cx: &mut CallContext) -> WebIdlResult<WebIdlPromise> {
+    pub(crate) fn focus<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Promise<'w>> {
         // 1. If this's relevant global object does not have transient activation, return a promise rejected with an
         //    "InvalidAccessError" DOMException.
         // 2. Let serviceWorkerEventLoop be the surrounding agent's event loop.
@@ -129,19 +128,23 @@ impl WindowClient {
         //    loop using the user interaction task source:
         // NB: The Hub knows whether the worker may interact with windows (for a while after the user clicked one of
         //     its notifications), brings the client's tab into focus, and answers with the client as it is then.
-        let promise = create_promise(cx.vm(), self.client.realm());
+        let promise = StoredPromise::create(cx.vm(), self.client.realm());
         crate::service_worker::zendia_requests::ask_for_window_client(
             cx.vm(),
-            promise,
+            promise.raw(),
             "client.focus",
             &serde_json::json!({ "clientId": self.client.id_string() }),
         );
 
         // 5. Return promise.
-        Ok(promise)
+        Ok(promise.load(cx))
     }
 
-    pub(crate) fn navigate(&self, cx: &mut CallContext, url: UsvString) -> WebIdlResult<WebIdlPromise> {
+    pub(crate) fn navigate<'w>(
+        &self,
+        cx: &mut BrandedCallContext<'w>,
+        url: UsvString,
+    ) -> WebIdlResult<world::Promise<'w>> {
         let vm = cx.vm();
         let realm = self.client.realm();
 
@@ -150,22 +153,24 @@ impl WindowClient {
 
         // 2. If url is failure, return a promise rejected with a TypeError.
         let Some(url) = url else {
-            return Ok(create_rejected_promise_from_exception(
+            return Ok(StoredPromise::create_rejected_with_exception(
                 vm,
                 realm,
                 Exception::TypeError(Utf16String::from_utf8("The URL is not valid")),
-            ));
+            )
+            .load(cx));
         };
 
         // 3. If url is about:blank, return a promise rejected with a TypeError.
         if matches_about_blank(&url) {
-            return Ok(create_rejected_promise_from_exception(
+            return Ok(StoredPromise::create_rejected_with_exception(
                 vm,
                 realm,
                 Exception::TypeError(Utf16String::from_utf8(
                     "A window client cannot be navigated to about:blank",
                 )),
-            ));
+            )
+            .load(cx));
         }
 
         // 4. If this's associated service worker client's active service worker is not this's relevant global object's
@@ -174,7 +179,7 @@ impl WindowClient {
 
         // 5. Let serviceWorkerEventLoop be the current global object's event loop.
         // 6. Let promise be a new promise.
-        let promise = create_promise(vm, realm);
+        let promise = StoredPromise::create(vm, realm);
         let request_id = add_pending_request(vm, promise, ServiceWorkerRequestKind::ClientNavigate);
 
         // 7. Queue a task to run the following steps on this's associated service worker client's responsible event
@@ -192,7 +197,7 @@ impl WindowClient {
         }
 
         // 8. Return promise.
-        Ok(promise)
+        Ok(promise.load(cx))
     }
 }
 
@@ -209,7 +214,7 @@ pub(crate) enum ClientNavigationOutcome {
 
 #[derive(Trace)]
 struct ClientNavigationResult {
-    promise: WebIdlPromise,
+    promise: StoredPromise,
     #[gc(untraced)]
     outcome: ClientNavigationOutcome,
 }
@@ -234,11 +239,11 @@ pub(crate) fn service_worker_client_navigated(vm: &Vm, request_id: u64, outcome:
     // 7.9. Queue a task to run the following steps on serviceWorkerEventLoop using the DOM manipulation task source:
     queue_a_global_task(
         vm,
-        promise_realm(result.promise).global_object(),
+        result.promise.realm().global_object(),
         TaskSource::DOMManipulation,
         result,
         |vm, result: Gc<EmbedderCell<ClientNavigationResult>>| {
-            let realm = promise_realm(result.promise);
+            let realm = result.promise.realm();
             with_temporary_execution_context_and_callbacks(realm, || match &result.outcome {
                 ClientNavigationOutcome::Rejected(error) => {
                     let exception = match error {
@@ -250,18 +255,19 @@ pub(crate) fn service_worker_client_navigated(vm: &Vm, request_id: u64, outcome:
                             Utf16String::from_utf8("The window client is not allowed to navigate to the URL"),
                         ),
                     };
-                    reject_promise_with_exception(vm, result.promise, exception);
+                    result.promise.reject_with_exception(vm, exception);
                 }
                 // 1. If browsingContext's Window object's environment settings object's creation URL's origin is not
                 //    the same as the service worker's origin, resolve promise with null and abort these steps.
-                ClientNavigationOutcome::Navigated(None) => resolve_promise(vm, result.promise, Value::NULL),
+                ClientNavigationOutcome::Navigated(None) => result.promise.resolve(vm, world::Value::NULL),
                 // 2. Let windowClient be the result of running Create Window Client with this's service worker client,
                 //    frameType, visibilityState, focusState, and ancestorOriginsList.
                 // 3. Resolve promise with windowClient.
                 ClientNavigationOutcome::Navigated(Some(client)) => {
-                    let cx = CallContext::new(vm, realm);
-                    let window_client = WindowClient::create(vm, realm, client);
-                    resolve_promise(vm, result.promise, Value::from_object(wrap(&cx, window_client)));
+                    with_call_context(vm, realm, |cx| {
+                        let window_client = WindowClient::create(vm, realm, client);
+                        result.promise.resolve(vm, Value::from_object(wrap(cx, window_client)));
+                    });
                 }
             });
         },

@@ -8,10 +8,9 @@
 //! https://dom.spec.whatwg.org/#eventtarget-event-listener-list
 //!
 //! An event listener is a DOM::DOMEventListener, a cell C++ allocates and fills, whose fields Rust reads in place
-//! through [`EventListenerFields`], which mirrors their layout. A target that ever had a listener keeps its list in an
-//! [`EventListenerList`]: the listeners as compressed pointers in a buffer Rust allocates, grows and frees, which is the
-//! first field of the target's DOM::EventTarget::Data, which C++ allocates the first time the target needs it. Rust
-//! visits every listener of the list as the target's edges are visited, see EventTargetDataField.
+//! through [`EventListenerFields`], which mirrors their layout. The listener list lives in the target's
+//! [`EventTargetData`](super::event_target::EventTargetData). Rust visits every listener of the list as the
+//! target's edges are visited, see EventTargetDataField.
 //!
 //! The listeners a dispatch runs for a target are a clone of the list, taken before any of them runs. The clone lives
 //! on the stack, in chunks of up to CLONED_LISTENERS_CHUNK references to the start of each listener's cell, which the
@@ -27,9 +26,10 @@ use core::mem::offset_of;
 use core::num::NonZeroU32;
 use core::ops::ControlFlow;
 use core::ptr::NonNull;
-use std::alloc::Layout;
 
-use libgc_api::member::write_barrier;
+use ak::fly_string_raw;
+use libgc_api::member::store_member;
+use smallvec::SmallVec;
 
 use super::dispatch;
 use super::event_target::EVENT_TARGET_HAS_EVENT_LISTENER_LIST_CHANGED_STEPS;
@@ -43,18 +43,14 @@ use super::node::heap_region_base;
 use super::node_class::NodeClassId;
 use super::node_core::NodePointer;
 use super::node_ref::NodeRef;
-use super::strings::BorrowedString;
-use super::strings::units_equal_ascii;
+use super::trace::member_cell_address;
 use crate::stage::MainThread;
 
 crate::stage::main_thread_ffi_entries!(without_host);
 
-/// Where DOM::IDLEventListener keeps its GC::Ref<WebIDL::CallbackType>, in bytes from the start of its cell, which
-/// IDLEventListener.cpp asserts.
-pub const IDL_EVENT_LISTENER_CALLBACK_OFFSET: usize = 16;
-
-/// Where WebIDL::CallbackType keeps the compressed pointer to the object of its callback, in bytes from the start of its
-/// cell, which the bindings crate asserts where it defines the cell (bindings/callback.rs).
+/// Byte offsets in WebIDL::CallbackType. The bindings check these against the cell that they allocate.
+/// The callback data starts with its context, followed by its JavaScript object.
+pub const CALLBACK_TYPE_CONTEXT_OFFSET: usize = 12;
 pub const CALLBACK_TYPE_CALLBACK_OFFSET: usize = 16;
 
 /// A DOM::DOMEventListener as C++ allocates it, which C++ sees as that class. FFI entry points take listeners as
@@ -67,11 +63,12 @@ pub struct EventListenerCell {
     _owned_by_cpp: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
-/// A DOM::IDLEventListener as C++ allocates it, which C++ sees as that class.
+/// The callback data held by a listener added from script. The bindings check the layout of CallbackTypeData
+/// against these offsets, including when it follows the header of a standalone callback cell.
 #[repr(C)]
-pub struct IdlEventListenerCell {
-    _opaque: UnsafeCell<[u8; 0]>,
-    _owned_by_cpp: PhantomData<(*mut u8, PhantomPinned)>,
+struct InlineCallback {
+    context: Cell<u32>,
+    object: Cell<u32>,
 }
 
 /// The fields of a DOM::DOMEventListener, laid out as C++ declares them after the cell's header, which
@@ -83,7 +80,7 @@ pub struct EventListenerFields {
     /// The EVENT_LISTENER_* flags, which are the embedder flags of the cell.
     flags: Cell<u8>,
     _embedder_type_id: [u8; 2],
-    /// The GC::Member<DOM::IDLEventListener> of the listener's callback, 0 for null.
+    /// The callback cell of a listener created by C++, 0 for null or for an inline callback.
     /// https://dom.spec.whatwg.org/#event-listener-callback
     callback: Cell<u32>,
     /// https://dom.spec.whatwg.org/#event-listener-signal
@@ -91,6 +88,8 @@ pub struct EventListenerFields {
     /// The raw word of the interned string of the listener's type.
     /// https://dom.spec.whatwg.org/#event-listener-type
     type_: UnsafeCell<usize>,
+    /// Both members are null for a listener with a standalone callback cell.
+    inline_callback: InlineCallback,
 }
 
 /// https://dom.spec.whatwg.org/#event-listener-capture
@@ -104,10 +103,15 @@ pub const EVENT_LISTENER_REMOVED: u8 = 1 << 2;
 pub const EVENT_LISTENER_PASSIVE_IS_SET: u8 = 1 << 3;
 pub const EVENT_LISTENER_PASSIVE: u8 = 1 << 4;
 
-const _: () = assert!(size_of::<EventListenerFields>() == 32 && align_of::<EventListenerFields>() == 8);
+const _: () = assert!(size_of::<EventListenerFields>() == 40 && align_of::<EventListenerFields>() == 8);
 pub const EVENT_LISTENER_FLAGS_OFFSET: usize = 11;
 pub const EVENT_LISTENER_CALLBACK_OFFSET: usize = 16;
 pub const EVENT_LISTENER_TYPE_OFFSET: usize = 24;
+pub const EVENT_LISTENER_CONTEXT_OFFSET: usize = 32;
+pub const EVENT_LISTENER_OBJECT_OFFSET: usize = 36;
+const _: () = assert!(offset_of!(EventListenerFields, inline_callback.context) == EVENT_LISTENER_CONTEXT_OFFSET);
+const _: () = assert!(offset_of!(EventListenerFields, inline_callback.object) == EVENT_LISTENER_OBJECT_OFFSET);
+const _: () = assert!(size_of::<InlineCallback>() == 8 && align_of::<InlineCallback>() == 4);
 const _: () = assert!(offset_of!(EventListenerFields, flags) == EVENT_LISTENER_FLAGS_OFFSET);
 const _: () = assert!(offset_of!(EventListenerFields, callback) == EVENT_LISTENER_CALLBACK_OFFSET);
 const _: () = assert!(offset_of!(EventListenerFields, type_) == EVENT_LISTENER_TYPE_OFFSET);
@@ -130,7 +134,7 @@ impl EventListenerFields {
 
     /// https://dom.spec.whatwg.org/#event-listener-passive
     #[inline(always)]
-    fn passive(&self) -> Option<bool> {
+    pub(super) fn passive(&self) -> Option<bool> {
         let flags = self.flags.get();
         (flags & EVENT_LISTENER_PASSIVE_IS_SET != 0).then_some(flags & EVENT_LISTENER_PASSIVE != 0)
     }
@@ -161,30 +165,35 @@ impl EventListenerFields {
     /// are compared, or none if it is null.
     #[inline(always)]
     fn callback_identity(&self) -> Option<NonZeroU32> {
-        let compressed = NonZeroU32::new(self.callback.get())?;
-        let idl_event_listener = decompress(NodePointer::from_compressed(compressed.get()));
+        if let Some(object) = NonZeroU32::new(self.inline_callback.object.get()) {
+            return Some(object);
+        }
         // SAFETY: The listener keeps its callback alive.
-        Some(unsafe { idl_event_listener_callback_identity(idl_event_listener.cast()) })
+        member_cell_address(self.callback.get()).map(|callback| unsafe { callback_identity(callback) })
+    }
+
+    /// https://dom.spec.whatwg.org/#event-listener-callback
+    #[inline(always)]
+    pub(super) fn callback_data(&self) -> *const c_void {
+        if self.inline_callback.object.get() != 0 {
+            return core::ptr::from_ref(&self.inline_callback).cast();
+        }
+        let callback = member_cell_address(self.callback.get()).expect("a listener in a list has a callback");
+        // SAFETY: The listener keeps this cell alive. The bindings check the offset of CallbackTypeData.
+        unsafe { callback.as_ptr().byte_add(CALLBACK_TYPE_CONTEXT_OFFSET) }
     }
 }
 
-/// The compressed pointer of the JS object of the callback of `idl_event_listener`.
+/// The compressed pointer of the JS object of `callback`.
 ///
 /// # Safety
 ///
-/// `idl_event_listener` must be a live DOM::IDLEventListener.
+/// `callback` must be a live WebIDL::CallbackType.
 #[inline(always)]
-unsafe fn idl_event_listener_callback_identity(idl_event_listener: NonNull<IdlEventListenerCell>) -> NonZeroU32 {
-    // SAFETY: Guaranteed by the caller. The offsets are those IDLEventListener.cpp and the bindings assert, and an IDLEventListener keeps
-    //         its CallbackType alive, which keeps its object.
-    unsafe {
-        let callback_type = *idl_event_listener
-            .as_ptr()
-            .byte_add(IDL_EVENT_LISTENER_CALLBACK_OFFSET)
-            .cast::<*const u8>();
-        let object = *callback_type.add(CALLBACK_TYPE_CALLBACK_OFFSET).cast::<u32>();
-        NonZeroU32::new(object).expect("a callback has an object")
-    }
+unsafe fn callback_identity(callback: NonNull<c_void>) -> NonZeroU32 {
+    // SAFETY: The callback keeps its object alive at the offset the bindings assert.
+    let object = unsafe { *callback.as_ptr().byte_add(CALLBACK_TYPE_CALLBACK_OFFSET).cast::<u32>() };
+    NonZeroU32::new(object).expect("a callback has an object")
 }
 
 /// A listener, as a function that crosses to C++ takes or returns it: C++ sees it as a raw pointer, which every ABI
@@ -234,16 +243,9 @@ impl EventListenerRef {
     }
 }
 
-/// The event listener list of an event target, laid out as C++ reads it: the listeners as
-/// GC::Member<DOM::DOMEventListener>s in a buffer Rust allocates, as many as the size, with room for the capacity. Only
-/// Rust writes it, and traces every listener of it as the target's edges are visited. C++ has Rust free the buffer as
-/// it destroys the target's data.
-#[repr(C)]
-pub struct EventListenerList {
-    items: Cell<*mut EventListenerMember>,
-    size: Cell<u32>,
-    capacity: Cell<u32>,
-}
+/// Keep the first four listeners in the target's data. Each takes one compressed pointer.
+#[derive(Default)]
+pub(super) struct EventListenerList(UnsafeCell<SmallVec<[EventListenerMember; 4]>>);
 
 /// A field that holds a listener, laid out as C++'s GC::Member<DOM::DOMEventListener>.
 #[repr(transparent)]
@@ -252,6 +254,27 @@ pub struct EventListenerMember(Cell<u32>);
 const _: () = assert!(size_of::<EventListenerMember>() == 4 && align_of::<EventListenerMember>() == 4);
 
 super::trace::member_fields!(EventListenerMember);
+
+impl EventListenerMember {
+    /// A field that holds null.
+    #[inline(always)]
+    pub(super) const fn null() -> Self {
+        Self(Cell::new(0))
+    }
+
+    /// The listener the field holds, if any, which the cell that holds the field keeps alive.
+    #[inline(always)]
+    pub(super) fn get(&self) -> Option<EventListenerRef> {
+        NonZeroU32::new(self.0.get()).map(EventListenerRef::from_compressed)
+    }
+
+    /// Stores `listener`, or null, as GC::Member's assignment does, through the write barrier hook.
+    #[inline(always)]
+    pub(super) fn set(&self, listener: Option<EventListenerRef>) {
+        let compressed = listener.map_or(0, |listener| listener.compressed().get());
+        store_member(&self.0, compressed);
+    }
+}
 
 // SAFETY: Visits every listener of the list in place.
 unsafe impl libgc_api::Trace for EventListenerList {
@@ -263,23 +286,24 @@ unsafe impl libgc_api::Trace for EventListenerList {
         libgc_api::Trace::trace(self.pointers(), visitor);
     }
 }
-const _: () = assert!(size_of::<EventListenerList>() == 16 && align_of::<EventListenerList>() == 8);
-const _: () = assert!(offset_of!(EventListenerList, items) == 0);
-const _: () = assert!(offset_of!(EventListenerList, size) == 8);
-const _: () = assert!(offset_of!(EventListenerList, capacity) == 12);
 
 impl EventListenerList {
-    #[inline(always)]
-    fn len(&self) -> usize {
-        self.size.get() as usize
+    pub(super) fn external_memory_size(&self) -> usize {
+        // SAFETY: See pointers().
+        crate::heap_size::small_vec_bytes(unsafe { &*self.0.get() })
     }
 
-    /// The compressed pointers of the listeners, read for as long as the list is borrowed, during which nothing may
-    /// call into C++.
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.pointers().len()
+    }
+
+    /// The compressed pointers of the listeners. No call into C++ or script
+    /// may occur while the slice is borrowed.
     #[inline(always)]
     fn pointers(&self) -> &[EventListenerMember] {
-        // SAFETY: The buffer holds `size` listeners, which only Rust writes, or is null where the list never had any.
-        unsafe { ak::slice_from_raw_parts(self.items.get(), self.len()) }
+        // SAFETY: Only push() and remove() change the list. Neither runs during a borrow.
+        unsafe { &*self.0.get() }
     }
 
     #[inline(always)]
@@ -303,90 +327,39 @@ impl EventListenerList {
     }
 
     fn push(&self, listener: EventListenerRef) {
-        let size = self.len();
-        if size == self.capacity.get() as usize {
-            self.grow();
-        }
-        let compressed = listener.compressed().get();
-        // SAFETY: The buffer has room for one more listener past the `size` it holds.
-        unsafe {
-            let slot = self.items.get().add(size);
-            slot.write(EventListenerMember(Cell::new(0)));
-            write_barrier((*slot).0.as_ptr(), compressed);
-            (*slot).0.set(compressed);
-        }
-        // NB: The listener counts, and so the target traces it, only once it is written.
-        self.size.set(size as u32 + 1);
+        // SAFETY: See pointers(). Neither growing the vector nor setting
+        // the member runs script or visits the target's edges.
+        let listeners = unsafe { &mut *self.0.get() };
+        let index = listeners.len();
+        listeners.push(EventListenerMember::null());
+        listeners[index].set(Some(listener));
     }
 
     fn remove(&self, index: usize) {
-        let size = self.len();
-        assert!(index < size);
-        // SAFETY: The buffer holds `size` listeners, which move down by one onto `index`.
-        unsafe {
-            let items = self.items.get();
-            core::ptr::copy(items.add(index + 1), items.add(index), size - index - 1);
-        }
-        self.size.set(size as u32 - 1);
-    }
-
-    #[cold]
-    fn grow(&self) {
-        let capacity = self.capacity.get() as usize;
-        let new_capacity = (capacity * 2).max(4);
-        let new_layout =
-            Layout::array::<EventListenerMember>(new_capacity).expect("a listener list is never that long");
-        // SAFETY: The buffer was allocated with the layout of `capacity` listeners, or is null where `capacity` is 0,
-        //         and neither layout is zero-sized.
-        let items = unsafe {
-            match capacity {
-                0 => std::alloc::alloc(new_layout),
-                _ => std::alloc::realloc(
-                    self.items.get().cast(),
-                    Layout::array::<EventListenerMember>(capacity).unwrap(),
-                    new_layout.size(),
-                ),
-            }
-        };
-        if items.is_null() {
-            std::alloc::handle_alloc_error(new_layout);
-        }
-        self.items.set(items.cast());
-        self.capacity
-            .set(u32::try_from(new_capacity).expect("a listener list is never that long"));
-    }
-
-    /// Frees the buffer, which leaves the list empty.
-    fn free(&self) {
-        let capacity = self.capacity.get() as usize;
-        if capacity != 0 {
-            // SAFETY: The buffer was allocated with the layout of `capacity` listeners.
-            unsafe {
-                std::alloc::dealloc(
-                    self.items.get().cast(),
-                    Layout::array::<EventListenerMember>(capacity).unwrap(),
-                );
-            };
-        }
-        self.items.set(core::ptr::null_mut());
-        self.size.set(0);
-        self.capacity.set(0);
+        // SAFETY: See pointers().
+        unsafe { (*self.0.get()).remove(index) };
     }
 }
 
 /// The bit of an event type, whose interned string's raw word is `type_raw`, in the listener type summaries of an
 /// event target's core, which DOM::event_type_summary_bit() picks the same way.
 #[inline(always)]
-pub(super) fn event_type_summary_bit(type_raw: usize) -> u16 {
+pub(crate) fn event_type_summary_bit(type_raw: usize) -> u16 {
     1 << ((type_raw as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 60)
 }
 
 /// The event listener list of `target`, if it ever needed one.
 #[inline(always)]
 fn listener_list(target: &EventTargetRef) -> Option<&EventListenerList> {
-    // SAFETY: The target is alive for as long as the reference is held, and C++ gives it no new data while it is
-    //         borrowed.
+    // SAFETY: The target is alive for as long as the reference is held, and keeps its data until it dies.
     unsafe { target.prefix().data.listener_list() }
+}
+
+/// The event listener list of `target`, which this makes if the target never needed one before.
+#[inline(always)]
+fn ensure_listener_list(target: &EventTargetRef) -> &EventListenerList {
+    // SAFETY: The target is alive for as long as the reference is held, and keeps its data until it dies.
+    unsafe { &target.prefix().data.ensure().listener_list }
 }
 
 /// Works the listener type summaries of `target`'s core out again from its listeners.
@@ -407,12 +380,6 @@ fn update_listener_type_summaries(target: EventTargetRef, list: &EventListenerLi
         .set_listener_types(capture_listener_types, bubble_listener_types);
 }
 
-/// Whether `string` is one of the ASCII strings `strings`.
-#[inline(always)]
-fn is_one_of(string: &BorrowedString, strings: &[&str]) -> bool {
-    strings.iter().any(|ascii| units_equal_ascii(string.units(), ascii))
-}
-
 /// The first child of `parent` for which `predicate` holds.
 fn first_child_where(parent: NodeRef, predicate: impl Fn(NodeRef) -> bool) -> Option<NodeRef> {
     let mut child = parent.first_child();
@@ -426,12 +393,6 @@ fn first_child_where(parent: NodeRef, predicate: impl Fn(NodeRef) -> bool) -> Op
 }
 
 /// The type of `fields`, borrowed for as long as the listener lives.
-#[inline(always)]
-fn listener_type(fields: &EventListenerFields) -> BorrowedString {
-    // SAFETY: The listener holds a reference to its type, which it never changes, for as long as it lives.
-    unsafe { BorrowedString::from_raw(fields.type_raw()) }
-}
-
 /// The body element of `document`: the first of the html element's children that is either a body element or a
 /// frameset element, or null if there is no such element.
 /// https://html.spec.whatwg.org/multipage/dom.html#the-body-element-2
@@ -448,12 +409,18 @@ fn body_element(document: NodeRef) -> Option<NodeRef> {
 }
 
 /// https://dom.spec.whatwg.org/#default-passive-value
-fn default_passive_value(event_type: &BorrowedString, event_target: EventTargetRef) -> bool {
+pub(super) fn default_passive_value_of_type(event_type: usize, event_target: EventTargetRef) -> bool {
     // 1. Return true if all of the following are true:
     //    - type is one of "touchstart", "touchmove", "wheel", or "mousewheel".
     //    - eventTarget is a Window object, or is a node whose node document is eventTarget, or is a node whose node
     //      document’s document element is eventTarget, or is a node whose node document’s body element is eventTarget.
-    if is_one_of(event_type, &["touchstart", "touchmove", "wheel", "mousewheel"]) {
+    if matches!(
+        event_type,
+        fly_string_raw!("touchstart")
+            | fly_string_raw!("touchmove")
+            | fly_string_raw!("wheel")
+            | fly_string_raw!("mousewheel")
+    ) {
         if event_target.core().flags() & EVENT_TARGET_IS_WINDOW != 0 {
             return true;
         }
@@ -472,51 +439,73 @@ fn default_passive_value(event_type: &BorrowedString, event_target: EventTargetR
     false
 }
 
-/// Whether adding `listener` to `target`'s event listener list, or removing it, has steps that C++ owns: those of the
-/// target's class, and for a Window or a node, telling the page, the compositor and the document of a listener whose
-/// type they watch.
-fn event_listener_list_change_has_steps(target: EventTargetRef, listener: EventListenerRef) -> bool {
+// The steps that follow from adding a listener to an event target's event listener list, or from removing it, which
+// C++ owns, a bit each, in the order C++ runs them.
+
+/// Makes the document observe CSS animation events, for an added listener of one of their types.
+pub const LISTENER_LIST_CHANGE_OBSERVE_CSS_ANIMATION_EVENTS: u8 = 1 << 0;
+/// Tells the compositor that the targets that keyboard scrolling passes may have changed, for a keydown or keypress
+/// listener.
+pub const LISTENER_LIST_CHANGE_KEYBOARD_SCROLL: u8 = 1 << 1;
+/// Tells the compositor and the document of a blocking wheel listener, one for wheel or mousewheel that is not passive.
+pub const LISTENER_LIST_CHANGE_BLOCKING_WHEEL: u8 = 1 << 2;
+/// Wakes the animation frame pump, for an added listener of a CSS animation event type.
+pub const LISTENER_LIST_CHANGE_WAKE_ANIMATION_FRAME_PUMP: u8 = 1 << 3;
+/// Tells the page whether it has to check for beforeunload listeners, for a Window's beforeunload listener.
+pub const LISTENER_LIST_CHANGE_BEFOREUNLOAD: u8 = 1 << 4;
+/// Runs the steps of the target's class, which has them.
+pub const LISTENER_LIST_CHANGE_CLASS_STEPS: u8 = 1 << 5;
+/// Tells the page that a Window listens for gamepad events, for an added gamepadconnected or gamepaddisconnected
+/// listener.
+pub const LISTENER_LIST_CHANGE_GAMEPAD: u8 = 1 << 6;
+/// Connects a Window's storage, for an added storage listener.
+pub const LISTENER_LIST_CHANGE_CONNECT_STORAGE: u8 = 1 << 7;
+
+/// The LISTENER_LIST_CHANGE_* steps that adding `listener` to `target`'s event listener list, if `added`, or removing
+/// it, has: those of the target's class, and for a Window or a node, telling the page, the compositor and the document
+/// of a listener whose type they watch.
+fn event_listener_list_change_steps(target: EventTargetRef, listener: EventListenerRef, added: bool) -> u8 {
     let flags = target.core().flags();
-    if flags & EVENT_TARGET_HAS_EVENT_LISTENER_LIST_CHANGED_STEPS != 0 {
-        return true;
-    }
+    let class_steps = if flags & EVENT_TARGET_HAS_EVENT_LISTENER_LIST_CHANGED_STEPS != 0 {
+        LISTENER_LIST_CHANGE_CLASS_STEPS
+    } else {
+        0
+    };
     let is_window = flags & EVENT_TARGET_IS_WINDOW != 0;
     if !is_window && target.as_node().is_none() {
-        return false;
+        return class_steps;
     }
     let fields = listener.fields();
-    let event_type = &listener_type(fields);
-    // NB: The compositor watches keyboard listeners, and wheel listeners that are not passive.
-    if is_one_of(event_type, &["keydown", "keypress"])
-        || (fields.passive() != Some(true) && is_one_of(event_type, &["wheel", "mousewheel"]))
-    {
-        return true;
-    }
-    // NB: A listener for CSS animation events makes the document observe them, and wakes the animation frame pump.
-    if is_one_of(
-        event_type,
-        &[
-            "animationcancel",
-            "animationend",
-            "animationiteration",
-            "animationstart",
-            "webkitAnimationEnd",
-            "webkitAnimationIteration",
-            "webkitAnimationStart",
-        ],
-    ) {
-        return true;
-    }
-    // NB: The page watches a Window's beforeunload and gamepad listeners, and a storage listener connects its storage.
-    is_window
-        && is_one_of(
-            event_type,
-            &["beforeunload", "storage", "gamepadconnected", "gamepaddisconnected"],
-        )
+    let type_steps = match fields.type_raw() {
+        fly_string_raw!("keydown") | fly_string_raw!("keypress") => LISTENER_LIST_CHANGE_KEYBOARD_SCROLL,
+        fly_string_raw!("wheel") | fly_string_raw!("mousewheel") if fields.passive() != Some(true) => {
+            LISTENER_LIST_CHANGE_BLOCKING_WHEEL
+        }
+        fly_string_raw!("animationcancel")
+        | fly_string_raw!("animationend")
+        | fly_string_raw!("animationiteration")
+        | fly_string_raw!("animationstart")
+        | fly_string_raw!("webkitAnimationEnd")
+        | fly_string_raw!("webkitAnimationIteration")
+        | fly_string_raw!("webkitAnimationStart")
+            if added =>
+        {
+            LISTENER_LIST_CHANGE_OBSERVE_CSS_ANIMATION_EVENTS | LISTENER_LIST_CHANGE_WAKE_ANIMATION_FRAME_PUMP
+        }
+        // The page watches a Window's beforeunload and gamepad listeners,
+        // and a storage listener connects its storage.
+        fly_string_raw!("beforeunload") if is_window => LISTENER_LIST_CHANGE_BEFOREUNLOAD,
+        fly_string_raw!("storage") if is_window && added => LISTENER_LIST_CHANGE_CONNECT_STORAGE,
+        fly_string_raw!("gamepadconnected") | fly_string_raw!("gamepaddisconnected") if is_window && added => {
+            LISTENER_LIST_CHANGE_GAMEPAD
+        }
+        _ => 0,
+    };
+    class_steps | type_steps
 }
 
 /// Runs the steps that follow from adding `listener` to `target`'s event listener list, if `added`, or from removing
-/// it, which C++ owns, where there are any, see [`event_listener_list_change_has_steps`].
+/// it, which C++ owns, where there are any, see [`event_listener_list_change_steps`].
 ///
 /// Runs no script.
 pub(super) fn event_listener_list_changed(
@@ -525,8 +514,9 @@ pub(super) fn event_listener_list_changed(
     listener: EventListenerRef,
     added: bool,
 ) {
-    if event_listener_list_change_has_steps(target, listener) {
-        dispatch::event_listener_list_changed(main_thread, target, listener, added);
+    let steps = event_listener_list_change_steps(target, listener, added);
+    if steps != 0 {
+        dispatch::event_listener_list_changed(main_thread, target, steps);
     }
 }
 
@@ -535,7 +525,7 @@ pub(super) fn event_listener_list_changed(
 /// appends listener to it, and answers whether it did.
 /// https://dom.spec.whatwg.org/#add-an-event-listener
 fn append_if_absent(target: EventTargetRef, listener: EventListenerRef) -> bool {
-    let list = listener_list(&target).expect("C++ makes the data of a target it adds a listener to");
+    let list = ensure_listener_list(&target);
     let fields = listener.fields();
     if list
         .position_of_match(fields.type_raw(), fields.callback_identity(), fields.capture())
@@ -571,18 +561,19 @@ pub(super) fn contains_matching_event_listener(
     callback: NonNull<c_void>,
     capture: bool,
 ) -> bool {
-    listener_list(&target).is_some_and(|list| {
-        list.position_of_match(type_raw, Some(callback_object_identity(callback)), capture)
-            .is_some()
-    })
+    target
+        .core()
+        .may_have_listeners(event_type_summary_bit(type_raw), capture)
+        && listener_list(&target).is_some_and(|list| {
+            list.position_of_match(type_raw, Some(callback_object_identity(callback)), capture)
+                .is_some()
+        })
 }
 
-/// The default passive value given the event type that is the interned string whose raw word is `type_raw` and
-/// `target`, for a listener added through the bindings.
-/// https://dom.spec.whatwg.org/#default-passive-value
-pub(super) fn default_passive_value_of_type(type_raw: usize, target: EventTargetRef) -> bool {
-    // SAFETY: The caller holds a reference to the interned string for the call.
-    default_passive_value(&unsafe { BorrowedString::from_raw(type_raw) }, target)
+/// Whether the event listener list of `target` holds a listener whose type is one of `types`.
+pub(crate) fn has_event_listener_of_type_in(target: EventTargetRef, types: &[usize]) -> bool {
+    listener_list(&target)
+        .is_some_and(|list| (0..list.len()).any(|index| types.contains(&list.get(index).fields().type_raw())))
 }
 
 /// The identity of the JS object `callback` as the callback of a listener: its compressed pointer, as callbacks are
@@ -711,14 +702,43 @@ pub(super) fn with_cloned_listeners(
     }
 }
 
+/// Steps 3 to 5 of adding the event listener `listener` to `target`, and the steps that follow from appending it.
+/// Answers false where step 3 returns.
+/// https://dom.spec.whatwg.org/#add-an-event-listener
+pub(super) fn add_an_event_listener(
+    main_thread: &mut MainThread<'_>,
+    target: EventTargetRef,
+    listener: EventListenerRef,
+) -> bool {
+    let fields = listener.fields();
+
+    // 3. If listener’s callback is null, then return.
+    if fields.callback.get() == 0 && fields.inline_callback.object.get() == 0 {
+        return false;
+    }
+
+    // 4. If listener’s passive is null, then set it to the default passive value given listener’s type and
+    //    eventTarget.
+    if fields.passive().is_none() {
+        fields.set_passive(default_passive_value_of_type(fields.type_raw(), target));
+    }
+
+    // 5. If eventTarget’s event listener list does not contain an event listener whose type is listener’s type,
+    //    callback is listener’s callback, and capture is listener’s capture, then append listener to eventTarget’s
+    //    event listener list.
+    if append_if_absent(target, listener) {
+        event_listener_list_changed(main_thread, target, listener, true);
+    }
+    true
+}
+
 /// Steps 3 to 5 of adding the event listener `listener` to `target`, for DOM::EventTarget, which runs the others where
 /// this answers true, as step 3 does not return.
 /// https://dom.spec.whatwg.org/#add-an-event-listener
 ///
 /// # Safety
 ///
-/// The target and the listener must be live, the target must have its data, and the call must be made on the main
-/// thread.
+/// The target and the listener must be live, and the call must be made on the main thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_add_an_event_listener(
     target: &EventTargetCell,
@@ -728,27 +748,7 @@ pub unsafe extern "C" fn rust_dom_add_an_event_listener(
     let mut main_thread = unsafe { main_thread() };
     // SAFETY: The target is live.
     let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
-    let listener = EventListenerRef::from_cell(listener);
-    let fields = listener.fields();
-
-    // 3. If listener’s callback is null, then return.
-    if fields.callback.get() == 0 {
-        return false;
-    }
-
-    // 4. If listener’s passive is null, then set it to the default passive value given listener’s type and
-    //    eventTarget.
-    if fields.passive().is_none() {
-        fields.set_passive(default_passive_value(&listener_type(fields), target));
-    }
-
-    // 5. If eventTarget’s event listener list does not contain an event listener whose type is listener’s type,
-    //    callback is listener’s callback, and capture is listener’s capture, then append listener to eventTarget’s
-    //    event listener list.
-    if append_if_absent(target, listener) {
-        event_listener_list_changed(&mut main_thread, target, listener, true);
-    }
-    true
+    add_an_event_listener(&mut main_thread, target, EventListenerRef::from_cell(listener))
 }
 
 /// Appends the event listener `listener` to `target`'s event listener list, as step 5 of adding an event listener does,
@@ -758,8 +758,7 @@ pub unsafe extern "C" fn rust_dom_add_an_event_listener(
 ///
 /// # Safety
 ///
-/// The target and the listener must be live, the target must have its data, and the call must be made on the main
-/// thread.
+/// The target and the listener must be live, and the call must be made on the main thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_append_event_listener(target: &EventTargetCell, listener: &EventListenerCell) {
     // SAFETY: Guaranteed by the caller.
@@ -767,7 +766,7 @@ pub unsafe extern "C" fn rust_dom_append_event_listener(target: &EventTargetCell
     // SAFETY: The target is live.
     let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
     let listener = EventListenerRef::from_cell(listener);
-    let list = listener_list(&target).expect("C++ makes the data of a target it adds a listener to");
+    let list = ensure_listener_list(&target);
     debug_assert!({
         let fields = listener.fields();
         list.position_of_match(fields.type_raw(), fields.callback_identity(), fields.capture())
@@ -790,7 +789,7 @@ pub unsafe extern "C" fn rust_dom_append_event_listener(target: &EventTargetCell
 pub unsafe extern "C" fn rust_dom_remove_matching_event_listener(
     target: &EventTargetCell,
     type_raw: usize,
-    callback: Option<&IdlEventListenerCell>,
+    callback: Option<NonNull<c_void>>,
     capture: bool,
 ) {
     // SAFETY: Guaranteed by the caller.
@@ -798,7 +797,7 @@ pub unsafe extern "C" fn rust_dom_remove_matching_event_listener(
     // SAFETY: The target is live.
     let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
     // SAFETY: The callback is live.
-    let callback = callback.map(|callback| unsafe { idl_event_listener_callback_identity(NonNull::from(callback)) });
+    let callback = callback.map(|callback| unsafe { callback_identity(callback) });
     remove_matching_event_listener(&mut main_thread, target, type_raw, callback, capture);
 }
 
@@ -820,19 +819,8 @@ pub unsafe extern "C" fn rust_dom_remove_an_event_listener(target: &EventTargetC
     }
 }
 
-/// Removes all event listeners of `target`, for DOM::EventTarget.
 /// https://dom.spec.whatwg.org/#remove-all-event-listeners
-///
-/// # Safety
-///
-/// The target must be live, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_dom_remove_all_event_listeners(target: &EventTargetCell) {
-    // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The target is live.
-    let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
-
+pub(super) fn remove_all_event_listeners(main_thread: &mut MainThread<'_>, target: EventTargetRef) {
     // To remove all event listeners, given an EventTarget object eventTarget, for each listener of eventTarget’s event
     // listener list, remove an event listener with eventTarget and listener.
     // NB: The steps that follow from each removal can not add listeners, so the list empties.
@@ -841,17 +829,95 @@ pub unsafe extern "C" fn rust_dom_remove_all_event_listeners(target: &EventTarge
         .map(|list| list.get(0))
     {
         if remove_an_event_listener(target, listener) {
-            event_listener_list_changed(&mut main_thread, target, listener, false);
+            event_listener_list_changed(main_thread, target, listener, false);
         }
     }
 }
 
-/// Frees the buffer of an event listener list, for DOM::EventTarget::Data as it is destroyed.
+/// What C++ asks of the event listener list of a target, see rust_dom_event_listener_list_has().
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EventListenerQuery {
+    /// Whether the list has a listener of the type.
+    OfType,
+    /// Whether the list has a listener of the type whose removed is false and whose passive is not true.
+    NonPassiveOfType,
+    /// Whether the list has a keydown or keypress listener whose passive is not true, which blocks keyboard scrolling.
+    BlockingKeyboard,
+    /// Whether the list has a wheel or mousewheel listener whose passive is not true, which blocks wheel scrolling.
+    BlockingWheel,
+}
+
+/// Whether the event listener list of `target` has a listener that `query` asks for, given the type that is the
+/// interned string whose raw word is `type_raw` where the query names one.
 ///
 /// # Safety
 ///
-/// `list` must be the list of a target's data that is being destroyed, and the call must be made on the main thread.
+/// The target must be live, and the call must be made on the main thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_dom_event_listener_list_destroy(list: &EventListenerList) {
-    list.free();
+pub unsafe extern "C" fn rust_dom_event_listener_list_has(
+    target: &EventTargetCell,
+    query: EventListenerQuery,
+    type_raw: usize,
+) -> bool {
+    // SAFETY: Guaranteed by the caller.
+    let main_thread = unsafe { main_thread() };
+    // SAFETY: The target is live.
+    let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
+    let Some(list) = listener_list(&target) else {
+        return false;
+    };
+    (0..list.len()).any(|index| {
+        let listener = list.get(index);
+        let fields = listener.fields();
+        match query {
+            EventListenerQuery::OfType => fields.type_raw() == type_raw,
+            EventListenerQuery::NonPassiveOfType => {
+                fields.type_raw() == type_raw && !fields.removed() && fields.passive() != Some(true)
+            }
+            EventListenerQuery::BlockingKeyboard => {
+                fields.passive() != Some(true)
+                    && matches!(
+                        fields.type_raw(),
+                        fly_string_raw!("keydown") | fly_string_raw!("keypress")
+                    )
+            }
+            EventListenerQuery::BlockingWheel => {
+                fields.passive() != Some(true)
+                    && matches!(
+                        fields.type_raw(),
+                        fly_string_raw!("wheel") | fly_string_raw!("mousewheel")
+                    )
+            }
+        }
+    })
+}
+
+/// The number of listeners in the event listener list of `target`.
+///
+/// # Safety
+///
+/// The target must be live, and the call must be made on the main thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_dom_event_listener_count(target: &EventTargetCell) -> usize {
+    // SAFETY: Guaranteed by the caller.
+    let main_thread = unsafe { main_thread() };
+    // SAFETY: The target is live.
+    let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
+    listener_list(&target).map_or(0, EventListenerList::len)
+}
+
+/// The listener at `index` in the event listener list of `target`, which has more than `index` listeners.
+///
+/// # Safety
+///
+/// The target must be live, and the call must be made on the main thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_dom_event_listener_at(target: &EventTargetCell, index: usize) -> RawEventListenerRef {
+    // SAFETY: Guaranteed by the caller.
+    let main_thread = unsafe { main_thread() };
+    // SAFETY: The target is live.
+    let target = unsafe { EventTargetRef::from_cell(target, &main_thread) };
+    let list = listener_list(&target).expect("the target has listeners");
+    list.get(index)
 }

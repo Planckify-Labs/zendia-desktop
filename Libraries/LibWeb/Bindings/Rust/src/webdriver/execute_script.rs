@@ -10,12 +10,12 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use ak::{Span, Utf16String};
+use libjs_rust::api::NAMES;
 use libjs_rust::api::{
     EcmascriptFunctionObject, EmbedderCell, EmbedderClass, EmbedderValue, FunctionKind, Gc, MarkedVec, Realm, Root,
     ThrowCompletionOr, Trace, Value, Vm, call, compile_dynamic_function,
 };
 
-use crate::bindings::CallContext;
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
 use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
 use crate::bindings::interface::with_temporary_execution_context_and_callbacks;
@@ -23,6 +23,7 @@ use crate::bindings::promise::{
     WebIdlPromise, create_promise, create_rejected_promise, create_resolved_promise, deferred_invoke, promise_object,
     react_to_promise, reject_promise, resolve_promise,
 };
+use crate::bindings::world::BrandedCallContext;
 use crate::html::environments::{
     clean_up_after_running_a_callback, clean_up_after_running_script, prepare_to_run_a_callback, prepare_to_run_script,
 };
@@ -141,7 +142,7 @@ fn execute_a_function_body(
 
 /// Resolves or rejects the promise of the execution with the value, as the reactions to the promise of the script do.
 fn settle_promise_of_execution(
-    cx: &CallContext,
+    cx: &BrandedCallContext<'_>,
     execution: Gc<EmbedderCell<ScriptExecution>>,
     value: Value,
     reject: bool,
@@ -228,7 +229,7 @@ fn run_script_in_parallel(vm: &Vm, execution: Gc<EmbedderCell<ScriptExecution>>)
         }
 
         // 6. Let then be Get(scriptResult.[[Value]], "then").
-        let then = script_result.as_object().get(vm, &vm.names.then);
+        let then = script_result.as_object().get(vm, &NAMES.then);
 
         // 7. If then.[[Type]] is not normal, then reject promise with value then.[[Value]], and abort these steps.
         let then = match then {
@@ -266,7 +267,12 @@ fn run_script_in_parallel(vm: &Vm, execution: Gc<EmbedderCell<ScriptExecution>>)
 }
 
 /// Completes the execution with the value of its promise, which was fulfilled with it, or rejected where `rejected`.
-fn complete_execution(cx: &CallContext, execution: Gc<EmbedderCell<ScriptExecution>>, value: Value, rejected: bool) {
+fn complete_execution(
+    cx: &BrandedCallContext<'_>,
+    execution: Gc<EmbedderCell<ScriptExecution>>,
+    value: Value,
+    rejected: bool,
+) {
     let vm = cx.vm();
     let value = Root::new(vm, value);
     let browsing_context = execution.browsing_context.as_ptr();

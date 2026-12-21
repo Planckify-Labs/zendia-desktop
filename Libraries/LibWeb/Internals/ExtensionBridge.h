@@ -125,7 +125,7 @@ private:
     GC::Ptr<ExtensionWorld> m_world;
     GC::Ptr<WebIDL::CallbackType> m_message_handler;
     // For MainScripts: what the program returned, which runs the scripts of a stage.
-    GC::Ptr<JS::FunctionObject> m_stage_runner;
+    GC::Ptr<JS::Object> m_stage_runner;
     HashMap<u64, GC::Ref<WebIDL::Promise>> m_pending_calls;
     u64 m_next_request_id { 1 };
 };

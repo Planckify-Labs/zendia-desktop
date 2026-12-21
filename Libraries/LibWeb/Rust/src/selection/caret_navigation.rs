@@ -28,18 +28,18 @@ use crate::css::css_pixels::CssPixels;
 use crate::css::property_metadata::property_id;
 use crate::dom::editability;
 use crate::dom::hooks::{self, TextSegmenterGranularity};
-use crate::dom::node::NodeCell;
+
 use crate::dom::node_class::NodeClassId;
 use crate::dom::node_core::NodeType;
-use crate::dom::node_ref::{NodeRef, NullableNodeRef};
+use crate::dom::node_ref::NodeRef;
 use crate::dom::strings::units_slice;
 use crate::editing::algorithms::{
-    child_at_index, is_block_display, is_br, is_prohibited_paragraph_child, is_text, next_in_pre_order,
-    previous_in_pre_order, resolved_keyword,
+    BoundaryPoint, child_at_index, editing_ignores_content, is_block_display, is_br, is_prohibited_paragraph_child,
+    is_text, next_in_pre_order, previous_in_pre_order, resolved_keyword,
 };
 use crate::layout::node_data::{NodeFlag, NodeKind, NodeSlotId};
 use crate::layout::node_facts::kind_is_replaced_box;
-use crate::layout::query::inline_cursor::LineEdge;
+use crate::layout::query::inline_cursor::{LineEdge, OppositeRun, RunExtent};
 use crate::layout::script_entries::{
     FfiCaretPosition, layout_script_forced_break_ends_empty_line, layout_script_paintable_absolute_padding_box_rect,
 };
@@ -55,8 +55,7 @@ use crate::painting::ffi::{
 };
 use crate::render_state::{BegunRead, DocumentHost};
 use crate::stage::MainThread;
-
-crate::stage::main_thread_ffi_entries!();
+use ak::character_types::is_ascii_space;
 
 unsafe extern "C" {
     fn unicode_segmenter_previous_boundary(
@@ -71,10 +70,12 @@ unsafe extern "C" {
         inclusive: bool,
         boundary: *mut usize,
     ) -> bool;
+    fn unicode_segmenter_is_current_boundary_word_like(segmenter: *const c_void) -> bool;
     safe fn unicode_code_point_has_punctuation_general_category(code_point: u32) -> bool;
     safe fn unicode_code_point_has_separator_general_category(code_point: u32) -> bool;
     safe fn unicode_code_point_has_symbol_general_category(code_point: u32) -> bool;
     safe fn unicode_code_point_extends_grapheme_cluster(code_point: u32) -> bool;
+    pub(crate) safe fn unicode_code_point_has_mark_general_category(code_point: u32) -> bool;
 }
 
 /// Whether a selection modification moves the caret, collapsing the selection, or extends the selection.
@@ -113,43 +114,6 @@ pub enum AdjacentContent {
     BlockBoundary,
     ParagraphBoundary,
     RenderedContent,
-}
-
-/// A caret location as C++ passes one, or as caret navigation answers one.
-///
-/// A DOM boundary is not sufficient to identify a visual caret position. At a soft wrap, the same node and offset can
-/// be painted at the end of one line or the start of the next, so affinity travels with every computed destination:
-/// `downstream` where the location leans to the edge of the text that follows it.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct CaretLocation {
-    pub node: NullableNodeRef,
-    pub offset: usize,
-    pub downstream: bool,
-}
-
-impl CaretLocation {
-    fn location(&self) -> Location {
-        let node: Option<NodeRef> = self.node.into();
-        Location {
-            node: node.expect("a caret location has a node"),
-            offset: self.offset,
-            downstream: self.downstream,
-        }
-    }
-
-    /// Writes `location` to `out`, and answers whether there is one.
-    fn write(location: Option<Location>, out: &mut CaretLocation) -> bool {
-        let Some(location) = location else {
-            return false;
-        };
-        *out = CaretLocation {
-            node: Some(location.node).into(),
-            offset: location.offset,
-            downstream: location.downstream,
-        };
-        true
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,6 +163,24 @@ fn code_point_extends_grapheme_cluster(code_point: u32) -> bool {
     code_point >= 0x80 && unicode_code_point_extends_grapheme_cluster(code_point)
 }
 
+/// Word movement and deletion skip segments made up of punctuation, symbols or separators and the code points
+/// that extend their grapheme clusters.
+pub(crate) fn should_continue_beyond_word(word: Utf16StringUnits<'_>) -> bool {
+    let mut has_base = false;
+    for code_point in char::decode_utf16((0..word.len()).map(|index| word.code_unit_at(index)))
+        .map(|code_point| code_point.map_or_else(|error| u32::from(error.unpaired_surrogate()), u32::from))
+    {
+        if code_point_has_punctuation_or_symbol_general_category(code_point)
+            || code_point_has_separator_general_category(code_point)
+        {
+            has_base = true;
+        } else if !code_point_extends_grapheme_cluster(code_point) {
+            return false;
+        }
+    }
+    has_base
+}
+
 fn word_segment_kind(segment: Utf16StringUnits<'_>) -> WordSegmentKind {
     let code_points = || {
         char::decode_utf16((0..segment.len()).map(|index| segment.code_unit_at(index)))
@@ -224,27 +206,9 @@ fn word_segment_kind(segment: Utf16StringUnits<'_>) -> WordSegmentKind {
     }
 }
 
-fn code_unit_at(units: &Utf16StringUnits<'_>, index: usize) -> u16 {
-    match units {
-        Utf16StringUnits::Ascii(units) | Utf16StringUnits::Latin1(units) => u16::from(units[index]),
-        Utf16StringUnits::Utf16(units) => units[index],
-    }
-}
-
-fn units_len(units: &Utf16StringUnits<'_>) -> usize {
-    match units {
-        Utf16StringUnits::Ascii(units) | Utf16StringUnits::Latin1(units) => units.len(),
-        Utf16StringUnits::Utf16(units) => units.len(),
-    }
-}
-
-fn is_ascii_space(code_unit: u16) -> bool {
-    matches!(code_unit, 0x09..=0x0d | 0x20)
-}
-
 /// A segmenter that a text node keeps of its data, see hooks::cached_text_segmenter(), which nothing can change while
 /// the main thread token is borrowed.
-struct CachedSegmenter<'a> {
+pub(crate) struct CachedSegmenter<'a> {
     segmenter: NonNull<c_void>,
     _main_thread: PhantomData<&'a MainThread<'a>>,
 }
@@ -253,7 +217,7 @@ impl<'a> CachedSegmenter<'a> {
     /// # Safety
     ///
     /// `segmenter` must be a segmenter that hooks::cached_text_segmenter() gave for a node that is live for `'a`.
-    unsafe fn new(segmenter: NonNull<c_void>, _main_thread: &'a MainThread<'_>) -> Self {
+    pub(crate) unsafe fn new(segmenter: NonNull<c_void>, _main_thread: &'a MainThread<'_>) -> Self {
         Self {
             segmenter,
             _main_thread: PhantomData,
@@ -262,17 +226,54 @@ impl<'a> CachedSegmenter<'a> {
 
     /// The boundary after `offset` (`forward`), or before it.
     fn boundary(&self, offset: usize, forward: bool) -> Option<usize> {
+        if forward {
+            self.next_boundary(offset, false)
+        } else {
+            self.previous_boundary(offset, false)
+        }
+    }
+
+    /// The boundary before `offset`, or at it where `inclusive` is set.
+    pub(crate) fn previous_boundary(&self, offset: usize, inclusive: bool) -> Option<usize> {
         let mut boundary = 0;
         // SAFETY: The node keeps the segmenter, and segments its data with it, while it lives. Nothing changes the node
         //         or its data while the main thread token is borrowed, and only the main thread uses the segmenter.
         let found = unsafe {
-            if forward {
-                unicode_segmenter_next_boundary(self.segmenter.as_ptr(), offset, false, &raw mut boundary)
-            } else {
-                unicode_segmenter_previous_boundary(self.segmenter.as_ptr(), offset, false, &raw mut boundary)
-            }
+            unicode_segmenter_previous_boundary(self.segmenter.as_ptr(), offset, inclusive, &raw mut boundary)
         };
         found.then_some(boundary)
+    }
+
+    /// The boundary after `offset`, or at it where `inclusive` is set.
+    pub(crate) fn next_boundary(&self, offset: usize, inclusive: bool) -> Option<usize> {
+        let mut boundary = 0;
+        // SAFETY: As for previous_boundary().
+        let found =
+            unsafe { unicode_segmenter_next_boundary(self.segmenter.as_ptr(), offset, inclusive, &raw mut boundary) };
+        found.then_some(boundary)
+    }
+
+    /// Whether the segment that ends at the boundary the segmenter found last is word-like.
+    pub(crate) fn is_current_boundary_word_like(&self) -> bool {
+        // SAFETY: As for previous_boundary().
+        unsafe { unicode_segmenter_is_current_boundary_word_like(self.segmenter.as_ptr()) }
+    }
+}
+
+/// The grapheme cluster boundary after `offset` in the data of the Text node `text` (`forward`), or before it.
+pub(crate) fn grapheme_boundary(
+    main_thread: &mut MainThread<'_>,
+    text: NodeRef,
+    offset: usize,
+    forward: bool,
+) -> Option<usize> {
+    match grapheme_boundary_without_segmenter(&text.read(main_thread).data().units(), offset, forward) {
+        Ok(boundary) => boundary,
+        Err(()) => {
+            let segmenter = hooks::cached_text_segmenter(main_thread, text, TextSegmenterGranularity::Grapheme);
+            // SAFETY: The segmenter is the one the text node keeps, which is live.
+            unsafe { CachedSegmenter::new(segmenter, main_thread) }.boundary(offset, forward)
+        }
     }
 }
 
@@ -283,15 +284,15 @@ fn grapheme_boundary_without_segmenter(
     offset: usize,
     forward: bool,
 ) -> Result<Option<usize>, ()> {
-    let length = units_len(units);
+    let length = units.len();
     // OPTIMIZATION: A code point below U+0300 joins no grapheme cluster, but for CR LF, so text of such code points is
     //               segmented without asking ICU, and so is the boundary next to such a code point in any text.
     if forward {
         if offset >= length {
             return Ok(None);
         }
-        let at = code_unit_at(units, offset);
-        let next = (offset + 1 < length).then(|| code_unit_at(units, offset + 1));
+        let at = units.code_unit_at(offset);
+        let next = (offset + 1 < length).then(|| units.code_unit_at(offset + 1));
         if at == 0x0d && next == Some(0x0a) {
             return Ok(Some(offset + 2));
         }
@@ -302,8 +303,8 @@ fn grapheme_boundary_without_segmenter(
         if offset == 0 || offset > length {
             return Ok(None);
         }
-        let before = code_unit_at(units, offset - 1);
-        let before_that = (offset >= 2).then(|| code_unit_at(units, offset - 2));
+        let before = units.code_unit_at(offset - 1);
+        let before_that = (offset >= 2).then(|| units.code_unit_at(offset - 2));
         if before == 0x0a && before_that == Some(0x0d) {
             return Ok(Some(offset - 2));
         }
@@ -337,13 +338,6 @@ impl<'m> Navigator<'_, 'm> {
         node.read(self.main_thread()).index()
     }
 
-    fn is_inclusive_ancestor_of(&self, ancestor: NodeRef, node: NodeRef) -> bool {
-        let main_thread = self.main_thread();
-        ancestor
-            .read(main_thread)
-            .is_inclusive_ancestor_of(node.read(main_thread))
-    }
-
     fn is_editable(&self, node: NodeRef) -> bool {
         editability::is_editable(self.main_thread(), node)
     }
@@ -354,7 +348,7 @@ impl<'m> Navigator<'_, 'm> {
 
     fn text_is_ascii_whitespace(&self, text: NodeRef) -> bool {
         let units = text.read(self.main_thread()).data().units();
-        (0..units_len(&units)).all(|index| is_ascii_space(code_unit_at(&units, index)))
+        (0..units.len()).all(|index| is_ascii_space(units.code_unit_at(index)))
     }
 
     /// Brings the layout up to date for `node`, as DOM::Document::update_layout_if_needed_for_node() does.
@@ -363,7 +357,7 @@ impl<'m> Navigator<'_, 'm> {
         //               for a node stays up to date for its subtree.
         if self
             .layout_updated_for
-            .is_some_and(|updated| self.is_inclusive_ancestor_of(updated, node))
+            .is_some_and(|updated| updated.is_inclusive_ancestor_of(node))
         {
             return;
         }
@@ -443,7 +437,7 @@ impl<'m> Navigator<'_, 'm> {
         {
             return Some(hint);
         }
-        hooks::node_for_style_node(self.main_thread, self.document, style_node.raw())
+        crate::css::style::style_nodes::node_for_style_node(self.document, style_node.raw())
     }
 
     fn text_node_has_rendered_text(&self, text: NodeRef) -> bool {
@@ -565,7 +559,7 @@ impl<'m> Navigator<'_, 'm> {
             && current != after
         {
             node = next_in_pre_order(current, None);
-            if self.is_inclusive_ancestor_of(current, after) {
+            if current.is_inclusive_ancestor_of(after) {
                 continue;
             }
             if is_text(current) {
@@ -699,16 +693,7 @@ impl<'m> Navigator<'_, 'm> {
     ) -> Option<Location> {
         self.update_layout_for(text);
         let forward = direction == SelectionDirection::Forward;
-        let boundary =
-            match grapheme_boundary_without_segmenter(&text.read(self.main_thread()).data().units(), offset, forward) {
-                Ok(boundary) => boundary,
-                Err(()) => {
-                    let segmenter =
-                        hooks::cached_text_segmenter(self.main_thread, text, TextSegmenterGranularity::Grapheme);
-                    // SAFETY: The segmenter is the one the text node keeps, which is live.
-                    unsafe { CachedSegmenter::new(segmenter, self.main_thread()) }.boundary(offset, forward)
-                }
-            };
+        let boundary = grapheme_boundary(self.main_thread, text, offset, forward);
         let Some(row) = self.layout_row(text) else {
             return boundary.map(|boundary| Location::downstream(text, boundary));
         };
@@ -724,30 +709,48 @@ impl<'m> Navigator<'_, 'm> {
         self.caret_location_of(position, Some(text))
     }
 
-    fn adjacent_caret_host(
-        &self,
-        from: NodeRef,
-        editing_host: NodeRef,
-        direction: SelectionDirection,
-    ) -> Option<NodeRef> {
+    fn opposite_run(
+        &mut self,
+        (text, offset, downstream): EditingCaretLocation,
+        rtl: bool,
+        forward: bool,
+    ) -> Option<OppositeRun> {
+        if !is_text(text) {
+            return None;
+        }
+        self.update_layout_for(text);
+        crate::painting::ffi::render_state_opposite_run(
+            self.host,
+            self.layout_row(text)?,
+            offset,
+            downstream,
+            rtl,
+            forward,
+        )
+    }
+
+    fn adjacent_caret_host(&self, from: NodeRef, scope: NodeRef, direction: SelectionDirection) -> Option<NodeRef> {
+        let editable = editability::is_in_editable_subtree(self.main_thread(), scope);
         let mut node = from;
         loop {
             node = match direction {
-                SelectionDirection::Forward => next_in_pre_order(node, Some(editing_host))?,
+                SelectionDirection::Forward => next_in_pre_order(node, Some(scope))?,
                 SelectionDirection::Backward => previous_in_pre_order(node)?,
             };
-            if node == editing_host || !self.is_inclusive_ancestor_of(editing_host, node) {
+            if node == scope || !scope.is_inclusive_ancestor_of(node) {
                 return None;
             }
             // Walking backwards visits ancestors of the origin; the caret is already inside those.
-            if self.is_inclusive_ancestor_of(node, from) {
+            if node.is_inclusive_ancestor_of(from) {
                 continue;
             }
-            if is_text(node) && self.is_editable(node) && self.text_node_has_rendered_text(node) {
-                return Some(node);
-            }
-            if self.is_atomic_inline_caret_host(node) || self.is_empty_line_host(node) || self.is_empty_line_break(node)
-            {
+            if editable {
+                if self.is_caret_host_child(node) {
+                    return Some(node);
+                }
+            } else if editability::is_in_editable_subtree(self.main_thread(), node) {
+                return None;
+            } else if is_text(node) && self.text_node_has_rendered_text(node) {
                 return Some(node);
             }
         }
@@ -1312,7 +1315,7 @@ impl<'m> Navigator<'_, 'm> {
         let target_line = target_line.expect("a target line was found");
         let position = render_state_caret_position_at_inline_coordinate(self.host, target_line, inline_coordinate);
         let position = self.caret_location_of(position, None)?;
-        if !self.is_inclusive_ancestor_of(editing_host, position.node) {
+        if !editing_host.is_inclusive_ancestor_of(position.node) {
             return None;
         }
         Some(position)
@@ -1418,6 +1421,86 @@ impl<'m> Navigator<'_, 'm> {
         }
     }
 
+    fn mouse_paragraph_edge(&mut self, text: NodeRef, offset: u32, forward: bool) -> BoundaryPoint {
+        let host = self.editing_host(text);
+        let mut node = text;
+        let mut edge = (text, offset);
+        let mut past_block = false;
+        loop {
+            if let Some(row) = self.layout_row(node) {
+                if past_block && (!is_text(node) || self.text_node_has_rendered_text(node)) {
+                    return (node, 0);
+                }
+                if is_br(node)
+                    && let Some(parent) = node.parent()
+                {
+                    return (parent, self.index(node) as u32 + 1);
+                }
+                if node.is_element() && !self.row_is_inline_outside(row) {
+                    return if forward { (node, 0) } else { edge };
+                }
+                if is_text(node) && !past_block {
+                    let length = self.length(node);
+                    let from = if node == text {
+                        offset as usize
+                    } else if forward {
+                        0
+                    } else {
+                        length
+                    };
+                    if self.preserves_newlines(node) {
+                        let units = node.read(self.main_thread()).data().units();
+                        let newline = |&i: &usize| units.code_unit_at(i) == u16::from(b'\n');
+                        let found = if forward {
+                            (from..length).find(newline)
+                        } else {
+                            (0..from.min(length)).rfind(newline)
+                        };
+                        if let Some(index) = found {
+                            return (node, index as u32 + 1);
+                        }
+                    }
+                    edge = (node, if forward { length as u32 } else { 0 });
+                } else if self.row_is_atomic_inline(row)
+                    && (self.row_is_replaced_box(row) || editing_ignores_content(node))
+                    && let Some(parent) = node.parent()
+                {
+                    edge = (parent, self.index(node) as u32 + u32::from(forward));
+                }
+            }
+            if let Some(child) = if forward { node.first_child() } else { node.last_child() } {
+                node = child;
+                continue;
+            }
+            loop {
+                if Some(node) == host {
+                    return edge;
+                }
+                if let Some(sibling) = if forward {
+                    node.next_sibling()
+                } else {
+                    node.previous_sibling()
+                } {
+                    node = sibling;
+                    break;
+                }
+                let Some(parent) = node.parent() else {
+                    return edge;
+                };
+                node = parent;
+                if self
+                    .layout_row(node)
+                    .is_some_and(|row| !self.row_is_inline_outside(row))
+                {
+                    if !forward {
+                        return edge;
+                    }
+                    past_block = true;
+                }
+            }
+        }
+    }
+
     fn move_to_paragraph_boundary(&mut self, location: Location, direction: SelectionDirection) -> Option<Location> {
         let editing_host = self.editing_host(location.node)?;
         self.update_layout_for(editing_host);
@@ -1431,14 +1514,14 @@ impl<'m> Navigator<'_, 'm> {
             let preserves_newlines = self.preserves_newlines(text);
             let (offset, length) = {
                 let units = text.read(self.main_thread()).data().units();
-                let length = units_len(&units);
+                let length = units.len();
                 let mut offset = current.offset.min(length);
                 if forward {
-                    while offset < length && (!preserves_newlines || code_unit_at(&units, offset) != u16::from(b'\n')) {
+                    while offset < length && (!preserves_newlines || units.code_unit_at(offset) != u16::from(b'\n')) {
                         offset += 1;
                     }
                 } else {
-                    while offset > 0 && (!preserves_newlines || code_unit_at(&units, offset - 1) != u16::from(b'\n')) {
+                    while offset > 0 && (!preserves_newlines || units.code_unit_at(offset - 1) != u16::from(b'\n')) {
                         offset -= 1;
                     }
                 }
@@ -1460,10 +1543,10 @@ impl<'m> Navigator<'_, 'm> {
                     return Some(current);
                 };
                 node = next;
-                if node == editing_host || !self.is_inclusive_ancestor_of(editing_host, node) {
+                if node == editing_host || !editing_host.is_inclusive_ancestor_of(node) {
                     return Some(current);
                 }
-                if self.is_inclusive_ancestor_of(node, text) {
+                if node.is_inclusive_ancestor_of(text) {
                     continue;
                 }
                 if is_br(node) && self.layout_row(node).is_some() {
@@ -1566,7 +1649,7 @@ impl<'m> Navigator<'_, 'm> {
 
         while let Some(current) = node
             && current != block
-            && self.is_inclusive_ancestor_of(block, current)
+            && block.is_inclusive_ancestor_of(current)
         {
             if is_br(current) {
                 // INTEROP: A br at the outer edge of its containing block is a caret placeholder, not an internal
@@ -1672,7 +1755,23 @@ impl<'m> Navigator<'_, 'm> {
                 {
                     return Some(position);
                 }
-                let adjacent = self.move_to_adjacent_caret_host(location, direction)?;
+                let adjacent = if let Some(text) = text
+                    && !self.is_editable(text)
+                {
+                    let block = self.block_node_of_node(text)?;
+                    if editability::is_in_editable_subtree(self.main_thread(), block) {
+                        return None;
+                    }
+                    self.update_layout_for(block);
+                    let target = self.adjacent_caret_host(text, block, direction)?;
+                    let (before, after) = if forward { (text, target) } else { (target, text) };
+                    if !self.boundary_visual_lines_share_inline_context(before, after) {
+                        return None;
+                    }
+                    self.text_edge_location(target, !forward)?
+                } else {
+                    self.move_to_adjacent_caret_host(location, direction)?
+                };
                 let adjacent_text = is_text(adjacent.node).then_some(adjacent.node);
                 // INTEROP: The parent boundary after an image is already the start of its following text. Advancing
                 //          into that text must cross a character instead of stopping again at the same rendered
@@ -1773,241 +1872,350 @@ impl<'m> Navigator<'_, 'm> {
     }
 }
 
-/// Runs `steps` with a navigation over `document`, whose layout `host` holds, reading it in `read`.
-///
-/// # Safety
-///
-/// The document must be live, and the call must be made on the main thread from an FFI entry point.
-unsafe fn navigate<R>(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    steps: impl FnOnce(&mut Navigator<'_, '_>) -> R,
-) -> R {
-    // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread(host) };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
-    let mut navigator = Navigator {
-        main_thread: &mut main_thread,
-        document,
-        host,
-        read,
-        layout_updated_for: None,
-    };
-    steps(&mut navigator)
+/// Mints the forced read of an editing command that reads layout as it runs.
+pub(crate) struct EditingEntry {
+    _private: (),
 }
 
-/// Writes where a caret at `location` in `document` moves to, as `alteration`, `direction` and `granularity` say, to
-/// `out`, and answers whether it moves anywhere. A move by line or page keeps to `preferred_inline_coordinate` (a raw
-/// CSSPixels value, of which zero is a valid one), which `has_preferred_inline_coordinate` must say is present for
-/// those granularities, as no line or page move is made without it, and a page is no taller than `viewport_height`.
-/// The layout of the document `host` holds is read in `read`, which the navigation brings up to date as it goes. Runs
+/// Runs `steps` with the layout of `document` as an editing command reads it: with the host of its style engine, in the
+/// forced read of the call that runs the command. Answers none where no style engine tracks the document.
+pub(crate) fn read_layout_for_editing<R>(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    steps: impl FnOnce(&mut MainThread<'_>, &DocumentHost, &BegunRead) -> R,
+) -> Option<R> {
+    let host: *const DocumentHost = document.read(main_thread).document_core().style_engine_host()?;
+    // SAFETY: The host of the document's style engine lives as long as the document, which the caller keeps alive.
+    let host = unsafe { &*host };
+    let read = host.begun_read_of_script_call(crate::render_state::ScriptForcedRead::at_script_entry(&EditingEntry {
+        _private: (),
+    }));
+    Some(steps(main_thread, host, read))
+}
+
+/// Runs `steps` with a navigation over `document`, as an editing command that reads layout does: in the forced read of
+/// the call that runs the command. Answers none where no style engine tracks the document.
+fn navigate_for_editing<R>(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    steps: impl FnOnce(&mut Navigator<'_, '_>) -> R,
+) -> Option<R> {
+    read_layout_for_editing(main_thread, document, |main_thread, host, read| {
+        let mut navigator = Navigator {
+            main_thread,
+            document,
+            host,
+            read,
+            layout_updated_for: None,
+        };
+        steps(&mut navigator)
+    })
+}
+
+pub(crate) fn mouse_paragraph_bounds(
+    main_thread: &mut MainThread<'_>,
+    text: NodeRef,
+    offset: u32,
+) -> (BoundaryPoint, BoundaryPoint) {
+    navigate_for_editing(main_thread, text.document(), |navigator| {
+        (
+            navigator.mouse_paragraph_edge(text, offset, false),
+            navigator.mouse_paragraph_edge(text, offset, true),
+        )
+    })
+    .unwrap_or(((text, offset), (text, offset)))
+}
+
+pub(crate) enum CharacterArrowStep {
+    Reverse,
+    Position { node: NodeRef, offset: u32, upstream: bool },
+}
+
+pub(crate) fn selection_runs_opposite(
+    main_thread: &mut MainThread<'_>,
+    start: BoundaryPoint,
+    end: BoundaryPoint,
+    rtl: bool,
+    is_text_control: bool,
+) -> bool {
+    navigate_for_editing(main_thread, start.0.document(), |navigator| {
+        let mut opposite_at = |(text, offset): BoundaryPoint, forward| {
+            navigator
+                .opposite_run((text, offset as usize, forward), rtl, forward)
+                .is_some_and(|run| {
+                    run.caret != run.exit
+                        && (is_text_control || run.extent != RunExtent::PartOfLine || run.caret != run.entry)
+                })
+        };
+        opposite_at(start, true) && opposite_at(end, false)
+    })
+    .unwrap_or(false)
+}
+
+pub(crate) fn character_arrow_origin(
+    main_thread: &mut MainThread<'_>,
+    location: EditingCaretLocation,
+) -> EditingCaretLocation {
+    let (focus, _, downstream) = location;
+    if focus.is_element() {
+        let (node, offset) = canonical_location_for_editing(main_thread, focus.document(), location);
+        if is_text(node) {
+            return (node, offset, downstream);
+        }
+    }
+    location
+}
+
+pub(crate) fn character_arrow_step(
+    main_thread: &mut MainThread<'_>,
+    location: EditingCaretLocation,
+    rtl: bool,
+    forward: bool,
+) -> Option<CharacterArrowStep> {
+    let text = location.0;
+    navigate_for_editing(main_thread, text.document(), |navigator| {
+        let run = navigator.opposite_run(location, rtl, forward)?;
+        match run.extent {
+            RunExtent::Line => return Some(CharacterArrowStep::Reverse),
+            RunExtent::Paragraph { block_rtl } if block_rtl != rtl => return Some(CharacterArrowStep::Reverse),
+            _ => {}
+        }
+        if run.caret == run.exit {
+            return None;
+        }
+        let (row, from) = if run.caret == run.entry { run.exit } else { run.caret };
+        let node = navigator.dom_node_of_row(row, Some(text))?;
+        let next = grapheme_boundary(navigator.main_thread, node, from, !forward)?;
+        let (node, offset, upstream) = if (row, next) == run.entry {
+            // At the exit, associate the caret with the text outside the run, unless that would leave the line.
+            let upstream = if run.exit_at_line_edge { forward } else { !forward };
+            (navigator.dom_node_of_row(run.exit.0, Some(text))?, run.exit.1, upstream)
+        } else {
+            (node, next, forward)
+        };
+        if node != text && navigator.editing_host(node) != navigator.editing_host(text) {
+            return None;
+        }
+        Some(CharacterArrowStep::Position {
+            node,
+            offset: u32::try_from(offset).ok()?,
+            upstream,
+        })
+    })?
+}
+
+/// Where a caret at offset `offset` of `node` in `document`, with a downstream affinity where `downstream` holds, moves
+/// to by a character in `direction`, for an editing command, if it moves anywhere. Runs no script.
+pub(crate) fn move_caret_by_character_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    (node, offset, downstream): (NodeRef, usize, bool),
+    direction: SelectionDirection,
+) -> Option<(NodeRef, usize)> {
+    let location = Location {
+        node,
+        offset,
+        downstream,
+    };
+    navigate_for_editing(main_thread, document, |navigator| {
+        navigator.move_caret(
+            location,
+            SelectionAlteration::Move,
+            direction,
+            SelectionGranularity::Character,
+            None,
+            0,
+        )
+    })
+    .flatten()
+    .map(|destination| (destination.node, destination.offset))
+}
+
+/// The caret location editing uses for a caret at offset `offset` of `node` in `document`, with a downstream affinity
+/// where `downstream` holds: the location in editable leaf content that is the same caret position. Runs no script.
+pub(crate) fn canonical_location_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    (node, offset, downstream): (NodeRef, usize, bool),
+) -> (NodeRef, usize) {
+    let location = Location {
+        node,
+        offset,
+        downstream,
+    };
+    navigate_for_editing(main_thread, document, |navigator| {
+        navigator.canonical_location_for_editing(location)
+    })
+    .map_or((node, offset), |canonical| (canonical.node, canonical.offset))
+}
+
+/// The deep equivalent of a visible position at offset `offset` of `node` in `document`, with a downstream affinity
+/// where `downstream` holds: the most upstream of the locations that are the same caret position as the location
+/// editing uses for it. Runs no script.
+pub(crate) fn deep_equivalent_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
+) -> (NodeRef, usize) {
+    let (node, offset, _) = deep_equivalent_location_for_editing(main_thread, document, location);
+    (node, offset)
+}
+
+/// A caret location as the editing algorithms pass one: a node, an offset into it, and whether the location has a
+/// downstream affinity.
+pub(crate) type EditingCaretLocation = (NodeRef, usize, bool);
+
+impl From<EditingCaretLocation> for Location {
+    fn from((node, offset, downstream): EditingCaretLocation) -> Self {
+        Self {
+            node,
+            offset,
+            downstream,
+        }
+    }
+}
+
+impl From<Location> for EditingCaretLocation {
+    fn from(location: Location) -> Self {
+        (location.node, location.offset, location.downstream)
+    }
+}
+
+/// [`deep_equivalent_for_editing`], with the affinity of the deep equivalent. Runs no script.
+pub(crate) fn deep_equivalent_location_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
+) -> EditingCaretLocation {
+    navigate_for_editing(main_thread, document, |navigator| {
+        let canonical = navigator.canonical_location_for_editing(location.into());
+        navigator.upstream_equivalent_location(canonical).into()
+    })
+    .unwrap_or(location)
+}
+
+/// Where a caret at `location` in `document` moves to by a character in `direction`, with the affinity it has there,
+/// if it moves anywhere. Runs no script.
+pub(crate) fn move_caret_location_by_character_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
+    direction: SelectionDirection,
+) -> Option<EditingCaretLocation> {
+    navigate_for_editing(main_thread, document, |navigator| {
+        navigator.move_caret(
+            location.into(),
+            SelectionAlteration::Move,
+            direction,
+            SelectionGranularity::Character,
+            None,
+            0,
+        )
+    })
+    .flatten()
+    .map(Into::into)
+}
+
+/// What comes first next to `location` in `document`, within the block that holds it, in the direction `forward` says,
+/// if a block holds it. Brings the layout up to date for the node of `location` first. Runs no script.
+pub(crate) fn adjacent_content_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
+    forward: bool,
+) -> Option<AdjacentContent> {
+    navigate_for_editing(main_thread, document, |navigator| {
+        let location = Location::from(location);
+        navigator.update_layout_for(location.node);
+        let block = navigator.block_node_of_node(location.node)?;
+        Some(navigator.adjacent_content(location, block, forward))
+    })
+    .flatten()
+}
+
+/// Whether `location` in `document`, the deep equivalent of a visible position, is before or after the block that
+/// holds it, rather than inside it. Reads whatever layout there is. Runs no script.
+pub(crate) fn is_before_or_after_containing_block_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
+) -> bool {
+    navigate_for_editing(main_thread, document, |navigator| {
+        navigator.is_before_or_after_containing_block(location.into())
+    })
+    .unwrap_or(false)
+}
+
+/// The canonical location of `location` in `document` for extending a selection in `direction`, if there is one. Runs
 /// no script.
-///
-/// # Safety
-///
-/// The document and the node of `location` must be live, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
+pub(crate) fn canonical_location_for_extension_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
+    direction: SelectionDirection,
+) -> Option<EditingCaretLocation> {
+    navigate_for_editing(main_thread, document, |navigator| {
+        navigator.canonical_location_for_extension(location.into(), direction)
+    })
+    .flatten()
+    .map(Into::into)
+}
+
+/// Where a caret at `location` in `document` moves to, as `alteration`, `direction` and `granularity` say, with the
+/// affinity it has there, if it moves anywhere. A move by line or page keeps to `preferred_inline_coordinate`, as no
+/// line or page move is made without it, and a page is no taller than `viewport_height`. Runs no script.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the export takes the arguments of a caret movement"
+    reason = "the function takes the arguments of a caret movement"
 )]
-pub unsafe extern "C" fn rust_selection_move_caret(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    location: &CaretLocation,
+pub(crate) fn move_caret_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
     alteration: SelectionAlteration,
     direction: SelectionDirection,
     granularity: SelectionGranularity,
-    has_preferred_inline_coordinate: bool,
-    preferred_inline_coordinate: i32,
+    preferred_inline_coordinate: Option<CssPixels>,
     viewport_height: i32,
-    out: &mut CaretLocation,
-) -> bool {
-    let preferred_inline_coordinate =
-        has_preferred_inline_coordinate.then(|| CssPixels::from_raw(preferred_inline_coordinate));
-    let steps = |navigator: &mut Navigator<'_, '_>| {
+) -> Option<EditingCaretLocation> {
+    navigate_for_editing(main_thread, document, |navigator| {
         navigator.move_caret(
-            location.location(),
+            location.into(),
             alteration,
             direction,
             granularity,
             preferred_inline_coordinate,
             viewport_height,
         )
-    };
-    // SAFETY: Guaranteed by the caller.
-    let destination = unsafe { navigate(document, host, read, steps) };
-    CaretLocation::write(destination, out)
+    })
+    .flatten()
+    .map(Into::into)
 }
 
-/// The caret location editing uses for `location` in `document`: the location in editable leaf content that is the
-/// same caret position. Runs no script, and reads no layout.
-///
-/// # Safety
-///
-/// As for [`rust_selection_move_caret`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_selection_canonical_location_for_editing(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    location: &CaretLocation,
-    out: &mut CaretLocation,
-) {
-    let steps = |navigator: &mut Navigator<'_, '_>| navigator.canonical_location_for_editing(location.location());
-    // SAFETY: Guaranteed by the caller.
-    let canonical = unsafe { navigate(document, host, read, steps) };
-    CaretLocation::write(Some(canonical), out);
+/// The inline-axis coordinate of the caret at `location` in `document`, if it has one. Runs no script.
+pub(crate) fn inline_coordinate_for_editing(
+    main_thread: &mut MainThread<'_>,
+    document: NodeRef,
+    location: EditingCaretLocation,
+) -> Option<CssPixels> {
+    navigate_for_editing(main_thread, document, |navigator| {
+        navigator.inline_coordinate(location.into())
+    })
+    .flatten()
 }
 
-/// The deep equivalent of a visible position at `location` in `document`: the most upstream of the locations that are
-/// the same caret position as the location editing uses for it. Runs no script.
-///
-/// # Safety
-///
-/// As for [`rust_selection_move_caret`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_selection_deep_equivalent_location(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    location: &CaretLocation,
-    out: &mut CaretLocation,
-) {
-    let steps = |navigator: &mut Navigator<'_, '_>| {
-        let canonical = navigator.canonical_location_for_editing(location.location());
-        navigator.upstream_equivalent_location(canonical)
-    };
-    // SAFETY: Guaranteed by the caller.
-    let deep_equivalent = unsafe { navigate(document, host, read, steps) };
-    CaretLocation::write(Some(deep_equivalent), out);
-}
-
-/// Writes the location at the far end of the run of locations that are the same caret position as `location` in
-/// `document`, in `direction`, to `out`, as a selection that starts extending from `location` takes it, and answers
-/// whether there is one. Runs no script.
-///
-/// # Safety
-///
-/// As for [`rust_selection_move_caret`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_selection_canonical_location_for_extension(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    location: &CaretLocation,
-    direction: SelectionDirection,
-    out: &mut CaretLocation,
-) -> bool {
-    let steps =
-        |navigator: &mut Navigator<'_, '_>| navigator.canonical_location_for_extension(location.location(), direction);
-    // SAFETY: Guaranteed by the caller.
-    let canonical = unsafe { navigate(document, host, read, steps) };
-    CaretLocation::write(canonical, out)
-}
-
-/// Writes what comes first next to `location` in `document`, within the block that holds it, in the direction
-/// `forward` says, to `out`, and answers whether a block holds it. The layout must be up to date for the node of
-/// `location`. Runs no script.
-///
-/// # Safety
-///
-/// As for [`rust_selection_move_caret`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_selection_adjacent_content(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    location: &CaretLocation,
-    forward: bool,
-    out: &mut AdjacentContent,
-) -> bool {
-    let steps = |navigator: &mut Navigator<'_, '_>| {
-        let location = location.location();
-        let block = navigator.block_node_of_node(location.node)?;
-        Some(navigator.adjacent_content(location, block, forward))
-    };
-    // SAFETY: Guaranteed by the caller.
-    let Some(content) = (unsafe { navigate(document, host, read, steps) }) else {
-        return false;
-    };
-    *out = content;
-    true
-}
-
-/// Whether `location` in `document`, the deep equivalent of a visible position, is before or after the block that
-/// holds it, rather than inside it. Reads whatever layout there is. Runs no script.
-///
-/// # Safety
-///
-/// As for [`rust_selection_move_caret`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_selection_is_before_or_after_containing_block(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    location: &CaretLocation,
-) -> bool {
-    let steps = |navigator: &mut Navigator<'_, '_>| navigator.is_before_or_after_containing_block(location.location());
-    // SAFETY: Guaranteed by the caller.
-    unsafe { navigate(document, host, read, steps) }
-}
-
-/// Writes the inline-axis coordinate of the caret at `location` in `document`, as a raw CSSPixels value, to `out`, and
-/// answers whether it has one. Runs no script.
-///
-/// # Safety
-///
-/// As for [`rust_selection_move_caret`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_selection_caret_inline_coordinate(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    location: &CaretLocation,
-    out: &mut i32,
-) -> bool {
-    let steps = |navigator: &mut Navigator<'_, '_>| navigator.inline_coordinate(location.location());
-    // SAFETY: Guaranteed by the caller.
-    let coordinate = unsafe { navigate(document, host, read, steps) };
-    let Some(coordinate) = coordinate else {
-        return false;
-    };
-    *out = coordinate.raw_value();
-    true
-}
-
-/// Writes the caret location one grapheme step from `offset` in `text`, a Text node of `document`, in `direction`, to
-/// `out`, and answers whether there is one. At a soft wrap, the offset has a caret position at the end of the earlier
-/// line (where not `downstream`) and at the start of the next, and a step visits both. Runs no script.
-///
-/// # Safety
-///
-/// The document and the text must be live, and the call must be made on the main thread.
-#[unsafe(no_mangle)]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the export takes the arguments of a character step"
-)]
-pub unsafe extern "C" fn rust_selection_location_after_character_step(
-    document: &NodeCell,
-    host: &DocumentHost,
-    read: &BegunRead,
-    text: &NodeCell,
+/// The offset and the affinity of the caret location one grapheme step from `offset` in `text` in `direction`, if
+/// there is one. At a soft wrap, the offset has a caret position at the end of the earlier line (where not
+/// `downstream`) and at the start of the next, and a step visits both. Runs no script.
+pub(crate) fn text_location_after_character_step(
+    main_thread: &mut MainThread<'_>,
+    text: NodeRef,
     offset: usize,
     downstream: bool,
     direction: SelectionDirection,
-    out: &mut CaretLocation,
-) -> bool {
-    let steps = |navigator: &mut Navigator<'_, '_>| {
-        // SAFETY: The text is live.
-        let text = unsafe { NodeRef::from_cell(text, navigator.main_thread()) };
+) -> Option<(usize, bool)> {
+    let location = navigate_for_editing(main_thread, text.document(), |navigator| {
         navigator.location_after_character_step(text, offset, downstream, direction)
-    };
-    // SAFETY: Guaranteed by the caller.
-    let location = unsafe { navigate(document, host, read, steps) };
-    CaretLocation::write(location, out)
+    })??;
+    Some((location.offset, location.downstream))
 }

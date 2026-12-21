@@ -24,28 +24,26 @@ use crate::display_list::effect_geometry::{
     FiltersOfEffects, KeyframeFiltersOfEffects, backdrop_filter_read_reach, filter_may_spread_at_some_sample,
     filter_read_reach_in_device_pixels,
 };
-use crate::display_list::layers::wire::{
-    MAXIMUM_ANIMATED_CONTENT_REACH_COUNT_OF_RECEIVED_STACK, plan_holds_more_than_compositor_decodes,
-};
 use crate::display_list::layers::{
-    AnimatedContentReach, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS, LayeredPlan,
-    MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, WhyCompositorCannotCompositeEffect, WhyListIsOneLayer,
-    rect_at_raster_scale,
+    AnimatedContentReach, CompositingNode, LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS,
+    LayeredPlan, MAXIMUM_LAYER_COUNT_OF_LIVE_CONTENT_DRAWN_BY_ITS_RECORD, WhyCompositorCannotCompositeEffect,
+    WhyListIsOneLayer, rect_at_raster_scale,
 };
 use crate::display_list::placement::{
     ANTIALIASING_MARGIN_IN_DEVICE_PIXELS, CompositeClip, DepthSorting, FiltersAndClipsOfList, RasterSpace,
-    RasterSpaceAnchorKind, RasterSpaceIndex, ValuesFoldedDownSpatialChains, compositor_scroll_record_of,
+    RasterSpaceAnchorKind, RasterSpaceIndex, ValuesFoldedDownSpatialChains, antialiased_reach_in_device_pixels,
+    compositor_scroll_record_of,
 };
 use crate::display_list::reach::Reach;
 use crate::display_list::storage::{DisplayListStorage, RunIndexInList};
-use crate::display_list::summary::{IndexedRecord, LiveContent};
+use crate::display_list::summary::LiveContent;
 
+use crate::fast_hash::FastMap;
 use crate::host::FfiVisualAnimationTargetKind;
 use crate::visual_context::queries::{BackdropReader, NestingOfLiveEffects, backdrop_reader_by_reading_effect_index};
 use crate::visual_context::{EffectNodeData, SpatialNodeTransforms, VisualContextTree};
 use libgfx_rust::{FloatRect, IntRect};
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
 use std::sync::Arc;
 
 mod animated_content;
@@ -63,6 +61,18 @@ use placement_tables::{PlacementTables, lowest_common_ancestor_space};
 use scene::{Scene, SceneItem};
 use scene_placement::PlacedScene;
 
+// A plan past these gives the list one layer, which bounds the compositor's work for a hostile page.
+pub(super) const MAXIMUM_COMPOSITING_NODE_COUNT_OF_PLAN: usize = 1 << 16;
+const MAXIMUM_RUN_SPAN_COUNT_OF_PAINTED_LAYER: usize = 1 << 20;
+
+fn plan_holds_too_many_nodes_or_spans(plan: &LayeredPlan) -> bool {
+    plan.groups.len() > MAXIMUM_COMPOSITING_NODE_COUNT_OF_PLAN
+        || plan.groups.iter().map(|g| g.0.len()).sum::<usize>() > MAXIMUM_COMPOSITING_NODE_COUNT_OF_PLAN
+        || plan.groups.iter().flat_map(|group| &group.0).any(
+            |node| matches!(node, CompositingNode::Painted(layer) if layer.runs.len() > MAXIMUM_RUN_SPAN_COUNT_OF_PAINTED_LAYER),
+        )
+}
+
 /// Choose raster spaces and pack the list. A reader moving with an animated transform can use that space
 /// only if its tiles replay the reader with its backdrop.
 pub(super) fn place_list(
@@ -79,7 +89,7 @@ pub(super) fn place_list(
         filters: &filters_at_some_sample,
     };
     let placing = ListBeingPlaced::new(inputs, spaces, geometries, nesting_of_live_effects, filters_and_clips);
-    let scene = match Scene::new(inputs.list, tree, &placing.depth_sorting, nesting_of_live_effects) {
+    let scene = match Scene::new(&placing) {
         Ok(scene) => scene,
         Err(why) => return (ListPlacement::default(), Err(why)),
     };
@@ -94,11 +104,8 @@ pub(super) fn place_list(
         swept_reach_in_parent_space_by_space_index: placed.swept,
         tiles_hold_content_moving_within_space_by_space_index: placed.moving_tiles,
     };
-    if plan_holds_more_than_compositor_decodes(&plan) {
-        return (
-            placed.placement,
-            Err(WhyListIsOneLayer::PlanHoldsMoreThanCompositorDecodes),
-        );
+    if plan_holds_too_many_nodes_or_spans(&plan) {
+        return (placed.placement, Err(WhyListIsOneLayer::PlanHoldsTooManyNodesOrSpans));
     }
     (placed.placement, Ok(plan))
 }
@@ -130,7 +137,7 @@ struct ListBeingPlaced<'a> {
     effect_facts: Vec<EffectFacts>,
     filter_inputs: Option<(Vec<EffectNodeIndex>, FiltersOfEffects)>,
     effects_in_paint_order_with_outer_before_inner: Vec<EffectNodeIndex>,
-    scrollbar_nodes_by_run: HashMap<usize, SpatialNodeIndex>,
+    scrollbar_nodes_by_run: FastMap<usize, SpatialNodeIndex>,
     still_canvases: &'a [CanvasId],
 }
 
@@ -199,8 +206,8 @@ fn effect_facts_and_effects_in_paint_order(
     let mut effects_in_paint_order_with_outer_before_inner = Vec::new();
     let mut seen = vec![false; tree.effect_nodes.len()];
     let mut newly_reached_effects_inner_to_outer = Vec::new();
-    for run in list.runs() {
-        for effect in tree.effect_chain_from(run.context.effect) {
+    for &innermost in &list.summary().effects_of_runs {
+        for effect in tree.effect_chain_from(innermost) {
             if std::mem::replace(&mut seen[effect.0 as usize], true) {
                 break;
             }
@@ -279,6 +286,24 @@ impl<'a> ListBeingPlaced<'a> {
             .context_moves_within_space(self.tree, context, space, EffectNodeIndex::NONE)
     }
 
+    /// Content that moves within a space can reach only as far as the clips fixed in that space.
+    fn reach_within_fixed_clips(&self, space: RasterSpaceIndex, context: ContextRef) -> Reach<IntRect> {
+        let geometry = &self.geometries[space.0];
+        let clip = self.filters_and_clips.clip_bounding_filter_spread(context);
+        let bounds = geometry
+            .fixed_clip_bounds
+            .borrow_mut()
+            .for_clip(self.tree, clip, |clip| {
+                let spatial = self.tree.clip_nodes[clip.0 as usize].spatial;
+                if self.tables.spatial_moves_within_space(spatial, space) {
+                    return None;
+                }
+                // The raster leaves clips from outside this space to the compositor.
+                geometry.raster.rastered_affine_own_clip_bounds(self.tree, clip)
+            });
+        antialiased_reach_in_device_pixels(bounds)
+    }
+
     /// Where content of `context` drawn within `drawn_within` can show in the raster coordinates of `space`. Content
     /// that moves within the space can show wherever the transform animations that move it take it, or where
     /// something else moves it or a filter spreads it, wherever the clips fixed in the space let it show.
@@ -295,8 +320,7 @@ impl<'a> ListBeingPlaced<'a> {
                 .raster
                 .reach_of_content(&self.filters_and_clips, drawn_within, context);
         }
-        let reach_within_clips_fixed_in_space =
-            geometry.reach_of_content_within_clips_fixed_in_space(&self.filters_and_clips, context);
+        let reach_within_clips_fixed_in_space = self.reach_within_fixed_clips(space, context);
         let a_filter_spreads_content = !self
             .filters_and_clips
             .filters
@@ -343,7 +367,12 @@ impl<'a> ListBeingPlaced<'a> {
 
     // The composite clips left when rastering the run in `space`, or `None` if `space` cannot raster the run
     // because of its spatial node, its clip chain, or the scroll node whose bar it draws.
-    fn composite_clips_of_run_in(&self, run_index: usize, space: RasterSpaceIndex) -> Option<Rc<[CompositeClip]>> {
+    fn composite_clips_of_run_in(
+        &self,
+        run_index: usize,
+        context: ContextRef,
+        space: RasterSpaceIndex,
+    ) -> Option<Arc<[CompositeClip]>> {
         if self.scrollbar_nodes_by_run.get(&run_index).is_some_and(|scroll_node| {
             let spaces = self.tables.spaces();
             crate::display_list::placement::space_and_ancestors_below_viewport(spaces, space)
@@ -351,8 +380,8 @@ impl<'a> ListBeingPlaced<'a> {
         }) {
             return None;
         }
-        let context = self.list.run(run_index).context;
-        self.tables.composite_clips_in(self.tree, context, space)
+        self.tables
+            .composite_clips_in(self.tree, self.geometries, context, space)
     }
 
     fn facts_of(&self, effect: EffectNodeIndex) -> &EffectFacts {

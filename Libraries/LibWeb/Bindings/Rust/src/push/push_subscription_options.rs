@@ -10,7 +10,7 @@ use libjs_rust::api::{ArrayBuffer, ArrayBufferShared, Gc, Realm, Trace, Value, V
 
 use crate::bindings::interface::{Ref, Wrappable, allocate};
 use crate::bindings::world::{self, BrandedCallContext, StoredValue};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::WebIdlResult;
 
 #[derive(Trace)]
 pub(crate) struct PushSubscriptionOptions {
@@ -42,7 +42,7 @@ impl PushSubscriptionOptions {
     }
 
     // https://w3c.github.io/push-api/#dom-pushsubscriptionoptions-uservisibleonly
-    pub(crate) fn user_visible_only(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn user_visible_only(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.user_visible_only)
     }
 

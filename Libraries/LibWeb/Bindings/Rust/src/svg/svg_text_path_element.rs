@@ -7,9 +7,10 @@
 //! The members of SVGTextPathElement that are implemented in Rust,
 //! https://svgwg.org/svg2-draft/text.html#InterfaceSVGTextPathElement
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::dom_node::DomNode;
 use crate::bindings::interface::Ref;
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::svg::svg_animated_enumeration::{Keyword, SVGAnimatedEnumeration};
 use crate::svg::svg_animated_length::SVGAnimatedLength;
 use crate::svg::svg_length::{Directionality, LengthValue};
@@ -35,17 +36,17 @@ static SPACING_KEYWORDS: [Keyword; 2] = [
 ];
 
 /// https://w3c.github.io/svgwg/svg2-draft/text.html#__svg__SVGTextPathElement__startOffset
-pub(crate) fn start_offset(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedLength>> {
+pub(crate) fn start_offset(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedLength>> {
     Ok(SVGAnimatedLength::reflect(
         this,
         "startOffset",
         Directionality::Horizontal,
-        LengthValue::number(0.0),
+        LengthValue::Number(0.0),
     ))
 }
 
 /// https://svgwg.org/svg2-draft/text.html#__svg__SVGTextPathElement__method
-pub(crate) fn method(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
+pub(crate) fn method(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
     Ok(SVGAnimatedEnumeration::reflect(
         this,
         "method",
@@ -55,7 +56,7 @@ pub(crate) fn method(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SV
 }
 
 /// https://svgwg.org/svg2-draft/text.html#__svg__SVGTextPathElement__spacing
-pub(crate) fn spacing(this: &DomNode, _: &mut CallContext) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
+pub(crate) fn spacing(this: &DomNode, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<SVGAnimatedEnumeration>> {
     Ok(SVGAnimatedEnumeration::reflect(
         this,
         "spacing",

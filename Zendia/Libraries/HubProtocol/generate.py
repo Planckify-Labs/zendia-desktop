@@ -121,6 +121,8 @@ def write_endpoint(out: io.StringIO, endpoint: "ipc.Endpoint", wanted: List[str]
 pub mod {ipc.rust_field_name(ipc.snake_case(endpoint.name))} {{
     pub const ENDPOINT_MAGIC: u32 = {endpoint.magic};
 
+    pub struct Endpoint;
+
     pub mod messages {{
 """)
     body = io.StringIO()

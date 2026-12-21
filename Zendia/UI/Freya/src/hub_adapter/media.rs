@@ -344,10 +344,6 @@ impl HubTabAdapter {
             view_id,
             presents_from_cpu_memory: true,
         });
-        hub.post_or_log(server::ViewSetHostsRemoteLayer {
-            view_id,
-            hosts_remote_layer: false,
-        });
         hub.post_or_log(server::ViewSetViewport {
             view_id,
             size: Web_DevicePixelSize {

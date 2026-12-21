@@ -11,14 +11,16 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 
 use libjs_rust::api::{Must, NativeFunction, PropertyKey, Trace, Value, length_of_array_like};
+use libweb_rust::html::lazy_loading_element::process_lazy_load_intersection_observer_entry;
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::callback::create_callback_type;
 use crate::bindings::conversions::CppInterface;
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
 use crate::bindings::dom_node::wrap_wrappable;
 use crate::bindings::environment_settings_object::CppEnvironmentSettingsObject;
 use crate::bindings::interface::{Ref, Wrappable, implementation_if_wrapper};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::{BrandedCallContext, on_main_thread};
 use crate::geometry::dom_rect_read_only::DOMRectReadOnly;
 
 // https://w3c.github.io/IntersectionObserver/#intersectionobserverentry
@@ -72,44 +74,35 @@ impl IntersectionObserverEntry {
         }
     }
 
-    pub(crate) fn time(&self, _: &mut CallContext) -> WebIdlResult<f64> {
+    pub(crate) fn time(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<f64> {
         Ok(self.time)
     }
 
-    pub(crate) fn root_bounds(&self, _: &mut CallContext) -> WebIdlResult<Option<Ref<DOMRectReadOnly>>> {
+    pub(crate) fn root_bounds(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<Ref<DOMRectReadOnly>>> {
         Ok(self.root_bounds)
     }
 
-    pub(crate) fn bounding_client_rect(&self, _: &mut CallContext) -> WebIdlResult<Ref<DOMRectReadOnly>> {
+    pub(crate) fn bounding_client_rect(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<DOMRectReadOnly>> {
         Ok(self.bounding_client_rect)
     }
 
-    pub(crate) fn intersection_rect(&self, _: &mut CallContext) -> WebIdlResult<Ref<DOMRectReadOnly>> {
+    pub(crate) fn intersection_rect(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Ref<DOMRectReadOnly>> {
         Ok(self.intersection_rect)
     }
 
-    pub(crate) fn is_intersecting(&self, _: &mut CallContext) -> WebIdlResult<bool> {
+    pub(crate) fn is_intersecting(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<bool> {
         Ok(self.is_intersecting)
     }
 
-    pub(crate) fn intersection_ratio(&self, _: &mut CallContext) -> WebIdlResult<f64> {
+    pub(crate) fn intersection_ratio(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<f64> {
         Ok(self.intersection_ratio)
     }
 
-    pub(crate) fn target(&self, cx: &mut CallContext) -> WebIdlResult<CppInterface> {
+    pub(crate) fn target(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<CppInterface> {
         let target = NonNull::new(self.target.as_ptr()).expect("an entry has a target");
         // SAFETY: The entry keeps its target alive, an Element, which is a Bindings::GCAllocatedWrappable.
         Ok(unsafe { CppInterface::from_wrapper(wrap_wrappable(cx, target)) })
     }
-}
-
-unsafe extern "C" {
-    /// Processes the entry of the lazy load intersection observer of the DOM::Document for the DOM::Element.
-    fn web_dom_document_process_lazy_load_intersection_observer_entry(
-        document: *mut c_void,
-        target: *mut c_void,
-        is_intersecting: bool,
-    );
 }
 
 /// The callback of the lazy load intersection observer of the document, for C++: a WebIDL::CallbackType of a built-in
@@ -141,9 +134,10 @@ pub extern "C" fn web_intersection_observer_create_lazy_load_callback(
                     .expect("the callback is invoked with IntersectionObserverEntry objects");
                 // SAFETY: The function keeps the document alive, and the entry keeps its target alive.
                 unsafe {
-                    web_dom_document_process_lazy_load_intersection_observer_entry(
-                        document.as_ptr(),
-                        entry.target.as_ptr(),
+                    process_lazy_load_intersection_observer_entry(
+                        on_main_thread(vm),
+                        document.non_null().cast().as_ref(),
+                        entry.target.non_null().cast().as_ref(),
                         entry.is_intersecting,
                     );
                 }

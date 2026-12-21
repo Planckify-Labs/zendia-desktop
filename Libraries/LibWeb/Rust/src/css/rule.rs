@@ -12,6 +12,7 @@ use crate::css::declaration_block::{DeclarationBlock, visit_declaration_images};
 use crate::css::descriptor_block::FfiDescriptorBlock;
 use crate::css::ffi_support::{ArcRef, FfiUtf16View, OwnedArc, OwnedRc, RcRef};
 use crate::css::font_feature_values::FontFeatureValuesRule;
+use crate::css::font_palette_values::FfiFontPaletteValues;
 use crate::css::function_signature::FunctionSignature;
 use crate::css::import_rule::ImportRuleData;
 use crate::css::keyframes::FfiKeyframe;
@@ -19,7 +20,7 @@ use crate::css::layer_names::LayerNames;
 use crate::css::media_list::MediaList;
 use crate::css::namespace_rule::NamespaceRuleData;
 use crate::css::parser::query_parser::{FfiQueryHandle, MatchResult};
-use crate::css::parser::syntax_parser::{PageSelectorList, ParsedRuleList, ParsedStyleSheet};
+use crate::css::parser::syntax_parser::{PageSelectorList, ParsedRuleList, ParsedStyleSheet, SharedSheet};
 use crate::css::property_rule::PropertyRuleData;
 use crate::css::scope_selectors::ScopeSelectors;
 use crate::css::selector::{SelectorListRef, SelectorListView};
@@ -28,6 +29,7 @@ use crate::css::selector_operations::{
     absolutize_selector_list, adapt_scope_end_selector_list, scope_root_selector_list,
 };
 use crate::css::selector_parser::{RustParsedSelectorList, StyleNestingParent};
+use crate::css::static_data::StaticArc;
 use crate::css::style_rule::StyleRule;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
@@ -37,7 +39,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-mod compilation;
+pub(crate) mod compilation;
 pub mod cssom;
 mod function;
 pub(crate) use function::CompiledFunction;
@@ -74,6 +76,7 @@ pub enum NativeRuleType {
     Scope = 107,
     PositionTry = 108,
     StartingStyle = 109,
+    FontPaletteValues = 110,
 }
 
 // Borrowed payload handles used when creating or inspecting a document-local
@@ -127,11 +130,12 @@ pub(crate) enum RulePayload {
         name: CssString,
         declarations: Box<DeclarationBlock>,
     },
-    Namespace(Arc<NamespaceRuleData>),
+    Namespace(StaticArc<NamespaceRuleData>),
     CounterStyle(Box<FfiCounterStyle>),
+    FontPaletteValues(Box<FfiFontPaletteValues>),
     Supports(Arc<FfiQueryHandle>),
     FontFeatureValues(Box<FontFeatureValuesRule>),
-    LayerNames(Arc<LayerNames>),
+    LayerNames(StaticArc<LayerNames>),
     NestedDeclarations(Box<DeclarationBlock>),
     Property(Arc<PropertyRuleData>),
     Function(Arc<FunctionSignature>),
@@ -536,7 +540,7 @@ impl NativeRule {
 }
 
 impl NativeRuleList {
-    fn shared_contents(&self) -> Option<Arc<ParsedStyleSheet>> {
+    pub(crate) fn shared_contents(&self) -> Option<SharedSheet> {
         if self.rules.borrow().is_some() || !self.exposed_rules.borrow().is_empty() {
             return None;
         }
@@ -705,7 +709,8 @@ impl NativeRuleList {
         }
     }
 
-    pub(crate) fn from_parsed(parsed: Arc<ParsedStyleSheet>) -> Rc<Self> {
+    pub(crate) fn from_parsed(parsed: impl Into<SharedSheet>) -> Rc<Self> {
+        let parsed = parsed.into();
         Rc::new(Self {
             identity_base: Cell::new(reserve_rule_identities(parsed.identity_count())),
             media_results: Rc::default(),
@@ -808,7 +813,7 @@ impl NativeRuleList {
             media_results: Rc::default(),
             import_media: Rc::default(),
             owner: RefCell::new(Weak::new()),
-            parsed_source: RefCell::new(parsed_source.map(ParsedRuleList::root)),
+            parsed_source: RefCell::new(parsed_source.map(|sheet| ParsedRuleList::root(SharedSheet::Owned(sheet)))),
         })
     }
 
@@ -857,20 +862,25 @@ impl NativeNamespaceContext {
     }
 }
 
+impl NativeRuleList {
+    pub(crate) fn namespace_context(&self) -> Option<Arc<NativeNamespaceContext>> {
+        let (mut prefixes, mut uris) = (Vec::new(), Vec::new());
+        self.for_each_namespace(|namespace| {
+            prefixes.push(namespace.prefix.clone());
+            uris.push(namespace.uri.clone());
+        });
+        (!prefixes.is_empty()).then(|| {
+            Arc::new(NativeNamespaceContext {
+                prefixes: prefixes.into(),
+                uris: uris.into(),
+            })
+        })
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_rule_list_namespace_context(list: &NativeRuleList) -> *const NativeNamespaceContext {
-    let (mut prefixes, mut uris) = (Vec::new(), Vec::new());
-    list.for_each_namespace(|namespace| {
-        prefixes.push(namespace.prefix.clone());
-        uris.push(namespace.uri.clone());
-    });
-    if prefixes.is_empty() {
-        return std::ptr::null();
-    }
-    Arc::into_raw(Arc::new(NativeNamespaceContext {
-        prefixes: prefixes.into(),
-        uris: uris.into(),
-    }))
+    list.namespace_context().map_or(std::ptr::null(), Arc::into_raw)
 }
 
 /// # Safety
@@ -928,8 +938,8 @@ pub extern "C" fn rust_rule_nesting_parent_kind(rule: &NativeRule) -> StyleNesti
     rule.nesting_parent_kind()
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_rule_containing_function(rule: &NativeRule) -> *const NativeRule {
+/// The function rule `rule` is, or is inside, or null.
+pub(crate) fn containing_function(rule: &NativeRule) -> *const NativeRule {
     if rule.rule_type == NativeRuleType::Function {
         return rule;
     }
@@ -1050,36 +1060,8 @@ pub extern "C" fn rust_rule_type(rule: &NativeRule) -> NativeRuleType {
 }
 
 /// Whether the rule is a style rule that holds no rule.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_rule_is_style_rule_without_child_rules(rule: &NativeRule) -> bool {
+pub(crate) fn is_style_rule_without_child_rules(rule: &NativeRule) -> bool {
     rule.rule_type == NativeRuleType::Style && rule.children.get().is_none_or(|children| children.len() == 0)
-}
-
-/// Whether `rule` is, or holds, a rule the fonts of a document are made from: an `@font-face` or
-/// `@font-feature-values` rule, or an `@import` whose sheet may hold one. Rules that are neither leave the fonts as
-/// they are, so a sheet that gains or loses one need not read every font rule of the document again.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_rule_may_hold_font_rules(rule: &NativeRule) -> bool {
-    let affects_fonts = |rule_type| {
-        matches!(
-            rule_type,
-            NativeRuleType::FontFace | NativeRuleType::FontFeatureValues | NativeRuleType::Import
-        )
-    };
-    if affects_fonts(rule.rule_type) {
-        return true;
-    }
-    rule.children.get().is_some_and(|children| {
-        children
-            .visit_descendant_rules(&mut |descendant| {
-                if affects_fonts(descendant.rule_type()) {
-                    std::ops::ControlFlow::Break(())
-                } else {
-                    std::ops::ControlFlow::Continue(())
-                }
-            })
-            .is_break()
-    })
 }
 
 #[unsafe(no_mangle)]
@@ -1110,6 +1092,7 @@ fn rule_external_memory_size(rule: &NativeRule) -> usize {
             size_of::<DeclarationBlock>().saturating_add(size_of_val(name.units()))
         }
         RulePayload::CounterStyle(_) => size_of::<FfiCounterStyle>(),
+        RulePayload::FontPaletteValues(_) => size_of::<FfiFontPaletteValues>(),
         RulePayload::FontFeatureValues(_) => size_of::<FontFeatureValuesRule>(),
         RulePayload::NestedDeclarations(_) => size_of::<DeclarationBlock>(),
         _ => 0,
@@ -1151,11 +1134,13 @@ pub unsafe extern "C" fn rust_rule_payload(rule: &NativeRule) -> FfiRulePayload<
             result.name = FfiUtf16View::from_utf16(name.units());
             result.declarations = &raw const **declarations;
         }
-        RulePayload::Namespace(data) => result.namespace_rule = Arc::as_ptr(data),
+        RulePayload::Namespace(data) => result.namespace_rule = StaticArc::as_ptr(data),
         RulePayload::CounterStyle(data) => result.counter_style = &raw const **data,
+        // NB: C++ reads an @font-palette-values rule through rust_rule_view_font_palette_values().
+        RulePayload::FontPaletteValues(_) => {}
         RulePayload::Supports(data) => result.supports = Arc::as_ptr(data),
         RulePayload::FontFeatureValues(data) => result.font_feature_values = &raw const **data,
-        RulePayload::LayerNames(data) => result.layer_names = Arc::as_ptr(data),
+        RulePayload::LayerNames(data) => result.layer_names = StaticArc::as_ptr(data),
         RulePayload::NestedDeclarations(data) => result.declarations = &raw const **data,
         RulePayload::Property(data) => result.property = Arc::as_ptr(data),
         RulePayload::Function(data) => result.function_signature = Arc::as_ptr(data),
@@ -1263,8 +1248,7 @@ pub extern "C" fn rust_rule_list_at(list: &NativeRuleList, index: usize) -> *con
     Rc::as_ptr(&list.rule_at(index))
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_rule_list_identity_at(list: &NativeRuleList, index: usize) -> u64 {
+pub(crate) fn rule_list_identity_at(list: &NativeRuleList, index: usize) -> u64 {
     if let Some(rules) = list.rules.borrow().as_ref() {
         return rules[index].identity;
     }

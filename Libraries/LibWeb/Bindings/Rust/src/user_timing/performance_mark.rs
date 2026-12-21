@@ -10,13 +10,14 @@
 use core::ffi::c_void;
 
 use ak::Utf16String;
-use libjs_rust::api::{Gc, Realm, Trace, Value, utf16_formatted};
+use libjs_rust::api::{Gc, Object, Realm, Trace, Value, utf16_formatted};
 
 use crate::bindings::environment_settings_object::relevant_settings_object;
 use crate::bindings::global_object::window_from_global_object;
 use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate};
+use crate::bindings::world::with_call_context;
 use crate::bindings::world::{self, BrandedCallContext, StoredValue};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::{Exception, WebIdlResult};
 use crate::html::window_or_worker_global_scope::structured_clone;
 use crate::navigation_timing::performance_timing::is_performance_timing_attribute;
 use crate::performance_timeline::performance_entry::{AnyPerformanceEntry, PerformanceEntry};
@@ -49,7 +50,7 @@ impl Inherits<PerformanceEntry> for PerformanceMark {
 
 impl PerformanceMark {
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         mark_name: Utf16String,
         mark_options: PerformanceMarkOptions,
     ) -> WebIdlResult<Ref<Self>> {
@@ -66,7 +67,7 @@ impl PerformanceMark {
 
 /// https://w3c.github.io/user-timing/#dfn-performancemark-constructor
 pub(crate) fn run_the_performance_mark_constructor(
-    cx: &CallContext,
+    cx: &BrandedCallContext<'_>,
     relevant_realm: Gc<Realm>,
     mark_name: Utf16String,
     mark_options: &PerformanceMarkOptions,
@@ -119,9 +120,9 @@ pub(crate) fn run_the_performance_mark_constructor(
 
     // 2. Create a new PerformanceMark object (entry).
     let detail = match mark_options.detail {
-        Some(detail) if !detail.is_null() => {
-            structured_clone(&CallContext::new(vm, relevant_realm), detail.raw(), &[])?
-        }
+        Some(detail) if !detail.is_null() => with_call_context(vm, relevant_realm, |cx| {
+            structured_clone(cx, detail.raw(), &[] as &[Gc<Object>])
+        })?,
         _ => Value::NULL,
     };
 

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 fn default_ui_info() -> Hub_UIInfo {
     Hub_UIInfo {
+        browser_shortcuts: Vec::new(),
         ui_font_family: None,
         system_font_family: None,
         interface_color_scheme: Web_CSS_PreferredColorScheme::Auto,
@@ -47,6 +48,7 @@ fn default_ui_info() -> Hub_UIInfo {
         prefers_more_contrast: false,
         preferred_languages: vec![Utf8String::from("en-US")],
         presentation_gpu_device: None,
+        presentation_render_node: None,
         presentation_drm_format_modifiers: Vec::new(),
     }
 }
@@ -143,6 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             system_theme: Core_AnonymousBuffer::default(),
             screen_rects: None,
             owner_view_id: None,
+            page_host_id: None,
             websites_prefer_dark: false,
             is_tab: true,
         },
@@ -153,10 +156,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     connection.post(server::ViewSetPresentsFromCpuMemory {
         view_id,
         presents_from_cpu_memory: true,
-    })?;
-    connection.post(server::ViewSetHostsRemoteLayer {
-        view_id,
-        hosts_remote_layer: false,
     })?;
     connection.post(server::ViewSetViewport {
         view_id,
@@ -185,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("smoke: Loading {}", url.as_str());
     connection.post(server::ViewLoad {
         view_id,
-        url,
+        url: Some(url),
         history_behavior: Web_Bindings_NavigationHistoryBehavior::Auto,
     })?;
 

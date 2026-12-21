@@ -642,6 +642,30 @@ TEST_CASE(test_24bit_bmp_embedded_in_ico)
     EXPECT_EQ(frame.image->get_pixel(13, 15), Gfx::Color(255, 10, 15));
 }
 
+TEST_CASE(test_32bit_bmp_with_undoubled_height_in_ico)
+{
+    auto file = TRY_OR_FAIL(Core::MappedFile::map(TEST_INPUT("ico/undoubled-height.ico"sv)));
+    auto plugin_decoder = TRY_OR_FAIL(Gfx::ICOImageDecoderPlugin::create(file->bytes()));
+
+    auto frame = TRY_OR_FAIL(expect_single_frame_of_size(*plugin_decoder, { 2, 2 }));
+    EXPECT_EQ(frame.image->get_pixel(0, 0), Gfx::Color::NamedColor::Red);
+    EXPECT_EQ(frame.image->get_pixel(0, frame.image->height() - 1), Gfx::Color::NamedColor::Blue);
+}
+
+TEST_CASE(test_undoubled_ico_height_limits)
+{
+    for (int height : { 1, 256 }) {
+        Vector<u8> dib;
+        append_bitmap_info_header(dib, 40, 1, height, 32, 0, 0);
+        for (int row = 0; row < height; ++row)
+            append_u32(dib, 0xff0000ff);
+        auto ico_data = make_ico_file(1, height == 256 ? 0 : height, 32, dib);
+
+        auto plugin_decoder = TRY_OR_FAIL(Gfx::ICOImageDecoderPlugin::create(ico_data));
+        TRY_OR_FAIL(expect_single_frame_of_size(*plugin_decoder, { 1, height }));
+    }
+}
+
 TEST_CASE(test_32bit_bmp_without_alpha_values_in_ico)
 {
     // 2x1 image whose fourth bytes are all zero, so only its AND mask makes pixels transparent.
@@ -1716,6 +1740,33 @@ TEST_CASE(test_avif_exif_without_tiff_header)
     auto frame = TRY_OR_FAIL(expect_single_frame_of_size(*plugin_decoder, { 240, 240 }));
     EXPECT_EQ(frame.image->get_pixel(120, 232), Gfx::Color(0xf1, 0xef, 0xf0, 255));
     EXPECT_EQ(frame.image->get_pixel(198, 202), Gfx::Color(0x7b, 0xaa, 0xd6, 255));
+}
+
+TEST_CASE(test_avif_grid)
+{
+    // A 64x128 grid of two 64x64 cells.
+    auto file = TRY_OR_FAIL(Core::MappedFile::map(TEST_INPUT("avif/grid.avif"sv)));
+    EXPECT(Gfx::AVIFImageDecoderPlugin::sniff(file->bytes()));
+    auto plugin_decoder = TRY_OR_FAIL(Gfx::AVIFImageDecoderPlugin::create(file->bytes()));
+
+    TRY_OR_FAIL(expect_single_frame_of_size(*plugin_decoder, { 64, 128 }));
+}
+
+TEST_CASE(test_avif_grid_size_differs_from_ispe)
+{
+    // These are grid.avif with the height in the grid item's 'ispe' property changed from 128 to 8 and to 256. The
+    // image has the size of the 'ispe' property until a frame is decoded, and the size of the grid afterwards.
+    Array test_inputs = {
+        TEST_INPUT("avif/grid-ispe-shorter-than-grid.avif"sv),
+        TEST_INPUT("avif/grid-ispe-taller-than-grid.avif"sv),
+    };
+
+    for (auto test_input : test_inputs) {
+        auto file = TRY_OR_FAIL(Core::MappedFile::map(test_input));
+        auto plugin_decoder = TRY_OR_FAIL(Gfx::AVIFImageDecoderPlugin::create(file->bytes()));
+        if (!plugin_decoder->frame(0).is_error())
+            FAIL(ByteString::formatted("Frame 0 of {} decoded without an error", test_input));
+    }
 }
 
 TEST_CASE(test_jpeg_gain_map)

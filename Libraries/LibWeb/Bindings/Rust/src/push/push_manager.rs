@@ -18,7 +18,7 @@ use crate::bindings::promise::{
     resolve_promise,
 };
 use crate::bindings::world::{self, BrandedCallContext, StoredPromise};
-use crate::bindings::{CallContext, Exception, WebIdlResult};
+use crate::bindings::{Exception, WebIdlResult};
 use crate::notifications_api::notification_permission::get_the_notifications_permission_state;
 use crate::permissions_api::permission_status::PermissionState;
 use crate::push::push_subscription::PushSubscription;
@@ -63,7 +63,7 @@ impl PushManager {
     }
 
     // https://w3c.github.io/push-api/#dom-pushmanager-supportedcontentencodings
-    pub(crate) fn supported_content_encodings(_: &mut CallContext) -> WebIdlResult<Vec<Utf16String>> {
+    pub(crate) fn supported_content_encodings(_: &BrandedCallContext<'_>) -> WebIdlResult<Vec<Utf16String>> {
         Ok(SUPPORTED_CONTENT_ENCODINGS
             .iter()
             .map(|encoding| Utf16String::from_utf8(encoding))
@@ -98,7 +98,7 @@ impl PushManager {
     }
 
     // https://w3c.github.io/push-api/#dom-pushmanager-subscribe
-    fn subscribe_steps(&self, cx: &CallContext, options: PushSubscriptionOptionsInit) -> WebIdlPromise {
+    fn subscribe_steps(&self, cx: &BrandedCallContext<'_>, options: PushSubscriptionOptionsInit) -> WebIdlPromise {
         let vm = cx.vm();
 
         // 1. If the options argument has a userVisibleOnly value set to false and the user agent requires it to be
@@ -176,7 +176,7 @@ impl PushManager {
     }
 
     // https://w3c.github.io/push-api/#dom-pushmanager-getsubscription
-    fn get_subscription_steps(&self, cx: &CallContext) -> WebIdlPromise {
+    fn get_subscription_steps(&self, cx: &BrandedCallContext<'_>) -> WebIdlPromise {
         // 1. Let promise be a new promise.
         let promise = create_promise(cx.vm(), self.realm);
 
@@ -194,7 +194,7 @@ impl PushManager {
     }
 
     // https://w3c.github.io/push-api/#dom-pushmanager-permissionstate
-    fn permission_state_steps(&self, cx: &CallContext, _options: PushSubscriptionOptionsInit) -> WebIdlPromise {
+    fn permission_state_steps(&self, cx: &BrandedCallContext<'_>, _options: PushSubscriptionOptionsInit) -> WebIdlPromise {
         let vm = cx.vm();
 
         // 1. Let promise be a new promise.
@@ -219,8 +219,10 @@ impl PushManager {
             |vm, (promise, name)| {
                 let realm = crate::bindings::promise::promise_realm(promise);
                 crate::bindings::interface::with_temporary_execution_context_and_callbacks(realm, || {
-                    let cx = CallContext::new(vm, realm);
-                    let value = Utf16String::from_utf8(name).to_js(&cx).unwrap_or(Value::UNDEFINED);
+                    let value = crate::bindings::world::with_call_context(vm, realm, |cx| {
+                        Utf16String::from_utf8(name).to_js(cx)
+                    })
+                    .unwrap_or(Value::UNDEFINED);
                     resolve_promise(vm, promise, value);
                 });
             },
@@ -258,9 +260,11 @@ pub(crate) fn settle_push_request(
                 .get("registrationId")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or_default();
-            let cx = CallContext::new(vm, realm);
             let subscription = PushSubscription::from_json(vm, realm, registration_id, subscription);
-            resolve_promise(vm, promise, Value::from_object(wrap(&cx, subscription)));
+            let wrapped = crate::bindings::world::with_call_context(vm, realm, |cx| {
+                Value::from_object(wrap(cx, subscription))
+            });
+            resolve_promise(vm, promise, wrapped);
         }
     }
 }

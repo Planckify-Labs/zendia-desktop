@@ -21,6 +21,9 @@ use core::ffi::c_void;
 
 use libgc_api::Trace;
 
+use super::dispatch;
+use super::dispatch::EVENT_INIT_BUBBLES;
+use super::dispatch::EVENT_INIT_COMPOSED;
 use super::element_core::ELEMENT_EXTRA_FULLSCREEN;
 use super::element_core::ELEMENT_EXTRA_FULLSCREEN_WEBKIT_REQUEST;
 use super::hooks;
@@ -35,6 +38,11 @@ use super::rooted_nodes::with_rooted_node_list;
 use super::slots::NodeListField;
 use super::top_layer;
 use super::tree::for_each_shadow_including_inclusive_descendant;
+use crate::css::style::bridge::FfiStateFact;
+use crate::css::style::dom_inputs::record_element_state_changed;
+use crate::dom::node_class::NodeClassId;
+use crate::html::dialog;
+use crate::html::iframe;
 use crate::html::popover;
 use crate::stage::MainThread;
 
@@ -124,6 +132,10 @@ fn set_fullscreen_flag(main_thread: &mut MainThread<'_>, element: NodeRef, value
         return;
     }
     set_flag(element, ELEMENT_EXTRA_FULLSCREEN, value);
+    record_element_state_changed(element, FfiStateFact::Fullscreen, value);
+    // NB: A fullscreen element is modal, as a dialog shown as modal is.
+    let is_modal_dialog = element.class_id().is_a(NodeClassId::HTMLDialogElement) && dialog::is_modal(element);
+    record_element_state_changed(element, FfiStateFact::Modal, value || is_modal_dialog);
     hooks::fullscreen_step(main_thread, element, FullscreenStep::FullscreenFlagChanged, value);
 }
 
@@ -170,7 +182,7 @@ fn unfullscreen_an_element(main_thread: &mut MainThread<'_>, element: NodeRef) {
     // To unfullscreen an element, unset element’s fullscreen flag and iframe fullscreen flag (if any), and remove from
     // the top layer immediately given element.
     set_fullscreen_flag(main_thread, element, false);
-    hooks::fullscreen_step(main_thread, element, FullscreenStep::UnsetIframeFullscreenFlag, false);
+    iframe::unset_iframe_fullscreen_flag(element);
     top_layer::remove_an_element_from_the_top_layer_immediately(main_thread, element);
 }
 
@@ -301,11 +313,26 @@ fn run_the_fullscreen_steps(main_thread: &mut MainThread<'_>, document: NodeRef)
                 };
 
                 // 2. Fire an event named type, with its bubbles and composed attributes set to true, at target.
-                let step = match event_type {
-                    PendingFullscreenEventType::Change => FullscreenStep::FireChangeEvent,
-                    PendingFullscreenEventType::Error => FullscreenStep::FireErrorEvent,
+                let event_type = match (event_type, request_type) {
+                    (PendingFullscreenEventType::Change, FullscreenRequestType::Standard) => {
+                        ak::fly_string!("fullscreenchange")
+                    }
+                    (PendingFullscreenEventType::Error, FullscreenRequestType::Standard) => {
+                        ak::fly_string!("fullscreenerror")
+                    }
+                    (PendingFullscreenEventType::Change, FullscreenRequestType::WebKit) => {
+                        ak::fly_string!("webkitfullscreenchange")
+                    }
+                    (PendingFullscreenEventType::Error, FullscreenRequestType::WebKit) => {
+                        ak::fly_string!("webkitfullscreenerror")
+                    }
                 };
-                hooks::fullscreen_step(main_thread, target, step, request_type == FullscreenRequestType::WebKit);
+                dispatch::fire_an_event(
+                    main_thread,
+                    target,
+                    event_type.raw_identity(),
+                    EVENT_INIT_BUBBLES | EVENT_INIT_COMPOSED,
+                );
             }
         });
     }
@@ -341,7 +368,7 @@ fn collect_documents_to_unfullscreen(
         };
 
         // 6. If container’s iframe fullscreen flag is set, break.
-        if hooks::fullscreen_step(main_thread, container, FullscreenStep::IframeFullscreenFlagIsSet, false) {
+        if iframe::iframe_fullscreen_flag(container) {
             break;
         }
 
@@ -490,9 +517,7 @@ fn removing_steps(main_thread: &mut MainThread<'_>, removed_node: NodeRef) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_fullscreen_element(document: &NodeCell) -> RawNullableNodeRef {
     // SAFETY: Guaranteed by the caller.
-    let main_thread = unsafe { main_thread() };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (_, document) = unsafe { main_thread_and_node(document) };
     fullscreen_element(document).into()
 }
 
@@ -505,9 +530,7 @@ pub unsafe extern "C" fn rust_dom_fullscreen_element(document: &NodeCell) -> Raw
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_is_simple_fullscreen_document(document: &NodeCell) -> bool {
     // SAFETY: Guaranteed by the caller.
-    let main_thread = unsafe { main_thread() };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (_, document) = unsafe { main_thread_and_node(document) };
     is_simple_fullscreen_document(document)
 }
 
@@ -525,9 +548,7 @@ pub unsafe extern "C" fn rust_dom_collect_documents_to_unfullscreen(
     on_document: unsafe extern "C" fn(context: *mut c_void, document: &NodeCell),
 ) {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (mut main_thread, document) = unsafe { main_thread_and_node(document) };
     collect_documents_to_unfullscreen(&mut main_thread, document, |_, collected| {
         // SAFETY: The caller passes a callback that takes the context and a live document.
         unsafe { on_document(context, collected.cell()) };
@@ -543,9 +564,7 @@ pub unsafe extern "C" fn rust_dom_collect_documents_to_unfullscreen(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_unfullscreen_an_element(element: &NodeCell) {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The element is live.
-    let element = unsafe { NodeRef::from_cell(element, &main_thread) };
+    let (mut main_thread, element) = unsafe { main_thread_and_node(element) };
     unfullscreen_an_element(&mut main_thread, element);
 }
 
@@ -558,9 +577,7 @@ pub unsafe extern "C" fn rust_dom_unfullscreen_an_element(element: &NodeCell) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_unfullscreen_a_document(document: &NodeCell) {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (mut main_thread, document) = unsafe { main_thread_and_node(document) };
     unfullscreen_a_document(&mut main_thread, document);
 }
 
@@ -573,9 +590,7 @@ pub unsafe extern "C" fn rust_dom_unfullscreen_a_document(document: &NodeCell) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_fullscreen_an_element(element: &NodeCell, request_type: FullscreenRequestType) {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The element is live.
-    let element = unsafe { NodeRef::from_cell(element, &main_thread) };
+    let (mut main_thread, element) = unsafe { main_thread_and_node(element) };
     fullscreen_an_element(&mut main_thread, element, request_type);
 }
 
@@ -613,9 +628,7 @@ pub unsafe extern "C" fn rust_dom_append_pending_fullscreen_event(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_run_the_fullscreen_steps(document: &NodeCell) {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (mut main_thread, document) = unsafe { main_thread_and_node(document) };
     run_the_fullscreen_steps(&mut main_thread, document);
 }
 
@@ -629,9 +642,7 @@ pub unsafe extern "C" fn rust_dom_run_the_fullscreen_steps(document: &NodeCell) 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_exit_fullscreen(document: &NodeCell, resize: &mut bool) -> RawNullableNodeRef {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (mut main_thread, document) = unsafe { main_thread_and_node(document) };
     let result = exit_fullscreen(&mut main_thread, document);
     *resize = result.is_some_and(|(_, resize)| resize);
     result.map(|(doc, _)| doc).into()
@@ -646,9 +657,7 @@ pub unsafe extern "C" fn rust_dom_exit_fullscreen(document: &NodeCell, resize: &
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_fully_exit_fullscreen(document: &NodeCell) {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The document is live.
-    let document = unsafe { NodeRef::from_cell(document, &main_thread) };
+    let (mut main_thread, document) = unsafe { main_thread_and_node(document) };
     fully_exit_fullscreen(&mut main_thread, document);
 }
 
@@ -661,8 +670,6 @@ pub unsafe extern "C" fn rust_dom_fully_exit_fullscreen(document: &NodeCell) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_fullscreen_removing_steps(element: &NodeCell) {
     // SAFETY: Guaranteed by the caller.
-    let mut main_thread = unsafe { main_thread() };
-    // SAFETY: The element is live.
-    let element = unsafe { NodeRef::from_cell(element, &main_thread) };
+    let (mut main_thread, element) = unsafe { main_thread_and_node(element) };
     removing_steps(&mut main_thread, element);
 }

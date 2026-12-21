@@ -9,6 +9,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ak = { workspace = true }
 libipc_rust = { workspace = true, features = ["local_handle_broker"] }
 url = "2.5"
 

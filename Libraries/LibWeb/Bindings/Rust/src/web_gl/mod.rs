@@ -101,17 +101,23 @@ extensions::modules_of_extension_interfaces_without_operations! {
     ext_blend_min_max::EXTBlendMinMax,
     /// https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/
     ext_color_buffer_float::EXTColorBufferFloat,
+    /// https://registry.khronos.org/webgl/extensions/EXT_color_buffer_half_float/
+    ext_color_buffer_half_float::EXTColorBufferHalfFloat,
     /// https://registry.khronos.org/webgl/extensions/EXT_render_snorm/
     ext_render_snorm::EXTRenderSnorm,
     /// https://registry.khronos.org/webgl/extensions/EXT_texture_filter_anisotropic/
     ext_texture_filter_anisotropic::EXTTextureFilterAnisotropic,
     /// https://registry.khronos.org/webgl/extensions/EXT_texture_norm16/
     ext_texture_norm16::EXTTextureNorm16,
+    /// https://registry.khronos.org/webgl/extensions/KHR_parallel_shader_compile/
+    khr_parallel_shader_compile::KHRParallelShaderCompile,
     /// https://registry.khronos.org/webgl/extensions/OES_element_index_uint/
     oes_element_index_uint::OESElementIndexUint,
     /// https://registry.khronos.org/webgl/extensions/OES_standard_derivatives/
     oes_standard_derivatives::OESStandardDerivatives,
     oes_texture_float::OESTextureFloat,
+    /// https://registry.khronos.org/webgl/extensions/OES_texture_half_float/
+    oes_texture_half_float::OESTextureHalfFloat,
     /// https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_s3tc/
     web_gl_compressed_texture_s3tc::WebGLCompressedTextureS3tc {
         compressed_texture_formats_enabled_when_created: [

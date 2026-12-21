@@ -56,6 +56,14 @@
     },
     {
         "sites": [
+            "https://infosec.pub"
+        ],
+        "user_agent": [
+            "hide_Chromium"
+        ]
+    },
+    {
+        "sites": [
             "https://mozilla.org"
         ],
         "user_agent": [

@@ -48,7 +48,6 @@ view_set_user_style
 view_set_display_metadata
 view_set_current_tab_of_window
 view_set_presents_from_cpu_memory
-view_set_hosts_remote_layer
 view_set_has_system_focus
 view_reload
 view_stop_loading
@@ -216,7 +215,6 @@ app_open_url_in_new_tab
 app_open_url_in_new_window
 app_open_view_in_new_tab
 app_open_urls_in_new_tabs
-app_activate_or_open_tab_with_url
 app_set_clipboard_text
 app_insert_clipboard_item
 app_read_clipboard_text
@@ -367,3 +365,4 @@ zendia_widevine_crashed
 [Types]
 Gfx::IntPoint
 Gfx::IntSize
+WebView::AccessibilityTextRange

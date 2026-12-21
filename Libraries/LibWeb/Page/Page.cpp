@@ -8,6 +8,7 @@
 
 #include <AK/AnyOf.h>
 #include <AK/SourceLocation.h>
+#include <AK/TemporaryChange.h>
 #include <AK/Utf16StringBuilder.h>
 #include <LibAudio/RecordStream.h>
 #include <LibCamera/CaptureStream.h>
@@ -16,20 +17,21 @@
 #include <LibGC/Heap.h>
 #include <LibGC/HeapVector.h>
 #include <LibGfx/Bitmap.h>
+#include <LibGfx/Font/Font.h>
+#include <LibGfx/FourCC.h>
 #include <LibGfx/ImageFormats/PNGWriter.h>
 #include <LibIPC/Decoder.h>
 #include <LibIPC/Encoder.h>
 #include <LibWeb/Bindings/CSS.h>
+#include <LibWeb/CSS/ComputedValues.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
+#include <LibWeb/CSS/VisualViewport.h>
 #include <LibWeb/Compositor/CompositorHost.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/DOM/Range.h>
 #include <LibWeb/DOM/Text.h>
-#include <LibWeb/Editing/SpellCheckController.h>
-#include <LibWeb/Editing/SpellingMarkers.h>
-#include <LibWeb/Editing/WritingSuggestionController.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/CheckUnloadingCanceledState.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
@@ -44,7 +46,6 @@
 #include <LibWeb/HTML/HistoryExecutor.h>
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
-#include <LibWeb/HTML/Navigator.h>
 #include <LibWeb/HTML/OffscreenCanvas.h>
 #include <LibWeb/HTML/RemoteNavigable.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
@@ -52,8 +53,9 @@
 #include <LibWeb/HTML/TagNames.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WindowProxy.h>
-#include <LibWeb/Layout/Viewport.h>
+#include <LibWeb/Layout/Node.h>
 #include <LibWeb/MediaCapture/MediaDevices.h>
+#include <LibWeb/MediaClient/RemotePlaybackManager.h>
 #include <LibWeb/MediaSession/ActiveMediaSessionTracker.h>
 #include <LibWeb/NotificationsAPI/Notification.h>
 #include <LibWeb/Page/Page.h>
@@ -64,13 +66,13 @@
 #include <LibWeb/Platform/EventLoopPlugin.h>
 #include <LibWeb/PointerLock/PointerLock.h>
 #include <LibWeb/Selection/Selection.h>
-#include <LibWeb/Translation/DocumentTranslator.h>
 #include <LibWeb/WebIDL/Promise.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/Fetch/Engine/NetworkActivity.h>
 #include <LibWebCommon/HTML/NavigationPopulationRequest.h>
 #include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/Loader/ContentBlocking.h>
+#include <LibWebCommon/Page/Screenshot.h>
 
 extern "C" {
 
@@ -257,10 +259,8 @@ void Page::system_focus_changed()
         auto window = document->window();
         if (!window)
             continue;
-        if (auto navigator = window->navigator_if_created(); navigator) {
-            if (auto media_devices = navigator->media_devices_if_created())
-                media_devices->system_focus_changed();
-        }
+        if (auto media_devices = window->media_devices_if_created())
+            media_devices->system_focus_changed();
     }
 
     if (auto focused_navigable = hosted_focused_navigable()) {
@@ -318,25 +318,40 @@ void Page::navigable_document_destroyed(Badge<DOM::Document>, HTML::LocalNavigab
     // NB: The tab's focused navigable outlives the documents it shows, and is cleared when it is itself destroyed.
     if (GC::Ref { navigable } == m_mouse_event_tracking_navigable.ptr())
         m_mouse_event_tracking_navigable = nullptr;
+
+    if (m_pending_non_blocking_dialog == PendingNonBlockingDialog::Select) {
+        auto target = m_pending_non_blocking_dialog_target.ptr();
+        if (!target || target->document().has_been_destroyed()) {
+            select_dropdown_closed(m_select_dropdown_request_id, {});
+            m_client->page_did_close_select_dropdown();
+        }
+    }
 }
 
-void Page::queue_screenshot_task(Optional<UniqueNodeID> node_id, ScreenshotOrigin origin)
+void Page::queue_screenshot_task(Compositing::ScreenshotRequestId request_id, Optional<UniqueNodeID> node_id, ScreenshotOrigin origin)
 {
-    m_screenshot_tasks.enqueue({ node_id, origin });
+    m_screenshot_tasks.enqueue({ request_id, node_id, origin });
     local_traversable()->set_needs_repaint();
     client().request_frame();
 }
+
+// The Browser hears from the compositor whether the screenshot was taken.
+static void ignore_screenshot_result(Compositor::ScreenshotResult) { }
 
 void Page::process_screenshot_requests()
 {
     // Screenshots are of the tab as the view displays it.
     if (m_screenshot_tasks.is_empty())
         return;
-    auto& client = this->client();
     auto navigable = local_traversable();
     // The compositor measures a screenshot's origin from the viewport's corner, and these rects from the document's.
     auto screenshot_origin = [&](DevicePixelRect const& rect) {
         return (rect.location() - enclosing_device_rect(navigable->viewport_rect()).location()).to_type<int>();
+    };
+    // A screenshot larger than the compositor takes shows the part of the area at its top left.
+    auto screenshot_size = [](DevicePixelRect const& rect) {
+        auto size = rect.size().to_type<int>();
+        return Gfx::IntSize { min(size.width(), Web::maximum_screenshot_dimension), min(size.height(), Web::maximum_screenshot_dimension) };
     };
     while (!m_screenshot_tasks.is_empty()) {
         auto task = m_screenshot_tasks.dequeue();
@@ -351,29 +366,18 @@ void Page::process_screenshot_requests()
                 return dom_node->layout_node(read);
             }();
             if (!layout_node || !Painting::has_committed_box(*layout_node)) {
-                client.page_did_take_screenshot({});
+                cancel_screenshot(task.request_id);
                 continue;
             }
-            auto rect = enclosing_device_rect(Painting::border_box_rect_of_fragments(*layout_node));
+            CSSPixelRect border_box_rect_of_fragments;
+            Layout::RustFFI::layout_script_paintable_border_box_rect_of_fragments(layout_node->document_host(), Layout::Node::slot_id(layout_node), &border_box_rect_of_fragments);
+            auto rect = enclosing_device_rect(border_box_rect_of_fragments);
             // The box's client rect is where it shows in the viewport, past every scroll that moves it (or none, for a
             // fixed box).
             auto client_rect = Painting::bounding_client_rect(*layout_node, Painting::viewport_mapping(layout_node->document()));
             auto origin = enclosing_device_rect(client_rect).location().to_type<int>();
-            auto bitmap_or_error = Gfx::Bitmap::create_shareable(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, rect.size().to_type<int>());
-            if (bitmap_or_error.is_error()) {
-                client.page_did_take_screenshot({});
-                continue;
-            }
-            auto bitmap = bitmap_or_error.release_value();
             HTML::PaintConfig paint_config { .canvas_fill_rect = rect.to_type<int>() };
-            auto on_screenshot = [bitmap, &client](auto result) {
-                if (result == Compositor::ScreenshotResult::Failed) {
-                    client.page_did_take_screenshot({});
-                    return;
-                }
-                client.page_did_take_screenshot(bitmap->to_shareable_bitmap());
-            };
-            navigable->render_screenshot(bitmap, paint_config, move(on_screenshot), origin);
+            navigable->render_screenshot(task.request_id, screenshot_size(rect), paint_config, ignore_screenshot_result, origin);
         } else {
             Layout::ForcedReadScope read { *navigable->active_document() };
             navigable->active_document()->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
@@ -382,21 +386,8 @@ void Page::process_screenshot_requests()
             auto scrollable_overflow_rect = Painting::scrollable_overflow_rect(*layout_node);
             auto rect = enclosing_device_rect(scrollable_overflow_rect.value());
             auto origin = task.origin == ScreenshotOrigin::Viewport ? Gfx::IntPoint {} : screenshot_origin(rect);
-            auto bitmap_or_error = Gfx::Bitmap::create_shareable(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, rect.size().to_type<int>());
-            if (bitmap_or_error.is_error()) {
-                client.page_did_take_screenshot({});
-                continue;
-            }
-            auto bitmap = bitmap_or_error.release_value();
             HTML::PaintConfig paint_config { .paint_overlay = true, .canvas_fill_rect = rect.to_type<int>() };
-            auto on_screenshot = [bitmap, &client](auto result) {
-                if (result == Compositor::ScreenshotResult::Failed) {
-                    client.page_did_take_screenshot({});
-                    return;
-                }
-                client.page_did_take_screenshot(bitmap->to_shareable_bitmap());
-            };
-            navigable->render_screenshot(bitmap, paint_config, move(on_screenshot), origin);
+            navigable->render_screenshot(task.request_id, screenshot_size(rect), paint_config, ignore_screenshot_result, origin);
         }
     }
 }
@@ -573,12 +564,16 @@ EventResult Page::handle_mouseup(HTML::LocalNavigable& root, DevicePixelPoint po
     return result;
 }
 
+// NB: The input of these, which only tests send, goes to the top-level traversable. A page that hosts only frames of
+//     another process has none, as its input comes through the UI process to one of its local roots, so it drops it.
 EventResult Page::handle_mouseup(DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers)
 {
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     return handle_mouseup(local_traversable(), position, screen_position, button, buttons, modifiers, nullptr);
 }
 
-EventResult Page::handle_mousedown(HTML::LocalNavigable& root, DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, int click_count, Optional<Web::ScrollbarDraggedByCompositor> const& scrollbar_dragged_by_compositor, Optional<RemoteInputEventTarget>* remote_target)
+EventResult Page::handle_mousedown(HTML::LocalNavigable& root, DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, int click_count, Optional<Web::ScrollbarDraggedByCompositor> const& scrollbar_dragged_by_compositor, Optional<RemoteInputEventTarget>* remote_target, bool ends_middle_button_scroll)
 {
     // NB: A primary press while another button is held continues that press, which keeps its tracking.
     if (button == UIEvents::MouseButton::Primary && (buttons & ~button) == 0) {
@@ -586,20 +581,20 @@ EventResult Page::handle_mousedown(HTML::LocalNavigable& root, DevicePixelPoint 
             navigable->event_handler().reset_mouse_input_tracking({});
         m_mouse_event_tracking_navigable = nullptr;
     }
-    // NB: A press anywhere, in any document, ends a middle button scroll. It still goes where it's aimed, but it has no
-    //     default actions there, so it can't start a scroll of its own.
-    GC::Ptr<HTML::LocalNavigable> middle_button_scrolling_navigable = m_middle_button_scrolling_navigable.ptr();
-    m_press_ends_a_middle_button_scroll = middle_button_scrolling_navigable && !middle_button_scrolling_navigable->has_been_destroyed();
+
+    if (auto scrolling = m_middle_button_scrolling_navigable; scrolling && !scrolling->has_been_destroyed()) {
+        ends_middle_button_scroll = true;
+        scrolling->event_handler().end_middle_button_scroll_for_press({});
+    }
+    TemporaryChange ending_scroll { m_press_ends_a_middle_button_scroll, ends_middle_button_scroll };
     auto pointer = mouse_pointer(root, position, screen_position);
-    auto result = pointer.event_handler.handle_mousedown(pointer.position, pointer.screen_position, button, buttons, modifiers, click_count, scrollbar_dragged_by_compositor, remote_target);
-    if (m_press_ends_a_middle_button_scroll && !middle_button_scrolling_navigable->has_been_destroyed())
-        middle_button_scrolling_navigable->event_handler().end_middle_button_scroll_for_press({});
-    m_press_ends_a_middle_button_scroll = false;
-    return result;
+    return pointer.event_handler.handle_mousedown(pointer.position, pointer.screen_position, button, buttons, modifiers, click_count, scrollbar_dragged_by_compositor, remote_target);
 }
 
 EventResult Page::handle_mousedown(DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, int click_count)
 {
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     return handle_mousedown(local_traversable(), position, screen_position, button, buttons, modifiers, click_count, {}, nullptr);
 }
 
@@ -616,6 +611,18 @@ void Page::set_hover_reporting_navigable(Badge<EventHandler>, GC::Ptr<HTML::Loca
 void Page::set_middle_button_scrolling_navigable(Badge<EventHandler>, GC::Ptr<HTML::LocalNavigable> navigable)
 {
     m_middle_button_scrolling_navigable = navigable;
+    if (navigable)
+        m_middle_button_scroll_input_event_id = navigable->event_handler().handling_input_event_id();
+    else if (auto id = exchange(m_middle_button_scroll_input_event_id, 0))
+        client().page_did_stop_middle_button_scroll(id);
+}
+
+void Page::end_middle_button_scroll_for_press(u64 input_event_id)
+{
+    if (input_event_id != m_middle_button_scroll_input_event_id)
+        return;
+    if (auto scrolling = m_middle_button_scrolling_navigable; scrolling && !scrolling->has_been_destroyed())
+        scrolling->event_handler().end_middle_button_scroll_for_press({});
 }
 
 // NB: A pointer capture ends as the pointer is locked, as if the page released it.
@@ -643,6 +650,8 @@ EventResult Page::handle_mousemove(HTML::LocalNavigable& root, DevicePixelPoint 
 
 EventResult Page::handle_mousemove(DevicePixelPoint position, DevicePixelPoint screen_position, unsigned buttons, unsigned modifiers)
 {
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     return handle_mousemove(local_traversable(), position, screen_position, buttons, modifiers, nullptr);
 }
 
@@ -653,6 +662,8 @@ EventResult Page::handle_mouseleave(HTML::LocalNavigable& root)
 
 EventResult Page::handle_mouseleave()
 {
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     return handle_mouseleave(local_traversable());
 }
 
@@ -672,15 +683,93 @@ EventResult Page::handle_mousecancel(HTML::LocalNavigable& root)
 
 EventResult Page::handle_mousecancel()
 {
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     return handle_mousecancel(local_traversable());
 }
 
-bool Page::select_word_for_dictionary_lookup(DevicePixelPoint position)
+static WebView::DictionaryLookupTextStyle dictionary_lookup_text_style_from_layout_node(Layout::Node const& layout_node, double scale)
+{
+    auto const& font = layout_node.first_available_font();
+    return {
+        .font_family = MUST(font.family().view().to_utf8()),
+        .ui_point_size = font.pixel_size() * static_cast<float>(scale),
+        .optical_size = font.variation_settings().axes.get(Gfx::FourCC("opsz")),
+        .weight = font.weight(),
+        .slope = font.slope(),
+    };
+}
+
+static Layout::Node const* layout_node_for_dictionary_lookup(DOM::Node const& node)
+{
+    Layout::ForcedReadScope read { node.document() };
+    for (auto const* current = &node; current; current = current->parent_or_shadow_host_node()) {
+        auto const* layout_node = current->layout_node(read);
+        if (layout_node && layout_node->has_style_or_parent_with_style())
+            return layout_node;
+    }
+
+    return nullptr;
+}
+
+static Optional<Gfx::IntPoint> dictionary_lookup_baseline_origin(DOM::Range const& range, Gfx::DoubleRect const& rect, Page& page, Layout::Node const& layout_node)
+{
+    auto navigable = range.start_container()->document().navigable();
+    if (!navigable || rect.width() <= 0 || rect.height() <= 0)
+        return {};
+
+    auto const& font = layout_node.first_available_font();
+    CSSPixelPoint baseline_origin {
+        CSSPixels::nearest_value_for(rect.x()),
+        CSSPixels::nearest_value_for(rect.y() + font.pixel_metrics().ascent),
+    };
+    return page.css_to_device_point(navigable->to_page_position(baseline_origin)).to_type<int>();
+}
+
+Optional<WebView::DictionaryLookup> Page::dictionary_lookup(Optional<DevicePixelPoint> position)
 {
     auto navigable = hosted_focused_navigable();
     if (!navigable)
-        return false;
-    return navigable->local_root()->event_handler().select_word_for_dictionary_lookup(device_to_css_point(position));
+        return {};
+
+    GC::Ptr<DOM::Range> range;
+    Utf16String text;
+    if (position.has_value()) {
+        range = navigable->local_root()->event_handler().dictionary_lookup_range_at(device_to_css_point(*position));
+        if (!range)
+            return {};
+        text = Utf16String::adopt_raw(DOM::RustFFI::rust_editing_serialize_range_as_plain_text_for_clipboard(range.ptr()));
+    } else {
+        text = navigable->selected_text();
+        if (auto document = navigable->active_document())
+            range = document->get_selection()->range();
+    }
+    if (text.is_empty())
+        return {};
+
+    // Computing the range's rect can update layout, which can replace the layout node found below.
+    Optional<Gfx::DoubleRect> range_rect;
+    if (range)
+        range_rect = range->bounding_client_rect();
+
+    auto const* layout_node = range ? layout_node_for_dictionary_lookup(range->start_container()) : nullptr;
+    if (!layout_node) {
+        if (auto document = navigable->active_document(); document && document->active_element())
+            layout_node = layout_node_for_dictionary_lookup(*document->active_element());
+    }
+
+    WebView::DictionaryLookup lookup;
+    lookup.text = text.to_utf8();
+    if (layout_node) {
+        // The word is drawn over the page as the user sees it, which the local root's visual viewport may magnify.
+        auto scale = client().zoom_level();
+        if (auto local_root_document = navigable->local_root()->active_document())
+            scale *= local_root_document->visual_viewport()->scale();
+        lookup.style = dictionary_lookup_text_style_from_layout_node(*layout_node, scale);
+        if (range)
+            lookup.baseline_origin = dictionary_lookup_baseline_origin(*range, *range_rect, *this, *layout_node);
+    }
+    return lookup;
 }
 
 UniqueNodeID Page::node_id_at_position(DevicePixelPoint position)
@@ -704,6 +793,8 @@ EventResult Page::handle_mousewheel(HTML::LocalNavigable& root, DevicePixelPoint
 
 EventResult Page::handle_mousewheel(DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, double wheel_delta_x, double wheel_delta_y, double wheel_tick_120ths_x, double wheel_tick_120ths_y, Web::WheelDeltaPrecision wheel_delta_precision, Web::ScrollGesturePhase scroll_gesture_phase, bool async_scroll_performed_default_action, Optional<AsyncScrollOperation>* async_scroll_operation)
 {
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     return handle_mousewheel(local_traversable(), position, screen_position, button, buttons, modifiers, wheel_delta_x, wheel_delta_y, wheel_tick_120ths_x, wheel_tick_120ths_y, wheel_delta_precision, scroll_gesture_phase, async_scroll_performed_default_action, async_scroll_operation, nullptr, {});
 }
 
@@ -714,6 +805,8 @@ EventResult Page::handle_drag_and_drop_event(HTML::LocalNavigable& root, DragEve
 
 EventResult Page::handle_drag_and_drop_event(DragEvent::Type type, DevicePixelPoint position, DevicePixelPoint screen_position, unsigned button, unsigned buttons, unsigned modifiers, Vector<HTML::SelectedFile> files)
 {
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     return handle_drag_and_drop_event(local_traversable(), type, position, screen_position, button, buttons, modifiers, move(files));
 }
 
@@ -732,6 +825,8 @@ EventResult Page::handle_pinch_event(DevicePixelPoint position, unsigned modifie
         .modifiers = static_cast<UIEvents::KeyModifier>(modifiers),
         .scale_delta = scale,
     };
+    if (!has_local_traversable())
+        return EventResult::Dropped;
     auto result = handle_pinch_event(local_traversable(), event, nullptr);
     if (result != EventResult::Accepted)
         return result;
@@ -741,7 +836,7 @@ EventResult Page::handle_pinch_event(DevicePixelPoint position, unsigned modifie
     return handle_pinch_event(local_traversable(), event, nullptr);
 }
 
-EventResult Page::handle_keydown(UIEvents::KeyCode key, unsigned modifiers, u32 code_point, bool repeat, bool should_insert_text, bool async_scroll_performed_default_action, ReadonlySpan<TextEditingCommand> editing_commands, bool native_editing_binding_resolved, Optional<u64> user_input_scroll_count_with_nothing_to_scroll, UIEvents::KeyCode physical_key)
+EventResult Page::handle_keydown(UIEvents::KeyCode key, unsigned modifiers, u32 code_point, bool repeat, bool should_insert_text, bool async_scroll_performed_default_action, ReadonlySpan<TextEditingCommand> editing_commands, bool native_editing_binding_resolved, Optional<u64> user_input_scroll_count_with_nothing_to_scroll, UIEvents::KeyCode physical_key, UIEvents::KeyCode unmodified_key)
 {
     // The compositor forwards these updates ahead of keyboard events. Both DOM listeners and a main-thread
     // fallback default action must observe the offsets that have already been presented.
@@ -755,16 +850,16 @@ EventResult Page::handle_keydown(UIEvents::KeyCode key, unsigned modifiers, u32 
     if (user_input_scroll_count_with_nothing_to_scroll.has_value()
         && navigable->local_root()->compositor_user_input_scroll_count() > *user_input_scroll_count_with_nothing_to_scroll)
         async_scroll_performed_default_action = true;
-    return navigable->event_handler().handle_keydown(key, modifiers, code_point, repeat, should_insert_text, async_scroll_performed_default_action, editing_commands, native_editing_binding_resolved, physical_key);
+    return navigable->event_handler().handle_keydown(key, modifiers, code_point, repeat, should_insert_text, async_scroll_performed_default_action, editing_commands, native_editing_binding_resolved, physical_key, unmodified_key);
 }
 
-EventResult Page::handle_keyup(UIEvents::KeyCode key, unsigned modifiers, u32 code_point, bool repeat, UIEvents::KeyCode physical_key)
+EventResult Page::handle_keyup(UIEvents::KeyCode key, unsigned modifiers, u32 code_point, bool repeat, UIEvents::KeyCode physical_key, UIEvents::KeyCode unmodified_key)
 {
     auto navigable = hosted_focused_navigable();
     if (!navigable)
         return EventResult::Dropped;
     navigable->local_root()->adopt_pending_async_scroll_offsets(Compositing::AsyncScrollUpdateFreshness::Pushed);
-    return navigable->event_handler().handle_keyup(key, modifiers, code_point, repeat, physical_key);
+    return navigable->event_handler().handle_keyup(key, modifiers, code_point, repeat, physical_key, unmodified_key);
 }
 
 void Page::handle_gamepad_connected(Gamepad::GamepadDescription const& description)
@@ -836,7 +931,7 @@ void Page::keyboard_scroll_editability_changed(DOM::Document& document)
 {
     if (m_keyboard_scroll_state_is_current && has_local_traversable()
         && local_traversable()->active_document().ptr() == &document
-        && m_keyboard_scroll_focus_is_editable != (document.active_input_events_target() != nullptr))
+        && m_keyboard_scroll_focus_is_editable != (DOM::RustFFI::rust_html_active_input_events_target(&document, nullptr) != nullptr))
         invalidate_compositor_keyboard_scroll_state();
 }
 
@@ -848,7 +943,7 @@ Compositing::KeyboardScrollState Page::take_keyboard_scroll_state_for_compositor
     m_keyboard_scroll_event_path = move(snapshot.event_path);
     m_keyboard_scroll_dom_target = snapshot.scroll_target;
     auto document = local_traversable()->active_document();
-    m_keyboard_scroll_focus_is_editable = document && document->active_input_events_target();
+    m_keyboard_scroll_focus_is_editable = document && DOM::RustFFI::rust_html_active_input_events_target(document.ptr(), nullptr);
     auto state = snapshot.state;
     state.generation = m_keyboard_scroll_state_generation;
     m_keyboard_scroll_state_is_scrollable = state.target.has_value();
@@ -1220,7 +1315,7 @@ GC::Ptr<HTML::LocalNavigable> Page::fullscreen_element_and_its_containers(GC::Re
         // 3. If element is this and this is an iframe element, then set element's iframe fullscreen flag.
         if (fullscreen_element == element && element_is_requested_element == ElementIsRequestedElement::Yes) {
             if (auto* iframe = as_if<HTML::HTMLIFrameElement>(*fullscreen_element))
-                iframe->set_iframe_fullscreen_flag(true);
+                DOM::RustFFI::rust_html_iframe_element_set_fullscreen_flag(iframe);
         }
 
         // 4. Fullscreen element within doc.
@@ -1421,10 +1516,10 @@ void Page::alert_closed()
     }
 }
 
-bool Page::did_request_before_unload(String const& source, HTML::EventLoop& event_loop)
+bool Page::did_request_before_unload(HTML::CrossProcessId check_id, String const& source, HTML::EventLoop& event_loop)
 {
     m_pending_dialog = PendingDialog::BeforeUnload;
-    m_client->page_did_request_before_unload(source);
+    m_client->page_did_request_before_unload(check_id, source);
 
     return spin_event_loop_until_dialog_closed<&Page::m_pending_before_unload_response>(*this, &event_loop);
 }
@@ -1621,26 +1716,83 @@ void Page::file_picker_closed(Span<HTML::SelectedFile> selected_files)
     }
 }
 
-void Page::did_request_select_dropdown(GC::Weak<HTML::HTMLSelectElement> target, HTML::CrossProcessId local_root_id, Web::CSSPixelPoint content_position, Web::CSSPixels minimum_width, Vector<Web::HTML::SelectItem> items)
+bool Page::did_request_select_dropdown(HTML::HTMLElement& target, Vector<HTML::SelectItem> items)
 {
-    if (m_pending_non_blocking_dialog == PendingNonBlockingDialog::None) {
-        m_pending_non_blocking_dialog = PendingNonBlockingDialog::Select;
-        m_pending_non_blocking_dialog_target = move(target);
-        m_client->page_did_request_select_dropdown(local_root_id, content_position, minimum_width, move(items));
-    }
-}
+    auto navigable = target.document().navigable();
+    if (!navigable)
+        return false;
+    CSSPixelRect rect;
+    DOM::RustFFI::rust_dom_element_bounding_client_rect(&target, &rect);
 
-void Page::select_dropdown_closed(Optional<u32> const& selected_item_id)
-{
+    // A picker left pending by a select that's gone, or by one in a document that's no longer fully active, blocks
+    // nothing: That select can't take the choice.
     if (m_pending_non_blocking_dialog == PendingNonBlockingDialog::Select) {
-        m_pending_non_blocking_dialog = PendingNonBlockingDialog::None;
-
-        if (m_pending_non_blocking_dialog_target) {
-            auto& select_element = as<HTML::HTMLSelectElement>(*m_pending_non_blocking_dialog_target);
-            select_element.did_select_item(selected_item_id);
+        auto pending_target = m_pending_non_blocking_dialog_target.ptr();
+        if (!pending_target || !pending_target->document().is_fully_active()) {
+            m_pending_non_blocking_dialog = PendingNonBlockingDialog::None;
             m_pending_non_blocking_dialog_target = nullptr;
+            m_select_dropdown_items.clear();
         }
     }
+
+    // The select whose picker shows sends its options again when they change.
+    bool updates_the_picker = m_pending_non_blocking_dialog == PendingNonBlockingDialog::Select && m_pending_non_blocking_dialog_target.ptr().ptr() == &target;
+    if (m_pending_non_blocking_dialog != PendingNonBlockingDialog::None && !updates_the_picker)
+        return false;
+    // A choice comes back with the ID of the request that showed its picker, so one made in a picker that has since
+    // closed doesn't reach the select of the next.
+    if (!updates_the_picker)
+        ++m_select_dropdown_request_id;
+    m_pending_non_blocking_dialog = PendingNonBlockingDialog::Select;
+    m_pending_non_blocking_dialog_target = GC::Weak<HTML::HTMLElement> { target };
+    m_select_dropdown_items = items;
+    auto style = target.computed_style();
+    auto item_font_size = style ? style->font_size() : CSS::InitialValues::font_size();
+    auto select_rect = navigable->to_page_rect(rect);
+    if (is<HTML::HTMLInputElement>(target)) {
+        m_last_select_dropdown_rect = Gfx::enclosing_int_rect(select_rect.to_type<float>() * client().device_pixels_per_css_pixel()).to_type<DevicePixels>();
+    } else {
+        m_last_select_dropdown_rect = css_to_device_rect(select_rect);
+        m_last_select_dropdown_rect.set_bottom(css_to_device_point(select_rect.bottom_left()).y());
+    }
+    m_client->page_did_request_select_dropdown(m_select_dropdown_request_id, navigable->local_root()->id(), m_last_select_dropdown_rect, item_font_size, move(items));
+    return true;
+}
+
+void Page::close_select_dropdown_of(HTML::HTMLElement const& select)
+{
+    if (m_pending_non_blocking_dialog != PendingNonBlockingDialog::Select || m_pending_non_blocking_dialog_target.ptr().ptr() != &select)
+        return;
+    m_pending_non_blocking_dialog = PendingNonBlockingDialog::None;
+    m_pending_non_blocking_dialog_target = nullptr;
+    m_select_dropdown_items.clear();
+    m_client->page_did_close_select_dropdown();
+}
+
+void Page::select_dropdown_closed(u64 request_id, Optional<u32> const& selected_item_id)
+{
+    if (m_pending_non_blocking_dialog != PendingNonBlockingDialog::Select || request_id != m_select_dropdown_request_id)
+        return;
+
+    m_pending_non_blocking_dialog = PendingNonBlockingDialog::None;
+    auto target = m_pending_non_blocking_dialog_target.ptr();
+    m_pending_non_blocking_dialog_target = nullptr;
+    auto items = move(m_select_dropdown_items);
+    if (!target)
+        return;
+
+    if (auto* input = as_if<HTML::HTMLInputElement>(*target)) {
+        input->set_is_open(false);
+        for (auto const& item : items) {
+            auto const& suggestion = item.get<HTML::DataListSuggestion>();
+            if (suggestion.id == selected_item_id) {
+                input->did_choose_data_list_suggestion(suggestion.value);
+                break;
+            }
+        }
+        return;
+    }
+    DOM::RustFFI::rust_html_select_did_select_item(&as<HTML::HTMLSelectElement>(*target), selected_item_id.has_value(), selected_item_id.value_or(0));
 }
 
 void Page::request_clipboard_entries_for_paste(ClipboardRequest request)
@@ -1659,7 +1811,7 @@ void Page::request_clipboard_entries(ClipboardRequest request, HTML::CrossProces
     client().page_did_request_clipboard_entries(request_id, reading_document_id);
 }
 
-void Page::retrieved_clipboard_entries(u64 request_id, Vector<Clipboard::SystemClipboardItem> items)
+void Page::retrieved_clipboard_entries(u64 request_id, Optional<Vector<Clipboard::SystemClipboardItem>> items)
 {
     if (auto request = m_pending_clipboard_requests.take(request_id); request.has_value())
         (*request)->function()(move(items));
@@ -1752,7 +1904,7 @@ static bool writing_suggestions_are_settled(Page& page)
         return false;
     for (auto const& navigable : page.hosted_navigables()) {
         if (auto document = navigable->active_document()) {
-            if (auto* controller = document->writing_suggestion_controller_if_exists(); controller && !controller->is_settled())
+            if (!DOM::RustFFI::rust_editing_writing_suggestions_are_settled(document.ptr()))
                 return false;
         }
     }
@@ -1780,7 +1932,7 @@ static bool spell_checking_is_settled(Page& page)
         return false;
     for (auto const& navigable : page.hosted_navigables()) {
         if (auto document = navigable->active_document()) {
-            if (auto* controller = document->spell_check_controller_if_exists(); controller && !controller->is_settled())
+            if (!DOM::RustFFI::rust_editing_spell_checking_is_settled(document.ptr()))
                 return false;
         }
     }
@@ -1803,11 +1955,11 @@ void Page::replace_context_menu_misspelling(Utf16String const& replacement)
         return;
     auto& document = text->document();
     auto* navigable = as_if<HTML::LocalNavigable>(document.navigable().ptr());
-    auto* target = document.active_input_events_target(text.ptr());
+    GC::Ptr<DOM::Node> target = DOM::RustFFI::rust_html_active_input_events_target(&document, text.ptr());
     if (!navigable || !target)
         return;
-    target->set_selection_anchor(*text, misspelling.start);
-    target->set_selection_focus(*text, misspelling.end);
+    DOM::RustFFI::rust_html_input_events_target_edit(target.ptr(), DOM::RustFFI::InputEventsTargetCommand::SetSelectionAnchor, text.ptr(), static_cast<u32>(misspelling.start), nullptr, nullptr, 0);
+    DOM::RustFFI::rust_html_input_events_target_edit(target.ptr(), DOM::RustFFI::InputEventsTargetCommand::SetSelectionFocus, text.ptr(), static_cast<u32>(misspelling.end), nullptr, nullptr, 0);
     (void)navigable->event_handler().insert_replacement_text(replacement);
 }
 
@@ -1818,7 +1970,7 @@ void Page::accept_spelling_word(Utf16String const& word)
     m_accepted_spelling_words.set(word);
     for (auto const& navigable : hosted_navigables()) {
         if (auto document = navigable->active_document(); document && document->has_spelling_markers())
-            document->spelling_markers().remove_markers_for_word(word);
+            DOM::RustFFI::rust_editing_remove_spelling_markers_for_word(document.ptr(), word.raw_identity());
     }
 }
 
@@ -2184,6 +2336,22 @@ void Page::sync_media_element_video_sink_ticking(ReadonlySpan<GC::Root<DOM::Docu
     });
 }
 
+void Page::hold_screenshot_until_finished(Compositing::ScreenshotRequestId request_id, Function<void(Page&)> name_frame_again)
+{
+    m_screenshots_held_until_finished.set(request_id, move(name_frame_again));
+}
+
+void Page::screenshot_finished(Compositing::ScreenshotRequestId request_id)
+{
+    m_screenshots_held_until_finished.remove(request_id);
+}
+
+void Page::cancel_screenshot(Compositing::ScreenshotRequestId request_id)
+{
+    m_screenshots_held_until_finished.remove(request_id);
+    client().page_did_cancel_screenshot(request_id);
+}
+
 void Page::when_compositor_reconnects(Function<void()> callback)
 {
     if (!m_compositor_lost) {
@@ -2205,6 +2373,9 @@ void Page::did_reconnect_compositor()
 
 void Page::did_finish_reconnecting_compositor()
 {
+    // The screenshots whose frames the callbacks below name are held anew, and aren't named twice.
+    auto held_screenshots = exchange(m_screenshots_held_until_finished, {});
+
     // The relaunched process can be lost too, and what hasn't run by then waits again, ahead of anything queued since.
     auto callbacks = exchange(m_waiting_for_compositor_reconnection, {});
     for (size_t i = 0; i < callbacks.size(); ++i) {
@@ -2214,10 +2385,15 @@ void Page::did_finish_reconnecting_compositor()
                 still_waiting.append(move(callbacks[i]));
             still_waiting.extend(move(m_waiting_for_compositor_reconnection));
             m_waiting_for_compositor_reconnection = move(still_waiting);
+            for (auto& [request_id, name_frame_again] : held_screenshots)
+                m_screenshots_held_until_finished.ensure(request_id, [&] { return move(name_frame_again); });
             return;
         }
         callbacks[i]();
     }
+
+    for (auto& [_, name_frame_again] : held_screenshots)
+        name_frame_again(*this);
 }
 
 void Page::restore_all_media_element_video_sinks()
@@ -2278,9 +2454,14 @@ void Page::prepare_canvas_contexts_for_compositing()
         offscreen_canvas->commit_to_placeholder();
 }
 
-void Page::notify_all_canvas_elements_of_lost_backing_storage()
+void Page::restore_lost_webgl_contexts()
 {
     web_webgl_restore_contexts_of_this_thread();
+}
+
+void Page::notify_all_canvas_elements_of_lost_backing_storage()
+{
+    restore_lost_webgl_contexts();
     for_each_canvas_element([](auto& canvas_element) {
         canvas_element.notify_compositor_backing_storage_lost();
     });
@@ -2312,7 +2493,7 @@ void Page::copy_context_menu_image()
         return;
     // NB: The copy holds the image's own pixels, which an image shown smaller than its natural size may only have once it
     //     is decoded at its full size, so that waits until the copy is asked for.
-    auto frame = image_element->default_image_frame();
+    auto frame = HTML::shown_image_of(*image_element)->default_frame();
     if (!frame.has_value())
         return;
     auto encoded = Gfx::PNGWriter::encode(*frame->bitmap_sharing_pixels());
@@ -2324,10 +2505,10 @@ void Page::copy_context_menu_image()
     client().page_did_insert_clipboard_item({ move(representations) }, "unspecified"sv, {});
 }
 
-void Page::did_request_media_context_menu(UniqueNodeID media_id, HTML::CrossProcessId local_root_id, CSSPixelPoint position, ByteString const& target, unsigned modifiers, MediaContextMenu const& menu, Optional<HTML::PreparedNavigationDescriptor> navigation)
+void Page::did_request_media_context_menu(UniqueNodeID media_id, HTML::CrossProcessId local_root_id, HTML::CrossProcessId navigable_id, CSSPixelPoint position, ByteString const& target, unsigned modifiers, MediaContextMenu const& menu, Optional<HTML::PreparedNavigationDescriptor> navigation)
 {
     m_media_context_menu_element_id = media_id;
-    client().page_did_request_media_context_menu(local_root_id, position, target, modifiers, menu, move(navigation));
+    client().page_did_request_media_context_menu(local_root_id, navigable_id, position, target, modifiers, menu, move(navigation));
 }
 
 void Page::toggle_media_play_state()
@@ -2505,13 +2686,22 @@ void Page::invalidate_style_for_preference_change()
 
     auto invalidate_document = [](DOM::Document& document) {
         document.record_style_environment_change(DOM::StyleEnvironmentChange::ColorScheme | DOM::StyleEnvironmentChange::MediaFeatures);
-        document.set_needs_media_query_evaluation();
+        document.update_favicon(HTML::FaviconChangeCause::MediaQuery);
     };
 
     // Each page invalidates the documents it hosts.
     for (auto const& navigable : hosted_navigables()) {
-        if (auto document = navigable->active_document())
-            invalidate_document(*document);
+        auto document = navigable->active_document();
+        if (!document)
+            continue;
+        invalidate_document(*document);
+        // AD-HOC: A document of a page that is never rendered evaluates its media queries and reports their changes
+        //         without a rendering opportunity, as it would get none.
+        if (m_is_never_rendered) {
+            HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_settings_object(*document), GC::create_function(heap(), GC::captures(*document), [](auto& document) {
+                document.evaluate_media_queries_and_report_changes();
+            }));
+        }
     }
     m_client->request_frame();
 }
@@ -2759,13 +2949,7 @@ void Page::update_find_in_page_active_match(Vector<GC::Root<DOM::Range>> const& 
     // NB: Scroll the matched text itself into view. An element around it can be wider than the viewport, as a <pre> of
     //     long lines is, and then scrolling it into view leaves the match where it is.
     document.update_layout(DOM::UpdateLayoutReason::RangeGetClientRects);
-    Layout::ForcedReadScope read { document };
-    DOM::scroll_a_target_into_view(
-        read,
-        DOM::ScrollIntoViewTarget { current_range.ptr() },
-        DOM::Element::ScrollBehavior::Instant,
-        DOM::Element::ScrollLogicalPosition::Nearest,
-        DOM::Element::ScrollLogicalPosition::Nearest);
+    DOM::web_dom_scroll_into_view(nullptr, current_range.ptr(), Bindings::ScrollBehavior::Instant, Bindings::ScrollLogicalPosition::Nearest, Bindings::ScrollLogicalPosition::Nearest);
 }
 
 void Page::update_find_in_page_highlighted_matches(Vector<GC::Root<DOM::Range>> const& matches, bool highlight_all_matches)
@@ -2993,8 +3177,16 @@ void Page::set_find_in_page_active_match(GC::Ptr<DOM::Range> active_match)
 void Page::enqueue_fullscreen_enter(GC::Ref<DOM::Element> element, GC::Ref<DOM::Document> pending_doc, DOM::RequestFullscreenError error, GC::Ptr<WebIDL::Promise> promise, Fullscreen::RequestType request_type)
 {
     m_pending_fullscreen_operations.enqueue(PendingFullscreenEnter { element, pending_doc, error, promise, request_type });
-    // NOTE: Processing is deferred because the spec says "run the remaining steps in parallel",
-    //       meaning the caller's synchronous JS should complete before we process the operation.
+    // NB: If this request is first in line and must wait for the UI process, we can send it while the caller's
+    //     script is still running. Processing stops at step 8 until the UI process answers.
+    if (m_pending_fullscreen_operations.size() == 1
+        && error == DOM::RequestFullscreenError::False
+        && m_viewport_is_fullscreen == ViewportIsFullscreen::No) {
+        process_pending_fullscreen_operations();
+        return;
+    }
+
+    // NB: Otherwise defer processing so we don't settle the promise synchronously.
     Platform::EventLoopPlugin::the().deferred_invoke(GC::create_function(GC::Heap::the(), GC::captures(*this), [](Page& self) {
         self.process_pending_fullscreen_operations();
     }));
@@ -3178,6 +3370,11 @@ void Page::set_viewport_is_fullscreen(ViewportIsFullscreen is_fullscreen)
 {
     if (m_viewport_is_fullscreen == is_fullscreen)
         return;
+
+    // NB: Resolving a fullscreen promise can run script that reads the new viewport dimensions immediately.
+    if (has_local_traversable())
+        local_traversable()->take_viewport_size_held_for_rendering_update_in_flight();
+
     m_viewport_is_fullscreen = is_fullscreen;
     m_fullscreen_ipc_sent_to_ui = false;
     process_pending_fullscreen_operations();
@@ -3224,27 +3421,27 @@ Optional<MediaSession::MediaSessionState> PageClient::page_did_request_now_playi
     return {};
 }
 
-void PageClient::request_navigation_start(HTML::LocalNavigable&, NavigationTarget, URL::URL const&, Utf16String, Optional<HTML::NavigationStartRequest>)
+void PageClient::request_navigation_start(HTML::LocalNavigable&, URL::URL const&, Utf16String, Optional<HTML::NavigationStartRequest>)
 {
     VERIFY_NOT_REACHED();
 }
 
-void PageClient::changing_navigable_history_job_reached_population(HTML::CrossProcessId, HTML::CrossProcessId, HTML::NavigationSourceSnapshot)
+void PageClient::changing_navigable_history_job_reached_population(HTML::CrossProcessId, HTML::CrossProcessId, Optional<HTML::NavigationSourceSnapshot>)
 {
     VERIFY_NOT_REACHED();
 }
 
-NonnullRefPtr<Media::AudioOutputFactory> PageClient::create_audio_output_factory()
+Audio::PlaybackGroupId PageClient::audio_context_playback_group()
 {
     VERIFY_NOT_REACHED();
 }
 
-NonnullOwnPtr<MediaClient::RemotePlaybackManager> PageClient::create_media_playback_manager(Media::PlaybackMode)
+MediaClient::OwnedRemotePlaybackManager PageClient::create_media_playback_manager(MediaClient::PlaybackMode)
 {
     VERIFY_NOT_REACHED();
 }
 
-void PageClient::rebind_media_playback_manager(MediaClient::RemotePlaybackManager&)
+void PageClient::rebind_media_playback_manager(MediaClient::RemotePlaybackManager const&)
 {
     VERIFY_NOT_REACHED();
 }
@@ -3252,9 +3449,6 @@ void PageClient::rebind_media_playback_manager(MediaClient::RemotePlaybackManage
 // The UI process asks for the language of the tab's document, which a page hosting it answers.
 TranslationLanguageSample Page::translation_language_sample()
 {
-    // Enough text to tell its language by, but no more.
-    static constexpr size_t MAXIMUM_SAMPLE_LENGTH = 4096;
-
     TranslationLanguageSample sample;
     for (auto const& navigable : hosted_navigables()) {
         if (!navigable->is_top_level_traversable())
@@ -3268,30 +3462,20 @@ TranslationLanguageSample Page::translation_language_sample()
         }
         // NB: The sample is the text in the tree, rather than the rendered text, so taking it never lays the page out: It's
         //     taken from every page that loads, and a layout would change when the page itself sees its layout happen.
-        if (auto* body = document->body()) {
-            Utf16StringBuilder builder;
-            body->for_each_in_subtree([&](DOM::Node const& node) {
-                if (builder.length_in_code_units() >= MAXIMUM_SAMPLE_LENGTH)
-                    return TraversalDecision::Break;
-                if (auto const* element = as_if<DOM::Element>(node)) {
-                    if (first_is_one_of(element->local_name(), HTML::TagNames::script, HTML::TagNames::style, HTML::TagNames::template_, HTML::TagNames::noscript))
-                        return TraversalDecision::SkipChildrenAndContinue;
-                    return TraversalDecision::Continue;
-                }
-                if (auto const* text = as_if<DOM::Text>(node)) {
-                    builder.append(text->data());
-                    builder.append_code_point(' ');
-                }
-                return TraversalDecision::Continue;
-            });
-            auto text = builder.to_string();
-            if (text.length_in_code_units() > MAXIMUM_SAMPLE_LENGTH)
-                text = Utf16String::from_utf16(text.substring_view(0, MAXIMUM_SAMPLE_LENGTH));
-            sample.text = move(text);
-        }
+        if (auto* body = document->body())
+            sample.text = Utf16String::adopt_raw(DOM::RustFFI::rust_translation_language_sample_text(body));
         break;
     }
     return sample;
+}
+
+// NB: libweb_rust translates each document, see Rust/src/translation.rs.
+void Page::start_document_translation(DOM::Document& document)
+{
+    auto started = DOM::RustFFI::rust_translation_start(&document, m_translation_source_language->bytes(), m_translation_target_language->bytes());
+    document.update_has_mutation_listener();
+    if (started)
+        notify_translation_progress();
 }
 
 void Page::start_translation(String source_language, String target_language)
@@ -3303,7 +3487,7 @@ void Page::start_translation(String source_language, String target_language)
     // NB: A document still loading starts too: The text its parser adds later is translated as the page adds it.
     for (auto const& navigable : hosted_navigables()) {
         if (auto document = navigable->active_document())
-            document->document_translator().start(*m_translation_source_language, *m_translation_target_language);
+            start_document_translation(*document);
     }
     notify_translation_progress();
 }
@@ -3316,8 +3500,10 @@ void Page::stop_translation()
     m_translation_target_language.clear();
     m_translation_units_in_flight.clear();
     for (auto const& navigable : hosted_navigables()) {
-        if (auto document = navigable->active_document())
-            document->forget_document_translator();
+        if (auto document = navigable->active_document()) {
+            DOM::RustFFI::rust_translation_forget(document.ptr());
+            document->update_has_mutation_listener();
+        }
     }
 }
 
@@ -3327,15 +3513,19 @@ void Page::did_completely_load_document(DOM::Document& document)
 {
     auto navigable = document.navigable();
     if (is_translating() && navigable && !navigable->is_top_level_traversable())
-        document.document_translator().start(*m_translation_source_language, *m_translation_target_language);
+        start_document_translation(document);
 }
 
 void Page::did_translate(TranslatedUnit unit)
 {
     if (auto document = m_translation_units_in_flight.take(unit.id); document.has_value()) {
         if (auto strong_document = document->ptr()) {
-            if (auto* translator = strong_document->document_translator_if_exists())
-                translator->did_translate(unit);
+            Vector<DOM::RustFFI::FfiTranslationRun> runs;
+            if (unit.runs.has_value()) {
+                for (auto const& run : *unit.runs)
+                    runs.append({ run.text.raw_identity(), run.token, run.keep_as_is });
+            }
+            DOM::RustFFI::rust_translation_did_translate(strong_document.ptr(), unit.id, unit.runs.has_value(), runs.span());
         }
     }
     notify_translation_progress();
@@ -3349,23 +3539,26 @@ void Page::notify_translation_progress()
 
     while (is_translating() && m_translation_units_in_flight.size() < MAXIMUM_UNITS_IN_FLIGHT) {
         GC::Ptr<DOM::Document> best_document;
-        Optional<Translation::DocumentTranslator::Candidate> best_candidate;
+        Optional<u64> best_unit_id;
+        u64 best_priority = 0;
         for (auto const& navigable : hosted_navigables()) {
             auto document = navigable->active_document();
             if (!document)
                 continue;
-            auto* translator = document->document_translator_if_exists();
-            if (!translator || !translator->is_started())
-                continue;
-            auto candidate = translator->next_candidate();
-            if (candidate.has_value() && (!best_candidate.has_value() || candidate->priority < best_candidate->priority)) {
-                best_candidate = candidate;
+            u64 unit_id = 0;
+            u64 priority = 0;
+            if (DOM::RustFFI::rust_translation_next_candidate(document.ptr(), &unit_id, &priority) && (!best_unit_id.has_value() || priority < best_priority)) {
+                best_unit_id = unit_id;
+                best_priority = priority;
                 best_document = document;
             }
         }
-        if (!best_candidate.has_value())
+        if (!best_unit_id.has_value())
             break;
-        auto unit = best_document->document_translator().take_unit_for_translation(best_candidate->unit_id);
+        TranslationUnit unit { *best_unit_id, {} };
+        DOM::RustFFI::rust_translation_take_unit(best_document.ptr(), unit.id, &unit.runs, [](void* runs, size_t text, u32 token, bool keep_as_is) {
+            static_cast<Vector<TranslationRun>*>(runs)->append({ Utf16String::from_raw(text), token, keep_as_is });
+        });
         m_translation_units_in_flight.set(unit.id, *best_document);
         client().page_did_request_translation(unit);
     }
@@ -3373,14 +3566,68 @@ void Page::notify_translation_progress()
     if (m_translation_settled_callbacks.is_empty() || !is_translating() || !m_translation_units_in_flight.is_empty())
         return;
     for (auto const& navigable : hosted_navigables()) {
-        if (auto document = navigable->active_document()) {
-            if (auto* translator = document->document_translator_if_exists(); translator && !translator->is_settled())
-                return;
-        }
+        if (auto document = navigable->active_document(); document && !DOM::RustFFI::rust_translation_is_settled(document.ptr()))
+            return;
     }
     GC::RootVector callbacks { exchange(m_translation_settled_callbacks, {}) };
     for (auto& callback : callbacks)
         callback->function()();
+}
+
+extern "C" {
+
+u64 web_page_allocate_translation_unit_id(DOM::Node const* document);
+bool web_page_translation_viewport_rect(DOM::Node const* document, CSSPixelRect* rect);
+void web_page_schedule_translation_rescan(DOM::Node const* node);
+// For the Rust bindings of Internals, see Bindings/Rust/src/internals/internals.rs.
+size_t web_page_client_make_request_for_testing(HTML::Window& window, ReadonlyBytes action, ReadonlySpan<size_t> arguments);
+void web_page_client_request_extension_change_for_testing(HTML::Window& window, size_t action, size_t argument, GC::Cell& cell, void (*on_answer)(GC::Cell*, size_t answer));
+
+u64 web_page_allocate_translation_unit_id(DOM::Node const* document)
+{
+    return const_cast<DOM::Document&>(document->document()).page().allocate_translation_unit_id();
+}
+
+bool web_page_translation_viewport_rect(DOM::Node const* document, CSSPixelRect* rect)
+{
+    auto navigable = document->document().navigable();
+    if (!navigable)
+        return false;
+    *rect = navigable->viewport_rect();
+    return true;
+}
+
+void web_page_schedule_translation_rescan(DOM::Node const* node)
+{
+    auto& document = const_cast<DOM::Document&>(node->document());
+    HTML::queue_global_task(HTML::Task::Source::DOMManipulation, HTML::relevant_settings_object(document), GC::create_function(document.heap(), GC::captures(GC::Weak<DOM::Document> { document }), [](auto& document) {
+        auto strong_document = document.ptr();
+        if (strong_document && DOM::RustFFI::rust_translation_rescan(strong_document.ptr()))
+            strong_document->page().notify_translation_progress();
+    }));
+}
+
+// Has the page client of the window make the request of a test with the arguments, AK::Utf16Strings that the caller
+// gives up, and gives up the answer, an AK::Utf16String.
+size_t web_page_client_make_request_for_testing(HTML::Window& window, ReadonlyBytes action, ReadonlySpan<size_t> arguments)
+{
+    Vector<String> utf8_arguments;
+    utf8_arguments.ensure_capacity(arguments.size());
+    for (auto argument : arguments)
+        utf8_arguments.unchecked_append(Utf16String::adopt_raw(argument).to_utf8());
+    auto answer = window.page().client().page_did_make_request_for_testing(StringView { action }, utf8_arguments);
+    return Utf16String::from_utf8_without_validation(answer.bytes_as_string_view()).into_raw();
+}
+
+// Has the page client of the window make the request of a test that the browser answers later, with the action and the
+// argument, AK::Utf16Strings that the caller gives up. The answer, an AK::Utf16String that the callee gives up, calls
+// back with the cell, which lives until then.
+void web_page_client_request_extension_change_for_testing(HTML::Window& window, size_t action, size_t argument, GC::Cell& cell, void (*on_answer)(GC::Cell*, size_t answer))
+{
+    window.page().client().page_did_request_extension_change_for_testing(Utf16String::adopt_raw(action).to_utf8(), Utf16String::adopt_raw(argument).to_utf8(), GC::create_function(window.heap(), GC::captures(GC::Ref { cell }, on_answer), [](auto& cell, auto& on_answer, String answer) {
+        on_answer(cell.ptr(), Utf16String::from_utf8(answer).into_raw());
+    }));
+}
 }
 
 void Page::request_translation_for_testing(String const& target_language)
@@ -3394,7 +3641,7 @@ void Page::when_translation_settled(GC::Ref<GC::Function<void()>> callback)
     notify_translation_progress();
 }
 
-NonnullRefPtr<Camera::CaptureStream::CreatePromise> PageClient::create_camera_capture_stream(StringView, Camera::StreamRequest, Camera::CaptureStream::FrameCallback)
+NonnullRefPtr<Camera::CaptureStream::CreatePromise> PageClient::create_camera_capture_stream(StringView, Camera::StreamRequest)
 {
     return Camera::CaptureStream::CreatePromise::rejected(Error::from_errno(EIO));
 }

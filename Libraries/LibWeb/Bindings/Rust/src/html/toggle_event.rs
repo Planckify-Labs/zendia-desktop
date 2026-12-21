@@ -8,19 +8,20 @@
 //! ToggleEvent, https://html.spec.whatwg.org/multipage/interaction.html#toggleevent
 
 use core::ffi::c_void;
-use core::ptr::NonNull;
+use core::mem::offset_of;
 
 use ak::Utf16String;
 use libjs_rust::api::{Trace, Vm};
 
+use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::CppInterface;
 use crate::bindings::cpp_cell::{CppCell, LentCppCell, cpp_class};
-use crate::bindings::event_target::{CppEvent, current_high_resolution_time};
-use crate::bindings::interface::{Ref, Wrappable, allocate};
+use crate::bindings::event_target::current_high_resolution_time;
+use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate, cell_into_abi};
 use crate::bindings::lent_string::LentUtf16FlyString;
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
 use crate::css::css_rule::wrap_cpp_cell;
-use crate::dom::event::EventInit;
+use crate::dom::event::{Event, EventInit};
 
 /// The dictionary ToggleEventInit of HTML/ToggleEvent.idl.
 pub(crate) struct ToggleEventInit {
@@ -32,18 +33,23 @@ pub(crate) struct ToggleEventInit {
 
 // https://html.spec.whatwg.org/multipage/interaction.html#toggleevent
 #[derive(Trace)]
+#[repr(C)]
 pub(crate) struct ToggleEvent {
-    event: CppEvent,
+    event: Event,
     old_state: Utf16String,
     new_state: Utf16String,
     source: Option<CppCell>,
 }
 
-impl Wrappable for ToggleEvent {
-    fn cpp_parent(&self) -> Option<NonNull<c_void>> {
-        self.event.as_cpp_parent()
+impl Inherits<Event> for ToggleEvent {
+    const PARENT_IS_AT_START: bool = offset_of!(Self, event) == 0;
+
+    fn parent(&self) -> &Event {
+        &self.event
     }
 }
+
+impl Wrappable for ToggleEvent {}
 
 impl ToggleEvent {
     fn create(
@@ -55,25 +61,17 @@ impl ToggleEvent {
         new_state: Utf16String,
         source: Option<CppCell>,
     ) -> Ref<ToggleEvent> {
-        let event = CppEvent::create_for_owner_at(
-            time_stamp,
-            event_name,
-            event_init.bubbles,
-            event_init.cancelable,
-            event_init.composed,
-        );
-        let object = allocate(vm, |_| ToggleEvent {
+        let event = Event::new_at::<ToggleEvent>(time_stamp, event_name, event_init);
+        allocate(vm, |_| ToggleEvent {
             event,
             old_state,
             new_state,
             source,
-        });
-        object.event.set_owner(object);
-        object
+        })
     }
 
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         r#type: Utf16String,
         event_init_dict: ToggleEventInit,
     ) -> WebIdlResult<Ref<ToggleEvent>> {
@@ -89,22 +87,18 @@ impl ToggleEvent {
         ))
     }
 
-    pub(crate) fn event(&self) -> &CppEvent {
-        &self.event
-    }
-
     // https://html.spec.whatwg.org/multipage/interaction.html#dom-toggleevent-oldstate
-    pub(crate) fn old_state(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn old_state(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.old_state.clone())
     }
 
     // https://html.spec.whatwg.org/multipage/interaction.html#dom-toggleevent-newstate
-    pub(crate) fn new_state(&self, _: &mut CallContext) -> WebIdlResult<Utf16String> {
+    pub(crate) fn new_state(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Utf16String> {
         Ok(self.new_state.clone())
     }
 
     // https://html.spec.whatwg.org/multipage/interaction.html#dom-toggleevent-source
-    pub(crate) fn source(&self, cx: &mut CallContext) -> WebIdlResult<Option<CppInterface>> {
+    pub(crate) fn source(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<Option<CppInterface>> {
         // The source getter steps are to return the result of retargeting source against this's currentTarget.
         Ok(self.source.as_ref().map(|source| {
             let source = self.event.retarget_against_current_target(source);
@@ -113,7 +107,6 @@ impl ToggleEvent {
     }
 }
 
-/// The Event of a new trusted ToggleEvent, for the implementation to fire.
 #[allow(clippy::too_many_arguments, reason = "C++ passes each member of the dictionary")]
 #[unsafe(no_mangle)]
 pub extern "C" fn web_rust_toggle_event_create(
@@ -137,5 +130,5 @@ pub extern "C" fn web_rust_toggle_event_create(
     let new_state: Utf16String = new_state.to_utf16_fly_string().into();
     let source = source.map(CppCell::from_lent);
     let event = ToggleEvent::create(vm, time_stamp, &r#type, &event_init, old_state, new_state, source);
-    event.event().as_ptr()
+    cell_into_abi(event)
 }

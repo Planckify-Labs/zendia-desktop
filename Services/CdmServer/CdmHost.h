@@ -21,8 +21,8 @@
 #include <AK/Weakable.h>
 #include <AK/kmalloc.h>
 #include <CdmServer/CdmApi.h>
+#include <CdmServer/SampleEncryption.h>
 #include <LibCore/Timer.h>
-#include <LibMediaCodecs/SampleEncryption.h>
 
 namespace CdmServer {
 

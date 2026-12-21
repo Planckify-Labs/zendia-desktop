@@ -6,15 +6,15 @@
 
 //! PushSubscriptionChangeEvent, https://w3c.github.io/push-api/#pushsubscriptionchangeevent-interface
 
-use core::ffi::c_void;
-use core::ptr::NonNull;
+use core::mem::offset_of;
 
 use ak::Utf16String;
 use libjs_rust::api::{Gc, Realm, Trace, Vm};
 
-use crate::bindings::event_target::CppEvent;
+use crate::bindings::WebIdlResult;
 use crate::bindings::interface::{Inherits, Ref, Wrappable, allocate};
-use crate::bindings::{CallContext, WebIdlResult};
+use crate::bindings::world::BrandedCallContext;
+use crate::dom::event::Event;
 use crate::push::push_subscription::PushSubscription;
 use crate::service_worker::extendable_event::{ExtendableEvent, ExtendableEventInit};
 
@@ -26,19 +26,18 @@ pub(crate) struct PushSubscriptionChangeEventInit {
 }
 
 #[derive(Trace)]
+#[repr(C)]
 pub(crate) struct PushSubscriptionChangeEvent {
     extendable_event: ExtendableEvent,
     new_subscription: Option<Ref<PushSubscription>>,
     old_subscription: Option<Ref<PushSubscription>>,
 }
 
-impl Wrappable for PushSubscriptionChangeEvent {
-    fn cpp_parent(&self) -> Option<NonNull<c_void>> {
-        self.extendable_event.cpp_parent()
-    }
-}
+impl Wrappable for PushSubscriptionChangeEvent {}
 
 impl Inherits<ExtendableEvent> for PushSubscriptionChangeEvent {
+    const PARENT_IS_AT_START: bool = offset_of!(Self, extendable_event) == 0;
+
     fn parent(&self) -> &ExtendableEvent {
         &self.extendable_event
     }
@@ -53,28 +52,16 @@ impl PushSubscriptionChangeEvent {
         new_subscription: Option<Ref<PushSubscription>>,
         old_subscription: Option<Ref<PushSubscription>>,
     ) -> Ref<Self> {
-        let event = CppEvent::create_for_owner(
-            realm,
-            event_type,
-            event_init.parent.bubbles,
-            event_init.parent.cancelable,
-            event_init.parent.composed,
-        );
-        let object = allocate(vm, |_| Self {
-            extendable_event: ExtendableEvent::new(vm, event),
+        let event = Event::new::<Self>(realm, event_type, &event_init.parent);
+        allocate(vm, |_| Self {
+            extendable_event: ExtendableEvent::new(event),
             new_subscription,
             old_subscription,
-        });
-        object.extendable_event.event().set_owner(object);
-        object
-    }
-
-    pub(crate) fn event(&self) -> &CppEvent {
-        self.extendable_event.event()
+        })
     }
 
     pub(crate) fn construct(
-        cx: &mut CallContext,
+        cx: &BrandedCallContext<'_>,
         r#type: Utf16String,
         event_init_dict: PushSubscriptionChangeEventInit,
     ) -> WebIdlResult<Ref<Self>> {
@@ -89,12 +76,12 @@ impl PushSubscriptionChangeEvent {
     }
 
     // https://w3c.github.io/push-api/#dom-pushsubscriptionchangeevent-newsubscription
-    pub(crate) fn new_subscription(&self, _: &mut CallContext) -> WebIdlResult<Option<Ref<PushSubscription>>> {
+    pub(crate) fn new_subscription(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<Ref<PushSubscription>>> {
         Ok(self.new_subscription)
     }
 
     // https://w3c.github.io/push-api/#dom-pushsubscriptionchangeevent-oldsubscription
-    pub(crate) fn old_subscription(&self, _: &mut CallContext) -> WebIdlResult<Option<Ref<PushSubscription>>> {
+    pub(crate) fn old_subscription(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<Option<Ref<PushSubscription>>> {
         Ok(self.old_subscription)
     }
 }

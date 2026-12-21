@@ -76,6 +76,12 @@ dictionary MediaStreamConstraints {
     (boolean or MediaTrackConstraints) audio = false;
 };
 
+// Zendia: https://w3c.github.io/mediacapture-screen-share/#dom-displaymediastreamoptions
+dictionary DisplayMediaStreamOptions {
+    (boolean or MediaTrackConstraints) video = true;
+    (boolean or MediaTrackConstraints) audio = false;
+};
+
 // https://w3c.github.io/mediacapture-main/#dom-mediatracksupportedconstraints
 dictionary MediaTrackSupportedConstraints {
     boolean width = true;
