@@ -619,6 +619,34 @@ impl StubBackend {
         self.close_login_dropdown_of(tab_id);
     }
 
+    /// Moves the open login/autofill dropdown when its focused field shifts (scroll, resize, or CSS transition).
+    pub(super) fn on_field_anchor_changed(&self, tab_id: TabId, field_ref: u64, anchor: (i32, i32, i32, i32)) {
+        let updated = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(focused) = state.autofill_runtime.focused.as_mut()
+                && focused.tab_id == tab_id
+                && focused.field.field_ref == field_ref
+            {
+                focused.anchor = anchor;
+            }
+            if let Some(dropdown) = state.model.login_dropdown.as_mut()
+                && dropdown.tab_id == tab_id
+                && dropdown.field_ref == field_ref
+                && dropdown.anchor != anchor
+            {
+                dropdown.anchor = anchor;
+                Some(dropdown.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(dropdown) = updated {
+            self.bus.publish(Event::LoginDropdownChanged {
+                dropdown: Some(dropdown),
+            });
+        }
+    }
+
     fn close_login_dropdown_of(&self, tab_id: TabId) {
         let open = self
             .state
@@ -1248,6 +1276,17 @@ mod tests {
             0,
         );
         let dropdown = core.model().login_dropdown.clone().unwrap();
+        assert_eq!(dropdown.anchor, (0, 0, 100, 20));
+
+        // Moving a different field or tab must not disturb the open dropdown.
+        core.on_field_anchor_changed(tab, 999, (400, 50, 200, 40));
+        assert_eq!(core.model().login_dropdown.as_ref().unwrap().anchor, (0, 0, 100, 20));
+
+        // Moving the focused field updates the open dropdown anchor without replacing seq.
+        core.on_field_anchor_changed(tab, dropdown.field_ref, (520, 180, 240, 44));
+        let moved = core.model().login_dropdown.clone().unwrap();
+        assert_eq!(moved.anchor, (520, 180, 240, 44));
+        assert_eq!(moved.seq, dropdown.seq);
         assert_eq!(dropdown.entries.len(), 1);
         core.invoke(Command::LoginDropdownMove { delta: 1 }).unwrap();
         assert_eq!(core.model().login_dropdown.as_ref().unwrap().selected, Some(0));

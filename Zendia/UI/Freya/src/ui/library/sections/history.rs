@@ -11,13 +11,14 @@ use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::list_nav::scroll_item_into_view;
-use crate::ui::kit::{Icon, IconSize};
+use crate::ui::kit::{DEFAULT_OVERSCAN_PX, Icon, IconSize, build_prefix_tops, compute_variable_window};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::library::try_use_library_state;
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
+use std::rc::Rc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::history::{
     HistoryQuery, HistorySort, HistorySource, HistoryWhenFilter, build_history_row_context_menu, current_unix_secs,
@@ -137,17 +138,27 @@ impl Component for HistorySection {
 
         let mut nav_rows = Vec::new();
         let mut row_offsets: Vec<(String, f32, f32)> = Vec::new();
+        let mut flat_rows: Vec<HistoryFlatRow> = Vec::new();
+        let mut flat_heights: Vec<f32> = Vec::new();
         let mut y_cursor = 0.0f32;
         const ROW_HEIGHT: f32 = 54.0;
+        const ROW_STRIDE: f32 = ROW_HEIGHT + 2.0;
         const GROUP_HEADER_HEIGHT: f32 = 31.0;
         for group in &groups {
             if !group.title.is_empty() {
+                flat_rows.push(HistoryFlatRow::Header {
+                    key: group.key.clone(),
+                    title: group.title.clone(),
+                });
+                flat_heights.push(GROUP_HEADER_HEIGHT);
                 y_cursor += GROUP_HEADER_HEIGHT;
             }
             for entry in &group.entries {
                 let key = format!("history:{}", entry.id.0);
                 row_offsets.push((key.clone(), y_cursor, ROW_HEIGHT));
-                y_cursor += ROW_HEIGHT + 2.0;
+                flat_rows.push(HistoryFlatRow::Entry(entry.clone()));
+                flat_heights.push(ROW_STRIDE);
+                y_cursor += ROW_STRIDE;
                 nav_rows.push(LibraryNavRow::new(
                     key,
                     Some(Command::HistoryOpen {
@@ -158,8 +169,9 @@ impl Component for HistorySection {
                     }),
                 ));
             }
-            y_cursor += 2.0;
         }
+        let prefix_tops = Rc::new(build_prefix_tops(flat_heights));
+        let flat_rows = Rc::new(flat_rows);
         let content_height = y_cursor + 12.0;
         let active_nav_rows = if *filters_open.read() {
             LibrarySearchBar::filter_nav_rows(&filter_groups)
@@ -270,40 +282,15 @@ impl Component for HistorySection {
                 }))
                 .into_element()
         } else {
-            let mut list = rect()
-                .width(Size::fill())
-                .padding(Gaps::new(0.0, 10.0, 12.0, 10.0))
-                .spacing(2.0);
-            for group in groups {
-                let mut group_box = rect().key(group.key.clone()).width(Size::fill()).spacing(2.0);
-                if !group.title.is_empty() {
-                    group_box = group_box.child(
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(10.0, 8.0, 5.0, 8.0))
-                            .child(
-                                label()
-                                    .text(group.title)
-                                    .font_size(12.0)
-                                    .font_weight(FontWeight::BOLD)
-                                    .color(theme.color(ThemeRole::Text))
-                                    .opacity(0.6),
-                            ),
-                    );
-                }
-                for entry in group.entries {
-                    let row_key = format!("history:{}", entry.id.0);
-                    let focused = cursor_key.as_deref() == Some(row_key.as_str());
-                    group_box = group_box.child(HistoryRow {
-                        entry,
-                        focused,
-                        accel_held,
-                        key: DiffKey::from(&row_key),
-                    });
-                }
-                list = list.child(group_box);
+            HistoryVirtualList {
+                rows: flat_rows,
+                prefix_tops,
+                scroll: scroll_controller,
+                viewport_height: *viewport_height.read(),
+                cursor_key,
+                accel_held,
             }
-            list.into_element()
+            .into_element()
         };
 
         rect()
@@ -343,6 +330,85 @@ impl Component for HistorySection {
                             .child(list_body),
                     ),
             )
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum HistoryFlatRow {
+    Header { key: String, title: String },
+    Entry(HistoryEntry),
+}
+
+#[derive(Clone, PartialEq)]
+struct HistoryVirtualList {
+    rows: Rc<Vec<HistoryFlatRow>>,
+    prefix_tops: Rc<Vec<f32>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    cursor_key: Option<String>,
+    accel_held: State<bool>,
+}
+
+impl Component for HistoryVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_variable_window(&self.prefix_tops, scroll_y, self.viewport_height, DEFAULT_OVERSCAN_PX);
+
+        let mut slice = rect().width(Size::fill());
+        for idx in win.range {
+            match &self.rows[idx] {
+                HistoryFlatRow::Header { key, title } => {
+                    slice = slice.child(
+                        rect()
+                            .key(format!("hdr:{key}"))
+                            .width(Size::fill())
+                            .height(Size::px(31.0))
+                            .padding(Gaps::new(10.0, 8.0, 5.0, 8.0))
+                            .child(
+                                label()
+                                    .text(title.clone())
+                                    .font_size(12.0)
+                                    .font_weight(FontWeight::BOLD)
+                                    .color(theme.color(ThemeRole::Text))
+                                    .opacity(0.6),
+                            ),
+                    );
+                }
+                HistoryFlatRow::Entry(entry) => {
+                    let row_key = format!("history:{}", entry.id.0);
+                    let focused = self.cursor_key.as_deref() == Some(row_key.as_str());
+                    slice = slice.child(
+                        rect()
+                            .key(row_key.clone())
+                            .width(Size::fill())
+                            .height(Size::px(56.0))
+                            .padding(Gaps::new(0.0, 0.0, 2.0, 0.0))
+                            .child(HistoryRow {
+                                entry: entry.clone(),
+                                focused,
+                                accel_held: self.accel_held,
+                                key: DiffKey::from(&row_key),
+                            }),
+                    );
+                }
+            }
+        }
+
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(0.0, 10.0, 12.0, 10.0))
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
     }
 }
 

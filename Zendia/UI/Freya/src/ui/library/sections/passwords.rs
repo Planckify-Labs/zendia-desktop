@@ -16,7 +16,8 @@ use crate::ui::kit::Pressable;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::text_field::TextField;
 use crate::ui::kit::{
-    ConfirmationCard, Icon, IconSize, SelectionPlate, mix_color, surface_glass, use_interactive_feedback,
+    ConfirmationCard, DEFAULT_OVERSCAN_PX, Icon, IconSize, SelectionPlate, compute_fixed_window, mix_color,
+    scroll_item_into_view, surface_glass, use_interactive_feedback,
 };
 use crate::ui::library::nav::{LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
@@ -24,6 +25,7 @@ use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
 use freya::prelude::*;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::library::LibrarySection;
 use zendia_browser_core::passwords::{self, Login};
@@ -198,6 +200,8 @@ impl Component for LoginsPane {
         let unlock_text = use_state(String::new);
         let unlock_error = use_state(String::new);
         let mut confirm_remove_all = use_state(|| false);
+        let mut scroll_controller = use_scroll_controller(ScrollConfig::default);
+        let mut viewport_height = use_state(|| 480.0f32);
 
         let (logins, breached, locked, has_logins) = {
             let model = core.model().read();
@@ -257,6 +261,16 @@ impl Component for LoginsPane {
             seen_cursor.set(cursor_key.clone());
             if let Some(guid) = cursor_key.as_deref().and_then(|key| key.strip_prefix("login:")) {
                 pane.set(Pane::Login(guid.to_string()));
+                if let Some(idx) = listed.iter().position(|l| l.guid == guid) {
+                    let content_height = listed.len() as f32 * ROW_PITCH + 12.0;
+                    scroll_item_into_view(
+                        &mut scroll_controller,
+                        idx as f32 * ROW_PITCH,
+                        ROW_HEIGHT,
+                        *viewport_height.peek(),
+                        content_height,
+                    );
+                }
             }
         }
 
@@ -385,24 +399,6 @@ impl Component for LoginsPane {
             ResolvedScheme::Dark => crate::ui::liquid_glass::tokens::rgba(255.0, 255.0, 255.0, 0.13),
             ResolvedScheme::Light => crate::ui::liquid_glass::tokens::rgba(0.0, 0.0, 0.0, 0.1),
         };
-        let mut rows = rect().width(Size::fill()).spacing(ROW_PITCH - ROW_HEIGHT);
-        for login in &listed {
-            let guid = login.guid.clone();
-            rows = rows.child(
-                LoginRow {
-                    login: login.clone(),
-                    alert: alert_for(login, &breached, &reused),
-                    selected: matches!(&shown_pane, Pane::Login(g) | Pane::Editing(Some(g)) if *g == guid),
-                    cursor: cursor_key.as_deref() == Some(&format!("login:{guid}")),
-                    on_select: EventHandler::new(move |_| {
-                        let mut pane = pane;
-                        pane.set(Pane::Login(guid.clone()));
-                    }),
-                    key: DiffKey::None,
-                }
-                .key(&login.guid),
-            );
-        }
         let list_body = if listed.is_empty() {
             rect()
                 .width(Size::fill())
@@ -435,20 +431,27 @@ impl Component for LoginsPane {
                 )
                 .into_element()
         } else {
-            rect()
-                .width(Size::fill())
-                .padding(Gaps::new(4.0, 8.0, 8.0, 8.0))
-                .child(
-                    SelectionPlate::new(
-                        selected_index.map(|i| (i as f32 * ROW_PITCH, ROW_HEIGHT)),
-                        Color::TRANSPARENT,
-                    )
-                    .glass(lens_tint)
-                    .corner_radius(10.0)
-                    .key("login-lens"),
-                )
-                .child(rows)
-                .into_element()
+            let items: Rc<Vec<(Login, Option<LoginAlert>)>> = Rc::new(
+                listed
+                    .iter()
+                    .map(|login| (login.clone(), alert_for(login, &breached, &reused)))
+                    .collect(),
+            );
+            let selected_guid = match &shown_pane {
+                Pane::Login(g) | Pane::Editing(Some(g)) => Some(g.clone()),
+                _ => None,
+            };
+            LoginsVirtualList {
+                items,
+                scroll: scroll_controller,
+                viewport_height: *viewport_height.read(),
+                selected_index,
+                selected_guid,
+                cursor_key,
+                lens_tint,
+                pane,
+            }
+            .into_element()
         };
 
         let import_core = core.clone();
@@ -505,10 +508,21 @@ impl Component for LoginsPane {
             .height(Size::fill())
             .content(Content::Flex)
             .child(
-                ScrollView::new()
+                rect()
                     .width(Size::fill())
                     .height(Size::flex(1.0))
-                    .child(list_body),
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        let h = e.area.height();
+                        if (*viewport_height.peek() - h).abs() > 1.0 {
+                            viewport_height.set(h);
+                        }
+                    })
+                    .child(
+                        ScrollView::new_controlled(scroll_controller)
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .child(list_body),
+                    ),
             )
             .child(footer);
 
@@ -636,6 +650,77 @@ pub(super) fn field(text_field: TextField, theme: &crate::ui::theme::ResolvedThe
         .focus_border(theme.color(ThemeRole::Accent), 1.5)
         .corner_radius(CornerRadius::new_all(8.0))
         .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
+}
+
+#[derive(Clone, PartialEq)]
+struct LoginsVirtualList {
+    items: Rc<Vec<(Login, Option<LoginAlert>)>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    selected_index: Option<usize>,
+    selected_guid: Option<String>,
+    cursor_key: Option<String>,
+    lens_tint: crate::ui::liquid_glass::Rgba,
+    pane: State<Pane>,
+}
+
+impl Component for LoginsVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let gap = ROW_PITCH - ROW_HEIGHT;
+        let win = compute_fixed_window(
+            self.items.len(),
+            ROW_HEIGHT,
+            gap,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let mut slice = rect().width(Size::fill()).spacing(gap);
+        for index in win.range {
+            let (login, alert) = &self.items[index];
+            let guid = login.guid.clone();
+            let selected = self.selected_guid.as_deref() == Some(guid.as_str());
+            let cursor = self.cursor_key.as_deref().and_then(|k| k.strip_prefix("login:")) == Some(guid.as_str());
+            let mut pane = self.pane;
+            slice = slice.child(
+                LoginRow {
+                    login: login.clone(),
+                    alert: alert.clone(),
+                    selected,
+                    cursor,
+                    on_select: EventHandler::new(move |_| {
+                        pane.set(Pane::Login(guid.clone()));
+                    }),
+                    key: DiffKey::None,
+                }
+                .key(&login.guid),
+            );
+        }
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(4.0, 8.0, 8.0, 8.0))
+            .child(
+                SelectionPlate::new(
+                    self.selected_index.map(|i| (i as f32 * ROW_PITCH, ROW_HEIGHT)),
+                    Color::TRANSPARENT,
+                )
+                .glass(self.lens_tint)
+                .corner_radius(10.0)
+                .key("login-lens"),
+            )
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
+    }
 }
 
 /// One login in the list.

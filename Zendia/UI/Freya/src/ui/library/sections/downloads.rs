@@ -13,7 +13,9 @@ use crate::ui::core_view::use_core;
 use crate::ui::downloads::icons::{category_icon, download_file_icon, file_group_icon};
 use crate::ui::downloads::try_use_download_details_state;
 use crate::ui::kit::list_nav::scroll_item_into_view;
-use crate::ui::kit::{Flag, Icon, IconButton, IconSize, KitChip};
+use crate::ui::kit::{
+    DEFAULT_OVERSCAN_PX, Flag, Icon, IconButton, IconSize, KitChip, build_prefix_tops, compute_variable_window,
+};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::liquid_glass::Corners;
@@ -24,6 +26,7 @@ use freya::prelude::*;
 use std::collections::HashSet;
 use std::f32::consts::PI;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::downloads::categories::{ListFilter, StatusFilter};
@@ -363,18 +366,29 @@ impl Component for DownloadsSection {
 
         let mut nav_rows = Vec::new();
         let mut row_offsets: Vec<(String, f32, f32)> = Vec::new();
+        let mut flat_rows: Vec<DownloadFlatRow> = Vec::new();
+        let mut flat_heights: Vec<f32> = Vec::new();
         let mut y_cursor = 0.0f32;
         const ROW_HEIGHT: f32 = 56.0;
+        const ROW_STRIDE: f32 = ROW_HEIGHT + 2.0;
         const GROUP_HEADER_HEIGHT: f32 = 32.0;
         for group in &day_groups {
+            flat_rows.push(DownloadFlatRow::Header {
+                day_index: group.day_index,
+                label: group.label.clone(),
+            });
+            flat_heights.push(GROUP_HEADER_HEIGHT);
             y_cursor += GROUP_HEADER_HEIGHT;
             for download in &group.downloads {
+                flat_rows.push(DownloadFlatRow::Item(Box::new((*download).clone())));
+                flat_heights.push(ROW_STRIDE);
                 if exiting_ids.contains(&download.id) {
+                    y_cursor += ROW_STRIDE;
                     continue;
                 }
                 let key = format!("download:{}", download.id.0);
                 row_offsets.push((key.clone(), y_cursor, ROW_HEIGHT));
-                y_cursor += ROW_HEIGHT + 2.0;
+                y_cursor += ROW_STRIDE;
                 let activate = if is_pending(download) && download.status != DownloadStatus::Paused {
                     Some(Command::DownloadToggleOpenWhenDone {
                         download_id: download.id,
@@ -564,48 +578,8 @@ impl Component for DownloadsSection {
                 }))
                 .into_element()
         } else {
-            let group_nodes: Vec<Element> = day_groups
-                .into_iter()
-                .map(|group| {
-                    let row_nodes: Vec<Element> = group
-                        .downloads
-                        .into_iter()
-                        .map(|download| {
-                            let row_key = format!("download:{}", download.id.0);
-                            let focused = focused_key.as_deref() == Some(row_key.as_str());
-                            let animate_enter = entering_snapshot.contains(&download.id);
-                            let exiting = exiting_ids.contains(&download.id);
-                            DownloadRow {
-                                download: download.clone(),
-                                now_unix,
-                                focused,
-                                animate_enter,
-                                exiting,
-                                key: DiffKey::from(&download.id.0),
-                            }
-                            .into_element()
-                        })
-                        .collect();
-
-                    rect()
-                        .key(group.day_index)
-                        .width(Size::fill())
-                        .spacing(2.0)
-                        .padding(Gaps::new(4.0, 0.0, 6.0, 0.0))
-                        .child(
-                            rect().padding(Gaps::new(6.0, 10.0, 4.0, 10.0)).child(
-                                label()
-                                    .text(group.label)
-                                    .font_size(11.5)
-                                    .font_weight(FontWeight::BOLD)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
-                        )
-                        .children(row_nodes)
-                        .into_element()
-                })
-                .collect();
-
+            let prefix_tops = Rc::new(build_prefix_tops(flat_heights));
+            let rows = Rc::new(flat_rows);
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
@@ -624,13 +598,16 @@ impl Component for DownloadsSection {
                     ScrollView::new_controlled(scroll_controller)
                         .width(Size::fill())
                         .height(Size::fill())
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .padding(Gaps::new(0.0, 8.0, 12.0, 8.0))
-                                .spacing(2.0)
-                                .children(group_nodes),
-                        ),
+                        .child(DownloadsVirtualList {
+                            rows,
+                            prefix_tops,
+                            scroll: scroll_controller,
+                            viewport_height: *viewport_height.read(),
+                            now_unix,
+                            focused_key,
+                            entering_ids: Rc::new(entering_snapshot),
+                            exiting_ids: Rc::new(exiting_ids),
+                        }),
                 )
                 .into_element()
         };
@@ -889,6 +866,90 @@ impl Component for BulkBar {
                     ),
             )
             .into_element()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum DownloadFlatRow {
+    Header { day_index: u64, label: String },
+    Item(Box<Download>),
+}
+
+#[derive(Clone, PartialEq)]
+struct DownloadsVirtualList {
+    rows: Rc<Vec<DownloadFlatRow>>,
+    prefix_tops: Rc<Vec<f32>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    now_unix: u64,
+    focused_key: Option<String>,
+    entering_ids: Rc<HashSet<DownloadId>>,
+    exiting_ids: Rc<HashSet<DownloadId>>,
+}
+
+impl Component for DownloadsVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_variable_window(&self.prefix_tops, scroll_y, self.viewport_height, DEFAULT_OVERSCAN_PX);
+
+        let mut slice = rect().width(Size::fill());
+        for idx in win.range {
+            match &self.rows[idx] {
+                DownloadFlatRow::Header { day_index, label: text } => {
+                    slice = slice.child(
+                        rect()
+                            .key(format!("dl-hdr:{day_index}"))
+                            .width(Size::fill())
+                            .height(Size::px(32.0))
+                            .padding(Gaps::new(10.0, 10.0, 4.0, 10.0))
+                            .child(
+                                label()
+                                    .text(text.clone())
+                                    .font_size(11.5)
+                                    .font_weight(FontWeight::BOLD)
+                                    .color(theme.color(ThemeRole::TextMuted)),
+                            ),
+                    );
+                }
+                DownloadFlatRow::Item(download) => {
+                    let row_key = format!("download:{}", download.id.0);
+                    let focused = self.focused_key.as_deref() == Some(row_key.as_str());
+                    let animate_enter = self.entering_ids.contains(&download.id);
+                    let exiting = self.exiting_ids.contains(&download.id);
+                    slice = slice.child(
+                        rect()
+                            .key(format!("dl-slot:{}", download.id.0))
+                            .width(Size::fill())
+                            .height(Size::px(58.0))
+                            .padding(Gaps::new(0.0, 0.0, 2.0, 0.0))
+                            .child(DownloadRow {
+                                download: (**download).clone(),
+                                now_unix: self.now_unix,
+                                focused,
+                                animate_enter,
+                                exiting,
+                                key: DiffKey::from(&download.id.0),
+                            }),
+                    );
+                }
+            }
+        }
+
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(0.0, 8.0, 12.0, 8.0))
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
     }
 }
 

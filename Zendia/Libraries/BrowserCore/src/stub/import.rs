@@ -458,8 +458,7 @@ impl StubBackend {
                 if already {
                     continue;
                 }
-                let tab_id = TabId(state.next_tab_id);
-                state.next_tab_id += 1;
+                let tab_id = state.alloc_unloaded_tab_id();
                 let tab = unloaded_tab(tab_id, None, None, TabKind::Essential, title, url);
                 state.model.tabs.push(tab);
                 state.model.unloaded_tabs.insert(tab_id);
@@ -483,8 +482,7 @@ impl StubBackend {
                 for item in items {
                     match item {
                         ImportedSidebarItem::Tab { title, url } => {
-                            let tab_id = TabId(state.next_tab_id);
-                            state.next_tab_id += 1;
+                            let tab_id = state.alloc_unloaded_tab_id();
                             let tab =
                                 unloaded_tab(tab_id, Some(space_id), parent_folder_id, TabKind::Pinned, title, url);
                             state.model.tabs.push(tab);
@@ -1089,5 +1087,117 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imported_essentials_and_folder_tabs_never_collide_with_hub_view_ids() {
+        use crate::import::{ImportPayload, ImportedSidebarItem, ImportedSpacePlan};
+        use crate::model::TabKind;
+
+        let core = StubBackend::new_for_external_tabs();
+        let before_ids: std::collections::HashSet<_> = core.model().tabs.iter().map(|t| t.id).collect();
+        let payload = ImportPayload {
+            essentials: vec![
+                ("Mail".to_string(), "https://mail.example.com".to_string()),
+                ("Docs".to_string(), "https://docs.example.com".to_string()),
+            ],
+            spaces: vec![ImportedSpacePlan {
+                name: "Work".to_string(),
+                icon: Some("briefcase".to_string()),
+                theme: None,
+                items: vec![ImportedSidebarItem::Folder {
+                    title: "Mozilla Firefox".to_string(),
+                    collapsed: false,
+                    items: vec![
+                        ImportedSidebarItem::Tab {
+                            title: "MDN".to_string(),
+                            url: "https://developer.mozilla.org".to_string(),
+                        },
+                        ImportedSidebarItem::Tab {
+                            title: "Bugzilla".to_string(),
+                            url: "https://bugzilla.mozilla.org".to_string(),
+                        },
+                    ],
+                }],
+            }],
+            ..ImportPayload::default()
+        };
+
+        let summary = core.apply_import_payload(payload);
+        assert_eq!(summary.essentials_imported, 2);
+        assert_eq!(summary.pinned_folders_imported, 1);
+        assert_eq!(summary.pinned_tabs_imported, 2);
+
+        // Every imported unloaded tab sits above any sequential Hub view id.
+        let imported_tabs: Vec<_> = core
+            .model()
+            .tabs
+            .iter()
+            .filter(|t| !before_ids.contains(&t.id))
+            .filter(|t| t.kind == TabKind::Essential || t.folder_id.is_some())
+            .map(|t| (t.id, t.title.clone(), t.url.clone(), t.kind, t.folder_id))
+            .collect();
+        assert_eq!(imported_tabs.len(), 4);
+        for (id, ..) in &imported_tabs {
+            assert!(id.0 >= crate::stub::RESTORED_TAB_IDS, "imported tab id {id:?} too low");
+        }
+
+        // Open new tabs mimicking sequential Hub view ids 1..=4 (like <leader>fn / Ctrl+T).
+        let wid = core.model().windows[0].id;
+        for view_id in 1..=4u64 {
+            let tab_id = core.allocate_tab_id_for_view(view_id);
+            core.feed_tab_opened_in_window(
+                wid,
+                crate::model::Tab {
+                    id: tab_id,
+                    view_id: Some(view_id),
+                    space_id: None,
+                    folder_id: None,
+                    split_group_id: None,
+                    kind: TabKind::Normal,
+                    title: "New Tab".to_string(),
+                    custom_title: None,
+                    url: "about:blank".to_string(),
+                    favicon: None,
+                    favicon_image: None,
+                    is_loading: false,
+                    can_navigate_back: false,
+                    can_navigate_forward: false,
+                    can_undo: false,
+                    can_redo: false,
+                    is_node_picker_active: false,
+                    is_audible: false,
+                    is_muted: false,
+                    closing: false,
+                },
+                None,
+                true,
+            );
+        }
+
+        // All imported essentials and folder tabs remain completely intact.
+        let model = core.model();
+        for (id, title, url, kind, folder_id) in &imported_tabs {
+            let tab = model.tab(*id).expect("imported tab must still exist");
+            assert_eq!(&tab.title, title);
+            assert_eq!(&tab.url, url);
+            assert_eq!(tab.kind, *kind);
+            assert_eq!(tab.folder_id, *folder_id);
+        }
+        assert_eq!(model.essentials.len(), 2);
+        let folder = model.folders.iter().find(|f| f.name == "Mozilla Firefox").unwrap();
+        assert_eq!(folder.tab_ids.len(), 2);
+    }
+
+    #[test]
+    fn allocate_tab_id_for_view_avoids_existing_low_tab_id() {
+        let core = StubBackend::new();
+        // Existing default model already has low tab ids including TabId(1).
+        let existing_id = core.model().tabs[0].id;
+        let existing_url = core.model().tabs[0].url.clone();
+        let allocated = core.allocate_tab_id_for_view(existing_id.0);
+        assert_ne!(allocated, existing_id);
+        assert!(allocated.0 >= crate::stub::RESTORED_TAB_IDS);
+        assert_eq!(core.model().tab(existing_id).unwrap().url, existing_url);
     }
 }

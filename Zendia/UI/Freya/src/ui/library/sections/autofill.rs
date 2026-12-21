@@ -10,13 +10,16 @@
 use super::passwords::{SmallButton, field, secondary};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::text_field::TextField;
-use crate::ui::kit::{Icon, IconSize, use_interactive_feedback};
+use crate::ui::kit::{DEFAULT_OVERSCAN_PX, Icon, IconSize, compute_fixed_window, use_interactive_feedback};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
+use std::rc::Rc;
 use zendia_browser_core::autofill::Address;
 use zendia_browser_core::commands::Command;
 
 const LIST_WIDTH: f32 = 270.0;
+const RECORD_ROW_HEIGHT: f32 = 50.0;
+const RECORD_ROW_GAP: f32 = 2.0;
 
 /// One saved record in a list.
 #[derive(Clone, PartialEq)]
@@ -110,22 +113,100 @@ fn empty_note(theme: &crate::ui::theme::ResolvedTheme, text: &str) -> Element {
         .into_element()
 }
 
-fn two_columns(list: Element, editor: Element, theme: &crate::ui::theme::ResolvedTheme) -> Element {
+#[derive(Clone, PartialEq)]
+struct RecordEntryData {
+    guid: String,
+    icon: &'static str,
+    title: String,
+    subtitle: String,
+}
+
+#[derive(Clone, PartialEq)]
+struct AutofillVirtualList {
+    items: Rc<Vec<RecordEntryData>>,
+    selected_guid: Option<String>,
+    selected_state: State<Option<String>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+}
+
+impl Component for AutofillVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_fixed_window(
+            self.items.len(),
+            RECORD_ROW_HEIGHT,
+            RECORD_ROW_GAP,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let mut slice = rect().width(Size::fill()).spacing(RECORD_ROW_GAP);
+        for idx in win.range {
+            let item = &self.items[idx];
+            let guid = item.guid.clone();
+            let mut selected_state = self.selected_state;
+            slice = slice.child(
+                rect().key(&item.guid).width(Size::fill()).child(RecordRow {
+                    icon: item.icon,
+                    title: item.title.clone(),
+                    subtitle: item.subtitle.clone(),
+                    selected: self.selected_guid.as_deref() == Some(guid.as_str()),
+                    on_select: EventHandler::new(move |_| selected_state.set(Some(guid.clone()))),
+                }),
+            );
+        }
+        rect()
+            .width(Size::fill())
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
+    }
+}
+
+fn two_columns(
+    header: Element,
+    list: Element,
+    scroll: ScrollController,
+    mut viewport_height: State<f32>,
+    editor: Element,
+    theme: &crate::ui::theme::ResolvedTheme,
+) -> Element {
     rect()
         .width(Size::fill())
         .height(Size::fill())
         .direction(Direction::Horizontal)
         .content(Content::Flex)
         .child(
-            ScrollView::new()
+            rect()
                 .width(Size::px(LIST_WIDTH))
                 .height(Size::fill())
+                .on_sized(move |e: Event<SizedEventData>| {
+                    let h = e.area.height();
+                    if (*viewport_height.peek() - h).abs() > 1.0 {
+                        viewport_height.set(h);
+                    }
+                })
                 .child(
-                    rect()
+                    ScrollView::new_controlled(scroll)
                         .width(Size::fill())
-                        .padding(Gaps::new_all(8.0))
-                        .spacing(2.0)
-                        .child(list),
+                        .height(Size::fill())
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new_all(8.0))
+                                .spacing(2.0)
+                                .child(header)
+                                .child(list),
+                        ),
                 ),
         )
         .child(
@@ -153,6 +234,8 @@ impl Component for AddressesPane {
         let theme = use_theme();
         let mut selected = use_state(|| None::<String>);
         let mut loaded = use_state(|| Some(String::from("\u{0}")));
+        let scroll = use_scroll_controller(ScrollConfig::default);
+        let viewport_height = use_state(|| 480.0f32);
         let fields: [State<String>; 9] = [
             use_state(String::new),
             use_state(String::new),
@@ -192,30 +275,41 @@ impl Component for AddressesPane {
             error.set(String::new());
         }
 
-        let mut list = rect().width(Size::fill()).spacing(2.0).child(SmallButton {
+        let add_btn = SmallButton {
             label: "Add address".to_string(),
             icon: Some("add".to_string()),
             primary: true,
             on_press: EventHandler::new(move |_| selected.set(None)),
             key: DiffKey::from(&"add"),
-        });
-        if addresses.is_empty() {
-            list = list.child(empty_note(&theme, "No saved addresses"));
         }
-        for address in &addresses {
-            let guid = address.guid.clone();
-            list = list.child(RecordRow {
-                icon: "address-card",
-                title: if address.name.is_empty() {
-                    address.street_address.lines().next().unwrap_or_default().to_string()
-                } else {
-                    address.name.clone()
-                },
-                subtitle: address.summary(),
-                selected: current.as_deref() == Some(&address.guid),
-                on_select: EventHandler::new(move |_| selected.set(Some(guid.clone()))),
-            });
-        }
+        .into_element();
+        let list: Element = if addresses.is_empty() {
+            empty_note(&theme, "No saved addresses")
+        } else {
+            let items: Rc<Vec<RecordEntryData>> = Rc::new(
+                addresses
+                    .iter()
+                    .map(|address| RecordEntryData {
+                        guid: address.guid.clone(),
+                        icon: "address-card",
+                        title: if address.name.is_empty() {
+                            address.street_address.lines().next().unwrap_or_default().to_string()
+                        } else {
+                            address.name.clone()
+                        },
+                        subtitle: address.summary(),
+                    })
+                    .collect(),
+            );
+            AutofillVirtualList {
+                items,
+                selected_guid: current.clone(),
+                selected_state: selected,
+                scroll,
+                viewport_height: *viewport_height.read(),
+            }
+            .into_element()
+        };
 
         let save_core = core.clone();
         let save_guid = current.clone();
@@ -302,7 +396,7 @@ impl Component for AddressesPane {
                         key: DiffKey::from(&"save"),
                     }),
             );
-        two_columns(list.into_element(), editor.into_element(), &theme)
+        two_columns(add_btn, list, scroll, viewport_height, editor.into_element(), &theme)
     }
 }
 
@@ -316,6 +410,8 @@ impl Component for CardsPane {
         let theme = use_theme();
         let mut selected = use_state(|| None::<String>);
         let mut loaded = use_state(|| Some(String::from("\u{0}")));
+        let scroll = use_scroll_controller(ScrollConfig::default);
+        let viewport_height = use_state(|| 480.0f32);
         let name = use_state(String::new);
         let number = use_state(String::new);
         let month = use_state(String::new);
@@ -358,33 +454,44 @@ impl Component for CardsPane {
                 ))
                 .into_element();
         }
-        let mut list = rect().width(Size::fill()).spacing(2.0).child(SmallButton {
+        let add_btn = SmallButton {
             label: "Add card".to_string(),
             icon: Some("add".to_string()),
             primary: true,
             on_press: EventHandler::new(move |_| selected.set(None)),
             key: DiffKey::from(&"add"),
-        });
-        if cards.is_empty() {
-            list = list.child(empty_note(&theme, "No saved payment methods"));
         }
-        for card in &cards {
-            let guid = card.guid.clone();
-            list = list.child(RecordRow {
-                icon: "payment-card",
-                title: format!("{} {}", card.network(), card.masked()),
-                subtitle: [
-                    card.name.clone(),
-                    card.value_for(zendia_browser_core::autofill::FieldKind::CcExp),
-                ]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · "),
-                selected: current.as_deref() == Some(&card.guid),
-                on_select: EventHandler::new(move |_| selected.set(Some(guid.clone()))),
-            });
-        }
+        .into_element();
+        let list: Element = if cards.is_empty() {
+            empty_note(&theme, "No saved payment methods")
+        } else {
+            let items: Rc<Vec<RecordEntryData>> = Rc::new(
+                cards
+                    .iter()
+                    .map(|card| RecordEntryData {
+                        guid: card.guid.clone(),
+                        icon: "payment-card",
+                        title: format!("{} {}", card.network(), card.masked()),
+                        subtitle: [
+                            card.name.clone(),
+                            card.value_for(zendia_browser_core::autofill::FieldKind::CcExp),
+                        ]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                    })
+                    .collect(),
+            );
+            AutofillVirtualList {
+                items,
+                selected_guid: current.clone(),
+                selected_state: selected,
+                scroll,
+                viewport_height: *viewport_height.read(),
+            }
+            .into_element()
+        };
         let save_core = core.clone();
         let save_guid = current.clone();
         let save = move |_| {
@@ -478,6 +585,6 @@ impl Component for CardsPane {
                         key: DiffKey::from(&"save"),
                     }),
             );
-        two_columns(list.into_element(), editor.into_element(), &theme)
+        two_columns(add_btn, list, scroll, viewport_height, editor.into_element(), &theme)
     }
 }

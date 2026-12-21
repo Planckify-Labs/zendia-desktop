@@ -24,7 +24,11 @@ use zendia_browser_core::model::{MediaSession, TabId};
 
 const BUTTON: f32 = 26.0;
 const COLLAPSED_SLOT_HEIGHT: f32 = 42.0;
+const REST_CARD_HEIGHT: f32 = 34.0;
+const COMPACT_SECONDARY_HEIGHT: f32 = 40.0;
 const STACK_PEEK: f32 = 8.0;
+const STACK_INSET: f32 = 8.0;
+const FAN_GAP: f32 = 6.0;
 const INFO_HEIGHT: f32 = 48.0;
 const PROGRESS_HEIGHT: f32 = 40.0;
 /// The seek slider: Zendia's liquid glass slider at its own size (40 px tall), as in the gallery, not a shrunken copy.
@@ -32,6 +36,67 @@ const SEEK_SLIDER_SCALE: f32 = 1.0;
 /// How long after a drag the shown time follows the thumb rather than the page's last report.
 const SEEK_HOLD: Duration = Duration::from_millis(800);
 const PLAYBACK_TICK: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StackCardGeometry {
+    bottom: f32,
+    inset: f32,
+    height: f32,
+    presence: f32,
+}
+
+fn card_height_for(session: &MediaSession, card_open: f32) -> f32 {
+    let progress_h = if media::has_seekable_duration(session) {
+        PROGRESS_HEIGHT * card_open
+    } else {
+        0.0
+    };
+    REST_CARD_HEIGHT + INFO_HEIGHT * card_open + progress_h
+}
+
+/// Computes continuous stacked-to-fanned placement for card `level` (`0` = front card) without snapping or scaling
+/// Liquid Glass borders. Only the front card expands its marquee/seek bar; secondary cards fan out as sleek compact
+/// rows so 2–3 simultaneous sessions stay legible and never eat half the sidebar or clip sliders.
+fn stack_card_geometry(level: usize, front_expanded_height: f32, open: f32, shown: f32) -> StackCardGeometry {
+    let t = open.clamp(0.0, 1.0);
+    if level == 0 {
+        return StackCardGeometry {
+            bottom: 0.0,
+            inset: 0.0,
+            height: REST_CARD_HEIGHT + (front_expanded_height - REST_CARD_HEIGHT) * t,
+            presence: shown,
+        };
+    }
+    let level_f = level as f32;
+    let rest_bottom = STACK_PEEK * level_f;
+    let rest_inset = STACK_INSET * level_f;
+    let rest_presence = (1.0 - 0.24 * level_f).max(0.5);
+
+    let fan_bottom =
+        front_expanded_height + FAN_GAP + (level - 1) as f32 * (COMPACT_SECONDARY_HEIGHT + FAN_GAP);
+
+    StackCardGeometry {
+        bottom: rest_bottom + (fan_bottom - rest_bottom) * t,
+        inset: rest_inset * (1.0 - t),
+        height: REST_CARD_HEIGHT + (COMPACT_SECONDARY_HEIGHT - REST_CARD_HEIGHT) * t,
+        presence: shown * (rest_presence + (1.0 - rest_presence) * t),
+    }
+}
+
+fn stack_overlay_height(sessions: &[MediaSession], open: f32) -> f32 {
+    if sessions.is_empty() {
+        return 0.0;
+    }
+    let front_full = card_height_for(&sessions[0], 1.0);
+    sessions
+        .iter()
+        .enumerate()
+        .map(|(level, _)| {
+            let g = stack_card_geometry(level, front_full, open, 1.0);
+            g.bottom + g.height
+        })
+        .fold(0.0f32, f32::max)
+}
 
 #[derive(Clone, PartialEq)]
 pub struct SidebarMediaControls {
@@ -182,97 +247,56 @@ impl Component for SidebarMediaControls {
         let open = expand.get().value().clamp(0.0, 1.0);
         let stack_count = sessions.len();
         let slot_height = COLLAPSED_SLOT_HEIGHT + STACK_PEEK * stack_count.saturating_sub(1) as f32;
-        let card_height_for = |session: &MediaSession, card_open: f32| {
-            let progress_h = if media::has_seekable_duration(session) {
-                PROGRESS_HEIGHT * card_open
-            } else {
-                0.0
-            };
-            34.0 + INFO_HEIGHT * card_open + progress_h
-        };
-        let overlay_height = if open > 0.05 && stack_count > 1 {
-            sessions
-                .iter()
-                .enumerate()
-                .map(|(idx, s)| card_height_for(s, if idx == 0 { open } else { open * 0.9 }))
-                .sum::<f32>()
-                + 6.0 * stack_count.saturating_sub(1) as f32
-        } else {
-            card_height_for(&sessions[0], open) + STACK_PEEK * stack_count.saturating_sub(1) as f32
-        };
+        let front_expanded_height = card_height_for(&sessions[0], 1.0);
+        let overlay_height = stack_overlay_height(&sessions, open);
 
         // Reserve only the collapsed slot height in the sidebar layout; the floating overlay expands upward from the
-        // bottom over the tab list without pushing tabs upward. Glass materializes via `.presence(...)` rather than
-        // wrapping `surface_glass` in `.opacity(...)` (`LiquidGlassEverywhere.md`).
-        let cards: Vec<Element> = if open > 0.05 && stack_count > 1 {
-            // Fanned out vertically above the front card when hovered.
-            sessions
+        // bottom over the tab list without pushing tabs upward. Every card stays mounted under a stable key and
+        // interpolates smoothly from a clean inset deck to a compact fanned stack (no snap, no `.scale` glass
+        // distortion, no clipped sliders). Glass materializes via `.presence(...)` (`LiquidGlassEverywhere.md`).
+        let mut cards: Vec<Element> = Vec::with_capacity(stack_count);
+        for (level, session) in sessions.iter().enumerate().rev() {
+            let favicon = tab_favicons
                 .iter()
-                .rev()
-                .enumerate()
-                .map(|(rev_idx, session)| {
-                    let is_front = rev_idx + 1 == stack_count;
-                    let favicon = tab_favicons
-                        .iter()
-                        .find(|(tid, _)| *tid == session.tab_id)
-                        .and_then(|(_, fav)| fav.clone());
-                    MediaSessionCard {
-                        session: session.clone(),
-                        favicon,
-                        open: if is_front { open } else { open * 0.9 },
-                        hovered: expanded,
-                        is_front,
-                        presence: shown,
-                        key: DiffKey::from(&format!("media-card-fan-{}", session.id.0)),
-                    }
-                    .into_element()
-                })
-                .collect()
-        } else {
-            // Stacked behind the front card with peek offset, scale and glass presence steps.
-            let mut stacked = Vec::with_capacity(stack_count);
-            for (level, session) in sessions.iter().enumerate().rev() {
-                let favicon = tab_favicons
-                    .iter()
-                    .find(|(tid, _)| *tid == session.tab_id)
-                    .and_then(|(_, fav)| fav.clone());
-                let level_f = level as f32;
-                let peek_presence = if level == 0 {
-                    shown
-                } else {
-                    shown * (1.0 - 0.28 * level_f).max(0.42)
-                };
-                let card = MediaSessionCard {
+                .find(|(tid, _)| *tid == session.tab_id)
+                .and_then(|(_, fav)| fav.clone());
+            let geom = stack_card_geometry(level, front_expanded_height, open, shown);
+            let card_el: Element = if level == 0 {
+                MediaSessionCard {
                     session: session.clone(),
                     favicon,
-                    open: if level == 0 { open } else { 0.0 },
+                    open,
                     hovered: expanded,
-                    is_front: level == 0,
-                    presence: peek_presence,
-                    key: DiffKey::from(&format!("media-card-stack-{}", session.id.0)),
-                };
-                if level == 0 {
-                    stacked.push(card.into_element());
-                } else {
-                    let scale = (1.0 - 0.04 * level_f).max(0.84);
-                    stacked.push(
-                        rect()
-                            .position(
-                                Position::new_absolute()
-                                    .bottom(STACK_PEEK * level_f)
-                                    .left(0.0)
-                                    .right(0.0),
-                            )
-                            .width(Size::percent(100.0))
-                            .height(Size::px(34.0))
-                            .scale(scale)
-                            .child(card)
-                            .into_element(),
-                    );
+                    is_front: true,
+                    presence: geom.presence,
+                    key: DiffKey::from(&format!("media-card-{}", session.id.0)),
                 }
-            }
-            stacked
-        };
+                .into_element()
+            } else {
+                SecondaryMediaCard {
+                    session: session.clone(),
+                    favicon,
+                    open,
+                    height: geom.height,
+                    presence: geom.presence,
+                    key: DiffKey::from(&format!("media-card-{}", session.id.0)),
+                }
+                .into_element()
+            };
+            cards.push(
+                rect()
+                    .key(format!("media-slot-{}", session.id.0))
+                    .position(
+                        Position::new_absolute()
+                            .bottom(geom.bottom)
+                            .left(geom.inset)
+                            .right(geom.inset),
+                    )
+                    .height(Size::px(geom.height))
+                    .child(card_el)
+                    .into_element(),
+            );
+        }
 
         rect()
             .width(Size::fill())
@@ -284,14 +308,154 @@ impl Component for SidebarMediaControls {
                     .position(Position::new_absolute().bottom(0.0).left(0.0).right(0.0))
                     .width(Size::percent(100.0))
                     .height(Size::px(overlay_height))
-                    .main_align(Alignment::End)
-                    .spacing(6.0)
                     .offset_y(10.0 * (1.0 - shown))
                     .on_pointer_over(move |_| hovered.set_if_modified(true))
                     .on_pointer_out(move |_| hovered.set_if_modified(false))
                     .children(cards),
             )
             .into_element()
+    }
+}
+
+/// Compact row for stacked secondary media sessions (`level >= 1`). Keeps its glass shell blank while resting in
+/// the deck behind the front card and smoothly reveals focus, title, play/pause, mute, and dismiss when hovered.
+#[derive(Clone, PartialEq)]
+struct SecondaryMediaCard {
+    session: MediaSession,
+    favicon: Option<String>,
+    open: f32,
+    height: f32,
+    presence: f32,
+    key: DiffKey,
+}
+
+impl KeyExt for SecondaryMediaCard {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl Component for SecondaryMediaCard {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let session = &self.session;
+        let reveal = ((self.open - 0.2) / 0.5).clamp(0.0, 1.0);
+        let title = if session.title.trim().is_empty() {
+            session.artist.clone()
+        } else {
+            session.title.clone()
+        };
+
+        let row: Element = if reveal > 0.01 {
+            let focus_core = core.clone();
+            let session_id = session.id;
+            rect()
+                .width(Size::fill())
+                .height(Size::fill())
+                .opacity(reveal)
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .spacing(4.0)
+                .child(MediaFocusButton {
+                    session_id: session.id,
+                    favicon: self.favicon.clone(),
+                    is_playing: session.is_playing,
+                    is_muted: session.is_muted,
+                    hovered: true,
+                    is_front: false,
+                })
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .cursor(CursorIcon::Pointer)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt("Go to the media's tab")
+                        .on_press(move |_| {
+                            focus_core.invoke_or_log(Command::MediaSessionControl {
+                                session_id,
+                                control: MediaControl::Focus,
+                            });
+                        })
+                        .child(
+                            label()
+                                .width(Size::fill())
+                                .text(title)
+                                .font_size(12.0)
+                                .font_weight(FontWeight::MEDIUM)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(theme.color(ThemeRole::Text)),
+                        ),
+                )
+                .maybe_child(session.sharing_mic.then(|| {
+                    MediaButton::new(
+                        session,
+                        if session.mic_muted {
+                            "microphone-blocked"
+                        } else {
+                            "microphone"
+                        },
+                        if session.mic_muted {
+                            "Unmute microphone"
+                        } else {
+                            "Mute microphone"
+                        },
+                        MediaControl::ToggleMic,
+                    )
+                    .active(session.mic_muted)
+                }))
+                .maybe_child(session.sharing_camera.then(|| {
+                    MediaButton::new(
+                        session,
+                        "camera",
+                        if session.camera_muted {
+                            "Enable camera"
+                        } else {
+                            "Disable camera"
+                        },
+                        MediaControl::ToggleCamera,
+                    )
+                    .active(session.camera_muted)
+                }))
+                .child(play_button(session))
+                .child(MediaButton::new(
+                    session,
+                    mute_icon(session),
+                    if session.is_muted { "Unmute" } else { "Mute" },
+                    MediaControl::ToggleMute,
+                ))
+                .child(MediaButton::new(
+                    session,
+                    "close",
+                    "Hide media controls",
+                    MediaControl::Dismiss,
+                ))
+                .into_element()
+        } else {
+            rect().width(Size::fill()).height(Size::fill()).into_element()
+        };
+
+        surface_glass(12.0)
+            .elevated(false)
+            .presence(self.presence)
+            .width(Size::fill())
+            .height(Size::px(self.height))
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::fill())
+                    .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
+                    .corner_radius(CornerRadius::new_all(8.0))
+                    .a11y_role(AccessibilityRole::Group)
+                    .a11y_alt(format!("Media: {}", session.title))
+                    .child(row),
+            )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
     }
 }
 
@@ -936,5 +1100,70 @@ impl Component for MediaProgress {
                 ),
             )
             .child(time_label(media::format_media_time(duration)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zendia_browser_core::model::MediaSessionId;
+
+    #[test]
+    fn stacked_cards_interpolate_continuously_without_overlapping_or_snapping() {
+        let sessions = vec![
+            media::sample_session(MediaSessionId(1), TabId(1)),
+            media::sample_session(MediaSessionId(2), TabId(2)),
+            media::sample_session(MediaSessionId(3), TabId(3)),
+        ];
+        let front_full = card_height_for(&sessions[0], 1.0);
+        assert_eq!(front_full, REST_CARD_HEIGHT + INFO_HEIGHT + PROGRESS_HEIGHT);
+
+        // Resting deck: uniform peek steps and horizontal insets, no negative heights.
+        let r0 = stack_card_geometry(0, front_full, 0.0, 1.0);
+        let r1 = stack_card_geometry(1, front_full, 0.0, 1.0);
+        let r2 = stack_card_geometry(2, front_full, 0.0, 1.0);
+        assert_eq!((r0.bottom, r0.inset, r0.height), (0.0, 0.0, REST_CARD_HEIGHT));
+        assert_eq!((r1.bottom, r1.inset, r1.height), (STACK_PEEK, STACK_INSET, REST_CARD_HEIGHT));
+        assert_eq!(
+            (r2.bottom, r2.inset, r2.height),
+            (STACK_PEEK * 2.0, STACK_INSET * 2.0, REST_CARD_HEIGHT)
+        );
+        assert_eq!(stack_overlay_height(&sessions, 0.0), REST_CARD_HEIGHT + STACK_PEEK * 2.0);
+
+        // Expanded stack: full front card + compact secondary rows with exact FAN_GAP spacing and zero inset.
+        let e0 = stack_card_geometry(0, front_full, 1.0, 1.0);
+        let e1 = stack_card_geometry(1, front_full, 1.0, 1.0);
+        let e2 = stack_card_geometry(2, front_full, 1.0, 1.0);
+        assert_eq!((e0.bottom, e0.height), (0.0, front_full));
+        assert_eq!((e1.bottom, e1.inset, e1.height), (front_full + FAN_GAP, 0.0, COMPACT_SECONDARY_HEIGHT));
+        assert_eq!(
+            (e2.bottom, e2.inset, e2.height),
+            (
+                front_full + FAN_GAP + COMPACT_SECONDARY_HEIGHT + FAN_GAP,
+                0.0,
+                COMPACT_SECONDARY_HEIGHT
+            )
+        );
+        let expanded_total = stack_overlay_height(&sessions, 1.0);
+        assert_eq!(expanded_total, e2.bottom + e2.height);
+        assert!(expanded_total < 220.0, "3 stacked expanded cards should stay compact, got {expanded_total}");
+
+        // Continuous across open == 0.0..=1.0 (no jump at 0.05).
+        let before = stack_overlay_height(&sessions, 0.04);
+        let after = stack_overlay_height(&sessions, 0.06);
+        assert!((after - before).abs() < 6.0, "overlay height jumped from {before} to {after}");
+    }
+
+    #[test]
+    fn livestream_front_card_reduces_expanded_stack_height() {
+        let mut live = media::sample_session(MediaSessionId(1), TabId(1));
+        live.is_live = true;
+        live.duration_secs = None;
+        let sessions = vec![live, media::sample_session(MediaSessionId(2), TabId(2))];
+        let expected_front = REST_CARD_HEIGHT + INFO_HEIGHT;
+        assert_eq!(
+            stack_overlay_height(&sessions, 1.0),
+            expected_front + FAN_GAP + COMPACT_SECONDARY_HEIGHT
+        );
     }
 }

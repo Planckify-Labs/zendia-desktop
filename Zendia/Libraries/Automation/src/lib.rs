@@ -1039,6 +1039,12 @@ pub enum AutomationResponse {
         field_ref: u64,
         value: String,
     },
+    /// Unsolicited: the focused login or autofill field moved or resized (e.g. scroll, window resize, CSS transition).
+    FieldAnchorChanged {
+        field_ref: u64,
+        #[serde(rename = "box")]
+        field_box: ViewportRect,
+    },
     /// Unsolicited: the form field lost focus.
     FieldBlur,
     /// Unsolicited: a form was sent; its filled fields.
@@ -1064,6 +1070,10 @@ pub enum AutomationResponse {
         is_playing: bool,
         #[serde(default)]
         is_muted: bool,
+        #[serde(default = "default_true")]
+        has_audio: bool,
+        #[serde(default)]
+        is_background: bool,
         #[serde(default = "default_volume_one")]
         volume: f32,
         #[serde(default)]

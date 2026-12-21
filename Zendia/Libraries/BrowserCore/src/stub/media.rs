@@ -36,6 +36,8 @@ pub struct MediaPlaybackUpdate {
     pub in_fullscreen: Option<bool>,
     /// When `true` (e.g. unit tests or gallery), confirm immediately instead of waiting for the 1 s confirm window.
     pub confirm_immediately: bool,
+    /// When `true`, only update metadata/state on an already-existing session; never create a new media card.
+    pub update_only: bool,
 }
 
 impl StubBackend {
@@ -248,8 +250,8 @@ impl StubBackend {
                     .cloned();
                 (after.as_ref() != Some(&before) || became_playing).then(|| state.model.media_sessions.clone())
             } else {
-                // Only create a brand-new card when playback is actually starting.
-                if update.is_playing != Some(true) {
+                // Only create a brand-new card when audible foreground playback is actually starting.
+                if update.update_only || update.is_playing != Some(true) || update.is_muted == Some(true) {
                     return None;
                 }
                 let id = MediaSessionId(state.next_media_session_id);
@@ -1393,5 +1395,139 @@ mod tests {
         assert!(session.is_live, "DOM snapshot must not clear MediaSession live mode");
         assert_eq!(session.duration_secs, None);
         assert!(!session.can_seek);
+    }
+
+    #[test]
+    fn muted_silent_and_background_media_do_not_create_cards_but_muting_existing_updates_it() {
+        use zendia_automation::AutomationResponse;
+
+        let core = StubBackend::new();
+        let active_tab = core.model().active_tab.unwrap();
+        let bg_tab = core
+            .model()
+            .tabs
+            .iter()
+            .find(|t| t.id != active_tab)
+            .unwrap()
+            .id;
+
+        let snapshot = |is_muted, has_audio, is_background, volume| AutomationResponse::MediaSnapshot {
+            title: Some("Flow Background".to_string()),
+            artist: Some("labs.google".to_string()),
+            album: None,
+            artwork_src: None,
+            playback_state: "playing".to_string(),
+            has_media: true,
+            is_playing: true,
+            is_muted,
+            has_audio,
+            is_background,
+            volume,
+            position_secs: 2.0,
+            duration_secs: Some(12.0),
+            is_live: false,
+            playback_rate: 1.0,
+            eligible_pip_count: 0,
+            disabled_pip_count: 0,
+            has_playing_video: true,
+            has_unmuted_playing_video: !is_muted && volume > 0.0,
+            has_visible_playing_video: true,
+            is_in_pip: false,
+            in_fullscreen: false,
+            video_width: 1920,
+            video_height: 1080,
+            has_subtitles: false,
+            subtitles_enabled: false,
+            subtitle_text: String::new(),
+            pip_video_present: false,
+        };
+
+        // Muted, silent (no audio track), and ambient background videos never create a card.
+        core.feed_automation_response(bg_tab, snapshot(true, true, false, 1.0));
+        core.feed_automation_response(bg_tab, snapshot(false, false, false, 1.0));
+        core.feed_automation_response(bg_tab, snapshot(false, true, true, 1.0));
+        core.feed_automation_response(bg_tab, snapshot(false, true, false, 0.0));
+        assert!(core.model().media_sessions.is_empty());
+
+        // Real audible playback creates exactly one session.
+        core.feed_tab_media_playback(
+            bg_tab,
+            MediaPlaybackUpdate {
+                title: Some("Real Track".to_string()),
+                is_playing: Some(true),
+                is_muted: Some(false),
+                confirm_immediately: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(media::visible_sessions(&core.model()).len(), 1);
+
+        // Muting an existing session keeps the card and marks it muted.
+        core.feed_automation_response(bg_tab, snapshot(true, true, false, 1.0));
+        let model = core.model();
+        let sessions = media::visible_sessions(&model);
+        assert_eq!(sessions.len(), 1);
+        assert!(sessions[0].is_muted);
+    }
+
+    #[test]
+    fn real_audible_tab_plus_background_video_tab_shows_only_one_visible_session() {
+        use zendia_automation::AutomationResponse;
+
+        let core = StubBackend::new();
+        let tabs: Vec<TabId> = core.model().tabs.iter().map(|t| t.id).collect();
+        let active_tab = tabs[0];
+        let music_tab = tabs[1];
+        let flow_tab = tabs[2];
+        core.feed_tab_activated(Some(active_tab));
+
+        core.feed_tab_media_playback(
+            music_tab,
+            MediaPlaybackUpdate {
+                title: Some("Album Track".to_string()),
+                is_playing: Some(true),
+                is_muted: Some(false),
+                confirm_immediately: true,
+                ..Default::default()
+            },
+        );
+        core.feed_automation_response(
+            flow_tab,
+            AutomationResponse::MediaSnapshot {
+                title: Some("Google Flow Background".to_string()),
+                artist: Some("labs.google".to_string()),
+                album: None,
+                artwork_src: None,
+                playback_state: "playing".to_string(),
+                has_media: true,
+                is_playing: true,
+                is_muted: false,
+                has_audio: true,
+                is_background: true,
+                volume: 1.0,
+                position_secs: 4.0,
+                duration_secs: Some(10.0),
+                is_live: false,
+                playback_rate: 1.0,
+                eligible_pip_count: 0,
+                disabled_pip_count: 0,
+                has_playing_video: true,
+                has_unmuted_playing_video: true,
+                has_visible_playing_video: true,
+                is_in_pip: false,
+                in_fullscreen: false,
+                video_width: 1920,
+                video_height: 1080,
+                has_subtitles: false,
+                subtitles_enabled: false,
+                subtitle_text: String::new(),
+                pip_video_present: false,
+            },
+        );
+
+        let model = core.model();
+        let visible = media::visible_sessions(&model);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].tab_id, music_tab);
     }
 }

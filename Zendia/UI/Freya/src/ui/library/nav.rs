@@ -904,7 +904,17 @@ impl Component for LibraryCursorRing {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let library = super::try_use_library_state();
-        let mut measured_height = use_state(|| 36.0f32);
+        let drop_key = self.row_key.clone();
+        use_drop(move || {
+            if let Some(lib) = library
+                && let Some(rk) = drop_key
+            {
+                let mut areas = lib.nav.row_areas;
+                if areas.peek().contains_key(&rk) {
+                    areas.write().remove(&rk);
+                }
+            }
+        });
         let teal = theme.rgba(ThemeRole::ModeLibrary);
         let (ring, fill) = if self.focused {
             let fill_color = if self.fill {
@@ -932,7 +942,10 @@ impl Component for LibraryCursorRing {
         });
 
         let hint_badge = hint_suffix.map(|suffix| {
-            let top = ((*measured_height.read() - 16.0) * 0.5).max(2.0);
+            let h = library
+                .and_then(|lib| self.row_key.as_deref().and_then(|rk| lib.nav.row_areas.peek().get(rk).map(|a| a.3)))
+                .unwrap_or(36.0);
+            let top = ((h - 16.0) * 0.5).max(2.0);
             rect()
                 .layer(Layer::Relative(8))
                 .position(Position::new_absolute().right(4.0).top(top))
@@ -965,9 +978,6 @@ impl Component for LibraryCursorRing {
                 let rk = tracked_key.unwrap();
                 r.on_sized(move |e: Event<SizedEventData>| {
                     let h = e.area.height();
-                    if (*measured_height.peek() - h).abs() > 0.5 {
-                        measured_height.set(h);
-                    }
                     if let Some(lib) = library {
                         let next = (e.area.min_x(), e.area.min_y(), e.area.width(), h);
                         let mut areas = lib.nav.row_areas;

@@ -9,7 +9,10 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, mix_color, use_interactive_feedback};
+use crate::ui::kit::{
+    AnimatedIcon, DEFAULT_OVERSCAN_PX, Icon, IconSize, KitTooltip, build_prefix_tops, compute_variable_window,
+    mix_color, use_interactive_feedback,
+};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::LibrarySearchBar;
 use crate::ui::liquid_glass::Corners;
@@ -17,6 +20,7 @@ use crate::ui::sync::{SyncActionBtn, SyncBtnTone, format_relative_sync_time};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use std::collections::HashSet;
+use std::rc::Rc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::history::format_display_url;
 use zendia_browser_core::library::LibrarySection;
@@ -34,7 +38,9 @@ impl Component for SyncedTabsSection {
         let core = use_core();
         let theme = use_theme();
         let query = use_state(String::new);
-        let mut collapsed_devices = use_state(HashSet::<String>::new);
+        let collapsed_devices = use_state(HashSet::<String>::new);
+        let scroll = use_scroll_controller(ScrollConfig::default);
+        let mut viewport_height = use_state(|| 480.0f32);
         let sync_btn_fb = use_interactive_feedback(true);
         let sync_btn_liquid = use_liquid_press(true);
 
@@ -269,114 +275,71 @@ impl Component for SyncedTabsSection {
                 )
                 .into_element(),
             SyncAccountStatus::SignedIn => {
-                let mut device_blocks: Vec<Element> = Vec::new();
+                let mut flat_rows: Vec<SyncedFlatRow> = Vec::new();
+                let mut flat_heights: Vec<f32> = Vec::new();
                 for dev in filtered_devices {
                     let is_collapsed = collapsed_snapshot.contains(&dev.device_id);
-                    let dev_id_toggle = dev.device_id.clone();
                     let open_all_urls: Vec<String> = dev.tabs.iter().map(|t| t.url.clone()).collect();
-                    let open_all_core = core.clone();
-
-                    device_blocks.push(
-                        SyncedDeviceHeader {
-                            device_name: dev.device_name.clone(),
-                            device_icon: dev.device_type.icon_name(),
-                            tab_count: dev.tabs.len(),
-                            last_modified: (dev.last_modified_secs > 0).then_some(dev.last_modified_secs),
-                            collapsed: is_collapsed,
-                            on_toggle: EventHandler::new(move |_| {
-                                let mut set = collapsed_devices.write();
-                                if !set.remove(&dev_id_toggle) {
-                                    set.insert(dev_id_toggle.clone());
-                                }
-                            }),
-                            on_open_all: (!open_all_urls.is_empty()).then(|| {
-                                EventHandler::new(move |_| {
-                                    for url in &open_all_urls {
-                                        open_all_core.invoke_or_log(Command::TabNew {
-                                            url: Some(url.clone()),
-                                            after: None,
-                                            activate: false,
-                                        });
-                                    }
-                                })
-                            }),
-                            key: DiffKey::from(&format!("synced-dev-hdr-{}", dev.device_id)),
-                        }
-                        .into_element(),
-                    );
-
+                    flat_rows.push(SyncedFlatRow::Header {
+                        device_id: dev.device_id.clone(),
+                        device_name: dev.device_name.clone(),
+                        device_icon: dev.device_type.icon_name(),
+                        tab_count: dev.tabs.len(),
+                        last_modified: (dev.last_modified_secs > 0).then_some(dev.last_modified_secs),
+                        collapsed: is_collapsed,
+                        open_all_urls,
+                    });
+                    flat_heights.push(48.0);
                     if !is_collapsed {
                         if dev.tabs.is_empty() {
-                            device_blocks.push(
-                                rect()
-                                    .key(format!("synced-dev-empty-{}", dev.device_id))
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(4.0, 16.0, 10.0, 32.0))
-                                    .child(label().text("No open tabs").font_size(12.0).color(muted_color))
-                                    .into_element(),
-                            );
+                            flat_rows.push(SyncedFlatRow::Empty {
+                                device_id: dev.device_id.clone(),
+                            });
+                            flat_heights.push(26.0);
                         } else {
                             for (idx, tab) in dev.tabs.iter().enumerate() {
-                                let row_key = format!("synced-tab:{}\0{}", dev.device_id, tab.url);
-                                let focused = cursor.as_deref() == Some(row_key.as_str());
-                                let open_core = core.clone();
-                                let close_core = core.clone();
-                                let copy_core = core.clone();
-                                let tab_url = tab.url.clone();
-                                let tab_url_close = tab.url.clone();
-                                let tab_url_copy = tab.url.clone();
-                                let dev_id_close = dev.device_id.clone();
-
-                                device_blocks.push(
-                                    SyncedTabRow {
-                                        row_key,
-                                        title: if tab.title.trim().is_empty() {
-                                            format_display_url(&tab.url)
-                                        } else {
-                                            tab.title.clone()
-                                        },
-                                        display_url: format_display_url(&tab.url),
-                                        device_name: dev.device_name.clone(),
-                                        close_capable: dev.close_tab_capable,
-                                        focused,
-                                        on_open: EventHandler::new(move |_| {
-                                            open_core.invoke_or_log(Command::TabNew {
-                                                url: Some(tab_url.clone()),
-                                                after: None,
-                                                activate: true,
-                                            });
-                                        }),
-                                        on_copy: EventHandler::new(move |_| {
-                                            copy_core.invoke_or_log(Command::PageCopyLink {
-                                                url: tab_url_copy.clone(),
-                                            });
-                                        }),
-                                        on_close_remote: dev.close_tab_capable.then(|| {
-                                            EventHandler::new(move |_| {
-                                                close_core.invoke_or_log(Command::TabCloseOnDevice {
-                                                    device_id: dev_id_close.clone(),
-                                                    url: tab_url_close.clone(),
-                                                });
-                                            })
-                                        }),
-                                        key: DiffKey::from(&format!("synced-tab-row-{}-{idx}", dev.device_id)),
-                                    }
-                                    .into_element(),
-                                );
+                                flat_rows.push(SyncedFlatRow::Tab {
+                                    device_id: dev.device_id.clone(),
+                                    device_name: dev.device_name.clone(),
+                                    close_capable: dev.close_tab_capable,
+                                    idx,
+                                    title: if tab.title.trim().is_empty() {
+                                        format_display_url(&tab.url)
+                                    } else {
+                                        tab.title.clone()
+                                    },
+                                    url: tab.url.clone(),
+                                    display_url: format_display_url(&tab.url),
+                                });
+                                flat_heights.push(50.0);
                             }
                         }
                     }
                 }
-
-                ScrollView::new()
+                let prefix_tops = Rc::new(build_prefix_tops(flat_heights));
+                let rows = Rc::new(flat_rows);
+                rect()
                     .width(Size::fill())
                     .height(Size::flex(1.0))
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        let h = e.area.height();
+                        if (*viewport_height.peek() - h).abs() > 1.0 {
+                            viewport_height.set(h);
+                        }
+                    })
                     .child(
-                        rect()
+                        ScrollView::new_controlled(scroll)
                             .width(Size::fill())
-                            .padding(Gaps::new(4.0, 10.0, 16.0, 10.0))
-                            .spacing(2.0)
-                            .children(device_blocks),
+                            .height(Size::fill())
+                            .child(SyncedTabsVirtualList {
+                                rows,
+                                prefix_tops,
+                                scroll,
+                                viewport_height: *viewport_height.read(),
+                                cursor,
+                                collapsed_devices,
+                                muted_color,
+                            }),
                     )
                     .into_element()
             }
@@ -387,6 +350,179 @@ impl Component for SyncedTabsSection {
             .height(Size::fill())
             .child(header)
             .child(body)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum SyncedFlatRow {
+    Header {
+        device_id: String,
+        device_name: String,
+        device_icon: &'static str,
+        tab_count: usize,
+        last_modified: Option<u64>,
+        collapsed: bool,
+        open_all_urls: Vec<String>,
+    },
+    Empty {
+        device_id: String,
+    },
+    Tab {
+        device_id: String,
+        device_name: String,
+        close_capable: bool,
+        idx: usize,
+        title: String,
+        url: String,
+        display_url: String,
+    },
+}
+
+#[derive(Clone, PartialEq)]
+struct SyncedTabsVirtualList {
+    rows: Rc<Vec<SyncedFlatRow>>,
+    prefix_tops: Rc<Vec<f32>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    cursor: Option<String>,
+    collapsed_devices: State<HashSet<String>>,
+    muted_color: Color,
+}
+
+impl Component for SyncedTabsVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_variable_window(&self.prefix_tops, scroll_y, self.viewport_height, DEFAULT_OVERSCAN_PX);
+        let mut slice = rect().width(Size::fill());
+        for idx in win.range {
+            match &self.rows[idx] {
+                SyncedFlatRow::Header {
+                    device_id,
+                    device_name,
+                    device_icon,
+                    tab_count,
+                    last_modified,
+                    collapsed,
+                    open_all_urls,
+                } => {
+                    let dev_id_toggle = device_id.clone();
+                    let mut collapsed_devices = self.collapsed_devices;
+                    let urls = open_all_urls.clone();
+                    let open_all_core = core.clone();
+                    slice = slice.child(
+                        rect()
+                            .key(format!("synced-hdr-slot-{device_id}"))
+                            .width(Size::fill())
+                            .height(Size::px(48.0))
+                            .child(SyncedDeviceHeader {
+                                device_name: device_name.clone(),
+                                device_icon,
+                                tab_count: *tab_count,
+                                last_modified: *last_modified,
+                                collapsed: *collapsed,
+                                on_toggle: EventHandler::new(move |_| {
+                                    let mut set = collapsed_devices.write();
+                                    if !set.remove(&dev_id_toggle) {
+                                        set.insert(dev_id_toggle.clone());
+                                    }
+                                }),
+                                on_open_all: (!urls.is_empty()).then(|| {
+                                    EventHandler::new(move |_| {
+                                        for url in &urls {
+                                            open_all_core.invoke_or_log(Command::TabNew {
+                                                url: Some(url.clone()),
+                                                after: None,
+                                                activate: false,
+                                            });
+                                        }
+                                    })
+                                }),
+                                key: DiffKey::from(&format!("synced-dev-hdr-{device_id}")),
+                            }),
+                    );
+                }
+                SyncedFlatRow::Empty { device_id } => {
+                    slice = slice.child(
+                        rect()
+                            .key(format!("synced-dev-empty-{device_id}"))
+                            .width(Size::fill())
+                            .height(Size::px(26.0))
+                            .padding(Gaps::new(4.0, 16.0, 10.0, 32.0))
+                            .child(label().text("No open tabs").font_size(12.0).color(self.muted_color)),
+                    );
+                }
+                SyncedFlatRow::Tab {
+                    device_id,
+                    device_name,
+                    close_capable,
+                    idx: tab_idx,
+                    title,
+                    url,
+                    display_url,
+                } => {
+                    let row_key = format!("synced-tab:{device_id}\0{url}");
+                    let focused = self.cursor.as_deref() == Some(row_key.as_str());
+                    let open_core = core.clone();
+                    let close_core = core.clone();
+                    let copy_core = core.clone();
+                    let tab_url = url.clone();
+                    let tab_url_close = url.clone();
+                    let tab_url_copy = url.clone();
+                    let dev_id_close = device_id.clone();
+                    slice = slice.child(
+                        rect()
+                            .key(format!("synced-tab-slot-{device_id}-{tab_idx}"))
+                            .width(Size::fill())
+                            .height(Size::px(50.0))
+                            .padding(Gaps::new(0.0, 0.0, 2.0, 0.0))
+                            .child(SyncedTabRow {
+                                row_key,
+                                title: title.clone(),
+                                display_url: display_url.clone(),
+                                device_name: device_name.clone(),
+                                close_capable: *close_capable,
+                                focused,
+                                on_open: EventHandler::new(move |_| {
+                                    open_core.invoke_or_log(Command::TabNew {
+                                        url: Some(tab_url.clone()),
+                                        after: None,
+                                        activate: true,
+                                    });
+                                }),
+                                on_copy: EventHandler::new(move |_| {
+                                    copy_core.invoke_or_log(Command::PageCopyLink {
+                                        url: tab_url_copy.clone(),
+                                    });
+                                }),
+                                on_close_remote: close_capable.then(|| {
+                                    EventHandler::new(move |_| {
+                                        close_core.invoke_or_log(Command::TabCloseOnDevice {
+                                            device_id: dev_id_close.clone(),
+                                            url: tab_url_close.clone(),
+                                        });
+                                    })
+                                }),
+                                key: DiffKey::from(&format!("synced-tab-row-{device_id}-{tab_idx}")),
+                            }),
+                    );
+                }
+            }
+        }
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(4.0, 10.0, 16.0, 10.0))
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
     }
 }
 

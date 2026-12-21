@@ -12,13 +12,15 @@ use crate::ui::chrome::menus::context_menu::{
 use crate::ui::chrome::menus::state::{clamp_popup_origin, use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
-    Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, compute_scroll_into_view_y,
-    max_popup_height, moved_index, scroll_item_into_view,
+    DEFAULT_OVERSCAN_PX, Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, build_prefix_tops,
+    classify_list_key, compute_scroll_into_view_y, compute_variable_window, max_popup_height, moved_index,
+    scroll_item_into_view,
 };
 use crate::ui::kit::{SelectionPlate, surface_glass, use_last_some};
 use crate::ui::theme::POPUP_OVERLAY_LEVEL;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
+use std::rc::Rc;
 use std::time::Instant;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::menus::{SelectDropdownItem, SelectOption};
@@ -330,8 +332,69 @@ impl Component for SelectDropdownCard {
         let (width, _) = estimate_select_size(&rows, self.minimum_width, self.max_height);
         let current_active = *active_index.read();
 
-        let rendered_rows = rows.iter().enumerate().map(|(idx, row)| match row {
-            FlatSelectRow::Separator => context_menu_separator(&theme, idx),
+        let plate_target = current_active
+            .filter(|idx| matches!(rows.get(*idx), Some(FlatSelectRow::Option { option, .. }) if !option.disabled))
+            .map(|idx| (rows_height(&rows[..idx]), CTX_MENU_ROW_HEIGHT));
+        let plate = SelectionPlate::new(plate_target, native_menu_hover_bg(&theme))
+            .corner_radius(6.0)
+            .key("select-plate");
+        let prefix_tops = Rc::new(build_prefix_tops(rows.iter().map(row_height)));
+        let rows_rc = Rc::new(rows);
+        let body: Element = if scrolls {
+            ScrollView::new_controlled(scroll)
+                .width(Size::fill())
+                .height(Size::px(viewport_height))
+                .child(SelectVirtualRows {
+                    rows: rows_rc,
+                    prefix_tops,
+                    scroll,
+                    viewport_height,
+                    plate,
+                    active_index,
+                    on_select: self.on_select.clone(),
+                    tab_id: self.tab_id,
+                })
+                .into_element()
+        } else {
+            let rendered_rows = render_select_slice(&rows_rc, 0..rows_rc.len(), &theme, active_index, self.on_select.clone(), core.clone(), self.tab_id);
+            rect()
+                .width(Size::fill())
+                .child(plate)
+                .children(rendered_rows)
+                .into_element()
+        };
+
+        surface_glass(12.0).shown(self.shown).child(
+            rect()
+                .a11y_role(AccessibilityRole::ListBox)
+                .width(Size::px(width))
+                .max_height(Size::px(self.max_height))
+                .padding(Gaps::new_all(4.0))
+                .corner_radius(CornerRadius::new_all(6.0))
+                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .on_global_key_down(handle_key)
+                .child(body),
+        )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_select_slice(
+    rows: &[FlatSelectRow],
+    range: std::ops::Range<usize>,
+    theme: &crate::ui::theme::ResolvedTheme,
+    mut active_index: State<Option<usize>>,
+    on_select: Option<EventHandler<Option<u32>>>,
+    core: crate::ui::core_view::CoreView,
+    tab_id: Option<TabId>,
+) -> Vec<Element> {
+    range
+        .map(|idx| match &rows[idx] {
+            FlatSelectRow::Separator => context_menu_separator(theme, idx),
             FlatSelectRow::GroupHeader { label: group_label } => rect()
                 .key(idx)
                 .width(Size::fill())
@@ -350,10 +413,6 @@ impl Component for SelectDropdownCard {
                 )
                 .into_element(),
             FlatSelectRow::Option { option, indented } => {
-                let highlighted = current_active == Some(idx) && !option.disabled;
-                // The list's gliding plate draws the highlight.
-                let _ = highlighted;
-                let bg = Color::TRANSPARENT;
                 let text_color = if option.disabled {
                     theme.faded(ThemeRole::TextMuted, 0.55)
                 } else {
@@ -361,9 +420,8 @@ impl Component for SelectDropdownCard {
                 };
                 let opt_id = option.id;
                 let disabled = option.disabled;
-                let on_select = self.on_select.clone();
+                let on_select = on_select.clone();
                 let core_press = core.clone();
-                let tab_id = self.tab_id;
                 let left_pad = if *indented { 18.0 } else { 8.0 };
 
                 rect()
@@ -378,7 +436,7 @@ impl Component for SelectDropdownCard {
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
                     .corner_radius(CornerRadius::new_all(4.0))
-                    .background(bg)
+                    .background(Color::TRANSPARENT)
                     .cursor(if disabled {
                         CursorIcon::Default
                     } else {
@@ -426,39 +484,50 @@ impl Component for SelectDropdownCard {
                     )
                     .into_element()
             }
-        });
+        })
+        .collect()
+}
 
-        let plate_target = current_active
-            .filter(|idx| matches!(rows.get(*idx), Some(FlatSelectRow::Option { option, .. }) if !option.disabled))
-            .map(|idx| (rows_height(&rows[..idx]), CTX_MENU_ROW_HEIGHT));
-        let plate = SelectionPlate::new(plate_target, native_menu_hover_bg(&theme))
-            .corner_radius(6.0)
-            .key("select-plate");
-        let rendered_rows = std::iter::once(plate.into_element()).chain(rendered_rows);
-        let body: Element = if scrolls {
-            ScrollView::new_controlled(scroll)
-                .width(Size::fill())
-                .height(Size::px(viewport_height))
-                .children(rendered_rows)
-                .into_element()
-        } else {
-            rect().width(Size::fill()).children(rendered_rows).into_element()
-        };
+#[derive(Clone, PartialEq)]
+struct SelectVirtualRows {
+    rows: Rc<Vec<FlatSelectRow>>,
+    prefix_tops: Rc<Vec<f32>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    plate: SelectionPlate,
+    active_index: State<Option<usize>>,
+    on_select: Option<EventHandler<Option<u32>>>,
+    tab_id: Option<TabId>,
+}
 
-        surface_glass(12.0).shown(self.shown).child(
-            rect()
-                .a11y_role(AccessibilityRole::ListBox)
-                .width(Size::px(width))
-                .max_height(Size::px(self.max_height))
-                .padding(Gaps::new_all(4.0))
-                .corner_radius(CornerRadius::new_all(6.0))
-                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                .on_global_key_down(handle_key)
-                .child(body),
-        )
-    }
-
-    fn render_key(&self) -> DiffKey {
-        self.key.clone().or(self.default_key())
+impl Component for SelectVirtualRows {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let core = use_core();
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_variable_window(&self.prefix_tops, scroll_y, self.viewport_height, DEFAULT_OVERSCAN_PX);
+        let slice = render_select_slice(
+            &self.rows,
+            win.range,
+            &theme,
+            self.active_index,
+            self.on_select.clone(),
+            core,
+            self.tab_id,
+        );
+        rect()
+            .width(Size::fill())
+            .child(self.plate.clone())
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .children(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
     }
 }

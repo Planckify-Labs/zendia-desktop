@@ -12,10 +12,14 @@ use crate::devtools_client::{
     DevToolsClientCommand, DevToolsSessionController, DevToolsSnapshot, NetworkEntry, pretty_print_if_json,
 };
 use crate::ui::devtools::{GlassActionButton, GlassActionTone};
-use crate::ui::kit::TextField;
+use crate::ui::kit::{DEFAULT_OVERSCAN_PX, TextField, compute_fixed_window};
 use crate::ui::theme::{ResolvedTheme, ThemeRole};
 use freya::prelude::*;
+use std::rc::Rc;
 use std::sync::Arc;
+
+const NET_ROW_HEIGHT: f32 = 24.0;
+const NET_ROW_GAP: f32 = 2.0;
 
 const CATEGORIES: &[(&str, &str)] = &[
     ("all", "All"),
@@ -129,142 +133,35 @@ pub(super) fn render(
     let total_bytes: u64 = filtered.iter().map(|e| e.content_size).sum();
     let total_ms: u64 = filtered.iter().map(|e| e.total_time_ms).max().unwrap_or(0);
 
-    let mut rows = rect()
-        .width(Size::fill())
-        .padding(Gaps::new(2.0, 6.0, 8.0, 6.0))
-        .spacing(2.0);
+    let scroll = use_scroll_controller(ScrollConfig::default);
+    let mut viewport_height = use_state(|| 360.0f32);
 
-    if filtered.is_empty() {
-        rows = rows.child(
-            label()
-                .text("No network requests recorded. Reload or interact with the page.")
-                .font_size(12.0)
-                .color(theme.color(ThemeRole::TextMuted)),
-        );
+    let list_body: Element = if filtered.is_empty() {
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(2.0, 6.0, 8.0, 6.0))
+            .child(
+                label()
+                    .text("No network requests recorded. Reload or interact with the page.")
+                    .font_size(12.0)
+                    .color(theme.color(ThemeRole::TextMuted)),
+            )
+            .into_element()
     } else {
-        for entry in &filtered {
-            let selected = snapshot.selected_network_actor.as_deref() == Some(entry.actor.as_str());
-            let status_color = if entry.status >= 400 {
-                theme.color(ThemeRole::Danger)
-            } else if entry.status >= 300 {
-                theme.color(ThemeRole::Warning)
-            } else if entry.status > 0 {
-                theme.color(ThemeRole::Success)
-            } else {
-                theme.color(ThemeRole::TextMuted)
-            };
-            let sel_sess = session.clone();
-            let sel_actor = entry.actor.clone();
-            let size_text = if entry.from_cache {
-                "cached".to_string()
-            } else {
-                format_bytes(entry.content_size)
-            };
-            let rel_start = entry.started_ms.saturating_sub(min_start).max(0) as f32;
-            let bar_w = 56.0f32;
-            let left_px = ((rel_start / max_end as f32) * bar_w).clamp(0.0, bar_w - 4.0);
-            let fill_px = (((entry.total_time_ms.max(1) as f32) / max_end as f32) * bar_w).clamp(4.0, bar_w - left_px);
-
-            rows = rows.child(
-                rect()
-                    .key(format!("net-{}", entry.actor))
-                    .width(Size::fill())
-                    .padding(Gaps::new(3.0, 6.0, 3.0, 6.0))
-                    .corner_radius(CornerRadius::new_all(5.0))
-                    .background(if selected {
-                        theme.color(ThemeRole::Selection)
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .cursor(CursorIcon::Pointer)
-                    .on_press(move |_| {
-                        if let Some(ref sess) = sel_sess {
-                            sess.send(DevToolsClientCommand::SelectNetwork {
-                                actor: sel_actor.clone(),
-                            });
-                        }
-                    })
-                    .child(
-                        label()
-                            .text(if entry.status > 0 {
-                                entry.status.to_string()
-                            } else {
-                                "…".to_string()
-                            })
-                            .width(Size::px(32.0))
-                            .font_size(11.5)
-                            .font_family("monospace")
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(status_color)
-                            .max_lines(1),
-                    )
-                    .child(
-                        label()
-                            .text(entry.method.clone())
-                            .width(Size::px(40.0))
-                            .font_size(11.0)
-                            .font_family("monospace")
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
-                    )
-                    .child(
-                        label()
-                            .text(entry.url.clone())
-                            .width(Size::flex(1.0))
-                            .font_size(11.5)
-                            .font_family("monospace")
-                            .color(theme.color(ThemeRole::Text))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    )
-                    .maybe_child((!is_narrow).then(|| {
-                        label()
-                            .text(entry.category())
-                            .width(Size::px(44.0))
-                            .font_size(10.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1)
-                    }))
-                    .child(
-                        label()
-                            .text(size_text)
-                            .width(Size::px(56.0))
-                            .font_size(10.5)
-                            .font_family("monospace")
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
-                    )
-                    .child(
-                        label()
-                            .text(format!("{} ms", entry.total_time_ms))
-                            .width(Size::px(46.0))
-                            .font_size(10.5)
-                            .font_family("monospace")
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
-                    )
-                    .maybe_child((!is_narrow).then(|| {
-                        rect()
-                            .width(Size::px(bar_w))
-                            .height(Size::px(10.0))
-                            .corner_radius(CornerRadius::new_all(3.0))
-                            .background(theme.color(ThemeRole::Hover))
-                            .padding(Gaps::new(2.0, 0.0, 2.0, left_px))
-                            .child(
-                                rect()
-                                    .width(Size::px(fill_px))
-                                    .height(Size::px(6.0))
-                                    .corner_radius(CornerRadius::new_all(2.0))
-                                    .background(status_color),
-                            )
-                    })),
-            );
+        let entries: Rc<Vec<NetworkEntry>> = Rc::new(filtered.iter().copied().cloned().collect());
+        NetworkVirtualList {
+            entries,
+            scroll,
+            viewport_height: *viewport_height.read(),
+            selected_actor: snapshot.selected_network_actor.clone(),
+            session,
+            min_start,
+            max_end,
+            is_narrow,
+            theme: theme.clone(),
         }
-    }
+        .into_element()
+    };
 
     let dtab = *detail_tab.read();
     let detail_pane = snapshot
@@ -556,12 +453,205 @@ pub(super) fn render(
                         .width(if is_narrow { Size::fill() } else { Size::flex(1.25) })
                         .height(if is_narrow { Size::flex(1.1) } else { Size::fill() })
                         .overflow(Overflow::Clip)
-                        .child(ScrollView::new().width(Size::fill()).height(Size::fill()).child(rows)),
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            let h = e.area.height();
+                            if (*viewport_height.peek() - h).abs() > 1.0 {
+                                viewport_height.set(h);
+                            }
+                        })
+                        .child(
+                            ScrollView::new_controlled(scroll)
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .child(list_body),
+                        ),
                 )
                 .maybe_child(detail_pane),
         )
         .child(footer)
         .into_element()
+}
+
+#[derive(Clone)]
+struct NetworkVirtualList {
+    entries: Rc<Vec<NetworkEntry>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    selected_actor: Option<String>,
+    session: Option<Arc<DevToolsSessionController>>,
+    min_start: i64,
+    max_end: i64,
+    is_narrow: bool,
+    theme: ResolvedTheme,
+}
+
+impl PartialEq for NetworkVirtualList {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.scroll == other.scroll
+            && (self.viewport_height - other.viewport_height).abs() < 0.5
+            && self.selected_actor == other.selected_actor
+            && self.min_start == other.min_start
+            && self.max_end == other.max_end
+            && self.is_narrow == other.is_narrow
+            && self.theme == other.theme
+    }
+}
+
+impl Component for NetworkVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_fixed_window(
+            self.entries.len(),
+            NET_ROW_HEIGHT,
+            NET_ROW_GAP,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let theme = &self.theme;
+        let mut slice = rect().width(Size::fill()).spacing(NET_ROW_GAP);
+        for idx in win.range {
+            let entry = &self.entries[idx];
+            let selected = self.selected_actor.as_deref() == Some(entry.actor.as_str());
+            let status_color = if entry.status >= 400 {
+                theme.color(ThemeRole::Danger)
+            } else if entry.status >= 300 {
+                theme.color(ThemeRole::Warning)
+            } else if entry.status > 0 {
+                theme.color(ThemeRole::Success)
+            } else {
+                theme.color(ThemeRole::TextMuted)
+            };
+            let sel_sess = self.session.clone();
+            let sel_actor = entry.actor.clone();
+            let size_text = if entry.from_cache {
+                "cached".to_string()
+            } else {
+                format_bytes(entry.content_size)
+            };
+            let rel_start = entry.started_ms.saturating_sub(self.min_start).max(0) as f32;
+            let bar_w = 56.0f32;
+            let left_px = ((rel_start / self.max_end as f32) * bar_w).clamp(0.0, bar_w - 4.0);
+            let fill_px =
+                (((entry.total_time_ms.max(1) as f32) / self.max_end as f32) * bar_w).clamp(4.0, bar_w - left_px);
+
+            slice = slice.child(
+                rect()
+                    .key(format!("net-{}", entry.actor))
+                    .width(Size::fill())
+                    .height(Size::px(NET_ROW_HEIGHT))
+                    .padding(Gaps::new(0.0, 6.0, 0.0, 6.0))
+                    .corner_radius(CornerRadius::new_all(5.0))
+                    .background(if selected {
+                        theme.color(ThemeRole::Selection)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(6.0)
+                    .cursor(CursorIcon::Pointer)
+                    .on_press(move |_| {
+                        if let Some(ref sess) = sel_sess {
+                            sess.send(DevToolsClientCommand::SelectNetwork {
+                                actor: sel_actor.clone(),
+                            });
+                        }
+                    })
+                    .child(
+                        label()
+                            .text(if entry.status > 0 {
+                                entry.status.to_string()
+                            } else {
+                                "…".to_string()
+                            })
+                            .width(Size::px(32.0))
+                            .font_size(11.5)
+                            .font_family("monospace")
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(status_color)
+                            .max_lines(1),
+                    )
+                    .child(
+                        label()
+                            .text(entry.method.clone())
+                            .width(Size::px(40.0))
+                            .font_size(11.0)
+                            .font_family("monospace")
+                            .color(theme.color(ThemeRole::TextMuted))
+                            .max_lines(1),
+                    )
+                    .child(
+                        label()
+                            .text(entry.url.clone())
+                            .width(Size::flex(1.0))
+                            .font_size(11.5)
+                            .font_family("monospace")
+                            .color(theme.color(ThemeRole::Text))
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    )
+                    .maybe_child((!self.is_narrow).then(|| {
+                        label()
+                            .text(entry.category())
+                            .width(Size::px(44.0))
+                            .font_size(10.5)
+                            .color(theme.color(ThemeRole::TextMuted))
+                            .max_lines(1)
+                    }))
+                    .child(
+                        label()
+                            .text(size_text)
+                            .width(Size::px(56.0))
+                            .font_size(10.5)
+                            .font_family("monospace")
+                            .color(theme.color(ThemeRole::TextMuted))
+                            .max_lines(1),
+                    )
+                    .child(
+                        label()
+                            .text(format!("{} ms", entry.total_time_ms))
+                            .width(Size::px(46.0))
+                            .font_size(10.5)
+                            .font_family("monospace")
+                            .color(theme.color(ThemeRole::TextMuted))
+                            .max_lines(1),
+                    )
+                    .maybe_child((!self.is_narrow).then(|| {
+                        rect()
+                            .width(Size::px(bar_w))
+                            .height(Size::px(10.0))
+                            .corner_radius(CornerRadius::new_all(3.0))
+                            .background(theme.color(ThemeRole::Hover))
+                            .padding(Gaps::new(2.0, 0.0, 2.0, left_px))
+                            .child(
+                                rect()
+                                    .width(Size::px(fill_px))
+                                    .height(Size::px(6.0))
+                                    .corner_radius(CornerRadius::new_all(2.0))
+                                    .background(status_color),
+                            )
+                    })),
+            );
+        }
+
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(2.0, 6.0, 8.0, 6.0))
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
+    }
 }
 
 fn header_row(theme: &ResolvedTheme, k: &str, v: &str) -> Element {

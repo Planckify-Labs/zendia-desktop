@@ -1729,8 +1729,7 @@ fn apply_spaces_delta_locked(state: &mut super::StubState, delta: &SyncedSpacesD
             }
             existing_id
         } else {
-            let local_tid = TabId(state.next_tab_id);
-            state.next_tab_id += 1;
+            let local_tid = state.alloc_unloaded_tab_id();
             state.model.tabs.push(Tab {
                 id: local_tid,
                 view_id: None,

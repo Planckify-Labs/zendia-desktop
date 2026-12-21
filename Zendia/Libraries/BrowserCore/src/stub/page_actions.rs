@@ -228,6 +228,7 @@ impl StubBackend {
                     | AutomationResponse::LoginFieldBlur
                     | AutomationResponse::FieldFocus { .. }
                     | AutomationResponse::FieldInput { .. }
+                    | AutomationResponse::FieldAnchorChanged { .. }
                     | AutomationResponse::FieldBlur
                     | AutomationResponse::FormSubmitted { .. }
                     | AutomationResponse::Readerable { .. }
@@ -291,6 +292,16 @@ impl StubBackend {
                 max_length,
             ),
             AutomationResponse::LoginFieldBlur => self.on_login_field_blur(tab_id),
+            AutomationResponse::FieldAnchorChanged { field_ref, field_box } => self.on_field_anchor_changed(
+                tab_id,
+                field_ref,
+                (
+                    field_box.x.round() as i32,
+                    field_box.y.round() as i32,
+                    field_box.width.round() as i32,
+                    field_box.height.round() as i32,
+                ),
+            ),
             AutomationResponse::FieldFocus {
                 origin,
                 field_box,
@@ -749,6 +760,8 @@ impl StubBackend {
                 has_media,
                 is_playing,
                 is_muted,
+                has_audio,
+                is_background,
                 volume,
                 position_secs,
                 duration_secs,
@@ -803,7 +816,8 @@ impl StubBackend {
                         },
                     );
                 }
-                if is_playing && !is_muted && volume > 0.0 {
+                let audible_foreground = is_playing && !is_muted && volume > 0.0 && has_audio && !is_background;
+                if audible_foreground {
                     let _ = self.feed_tab_media_playback(
                         tab_id,
                         crate::stub::MediaPlaybackUpdate {
@@ -829,7 +843,8 @@ impl StubBackend {
                     if !is_playing {
                         self.feed_tab_media_stopped(tab_id, true);
                     }
-                    // Only update metadata/position on an existing session without creating a card for paused/muted media.
+                    // Only update metadata/position on an existing session without creating a card for paused, muted,
+                    // silent, or ambient background media.
                     let _ = self.feed_tab_media_playback(
                         tab_id,
                         crate::stub::MediaPlaybackUpdate {
@@ -848,6 +863,7 @@ impl StubBackend {
                             playback_rate: Some(playback_rate),
                             is_live: is_live.then_some(true),
                             in_fullscreen: Some(in_fullscreen),
+                            update_only: true,
                             ..Default::default()
                         },
                     );

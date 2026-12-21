@@ -22,7 +22,10 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_glass_linger;
 use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::text_field::TextField;
-use crate::ui::kit::{Icon, IconSize, KitChip, PopupContent, PopupPresence, PressWrap, SelectionPlate, surface_glass};
+use crate::ui::kit::{
+    DEFAULT_OVERSCAN_PX, Icon, IconSize, KitChip, PopupContent, PopupPresence, PressWrap, SelectionPlate,
+    compute_fixed_window, surface_glass,
+};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::library::try_use_library_state;
@@ -32,6 +35,8 @@ use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
+use std::collections::HashMap;
+use std::rc::Rc;
 use zendia_browser_core::bookmarks::{
     BookmarkFolderRow, BookmarkSort, bookmarks_in_view, build_bookmark_context_menu,
     build_bookmark_folder_context_menu, display_title, folder_icon, folder_rows,
@@ -131,7 +136,9 @@ impl Component for BookmarksSection {
         let mut space_filter = use_state(|| None::<SpaceId>);
         let filters_open = use_state(|| false);
         let mut scroll_controller = use_scroll_controller(ScrollConfig::default);
+        let folder_scroll_controller = use_scroll_controller(ScrollConfig::default);
         let mut viewport_height = use_state(|| 480.0f32);
+        let mut folder_viewport_height = use_state(|| 480.0f32);
         let mut last_scrolled_cursor = use_state(|| None::<String>);
         let accel_held = use_state(|| false);
 
@@ -142,12 +149,12 @@ impl Component for BookmarksSection {
         let mut tree_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         let mut list_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         // Where the first folder row and the first bookmark row are, in window px (they scroll with their lists).
-        let mut folder_rows_top = use_state(|| 0.0f32);
-        let mut list_rows_top = use_state(|| 0.0f32);
+        let folder_rows_top = use_state(|| 0.0f32);
+        let list_rows_top = use_state(|| 0.0f32);
         let mut renaming = use_state(|| None::<u64>);
         let rename_text = use_state(String::new);
         let mut editor = use_state(|| None::<EditorRequest>);
-        let mut editor_seq = use_state(|| 0u64);
+        let editor_seq = use_state(|| 0u64);
 
         let (bookmarks, folders, spaces) = {
             let model = core.model().read();
@@ -266,88 +273,22 @@ impl Component for BookmarksSection {
             ResolvedScheme::Dark => crate::ui::liquid_glass::tokens::rgba(255.0, 255.0, 255.0, 0.13),
             ResolvedScheme::Light => crate::ui::liquid_glass::tokens::rgba(0.0, 0.0, 0.0, 0.1),
         };
-        let mut folder_box = rect()
-            .width(Size::fill())
-            .padding(Gaps::new(0.0, 8.0, 8.0, 8.0))
-            .child(
-                // The folder shown: one lens of glass gliding between folders, as the rail's does.
-                SelectionPlate::new(
-                    selected_index.map(|i| (i as f32 * FOLDER_PITCH, FOLDER_HEIGHT)),
-                    Color::TRANSPARENT,
-                )
-                .glass(lens_tint)
-                .corner_radius(10.0)
-                .key("folder-lens"),
-            )
-            .child(
-                // Where a dragged bookmark would drop: a lens in the accent, following the pointer folder to folder.
-                SelectionPlate::new(
-                    drop_folder.map(|i| (i as f32 * FOLDER_PITCH, FOLDER_HEIGHT)),
-                    Color::TRANSPARENT,
-                )
-                .glass(accent_tint(accent, 0.34))
-                .corner_radius(10.0)
-                .key("folder-drop-lens"),
-            );
-        let mut folder_rows_box = rect()
-            .width(Size::fill())
-            .spacing(FOLDER_PITCH - FOLDER_HEIGHT)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let top = e.area.min_y();
-                if (*folder_rows_top.peek() - top).abs() > 0.5 {
-                    folder_rows_top.set(top);
-                }
-            });
-        for (index, row) in tree.iter().enumerate() {
-            let id = row.id;
-            folder_rows_box = folder_rows_box.child(FolderRowView {
-                row: row.clone(),
-                index,
-                selected: id == current_folder,
-                drop_hover: drop_folder == Some(index),
-                dragging,
-                renaming: *renaming.read() == Some(id),
-                rename_text,
-                on_select: EventHandler::new(move |_| {
-                    folder_state.set_if_modified(id);
-                }),
-                on_start_rename: EventHandler::new({
-                    let title = row.title.clone();
-                    let mut rename_text = rename_text;
-                    move |_| {
-                        rename_text.set(title.clone());
-                        renaming.set(Some(id));
-                    }
-                }),
-                on_finish_rename: EventHandler::new({
-                    let core = core.clone();
-                    move |commit: bool| {
-                        if commit {
-                            let title = rename_text.peek().trim().to_string();
-                            if !title.is_empty() {
-                                core.invoke_or_log(Command::BookmarkFolderRename { folder_id: id, title });
-                            }
-                        }
-                        renaming.set(None);
-                    }
-                }),
-                on_menu: EventHandler::new({
-                    let row = row.clone();
-                    move |at: (f32, f32)| {
-                        if let Some(ms) = menu_state {
-                            ms.open_context_menu(OpenContextMenu {
-                                position: at,
-                                items: build_bookmark_folder_context_menu(&row),
-                                tab_id: None,
-                                open_submenu: None,
-                            });
-                        }
-                    }
-                }),
-                key: DiffKey::from(&format!("bookmark-folder:{id}")),
-            });
-        }
-        folder_box = folder_box.child(folder_rows_box);
+        let folder_box = FolderVirtualList {
+            tree: Rc::new(tree.clone()),
+            scroll: folder_scroll_controller,
+            viewport_height: *folder_viewport_height.read(),
+            current_folder,
+            selected_index,
+            drop_folder,
+            dragging,
+            renaming,
+            rename_text,
+            folder_state,
+            menu_state,
+            lens_tint,
+            accent_tint: accent_tint(accent, 0.34),
+            folder_rows_top,
+        };
 
         let new_folder_core = core.clone();
         let new_folder_button = PressWrap::new(Corners::Fixed(10.0)).width(Size::fill()).child(
@@ -421,12 +362,21 @@ impl Component for BookmarksSection {
                     ),
             )
             .child(
-                rect().width(Size::fill()).height(Size::flex(1.0)).child(
-                    ScrollView::new()
-                        .width(Size::fill())
-                        .height(Size::fill())
-                        .child(folder_box),
-                ),
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.0))
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        let h = e.area.height();
+                        if (*folder_viewport_height.peek() - h).abs() > 1.0 {
+                            folder_viewport_height.set(h);
+                        }
+                    })
+                    .child(
+                        ScrollView::new_controlled(folder_scroll_controller)
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .child(folder_box),
+                    ),
             )
             .child(
                 rect()
@@ -493,71 +443,30 @@ impl Component for BookmarksSection {
             }
             .into_element()
         } else {
-            let mut list = rect()
-                .width(Size::fill())
-                .padding(Gaps::new(0.0, 10.0, 12.0, 10.0))
-                .on_sized(move |e: Event<SizedEventData>| {
-                    let top = e.area.min_y();
-                    if (*list_rows_top.peek() - top).abs() > 0.5 {
-                        list_rows_top.set(top);
-                    }
-                })
-                .child(
-                    // The drop line glides between rows on the selection spring.
-                    SelectionPlate::new(drop_line, accent)
-                        .corner_radius(2.0)
-                        .inset(8.0)
-                        .key("drop-line"),
-                );
-            for (index, bookmark) in listed.iter().enumerate() {
-                let row_key = format!("bookmark:{}", bookmark.id.0);
-                let focused = cursor_key.as_deref() == Some(row_key.as_str());
-                let folder_name = searching
-                    .then(|| {
-                        tree.iter()
-                            .find(|row| row.id == bookmark.folder_id)
-                            .map(|row| row.title.clone())
-                    })
-                    .flatten();
-                list = list.child(BookmarkRowView {
-                    bookmark: bookmark.clone(),
-                    index,
-                    focused,
-                    folder_name,
-                    lifted_away: dragged_id == Some(bookmark.id),
-                    accel_held,
-                    on_press_down: EventHandler::new({
-                        let bookmark = bookmark.clone();
-                        move |(global, local): ((f32, f32), (f32, f32))| {
-                            suppress_press.set_if_modified(false);
-                            drag.set(Some(BookmarkDrag {
-                                id: bookmark.id,
-                                title: display_title(&bookmark),
-                                url: bookmark.url.clone(),
-                                folder_id: bookmark.folder_id,
-                                start: global,
-                                grab: (local.0.clamp(12.0, 40.0), local.1.clamp(8.0, GHOST_HEIGHT - 8.0)),
-                                active: false,
-                            }));
-                        }
-                    }),
-                    suppress_press,
-                    on_edit: EventHandler::new({
-                        let id = bookmark.id;
-                        move |_| {
-                            let seq = editor_seq.peek().wrapping_add(1);
-                            editor_seq.set(seq);
-                            editor.set(Some(EditorRequest {
-                                id,
-                                at: *pointer.peek(),
-                                seq,
-                            }));
-                        }
-                    }),
-                    key: DiffKey::from(&row_key),
-                });
+            let folder_names: Rc<HashMap<u64, String>> = Rc::new(if searching {
+                tree.iter().map(|row| (row.id, row.title.clone())).collect()
+            } else {
+                HashMap::new()
+            });
+            BookmarkVirtualList {
+                bookmarks: Rc::new(listed.clone()),
+                scroll: scroll_controller,
+                viewport_height: *viewport_height.read(),
+                cursor_key,
+                searching,
+                folder_names,
+                dragged_id,
+                drop_line,
+                accent,
+                accel_held,
+                drag,
+                suppress_press,
+                editor,
+                editor_seq,
+                pointer,
+                list_rows_top,
             }
-            list.into_element()
+            .into_element()
         };
 
         let list_column = rect()
@@ -840,6 +749,242 @@ impl Component for EmptyState {
                     .color(theme.color(ThemeRole::Text))
                     .opacity(0.6),
             )
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct FolderVirtualList {
+    tree: Rc<Vec<BookmarkFolderRow>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    current_folder: u64,
+    selected_index: Option<usize>,
+    drop_folder: Option<usize>,
+    dragging: bool,
+    renaming: State<Option<u64>>,
+    rename_text: State<String>,
+    folder_state: State<u64>,
+    menu_state: Option<crate::ui::chrome::menus::state::MenuViewState>,
+    lens_tint: crate::ui::liquid_glass::Rgba,
+    accent_tint: crate::ui::liquid_glass::Rgba,
+    folder_rows_top: State<f32>,
+}
+
+impl Component for FolderVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let gap = FOLDER_PITCH - FOLDER_HEIGHT;
+        let win = compute_fixed_window(
+            self.tree.len(),
+            FOLDER_HEIGHT,
+            gap,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let mut slice = rect().width(Size::fill()).spacing(gap);
+        for index in win.range {
+            let row = &self.tree[index];
+            let id = row.id;
+            let mut folder_state = self.folder_state;
+            let mut renaming = self.renaming;
+            let rename_text = self.rename_text;
+            let menu_state = self.menu_state;
+            let row_clone = row.clone();
+            let title_clone = row.title.clone();
+            let finish_core = core.clone();
+            slice = slice.child(FolderRowView {
+                row: row.clone(),
+                index,
+                selected: id == self.current_folder,
+                drop_hover: self.drop_folder == Some(index),
+                dragging: self.dragging,
+                renaming: *renaming.read() == Some(id),
+                rename_text,
+                on_select: EventHandler::new(move |_| {
+                    folder_state.set_if_modified(id);
+                }),
+                on_start_rename: EventHandler::new(move |_| {
+                    let mut rename_text = rename_text;
+                    rename_text.set(title_clone.clone());
+                    renaming.set(Some(id));
+                }),
+                on_finish_rename: EventHandler::new(move |commit: bool| {
+                    if commit {
+                        let title = rename_text.peek().trim().to_string();
+                        if !title.is_empty() {
+                            finish_core.invoke_or_log(Command::BookmarkFolderRename { folder_id: id, title });
+                        }
+                    }
+                    renaming.set(None);
+                }),
+                on_menu: EventHandler::new(move |at: (f32, f32)| {
+                    if let Some(ms) = menu_state {
+                        ms.open_context_menu(OpenContextMenu {
+                            position: at,
+                            items: build_bookmark_folder_context_menu(&row_clone),
+                            tab_id: None,
+                            open_submenu: None,
+                        });
+                    }
+                }),
+                key: DiffKey::from(&format!("bookmark-folder:{id}")),
+            });
+        }
+        let mut folder_rows_top = self.folder_rows_top;
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(0.0, 8.0, 8.0, 8.0))
+            .child(
+                SelectionPlate::new(
+                    self.selected_index.map(|i| (i as f32 * FOLDER_PITCH, FOLDER_HEIGHT)),
+                    Color::TRANSPARENT,
+                )
+                .glass(self.lens_tint)
+                .corner_radius(10.0)
+                .key("folder-lens"),
+            )
+            .child(
+                SelectionPlate::new(
+                    self.drop_folder.map(|i| (i as f32 * FOLDER_PITCH, FOLDER_HEIGHT)),
+                    Color::TRANSPARENT,
+                )
+                .glass(self.accent_tint)
+                .corner_radius(10.0)
+                .key("folder-drop-lens"),
+            )
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        let top = e.area.min_y();
+                        if (*folder_rows_top.peek() - top).abs() > 0.5 {
+                            folder_rows_top.set(top);
+                        }
+                    })
+                    .maybe_child((win.top_spacer > 0.0).then(|| {
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::px(win.top_spacer))
+                    }))
+                    .child(slice)
+                    .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::px(win.bottom_spacer))
+                    })),
+            )
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct BookmarkVirtualList {
+    bookmarks: Rc<Vec<Bookmark>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    cursor_key: Option<String>,
+    searching: bool,
+    folder_names: Rc<HashMap<u64, String>>,
+    dragged_id: Option<BookmarkId>,
+    drop_line: Option<(f32, f32)>,
+    accent: Color,
+    accel_held: State<bool>,
+    drag: State<Option<BookmarkDrag>>,
+    suppress_press: State<bool>,
+    editor: State<Option<EditorRequest>>,
+    editor_seq: State<u64>,
+    pointer: State<(f32, f32)>,
+    list_rows_top: State<f32>,
+}
+
+impl Component for BookmarkVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let gap = ROW_PITCH - ROW_HEIGHT;
+        let win = compute_fixed_window(
+            self.bookmarks.len(),
+            ROW_HEIGHT,
+            gap,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let mut slice = rect().width(Size::fill()).spacing(gap);
+        for index in win.range {
+            let bookmark = &self.bookmarks[index];
+            let row_key = format!("bookmark:{}", bookmark.id.0);
+            let focused = self.cursor_key.as_deref() == Some(row_key.as_str());
+            let folder_name = self
+                .searching
+                .then(|| self.folder_names.get(&bookmark.folder_id).cloned())
+                .flatten();
+            let mut suppress_press = self.suppress_press;
+            let mut drag = self.drag;
+            let mut editor = self.editor;
+            let mut editor_seq = self.editor_seq;
+            let pointer = self.pointer;
+            let id = bookmark.id;
+            let bm_for_drag = bookmark.clone();
+            slice = slice.child(BookmarkRowView {
+                bookmark: bookmark.clone(),
+                index,
+                focused,
+                folder_name,
+                lifted_away: self.dragged_id == Some(id),
+                accel_held: self.accel_held,
+                on_press_down: EventHandler::new(move |(global, local): ((f32, f32), (f32, f32))| {
+                    suppress_press.set_if_modified(false);
+                    drag.set(Some(BookmarkDrag {
+                        id: bm_for_drag.id,
+                        title: display_title(&bm_for_drag),
+                        url: bm_for_drag.url.clone(),
+                        folder_id: bm_for_drag.folder_id,
+                        start: global,
+                        grab: (local.0.clamp(12.0, 40.0), local.1.clamp(8.0, GHOST_HEIGHT - 8.0)),
+                        active: false,
+                    }));
+                }),
+                suppress_press,
+                on_edit: EventHandler::new(move |_| {
+                    let seq = editor_seq.peek().wrapping_add(1);
+                    editor_seq.set(seq);
+                    editor.set(Some(EditorRequest {
+                        id,
+                        at: *pointer.peek(),
+                        seq,
+                    }));
+                }),
+                key: DiffKey::from(&row_key),
+            });
+        }
+        let mut list_rows_top = self.list_rows_top;
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(0.0, 10.0, 12.0, 10.0))
+            .on_sized(move |e: Event<SizedEventData>| {
+                let top = e.area.min_y();
+                if (*list_rows_top.peek() - top).abs() > 0.5 {
+                    list_rows_top.set(top);
+                }
+            })
+            .child(
+                SelectionPlate::new(self.drop_line, self.accent)
+                    .corner_radius(2.0)
+                    .inset(8.0)
+                    .key("drop-line"),
+            )
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
     }
 }
 

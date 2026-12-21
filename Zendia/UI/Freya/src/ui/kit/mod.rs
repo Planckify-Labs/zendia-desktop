@@ -34,6 +34,7 @@ pub mod smooth_scroll;
 pub mod text_field;
 pub mod tooltip;
 pub mod transitions;
+pub mod virtual_list;
 
 pub use animated_icon::{AnimatedIcon, IconAnimation};
 pub use controls::{IconButton, KitCheckbox, KitChip, KitSlider, KitSwitch};
@@ -70,3 +71,6 @@ pub use text_field::{
 };
 pub use tooltip::{KitTooltip, TooltipKeepClear, estimate_tooltip_size, split_tooltip_shortcut};
 pub use transitions::{FadeTransition, SlideDirection, SlideTransition};
+pub use virtual_list::{
+    DEFAULT_OVERSCAN_PX, VirtualWindow, build_prefix_tops, compute_fixed_window, compute_variable_window,
+};

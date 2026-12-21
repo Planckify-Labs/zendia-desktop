@@ -14,9 +14,13 @@ use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::popup_presence::StaggeredRow;
 use crate::ui::kit::selection_plate::SelectionPlate;
 use crate::ui::kit::tooltip::KitTooltip;
+use crate::ui::kit::virtual_list::{
+    DEFAULT_OVERSCAN_PX, build_prefix_tops, compute_fixed_window, compute_variable_window,
+};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
+use std::rc::Rc;
 
 /// Data describing one selectable row in a [`PickerList`].
 #[derive(Clone, Debug, PartialEq)]
@@ -374,65 +378,36 @@ impl Component for PickerList {
         }
 
         if self.vim_style {
-            let mut section_count = 0usize;
-            let mut children: Vec<Element> = Vec::with_capacity(self.items.len() + 4);
+            let mut flat_rows: Vec<VimFlatRow> = Vec::with_capacity(self.items.len() + 4);
+            let mut flat_heights: Vec<f32> = Vec::with_capacity(self.items.len() + 4);
             let mut previous_section: Option<&str> = None;
+            let mut section_count = 0usize;
 
             for (index, item) in self.items.iter().enumerate() {
                 if let Some(section) = item.section.as_deref()
                     && previous_section != Some(section)
                 {
                     let top_pad = if index == 0 { 2.0 } else { 8.0 };
-                    let section_color = if theme.scheme.is_dark() {
-                        Color::from_argb(198, 251, 251, 254)
-                    } else {
-                        Color::from_argb(198, 21, 20, 26)
-                    };
-                    children.push(
-                        rect()
-                            .key(format!("sec.{section_count}.{section}"))
-                            .width(Size::fill())
-                            .padding(Gaps::new(top_pad, 10.0, 3.0, 10.0))
-                            .child(
-                                label()
-                                    .text(section.to_string())
-                                    .font_size(11.0)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(section_color)
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis),
-                            )
-                            .into_element(),
-                    );
+                    flat_rows.push(VimFlatRow::Section {
+                        key: format!("sec.{section_count}.{section}"),
+                        title: section.to_string(),
+                        top_pad,
+                    });
+                    flat_heights.push(VIM_SECTION_HEIGHT + ROW_GAP);
                     section_count += 1;
                     previous_section = Some(section);
                 }
-
-                let row_el = VimPickerRow {
-                    item: item.clone(),
+                flat_rows.push(VimFlatRow::Item {
                     index,
-                    highlighted: self.highlighted == Some(index),
-                    gliding_cursor: true,
-                    on_hover: on_hover.clone(),
-                    on_select: self.on_select.clone(),
-                    key: DiffKey::from(&item.id),
-                }
-                .into_element();
-                let wrapped = if self.stagger_trigger > 0 {
-                    StaggeredRow::new(index)
-                        .trigger(self.stagger_trigger)
-                        .key(("vim-row-stagger", &item.id))
-                        .child(row_el)
-                        .into_element()
-                } else {
-                    row_el
-                };
-                children.push(wrapped);
+                    item: Box::new(item.clone()),
+                });
+                flat_heights.push(VIM_ROW_HEIGHT + ROW_GAP);
             }
 
             let (_, content_height) = vim_row_span(&self.items, 0);
             let container_height = content_height.min(self.max_height);
             let needs_scroll = content_height > self.max_height;
+            let prefix_tops = Rc::new(build_prefix_tops(flat_heights));
 
             let gliding_bar = target_cursor_y.map(|_| {
                 let (cursor_bg, top_border, drop_shadow) = match theme.scheme {
@@ -501,7 +476,16 @@ impl Component for PickerList {
                         .width(Size::fill())
                         .padding(Gaps::new(0.0, if needs_scroll { 8.0 } else { 0.0 }, 0.0, 0.0))
                         .maybe_child(gliding_bar)
-                        .child(rect().width(Size::fill()).spacing(2.0).children(children)),
+                        .child(VimPickerVirtualRows {
+                            rows: Rc::new(flat_rows),
+                            prefix_tops,
+                            scroll,
+                            viewport_height: container_height,
+                            highlighted: self.highlighted,
+                            stagger_trigger: self.stagger_trigger,
+                            on_hover,
+                            on_select: self.on_select.clone(),
+                        }),
                 );
             return sv.into_element();
         }
@@ -514,18 +498,6 @@ impl Component for PickerList {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.1).to_color(),
             ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
         };
-        let rows = self.items.iter().enumerate().map(|(index, item)| {
-            PickerRow {
-                item: item.clone(),
-                index,
-                highlighted: self.highlighted == Some(index),
-                highlight_query: self.highlight_query.clone(),
-                on_hover: on_hover.clone(),
-                on_select: self.on_select.clone(),
-                key: DiffKey::from(&item.id),
-            }
-            .into_element()
-        });
 
         // Estimate exact height (44px row + 2px spacing + 16px vertical padding) so rows never clip mid-line.
         let estimated_height = self.items.len() as f32 * (ROW_HEIGHT + ROW_GAP) + LIST_PAD_VERTICAL;
@@ -549,7 +521,15 @@ impl Component for PickerList {
                                     .corner_radius(8.0)
                                     .key("picker-plate"),
                             )
-                            .child(rect().width(Size::fill()).spacing(2.0).children(rows)),
+                            .child(PickerVirtualRows {
+                                items: Rc::new(self.items.clone()),
+                                scroll,
+                                viewport_height: container_height,
+                                highlighted: self.highlighted,
+                                highlight_query: self.highlight_query.clone(),
+                                on_hover,
+                                on_select: self.on_select.clone(),
+                            }),
                     ),
             )
             .into_element()
@@ -1246,60 +1226,6 @@ impl Component for PickerGrid {
                 .into_element();
         }
 
-        let mut rows: Vec<Element> = Vec::with_capacity(row_count);
-        for row_idx in 0..row_count {
-            let start = row_idx * cols;
-            let mut cells: Vec<Element> = Vec::with_capacity(cols);
-            for col_idx in 0..cols {
-                let item_idx = start + col_idx;
-                if let Some(item) = self.items.get(item_idx) {
-                    let tile_el = PickerGridTile {
-                        item: item.clone(),
-                        index: item_idx,
-                        highlighted: self.highlighted == Some(item_idx),
-                        gliding_cursor: true,
-                        on_hover: self.on_hover.clone(),
-                        on_select: self.on_select.clone(),
-                        key: DiffKey::from(&item.id),
-                    }
-                    .into_element();
-                    let wrapped = if self.stagger_trigger > 0 {
-                        StaggeredRow::new(item_idx)
-                            .trigger(self.stagger_trigger)
-                            .key(("grid-tile-stagger", &item.id))
-                            .child(tile_el)
-                            .into_element()
-                    } else {
-                        tile_el
-                    };
-                    cells.push(
-                        rect()
-                            .key(format!("cell.{}", item.id))
-                            .width(Size::flex(1.0))
-                            .child(wrapped)
-                            .into_element(),
-                    );
-                } else {
-                    cells.push(
-                        rect()
-                            .key(format!("spacer.{row_idx}.{col_idx}"))
-                            .width(Size::flex(1.0))
-                            .into_element(),
-                    );
-                }
-            }
-            rows.push(
-                rect()
-                    .key(format!("grid-row.{row_idx}"))
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .spacing(GRID_GAP)
-                    .children(cells)
-                    .into_element(),
-            );
-        }
-
         let gliding_tile = target_pos.map(|_| {
             let (cursor_bg, top_border, drop_shadow) = match theme.scheme {
                 ResolvedScheme::Dark => (
@@ -1373,13 +1299,262 @@ impl Component for PickerGrid {
                         }
                     })
                     .maybe_child(gliding_tile)
-                    .child(rect().width(Size::fill()).spacing(GRID_GAP).children(rows)),
+                    .child(PickerGridVirtualRows {
+                        items: Rc::new(self.items.clone()),
+                        cols,
+                        row_count,
+                        scroll,
+                        viewport_height: container_height,
+                        highlighted: self.highlighted,
+                        stagger_trigger: self.stagger_trigger,
+                        on_hover: self.on_hover.clone(),
+                        on_select: self.on_select.clone(),
+                    }),
             )
             .into_element()
     }
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum VimFlatRow {
+    Section { key: String, title: String, top_pad: f32 },
+    Item { index: usize, item: Box<PickerItem> },
+}
+
+#[derive(Clone, PartialEq)]
+struct VimPickerVirtualRows {
+    rows: Rc<Vec<VimFlatRow>>,
+    prefix_tops: Rc<Vec<f32>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    highlighted: Option<usize>,
+    stagger_trigger: u64,
+    on_hover: Option<EventHandler<usize>>,
+    on_select: Option<EventHandler<usize>>,
+}
+
+impl Component for VimPickerVirtualRows {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_variable_window(&self.prefix_tops, scroll_y, self.viewport_height, DEFAULT_OVERSCAN_PX);
+        let section_color = if theme.scheme.is_dark() {
+            Color::from_argb(198, 251, 251, 254)
+        } else {
+            Color::from_argb(198, 21, 20, 26)
+        };
+        let mut slice = rect().width(Size::fill());
+        for flat_idx in win.range {
+            match &self.rows[flat_idx] {
+                VimFlatRow::Section { key, title, top_pad } => {
+                    slice = slice.child(
+                        rect()
+                            .key(key.clone())
+                            .width(Size::fill())
+                            .height(Size::px(VIM_SECTION_HEIGHT + ROW_GAP))
+                            .padding(Gaps::new(*top_pad, 10.0, 3.0 + ROW_GAP, 10.0))
+                            .child(
+                                label()
+                                    .text(title.clone())
+                                    .font_size(11.0)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(section_color)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                    );
+                }
+                VimFlatRow::Item { index, item } => {
+                    let row_el = VimPickerRow {
+                        item: (**item).clone(),
+                        index: *index,
+                        highlighted: self.highlighted == Some(*index),
+                        gliding_cursor: true,
+                        on_hover: self.on_hover.clone(),
+                        on_select: self.on_select.clone(),
+                        key: DiffKey::from(&item.id),
+                    }
+                    .into_element();
+                    let wrapped = if self.stagger_trigger > 0 {
+                        StaggeredRow::new(*index)
+                            .trigger(self.stagger_trigger)
+                            .key(("vim-row-stagger", &item.id))
+                            .child(row_el)
+                            .into_element()
+                    } else {
+                        row_el
+                    };
+                    slice = slice.child(
+                        rect()
+                            .key(format!("vim-slot.{}", item.id))
+                            .width(Size::fill())
+                            .height(Size::px(VIM_ROW_HEIGHT + ROW_GAP))
+                            .padding(Gaps::new(0.0, 0.0, ROW_GAP, 0.0))
+                            .child(wrapped),
+                    );
+                }
+            }
+        }
+        rect()
+            .width(Size::fill())
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct PickerVirtualRows {
+    items: Rc<Vec<PickerItem>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    highlighted: Option<usize>,
+    highlight_query: Option<String>,
+    on_hover: Option<EventHandler<usize>>,
+    on_select: Option<EventHandler<usize>>,
+}
+
+impl Component for PickerVirtualRows {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_fixed_window(
+            self.items.len(),
+            ROW_HEIGHT,
+            ROW_GAP,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let mut slice = rect().width(Size::fill()).spacing(ROW_GAP);
+        for index in win.range {
+            let item = &self.items[index];
+            slice = slice.child(PickerRow {
+                item: item.clone(),
+                index,
+                highlighted: self.highlighted == Some(index),
+                highlight_query: self.highlight_query.clone(),
+                on_hover: self.on_hover.clone(),
+                on_select: self.on_select.clone(),
+                key: DiffKey::from(&item.id),
+            });
+        }
+        rect()
+            .width(Size::fill())
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct PickerGridVirtualRows {
+    items: Rc<Vec<PickerItem>>,
+    cols: usize,
+    row_count: usize,
+    scroll: ScrollController,
+    viewport_height: f32,
+    highlighted: Option<usize>,
+    stagger_trigger: u64,
+    on_hover: Option<EventHandler<usize>>,
+    on_select: Option<EventHandler<usize>>,
+}
+
+impl Component for PickerGridVirtualRows {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_fixed_window(
+            self.row_count,
+            GRID_TILE_HEIGHT,
+            GRID_GAP,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let mut slice = rect().width(Size::fill()).spacing(GRID_GAP);
+        for row_idx in win.range {
+            let start = row_idx * self.cols;
+            let mut cells: Vec<Element> = Vec::with_capacity(self.cols);
+            for col_idx in 0..self.cols {
+                let item_idx = start + col_idx;
+                if let Some(item) = self.items.get(item_idx) {
+                    let tile_el = PickerGridTile {
+                        item: item.clone(),
+                        index: item_idx,
+                        highlighted: self.highlighted == Some(item_idx),
+                        gliding_cursor: true,
+                        on_hover: self.on_hover.clone(),
+                        on_select: self.on_select.clone(),
+                        key: DiffKey::from(&item.id),
+                    }
+                    .into_element();
+                    let wrapped = if self.stagger_trigger > 0 {
+                        StaggeredRow::new(item_idx)
+                            .trigger(self.stagger_trigger)
+                            .key(("grid-tile-stagger", &item.id))
+                            .child(tile_el)
+                            .into_element()
+                    } else {
+                        tile_el
+                    };
+                    cells.push(
+                        rect()
+                            .key(format!("cell.{}", item.id))
+                            .width(Size::flex(1.0))
+                            .child(wrapped)
+                            .into_element(),
+                    );
+                } else {
+                    cells.push(
+                        rect()
+                            .key(format!("spacer.{row_idx}.{col_idx}"))
+                            .width(Size::flex(1.0))
+                            .into_element(),
+                    );
+                }
+            }
+            slice = slice.child(
+                rect()
+                    .key(format!("grid-row.{row_idx}"))
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .spacing(GRID_GAP)
+                    .children(cells),
+            );
+        }
+        rect()
+            .width(Size::fill())
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
     }
 }
 

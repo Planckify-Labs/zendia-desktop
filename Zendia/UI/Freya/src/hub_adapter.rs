@@ -1997,7 +1997,7 @@ impl HubTabAdapter {
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
         self.dismiss_permission_prompts_for_view(view_id);
-        self.core.feed_page_dialogs_dropped(TabId(view_id));
+        self.core.feed_page_dialogs_dropped(self.tab_id_for_view(view_id));
         self.core.feed_passkey_prompt_dropped(self.tab_id_for_view(view_id));
         self.core
             .feed_http_auth_view_gone(view_id, self.tab_id_for_view(view_id));
@@ -2205,14 +2205,15 @@ impl HubTabAdapter {
         after: Option<TabId>,
         activate_tab: bool,
         is_private: bool,
-    ) {
+    ) -> TabId {
         if self.has_view(view_id) {
-            return;
+            return self.tab_id_for_view(view_id);
         }
+        let tab_id = self.core.allocate_tab_id_for_view(view_id);
         self.view_to_tab
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(view_id, TabId(view_id));
+            .insert(view_id, tab_id);
         self.set_up_view(view_id, !is_private);
         self.record_capabilities(view_id, state);
         let should_activate = activate_tab
@@ -2222,7 +2223,7 @@ impl HubTabAdapter {
                 .window(window_id)
                 .is_none_or(|w| w.active_tab.is_none());
         let tab = Tab {
-            id: TabId(view_id),
+            id: tab_id,
             view_id: Some(view_id),
             space_id: None,
             folder_id: None,
@@ -2246,12 +2247,13 @@ impl HubTabAdapter {
         self.core.feed_tab_opened_in_window(window_id, tab, after, false);
         self.sync_view_state_devtools(view_id, state);
         if should_activate {
-            self.activate_view_for_tab(view_id, TabId(view_id));
+            self.activate_view_for_tab(view_id, tab_id);
         }
+        tab_id
     }
 
     /// Adopts an existing Hub view into the appropriate window's tab list, placed after `after` when given.
-    pub fn adopt_view(&self, view_id: u64, state: &Hub_ViewState, after: Option<TabId>, activate_tab: bool) {
+    pub fn adopt_view(&self, view_id: u64, state: &Hub_ViewState, after: Option<TabId>, activate_tab: bool) -> TabId {
         let model = self.core.model();
         let window_id = after
             .and_then(|after_id| model.window_for_tab(after_id))
@@ -2259,7 +2261,7 @@ impl HubTabAdapter {
         let is_private = after.is_some_and(|after_id| model.private_tabs.contains(&after_id))
             || model.window(window_id).is_some_and(|w| w.is_private);
         drop(model);
-        self.adopt_view_in_window(window_id, view_id, state, after, activate_tab, is_private);
+        self.adopt_view_in_window(window_id, view_id, state, after, activate_tab, is_private)
     }
 
     /// Adopts a view a page opened (`target=_blank`, `window.open`). One a pinned tab or an Essential opened stays in
@@ -2267,8 +2269,8 @@ impl HubTabAdapter {
     /// the old Zendia's `gZenGlanceManager.onTabOpen` did.
     pub fn adopt_opened_view(&self, view_id: u64, state: &Hub_ViewState, opener: TabId, activate_tab: bool) {
         if self.core.opener_opens_in_glance(opener) {
-            self.adopt_view(view_id, state, Some(opener), false);
-            self.core.await_glance_url(TabId(view_id), opener, activate_tab);
+            let tab_id = self.adopt_view(view_id, state, Some(opener), false);
+            self.core.await_glance_url(tab_id, opener, activate_tab);
         } else {
             self.adopt_view(view_id, state, Some(opener), activate_tab);
         }
@@ -2344,7 +2346,7 @@ impl HubTabAdapter {
         };
         let created = create_tab_view(request, container).map_err(failed)?;
 
-        self.adopt_view_in_window(
+        let tab_id = self.adopt_view_in_window(
             window_id,
             created.view_id,
             &created.state,
@@ -2366,7 +2368,7 @@ impl HubTabAdapter {
             url
         };
         load_in_hub(created.view_id, url);
-        Ok(TabId(created.view_id))
+        Ok(tab_id)
     }
 
     /// Opens a navigation the engine prepared (a form posted to a new tab, a link with its referrer and policies) in a
@@ -2410,7 +2412,7 @@ impl HubTabAdapter {
             container,
         )
         .map_err(|error| CommandError::Failed(format!("unable to create Hub view: {error}")))?;
-        self.adopt_view_in_window(
+        let tab_id = self.adopt_view_in_window(
             window_id,
             created.view_id,
             &created.state,
@@ -2419,7 +2421,7 @@ impl HubTabAdapter {
             is_private,
         );
         self.load_navigation_in_view(created.view_id, navigation);
-        Ok(TabId(created.view_id))
+        Ok(tab_id)
     }
 
     /// Loads a navigation the engine prepared in a view (`view_load_navigation`).

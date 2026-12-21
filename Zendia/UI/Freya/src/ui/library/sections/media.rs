@@ -11,13 +11,14 @@
 use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::list_nav::scroll_item_into_view;
-use crate::ui::kit::{Icon, IconSize, KitChip};
+use crate::ui::kit::{DEFAULT_OVERSCAN_PX, Icon, IconSize, KitChip, compute_fixed_window};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use std::path::PathBuf;
+use std::rc::Rc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::library::LibrarySection;
 use zendia_browser_core::library_media::{
@@ -186,34 +187,6 @@ impl Component for MediaSection {
                 }))
                 .into_element()
         } else {
-            let rows: Vec<Element> = visible_items
-                .chunks(MEDIA_GRID_COLUMNS)
-                .enumerate()
-                .map(|(row_idx, chunk)| {
-                    let tiles: Vec<Element> = chunk
-                        .iter()
-                        .map(|item| {
-                            let key = format!("media:{}", item.id.0);
-                            let focused = focused_key.as_deref() == Some(key.as_str());
-                            MediaTile {
-                                item: item.clone(),
-                                focused,
-                                key: DiffKey::from(&item.id.0),
-                            }
-                            .into_element()
-                        })
-                        .collect();
-
-                    rect()
-                        .key(row_idx)
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .spacing(GRID_GAP)
-                        .children(tiles)
-                        .into_element()
-                })
-                .collect();
-
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
@@ -232,13 +205,12 @@ impl Component for MediaSection {
                     ScrollView::new_controlled(scroll_controller)
                         .width(Size::fill())
                         .height(Size::fill())
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .padding(Gaps::new(6.0, 14.0, 16.0, 14.0))
-                                .spacing(GRID_GAP)
-                                .children(rows),
-                        ),
+                        .child(MediaVirtualGrid {
+                            items: Rc::new(visible_items),
+                            scroll: scroll_controller,
+                            viewport_height: *viewport_height.read(),
+                            focused_key,
+                        }),
                 )
                 .into_element()
         };
@@ -250,6 +222,69 @@ impl Component for MediaSection {
             .child(top_bar)
             .child(content_body)
             .into_element()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct MediaVirtualGrid {
+    items: Rc<Vec<LibraryMediaItem>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    focused_key: Option<String>,
+}
+
+impl Component for MediaVirtualGrid {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let row_count = self.items.len().div_ceil(MEDIA_GRID_COLUMNS);
+        let win = compute_fixed_window(
+            row_count,
+            TILE_SIZE,
+            GRID_GAP,
+            scroll_y,
+            self.viewport_height,
+            DEFAULT_OVERSCAN_PX,
+        );
+        let mut slice = rect().width(Size::fill()).spacing(GRID_GAP);
+        for row_idx in win.range {
+            let start = row_idx * MEDIA_GRID_COLUMNS;
+            let end = (start + MEDIA_GRID_COLUMNS).min(self.items.len());
+            let tiles: Vec<Element> = self.items[start..end]
+                .iter()
+                .map(|item| {
+                    let key = format!("media:{}", item.id.0);
+                    let focused = self.focused_key.as_deref() == Some(key.as_str());
+                    MediaTile {
+                        item: item.clone(),
+                        focused,
+                        key: DiffKey::from(&item.id.0),
+                    }
+                    .into_element()
+                })
+                .collect();
+            slice = slice.child(
+                rect()
+                    .key(row_idx)
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .spacing(GRID_GAP)
+                    .children(tiles),
+            );
+        }
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(6.0, 14.0, 16.0, 14.0))
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
     }
 }
 

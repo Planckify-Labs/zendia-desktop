@@ -10597,18 +10597,108 @@
     return null;
   }
 
+  let trackedDropdownEl = null;
+  let trackedDropdownKey = "";
+  let trackedDropdownRaf = 0;
+  let trackedDropdownSettleUntil = 0;
+  let trackedDropdownWindowBound = false;
+  const trackedDropdownDocs = new WeakSet();
+
   function loginBox(element) {
     let x = 0;
     let y = 0;
+    let sx = 1;
+    let sy = 1;
+    const rects = [];
     let win = element.ownerDocument.defaultView;
     while (win && win !== window && win.frameElement) {
-      const frame = win.frameElement.getBoundingClientRect();
-      x += frame.left;
-      y += frame.top;
+      rects.push(win.frameElement);
       win = win.parent;
     }
+    for (let i = rects.length - 1; i >= 0; i--) {
+      const fb = frameBox(rects[i]);
+      x += fb.left * sx;
+      y += fb.top * sy;
+      sx *= fb.scaleX;
+      sy *= fb.scaleY;
+    }
     const r = element.getBoundingClientRect();
-    return { x: x + r.left, y: y + r.top, width: r.width, height: r.height };
+    return { x: x + r.left * sx, y: y + r.top * sy, width: r.width * sx, height: r.height * sy };
+  }
+
+  function boxKey(box) {
+    return `${Math.round(box.x)},${Math.round(box.y)},${Math.round(box.width)},${Math.round(box.height)}`;
+  }
+
+  function emitTrackedDropdownAnchor() {
+    if (!trackedDropdownEl) return;
+    if (!trackedDropdownEl.isConnected) {
+      stopTrackingDropdownField(trackedDropdownEl);
+      return;
+    }
+    const box = loginBox(trackedDropdownEl);
+    const key = boxKey(box);
+    if (key !== trackedDropdownKey) {
+      trackedDropdownKey = key;
+      postEvent({
+        kind: "field_anchor_changed",
+        field_ref: loginRef(trackedDropdownEl),
+        box,
+      });
+    }
+  }
+
+  function scheduleDropdownAnchorUpdate() {
+    if (!trackedDropdownEl || trackedDropdownRaf) return;
+    trackedDropdownRaf = requestAnimationFrame(() => {
+      trackedDropdownRaf = 0;
+      emitTrackedDropdownAnchor();
+      if (trackedDropdownEl && performance.now() < trackedDropdownSettleUntil) {
+        scheduleDropdownAnchorUpdate();
+      }
+    });
+  }
+
+  function bindDropdownAnchorWatchers(element) {
+    if (!trackedDropdownWindowBound) {
+      trackedDropdownWindowBound = true;
+      window.addEventListener("resize", scheduleDropdownAnchorUpdate, { passive: true });
+    }
+    let doc = element.ownerDocument;
+    while (doc) {
+      if (!trackedDropdownDocs.has(doc)) {
+        trackedDropdownDocs.add(doc);
+        doc.addEventListener("scroll", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
+        doc.addEventListener("transitionend", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
+        doc.addEventListener("animationend", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
+      }
+      const win = doc.defaultView;
+      doc = win && win !== window && win.frameElement ? win.frameElement.ownerDocument : null;
+    }
+  }
+
+  function trackDropdownField(element, initialBox) {
+    trackedDropdownEl = element;
+    trackedDropdownKey = boxKey(initialBox);
+    // Cover CSS slide/reflow transitions right after focus (e.g. Google sign-in step transitions).
+    trackedDropdownSettleUntil = performance.now() + 800;
+    bindDropdownAnchorWatchers(element);
+    if (trackedDropdownRaf) {
+      cancelAnimationFrame(trackedDropdownRaf);
+      trackedDropdownRaf = 0;
+    }
+    scheduleDropdownAnchorUpdate();
+  }
+
+  function stopTrackingDropdownField(element) {
+    if (!trackedDropdownEl || (element && element !== trackedDropdownEl)) return;
+    trackedDropdownEl = null;
+    trackedDropdownKey = "";
+    trackedDropdownSettleUntil = 0;
+    if (trackedDropdownRaf) {
+      cancelAnimationFrame(trackedDropdownRaf);
+      trackedDropdownRaf = 0;
+    }
   }
 
   function loginOnFocus(event) {
@@ -10618,6 +10708,8 @@
     const found = loginGroupOf(element);
     const described = loginDescribe(found.group, found.owner);
     const roles = loginRoles(described);
+    const box = loginBox(element);
+    trackDropdownField(element, box);
     postEvent({
       kind: "login_field_focus",
       origin: location.origin,
@@ -10625,7 +10717,7 @@
       field_ref: loginRef(element),
       username_ref: described.username ? loginRef(described.username) : 0,
       password_ref: roles.current || roles.fresh ? loginRef(roles.current || roles.fresh) : 0,
-      box: loginBox(element),
+      box,
       value: element.value || "",
       password_rules: roles.fresh ? roles.fresh.getAttribute("passwordrules") || "" : "",
       max_length: roles.fresh && roles.fresh.maxLength > 0 ? roles.fresh.maxLength : 0,
@@ -10634,7 +10726,10 @@
 
   function loginOnBlur(event) {
     const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (loginFieldRole(element)) postEvent({ kind: "login_field_blur" });
+    if (loginFieldRole(element)) {
+      stopTrackingDropdownField(element);
+      postEvent({ kind: "login_field_blur" });
+    }
   }
 
   function loginRescanSoon() {
@@ -10751,7 +10846,9 @@
   function autofillOnFocus(event) {
     const element = event.composedPath ? event.composedPath()[0] : event.target;
     if (!autofillIsField(element) || loginFieldRole(element)) return;
-    postEvent(Object.assign({ kind: "field_focus", origin: location.origin, box: loginBox(element), siblings: autofillSiblings(element) }, autofillInfo(element)));
+    const box = loginBox(element);
+    trackDropdownField(element, box);
+    postEvent(Object.assign({ kind: "field_focus", origin: location.origin, box, siblings: autofillSiblings(element) }, autofillInfo(element)));
   }
 
   function autofillOnInput(event) {
@@ -10766,7 +10863,10 @@
 
   function autofillOnBlur(event) {
     const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (autofillIsField(element) && !loginFieldRole(element)) postEvent({ kind: "field_blur" });
+    if (autofillIsField(element) && !loginFieldRole(element)) {
+      stopTrackingDropdownField(element);
+      postEvent({ kind: "field_blur" });
+    }
   }
 
   function autofillReportForm(scope) {
@@ -12614,11 +12714,68 @@
     return !el.paused && !el.ended && el.readyState >= 2;
   }
 
+  function mediaHasAudioTrack(el) {
+    if (!el || el.localName === "audio") return true;
+    try {
+      if (el.audioTracks && typeof el.audioTracks.length === "number" && el.readyState >= 1) {
+        return el.audioTracks.length > 0;
+      }
+      if (typeof el.mozHasAudio === "boolean") return el.mozHasAudio;
+      if (typeof el.webkitAudioDecodedByteCount === "number" && el.currentTime > 0.25) {
+        return el.webkitAudioDecodedByteCount > 0;
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function isAmbientBackgroundVideo(el) {
+    if (!el || el.localName !== "video") return false;
+    if (el.muted || el.volume === 0 || !mediaHasAudioTrack(el)) return true;
+    let hasMediaSessionTitle = false;
+    try {
+      hasMediaSessionTitle = !!(
+        navigator.mediaSession &&
+        navigator.mediaSession.metadata &&
+        navigator.mediaSession.metadata.title
+      );
+    } catch (_) {}
+    if (!hasMediaSessionTitle && el.loop && !el.controls) {
+      try {
+        if (el.getAttribute("aria-hidden") === "true" || getComputedStyle(el).pointerEvents === "none") {
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
   function pickPrimaryMedia(elements) {
     if (!elements.length) return null;
     if (document.pictureInPictureElement) return document.pictureInPictureElement;
-    const playingAudible = elements.find(el => isMediaActivelyPlaying(el) && !el.muted && el.volume > 0);
+    const playingForeground = elements.find(
+      el =>
+        isMediaActivelyPlaying(el) &&
+        !el.muted &&
+        el.volume > 0 &&
+        mediaHasAudioTrack(el) &&
+        !isAmbientBackgroundVideo(el)
+    );
+    if (playingForeground) return playingForeground;
+    const playingAudible = elements.find(
+      el => isMediaActivelyPlaying(el) && !el.muted && el.volume > 0 && mediaHasAudioTrack(el)
+    );
     if (playingAudible) return playingAudible;
+    const loadedForeground = elements.filter(
+      el => !isAmbientBackgroundVideo(el) && (el.readyState >= 1 || el.currentSrc || el.src)
+    );
+    if (loadedForeground.length) {
+      loadedForeground.sort((a, b) => {
+        const da = Number.isFinite(a.duration) ? a.duration : 0;
+        const db = Number.isFinite(b.duration) ? b.duration : 0;
+        return db - da;
+      });
+      return loadedForeground[0];
+    }
     const playingAny = elements.find(el => isMediaActivelyPlaying(el));
     if (playingAny) return playingAny;
     const loaded = elements.filter(el => el.readyState >= 1 || el.currentSrc || el.src);
@@ -12777,6 +12934,8 @@
       has_media: elements.some(el => el.readyState >= 1 || el.currentSrc || el.src || el.srcObject),
       is_playing: isPlaying,
       is_muted: primary ? !!primary.muted : false,
+      has_audio: primary ? mediaHasAudioTrack(primary) : true,
+      is_background: primary ? isAmbientBackgroundVideo(primary) : false,
       volume: primary && Number.isFinite(primary.volume) ? primary.volume : 1.0,
       position_secs: positionSecs,
       duration_secs: durationSecs,

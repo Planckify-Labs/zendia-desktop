@@ -337,7 +337,34 @@ impl Default for StubBackend {
     }
 }
 
+impl StubState {
+    /// Allocates an id for an unloaded tab (restored, imported, or synced) above any sequential Hub view id.
+    pub(super) fn alloc_unloaded_tab_id(&mut self) -> TabId {
+        let mut id = self.next_tab_id.max(RESTORED_TAB_IDS);
+        while self.model.tabs.iter().any(|t| t.id.0 == id) || self.model.unloaded_tabs.contains(&TabId(id)) {
+            id += 1;
+        }
+        self.next_tab_id = id + 1;
+        TabId(id)
+    }
+}
+
 impl StubBackend {
+    /// Returns `TabId(view_id)` when it does not collide with any existing or unloaded tab, otherwise allocates a
+    /// guaranteed-unique id above `RESTORED_TAB_IDS`.
+    pub fn allocate_tab_id_for_view(&self, view_id: u64) -> TabId {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let candidate = TabId(view_id);
+        let collides = state.model.tabs.iter().any(|t| t.id == candidate)
+            || state.model.unloaded_tabs.contains(&candidate);
+        if collides {
+            state.alloc_unloaded_tab_id()
+        } else {
+            state.next_tab_id = state.next_tab_id.max(view_id.saturating_add(1));
+            candidate
+        }
+    }
+
     /// Creates a standalone stub pre-populated with sample tabs and sample data for every surface.
     pub fn new() -> Self {
         Self::from_model(sample_model(true))

@@ -9,13 +9,17 @@
 
 use super::{copy_to_clipboard, subtab_pill};
 use crate::devtools_client::{
-    DevToolsClientCommand, DevToolsSessionController, DevToolsSnapshot, StorageKind, pretty_print_if_json,
+    DevToolsClientCommand, DevToolsSessionController, DevToolsSnapshot, StorageEntry, StorageKind, pretty_print_if_json,
 };
 use crate::ui::devtools::{GlassActionButton, GlassActionTone};
-use crate::ui::kit::TextField;
+use crate::ui::kit::{DEFAULT_OVERSCAN_PX, TextField, build_prefix_tops, compute_variable_window};
 use crate::ui::theme::{ResolvedTheme, ThemeRole};
 use freya::prelude::*;
+use std::rc::Rc;
 use std::sync::Arc;
+
+const STORAGE_HEADER_HEIGHT: f32 = 28.0;
+const STORAGE_ROW_HEIGHT: f32 = 28.0;
 
 pub(super) struct StorageUiState {
     pub selected_kind: State<StorageKind>,
@@ -190,6 +194,9 @@ pub(super) fn render(
         );
     }
 
+    let scroll = use_scroll_controller(ScrollConfig::default);
+    let mut viewport_height = use_state(|| 360.0f32);
+
     if hosts.is_empty() {
         table = table.child(
             label()
@@ -198,44 +205,19 @@ pub(super) fn render(
                 .color(theme.color(ThemeRole::TextMuted)),
         );
     } else {
+        let mut flat_rows: Vec<StorageFlatRow> = Vec::new();
+        let mut flat_heights: Vec<f32> = Vec::new();
         for host in hosts {
             let items = snapshot
                 .storage_items
                 .get(&(active_kind, host.clone()))
                 .cloned()
                 .unwrap_or_default();
-            let clear_sess = session.clone();
-            let clear_host = host.clone();
-            table = table.child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .child(
-                        label()
-                            .text(format!("{host} ({})", items.len()))
-                            .width(Size::flex(1.0))
-                            .font_size(11.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1),
-                    )
-                    .child(
-                        GlassActionButton::new("Clear")
-                            .tone(GlassActionTone::Ghost)
-                            .compact(true)
-                            .on_press(move |_| {
-                                if let Some(ref sess) = clear_sess {
-                                    sess.send(DevToolsClientCommand::ClearStorage {
-                                        kind: active_kind,
-                                        host: clear_host.clone(),
-                                    });
-                                }
-                            }),
-                    ),
-            );
+            flat_rows.push(StorageFlatRow::Header {
+                host: host.clone(),
+                count: items.len(),
+            });
+            flat_heights.push(STORAGE_HEADER_HEIGHT);
             for item in items {
                 if !q.is_empty()
                     && !item.name.to_ascii_lowercase().contains(&q)
@@ -243,95 +225,23 @@ pub(super) fn render(
                 {
                     continue;
                 }
-                let del_sess = session.clone();
-                let del_host = item.host.clone();
-                let del_key = if active_kind == StorageKind::Cookies {
-                    item.unique_key.clone()
-                } else {
-                    item.name.clone()
-                };
-                let is_sel = ui.selected_row.read().as_ref().is_some_and(|(n, _)| n == &item.name);
-                let sel_name = item.name.clone();
-                let sel_val = item.value.clone();
-                let mut sel_state = ui.selected_row;
-                let idb_sess = session.clone();
-                let idb_host = item.host.clone();
-                let idb_sub = item.idb_subpath.clone();
-
-                table = table.child(
-                    rect()
-                        .key(format!("st-{}-{}-{}", active_kind.label(), item.host, item.unique_key))
-                        .width(Size::fill())
-                        .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
-                        .corner_radius(CornerRadius::new_all(5.0))
-                        .background(if is_sel {
-                            theme.color(ThemeRole::Selection)
-                        } else {
-                            theme.color(ThemeRole::Hover)
-                        })
-                        .direction(Direction::Horizontal)
-                        .content(Content::Flex)
-                        .cross_align(Alignment::center())
-                        .spacing(8.0)
-                        .cursor(CursorIcon::Pointer)
-                        .on_press(move |_| {
-                            if active_kind == StorageKind::IndexedDb
-                                && let Some(ref sub) = idb_sub
-                                && let Some(ref s) = idb_sess
-                            {
-                                s.send(DevToolsClientCommand::OpenIndexedDbPath {
-                                    host: idb_host.clone(),
-                                    path: Some(sub.clone()),
-                                });
-                            }
-                            sel_state.set(Some((sel_name.clone(), sel_val.clone())));
-                        })
-                        .child(
-                            label()
-                                .text(item.name.clone())
-                                .width(Size::px(if is_narrow { 100.0 } else { 160.0 }))
-                                .font_size(11.5)
-                                .font_family("monospace")
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(theme.color(ThemeRole::Info))
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        )
-                        .child(
-                            label()
-                                .text(item.value.clone())
-                                .width(Size::flex(1.0))
-                                .font_size(11.5)
-                                .font_family("monospace")
-                                .color(theme.color(ThemeRole::Text))
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        )
-                        .maybe_child((!item.extra.is_empty() && !is_narrow).then(|| {
-                            label()
-                                .text(item.extra.clone())
-                                .font_size(10.5)
-                                .color(theme.color(ThemeRole::TextMuted))
-                                .max_lines(1)
-                        }))
-                        .child(
-                            GlassActionButton::new("Delete")
-                                .tone(GlassActionTone::Ghost)
-                                .compact(true)
-                                .on_press(move |e: Event<PressEventData>| {
-                                    e.stop_propagation();
-                                    if let Some(ref sess) = del_sess {
-                                        sess.send(DevToolsClientCommand::RemoveStorageItem {
-                                            kind: active_kind,
-                                            host: del_host.clone(),
-                                            name: del_key.clone(),
-                                        });
-                                    }
-                                }),
-                        ),
-                );
+                flat_rows.push(StorageFlatRow::Item(item));
+                flat_heights.push(STORAGE_ROW_HEIGHT);
             }
         }
+        let prefix_tops = Rc::new(build_prefix_tops(flat_heights));
+        table = table.child(StorageVirtualList {
+            rows: Rc::new(flat_rows),
+            prefix_tops,
+            scroll,
+            viewport_height: *viewport_height.read(),
+            active_kind,
+            selected_name: ui.selected_row.read().as_ref().map(|(n, _)| n.clone()),
+            selected_row: ui.selected_row,
+            session,
+            is_narrow,
+            theme: theme.clone(),
+        });
     }
 
     let preview_pane = ui.selected_row.read().clone().map(|(k, v)| {
@@ -409,9 +319,214 @@ pub(super) fn render(
                         .width(if is_narrow { Size::fill() } else { Size::flex(1.0) })
                         .height(if is_narrow { Size::flex(1.0) } else { Size::fill() })
                         .overflow(Overflow::Clip)
-                        .child(ScrollView::new().width(Size::fill()).height(Size::fill()).child(table)),
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            let h = e.area.height();
+                            if (*viewport_height.peek() - h).abs() > 1.0 {
+                                viewport_height.set(h);
+                            }
+                        })
+                        .child(
+                            ScrollView::new_controlled(scroll)
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .child(table),
+                        ),
                 )
                 .maybe_child(preview_pane),
         )
         .into_element()
+}
+
+#[derive(Clone, PartialEq)]
+enum StorageFlatRow {
+    Header { host: String, count: usize },
+    Item(StorageEntry),
+}
+
+#[derive(Clone)]
+struct StorageVirtualList {
+    rows: Rc<Vec<StorageFlatRow>>,
+    prefix_tops: Rc<Vec<f32>>,
+    scroll: ScrollController,
+    viewport_height: f32,
+    active_kind: StorageKind,
+    selected_name: Option<String>,
+    selected_row: State<Option<(String, String)>>,
+    session: Option<Arc<DevToolsSessionController>>,
+    is_narrow: bool,
+    theme: ResolvedTheme,
+}
+
+impl PartialEq for StorageVirtualList {
+    fn eq(&self, other: &Self) -> bool {
+        self.rows == other.rows
+            && self.prefix_tops == other.prefix_tops
+            && self.scroll == other.scroll
+            && (self.viewport_height - other.viewport_height).abs() < 0.5
+            && self.active_kind == other.active_kind
+            && self.selected_name == other.selected_name
+            && self.is_narrow == other.is_narrow
+            && self.theme == other.theme
+    }
+}
+
+impl Component for StorageVirtualList {
+    fn render(&self) -> impl IntoElement {
+        let (_, scroll_y): (i32, i32) = self.scroll.into();
+        let win = compute_variable_window(&self.prefix_tops, scroll_y, self.viewport_height, DEFAULT_OVERSCAN_PX);
+        let theme = &self.theme;
+        let active_kind = self.active_kind;
+        let mut slice = rect().width(Size::fill());
+        for idx in win.range {
+            match &self.rows[idx] {
+                StorageFlatRow::Header { host, count } => {
+                    let clear_sess = self.session.clone();
+                    let clear_host = host.clone();
+                    slice = slice.child(
+                        rect()
+                            .key(format!("st-hdr-{host}"))
+                            .width(Size::fill())
+                            .height(Size::px(STORAGE_HEADER_HEIGHT))
+                            .padding(Gaps::new(0.0, 0.0, 2.0, 0.0))
+                            .direction(Direction::Horizontal)
+                            .content(Content::Flex)
+                            .cross_align(Alignment::center())
+                            .spacing(8.0)
+                            .child(
+                                label()
+                                    .text(format!("{host} ({count})"))
+                                    .width(Size::flex(1.0))
+                                    .font_size(11.5)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(theme.color(ThemeRole::TextMuted))
+                                    .max_lines(1),
+                            )
+                            .child(
+                                GlassActionButton::new("Clear")
+                                    .tone(GlassActionTone::Ghost)
+                                    .compact(true)
+                                    .on_press(move |_| {
+                                        if let Some(ref sess) = clear_sess {
+                                            sess.send(DevToolsClientCommand::ClearStorage {
+                                                kind: active_kind,
+                                                host: clear_host.clone(),
+                                            });
+                                        }
+                                    }),
+                            ),
+                    );
+                }
+                StorageFlatRow::Item(item) => {
+                    let del_sess = self.session.clone();
+                    let del_host = item.host.clone();
+                    let del_key = if active_kind == StorageKind::Cookies {
+                        item.unique_key.clone()
+                    } else {
+                        item.name.clone()
+                    };
+                    let is_sel = self.selected_name.as_deref() == Some(item.name.as_str());
+                    let sel_name = item.name.clone();
+                    let sel_val = item.value.clone();
+                    let mut sel_state = self.selected_row;
+                    let idb_sess = self.session.clone();
+                    let idb_host = item.host.clone();
+                    let idb_sub = item.idb_subpath.clone();
+
+                    slice = slice.child(
+                        rect()
+                            .key(format!("st-{}-{}-{}", active_kind.label(), item.host, item.unique_key))
+                            .width(Size::fill())
+                            .height(Size::px(STORAGE_ROW_HEIGHT))
+                            .padding(Gaps::new(0.0, 0.0, 4.0, 0.0))
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .height(Size::fill())
+                                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                                    .corner_radius(CornerRadius::new_all(5.0))
+                                    .background(if is_sel {
+                                        theme.color(ThemeRole::Selection)
+                                    } else {
+                                        theme.color(ThemeRole::Hover)
+                                    })
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::center())
+                                    .spacing(8.0)
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_press(move |_| {
+                                        if active_kind == StorageKind::IndexedDb
+                                            && let Some(ref sub) = idb_sub
+                                            && let Some(ref s) = idb_sess
+                                        {
+                                            s.send(DevToolsClientCommand::OpenIndexedDbPath {
+                                                host: idb_host.clone(),
+                                                path: Some(sub.clone()),
+                                            });
+                                        }
+                                        sel_state.set(Some((sel_name.clone(), sel_val.clone())));
+                                    })
+                                    .child(
+                                        label()
+                                            .text(item.name.clone())
+                                            .width(Size::px(if self.is_narrow { 100.0 } else { 160.0 }))
+                                            .font_size(11.5)
+                                            .font_family("monospace")
+                                            .font_weight(FontWeight::SEMI_BOLD)
+                                            .color(theme.color(ThemeRole::Info))
+                                            .max_lines(1)
+                                            .text_overflow(TextOverflow::Ellipsis),
+                                    )
+                                    .child(
+                                        label()
+                                            .text(item.value.clone())
+                                            .width(Size::flex(1.0))
+                                            .font_size(11.5)
+                                            .font_family("monospace")
+                                            .color(theme.color(ThemeRole::Text))
+                                            .max_lines(1)
+                                            .text_overflow(TextOverflow::Ellipsis),
+                                    )
+                                    .maybe_child((!item.extra.is_empty() && !self.is_narrow).then(|| {
+                                        label()
+                                            .text(item.extra.clone())
+                                            .font_size(10.5)
+                                            .color(theme.color(ThemeRole::TextMuted))
+                                            .max_lines(1)
+                                    }))
+                                    .child(
+                                        GlassActionButton::new("Delete")
+                                            .tone(GlassActionTone::Ghost)
+                                            .compact(true)
+                                            .on_press(move |e: Event<PressEventData>| {
+                                                e.stop_propagation();
+                                                if let Some(ref sess) = del_sess {
+                                                    sess.send(DevToolsClientCommand::RemoveStorageItem {
+                                                        kind: active_kind,
+                                                        host: del_host.clone(),
+                                                        name: del_key.clone(),
+                                                    });
+                                                }
+                                            }),
+                                    ),
+                            ),
+                    );
+                }
+            }
+        }
+
+        rect()
+            .width(Size::fill())
+            .maybe_child((win.top_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.top_spacer))
+            }))
+            .child(slice)
+            .maybe_child((win.bottom_spacer > 0.0).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(win.bottom_spacer))
+            }))
+    }
 }

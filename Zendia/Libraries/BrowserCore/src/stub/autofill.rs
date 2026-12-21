@@ -24,12 +24,12 @@ const HISTORY_ROWS: usize = 6;
 
 /// The field with focus, and its form's other fields with their kinds.
 #[derive(Clone, Debug)]
-struct FocusedField {
-    tab_id: TabId,
-    field: PageField,
+pub(super) struct FocusedField {
+    pub(super) tab_id: TabId,
+    pub(super) field: PageField,
     kind: Option<FieldKind>,
     siblings: Vec<(u64, FieldKind)>,
-    anchor: (i32, i32, i32, i32),
+    pub(super) anchor: (i32, i32, i32, i32),
 }
 
 #[derive(Default)]
@@ -38,7 +38,7 @@ pub(super) struct AutofillRuntime {
     pub(super) history_path: Option<PathBuf>,
     pub(super) store: AutofillStore,
     pub(super) history: FormHistory,
-    focused: Option<FocusedField>,
+    pub(super) focused: Option<FocusedField>,
     next_seq: u64,
 }
 
