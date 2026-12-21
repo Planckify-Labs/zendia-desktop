@@ -362,7 +362,8 @@ WebContentPage::WebContentPage(WebContentClient& client, Web::PageId id, Canonic
 
 WebContentPage::~WebContentPage()
 {
-    Application::the().widevine_cdm_manager().destroy_instances_for_page(*this);
+    if (Application::is_initialized())
+        Application::the().widevine_cdm_manager().destroy_instances_for_page(*this);
     auto documents = m_extension_contexts.keys();
     for (auto document_id : documents)
         extension_contexts_destroyed(document_id);

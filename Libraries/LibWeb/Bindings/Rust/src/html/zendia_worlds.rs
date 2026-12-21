@@ -29,6 +29,7 @@ use crate::bindings::wrapper::wrap_wrappable_in_realm;
 use crate::html::environments::{
     realm_execution_context, realm_execution_context_of_cell, realm_execution_context_of_raw_settings_object,
 };
+use crate::html::structured_serialize::{structured_deserialize_for_storage, structured_serialize_for_storage};
 
 unsafe extern "C" {
     fn web_zendia_window_proxy_if_window(wrappable: *mut c_void) -> *mut c_void;
@@ -474,6 +475,14 @@ fn clone_into(
             result.create_data_property_or_throw(vm, &property_key, cloned)?;
         }
         return Ok(Value::from_object(result));
+    }
+
+    // Structured-clone non-plain objects (Date, Map, Set, RegExp, TypedArray, ArrayBuffer, ...) into `target` realm
+    // so `cloneInto` produces genuine page-realm instances (`firefox.cloneInto-structured-types`).
+    if let Ok(bytes) = with_call_context(vm, own_realm, |cx| structured_serialize_for_storage(cx, value))
+        && let Ok(cloned) = with_call_context(vm, target, |cx| structured_deserialize_for_storage(cx, &bytes))
+    {
+        return Ok(cloned);
     }
 
     Ok(value)

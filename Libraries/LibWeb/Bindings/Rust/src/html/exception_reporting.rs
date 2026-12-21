@@ -405,8 +405,9 @@ pub(crate) fn report_an_exception(
         if !state.parse_error().is_null() && state.parse_error().to_raw() == exception.to_raw() {
             error_info.filename = script_filename(script);
             if let Some((line, column)) = state.parse_error_position() {
-                extension_parse_error =
-                    Utf16View::of_string(&error_info.filename).starts_with(Utf16View::Ascii(b"moz-extension://"));
+                let filename_view = Utf16View::of_string(&error_info.filename);
+                extension_parse_error = filename_view.starts_with(Utf16View::Ascii(b"moz-extension://"))
+                    || filename_view.starts_with(Utf16View::Ascii(b"chrome-extension://"));
                 error_info.lineno = line;
                 error_info.colno = column;
             }

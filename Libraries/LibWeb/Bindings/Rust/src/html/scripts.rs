@@ -437,7 +437,10 @@ pub(crate) fn create_a_classic_script(
         source_line_number,
     );
 
-    if result.is_err() && Utf16View::of_string(&new_script.filename).starts_with(Utf16View::Ascii(b"moz-extension://"))
+    let filename_view = Utf16View::of_string(&new_script.filename);
+    if result.is_err()
+        && (filename_view.starts_with(Utf16View::Ascii(b"moz-extension://"))
+            || filename_view.starts_with(Utf16View::Ascii(b"chrome-extension://")))
     {
         let source_code = SourceCode::create(new_script.filename.clone(), source);
         register_javascript_source(

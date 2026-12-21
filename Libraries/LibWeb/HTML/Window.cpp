@@ -57,7 +57,9 @@
 #include <LibWeb/HTML/TokenizedFeatures.h>
 #include <LibWeb/HTML/Keyboard.h>
 #include <LibWeb/HTML/WakeLock.h>
+#include <LibURL/ExtensionScheme.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWeb/Internals/ExtensionBridge.h>
 #include <LibWeb/PictureInPicture/DocumentPictureInPicture.h>
 #include <LibWeb/HTML/WindowProxy.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
@@ -86,7 +88,17 @@ WebIDL::ExceptionOr<void> initialize_window_web_interfaces(HTML::Window& window,
     GC::Ptr<Internals::Internals> internals;
     if (window.is_internals_object_exposed())
         internals = GC::Heap::the().allocate<Internals::Internals>(window);
-    web_html_initialize_window_web_interfaces(&realm_execution_context, internals.ptr(), WebExtensions::process_hosts_extension_pages());
+    // AD-HOC (cgx-webext): Extension pages hosted via ExtensionBridge (chrome-extension:/moz-extension:, including
+    //                      blob: URLs and about:blank/about:srcdoc subframes) get their own `chrome` API from
+    //                      Shim/boot.js instead of the non-configurable webpage stub.
+    auto const& settings = window.relevant_settings_object();
+    auto is_extension_page = WebExtensions::process_hosts_extension_pages()
+        || URL::is_extension_scheme(settings.creation_url.scheme())
+        || Internals::ExtensionBridge::is_extension_origin(settings.creation_url.origin())
+        || ((settings.creation_url == URL::about_blank() || settings.creation_url == URL::about_srcdoc())
+            && settings.top_level_origin.has_value()
+            && Internals::ExtensionBridge::is_extension_origin(*settings.top_level_origin));
+    web_html_initialize_window_web_interfaces(&realm_execution_context, internals.ptr(), is_extension_page);
     return {};
 }
 

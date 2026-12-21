@@ -892,10 +892,7 @@ void hub_view_dump_gc_graph(View* view)
 
 static View* find_zendia_view(u64 view_id)
 {
-    auto view = WebView::ViewImplementation::find_view_by_id(view_id);
-    if (!view.has_value())
-        return nullptr;
-    return static_cast<View*>(&view.value());
+    return View::find_live_hub_view(view_id);
 }
 
 void hub_view_embedder_message(View* view, u64 request_id, Arguments::ViewEmbedderMessage& arguments)

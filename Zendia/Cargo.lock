@@ -3648,8 +3648,11 @@ dependencies = [
  "ak",
  "libc",
  "libipc_rust",
+ "serde_json",
  "url",
  "windows-sys 0.60.2",
+ "zendia-automation",
+ "zendia-service",
 ]
 
 [[package]]

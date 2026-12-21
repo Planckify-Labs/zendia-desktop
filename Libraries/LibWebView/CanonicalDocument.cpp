@@ -6,12 +6,14 @@
 
 #include <LibURL/ExtensionScheme.h>
 #include <LibURL/Site.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/CanonicalBrowsingContext.h>
 #include <LibWebView/CanonicalBrowsingContextGroup.h>
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/CanonicalWindow.h>
 #include <LibWebView/Extension.h>
+#include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/PartitionedRequestServerClient.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
@@ -51,8 +53,14 @@ CanonicalDocument::CanonicalDocument(Web::HTML::CrossProcessId id, URL::URL crea
         if (auto page = WebUI::page_for_host(m_creation_url.path_segments().first()); page.has_value() && page->type != WebUI::PageType::Static)
             m_web_ui_host = MUST(String::from_utf8(page->host));
     }
-    if (!m_origin.is_opaque() && URL::is_extension_scheme(m_origin.scheme().value_or({})))
-        m_extension_uuid = m_origin.host().serialize();
+    if (!m_origin.is_opaque() && URL::is_extension_scheme(m_origin.scheme().value_or({}))) {
+        auto uuid = m_origin.host().serialize();
+        // AD-HOC (cgx-webext): Only mark documents of extensions managed by upstream's ExtensionRegistry;
+        //                      cgx-webext extensions use normal origin site-isolation so same-origin iframes
+        //                      (e.g. uBlock Origin's dashboard) share a WebContent process instead of forcing OOPIFs.
+        if (Application::is_initialized() && Application::extension_registry().find_by_uuid(uuid))
+            m_extension_uuid = move(uuid);
+    }
 }
 
 CanonicalDocument::~CanonicalDocument() = default;

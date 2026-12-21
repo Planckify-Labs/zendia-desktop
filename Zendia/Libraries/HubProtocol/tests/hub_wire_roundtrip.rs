@@ -692,3 +692,389 @@ fn live_hub_startup_and_view_roundtrip() {
 
     drop(guard);
 }
+
+#[cfg(unix)]
+#[test]
+fn live_extension_popup_renders_and_initializes() {
+    use libipc_rust::wire::File;
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::os::fd::AsRawFd;
+    use zendia_service::{ServiceConnection, spawn_service, verify_service_handshake};
+
+    let Ok(hub_path) = find_hub_executable() else {
+        eprintln!("hub_wire_roundtrip: skipping live extension popup test (ladybird-hub not built)");
+        return;
+    };
+
+    let root = repo_root();
+    let ext_server_path = [
+        root.join("Zendia/target/release/zendia-extension-server"),
+        root.join("Zendia/target/debug/zendia-extension-server"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file());
+    let Some(ext_server_path) = ext_server_path else {
+        eprintln!("hub_wire_roundtrip: skipping live extension popup test (zendia-extension-server not built)");
+        return;
+    };
+
+    let fixture_dir = root
+        .parent()
+        .expect("workspace parent")
+        .join("cgx-webext/Tests/Fixtures/storage-popup");
+    if !fixture_dir.is_dir() {
+        eprintln!("hub_wire_roundtrip: skipping live extension popup test (storage-popup fixture missing)");
+        return;
+    }
+
+    // Spawn Hub
+    let (hub_child, hub_socket) =
+        spawn_hub(&hub_path, &["--temporary-profile".to_string()], default_test_ui_info()).expect("spawn ladybird-hub");
+    let (hub_tx, hub_rx) = mpsc::channel();
+    let hub_conn = HubConnection::new(hub_socket, move |incoming| {
+        let _ = hub_tx.send(incoming);
+    })
+    .expect("HubConnection");
+
+    // Spawn ExtensionServer with Hub embedder socket
+    let spawned = spawn_service(&ext_server_path, &[], true).expect("spawn zendia-extension-server");
+    let ext_child = spawned.child;
+    let ext_hub_fd = spawned.embedder_hub_fd.expect("embedder Hub fd");
+
+    struct BothGuard {
+        hub_child: std::process::Child,
+        ext_child: std::process::Child,
+        hub_conn: std::sync::Arc<HubConnection>,
+    }
+    impl Drop for BothGuard {
+        fn drop(&mut self) {
+            self.hub_conn.shutdown();
+            let _ = self.ext_child.kill();
+            let _ = self.ext_child.wait();
+            let _ = self.hub_child.kill();
+            let _ = self.hub_child.wait();
+        }
+    }
+    let _guard = BothGuard {
+        hub_child,
+        ext_child,
+        hub_conn: std::sync::Arc::clone(&hub_conn),
+    };
+
+    let init = hub_conn.send_sync(server::Initialize).expect("Hub Initialize");
+    let data_dir = String::from_utf8_lossy(&init.state.data_directory.0).into_owned();
+    hub_conn
+        .post(server::ConnectEmbedderChannel {
+            name: Utf8String::from("extensions"),
+            socket: File(ext_hub_fd),
+        })
+        .expect("ConnectEmbedderChannel");
+    hub_conn.post(server::UiDidStart).expect("UiDidStart");
+
+    let (ext_ev_tx, ext_ev_rx) = mpsc::channel();
+    let ext_conn = ServiceConnection::start(
+        spawned.ui_stream,
+        "test-ext-ui",
+        move |frame| {
+            let _ = ext_ev_tx.send(frame.json);
+        },
+        || {},
+    )
+    .expect("attach ExtensionServer");
+    verify_service_handshake(&ext_conn, "extension_server", 1).expect("ExtensionServer handshake");
+
+    ext_conn
+        .request_sync(
+            json!({
+                "op": "init",
+                "dataDir": data_dir,
+                "locale": "en-US",
+                "loadExtensions": [],
+                "autoAcceptPrompts": true,
+            }),
+            Vec::new(),
+            Duration::from_secs(10),
+        )
+        .expect("ExtensionServer init");
+
+    // Collect fixture files recursively
+    fn collect_files(base: &Path, dir: &Path, out: &mut Vec<serde_json::Value>) {
+        use std::fs;
+        for entry in fs::read_dir(dir).expect("read_dir") {
+            let entry = entry.expect("entry");
+            let path = entry.path();
+            if path.is_dir() {
+                collect_files(base, &path, out);
+            } else if path.is_file() {
+                let rel = path
+                    .strip_prefix(base)
+                    .expect("strip_prefix")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let bytes = fs::read(&path).expect("read fixture file");
+                // Minimal base64 encoder to avoid extra dev-dep
+                const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                let mut b64 = String::with_capacity(bytes.len().div_ceil(3) * 4);
+                for chunk in bytes.chunks(3) {
+                    let b0 = chunk[0] as u32;
+                    let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+                    let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+                    let n = (b0 << 16) | (b1 << 8) | b2;
+                    b64.push(TABLE[((n >> 18) & 63) as usize] as char);
+                    b64.push(TABLE[((n >> 12) & 63) as usize] as char);
+                    b64.push(if chunk.len() > 1 {
+                        TABLE[((n >> 6) & 63) as usize] as char
+                    } else {
+                        '='
+                    });
+                    b64.push(if chunk.len() > 2 {
+                        TABLE[(n & 63) as usize] as char
+                    } else {
+                        '='
+                    });
+                }
+                out.push(json!({ "path": rel, "data": b64 }));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect_files(&fixture_dir, &fixture_dir, &mut files);
+
+    let installed = ext_conn
+        .request_sync(
+            json!({
+                "op": "install_unpacked_files",
+                "sourcePath": fixture_dir.to_string_lossy(),
+                "files": files,
+            }),
+            Vec::new(),
+            Duration::from_secs(10),
+        )
+        .expect("install_unpacked_files");
+    eprintln!("ext install reply: {}", installed.json);
+    let ext_id = installed
+        .json
+        .pointer("/data/id")
+        .or_else(|| installed.json.pointer("/extension/id"))
+        .or_else(|| installed.json.get("id"))
+        .and_then(|v| v.as_str())
+        .expect("installed extension id")
+        .to_string();
+
+    let click_reply = ext_conn
+        .request_sync(
+            json!({ "op": "action_clicked", "extensionId": ext_id, "tabId": 1 }),
+            Vec::new(),
+            Duration::from_secs(10),
+        )
+        .expect("action_clicked");
+    eprintln!("action_clicked reply: {:?}", click_reply.json);
+    let popup_url = click_reply
+        .json
+        .get("data")
+        .and_then(|d| d.get("popup"))
+        .or_else(|| click_reply.json.get("popup"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let popup_url = popup_url.unwrap_or_else(|| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(ev) = ext_ev_rx.recv_timeout(Duration::from_millis(50)) {
+                eprintln!("ext event before popup: {ev}");
+                if ev.get("op").and_then(|v| v.as_str()) == Some("open_popup")
+                    && let Some(url) = ev.get("popupUrl").and_then(|v| v.as_str())
+                {
+                    return url.to_string();
+                }
+            }
+        }
+        panic!("Did not receive popupUrl from ExtensionServer");
+    });
+    eprintln!("Opening extension popup URL: {popup_url}");
+
+    // Create auxiliary popup view identically to Zendia's `create_extension_popup_view`
+    let mut req = test_new_view_request();
+    req.is_tab = false;
+    let created = hub_conn
+        .send_sync(server::CreateView { request: req })
+        .expect("CreateView for popup");
+    let view_id = created.view_id;
+
+    ext_conn
+        .request_sync(
+            json!({ "op": "set_popup_view", "viewId": view_id, "isPopup": true }),
+            Vec::new(),
+            Duration::from_secs(5),
+        )
+        .expect("set_popup_view");
+
+    hub_conn
+        .post(server::ViewSetPresentsFromCpuMemory {
+            view_id,
+            presents_from_cpu_memory: true,
+        })
+        .expect("ViewSetPresentsFromCpuMemory");
+    hub_conn
+        .post(server::ViewSetViewport {
+            view_id,
+            size: Web_DevicePixelSize {
+                width: 340,
+                height: 280,
+            },
+            device_pixel_ratio: 1.0,
+        })
+        .expect("ViewSetViewport");
+    hub_conn
+        .post(server::ViewSetSystemVisibilityState {
+            view_id,
+            visibility_state: Web_HTML_VisibilityState::Visible,
+        })
+        .expect("ViewSetSystemVisibilityState");
+    hub_conn
+        .post(server::ViewLoad {
+            view_id,
+            url: Some(URL_URL::from_serialization(popup_url.clone())),
+            history_behavior: Web_Bindings_NavigationHistoryBehavior::Auto,
+        })
+        .expect("ViewLoad popup");
+
+    let mut backing_stores: HashMap<i32, SharedBitmap> = HashMap::new();
+    let mut loaded = false;
+    let mut saw_popup_size = false;
+    let mut saw_popup_ready = false;
+    let mut presented_non_blank = false;
+    let mut probe_sent = false;
+    let mut probe_reply: Option<String> = None;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        while let Ok(ev) = ext_ev_rx.try_recv() {
+            if ev.get("op").and_then(|v| v.as_str()) == Some("popup_request") {
+                match ev.get("name").and_then(|v| v.as_str()) {
+                    Some("__ui.popupSize") => saw_popup_size = true,
+                    Some("__ui.popupReady") => saw_popup_ready = true,
+                    _ => {}
+                }
+            }
+        }
+        if loaded && saw_popup_ready && presented_non_blank && probe_reply.is_some() {
+            break;
+        }
+        let incoming = match hub_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(incoming) => incoming,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("Hub reader closed"),
+        };
+        match incoming {
+            Incoming::Disconnected => panic!("Hub disconnected unexpectedly during extension popup test"),
+            Incoming::Message(msg) => match *msg {
+                HubMessage::ViewWebContentCrashed(client::ViewWebContentCrashed { view_id: v, reason }) => {
+                    panic!("Extension popup WebContent crashed (view {v}): {reason:?}");
+                }
+                HubMessage::ViewInstallBackingStores(client::ViewInstallBackingStores {
+                    view_id: v,
+                    bitmap_ids,
+                    backing_stores: images,
+                    ..
+                }) if v == view_id => {
+                    backing_stores.clear();
+                    for (id, img) in bitmap_ids.into_iter().zip(images) {
+                        if let Gfx_SharedImage::ShareableBitmap(Gfx_ShareableBitmap(Some(bmp))) = img {
+                            backing_stores.insert(id, bmp);
+                        }
+                    }
+                }
+                HubMessage::ViewAddBackingStores(client::ViewAddBackingStores {
+                    view_id: v,
+                    bitmap_ids,
+                    backing_stores: images,
+                    ..
+                }) if v == view_id => {
+                    for (id, img) in bitmap_ids.into_iter().zip(images) {
+                        if let Gfx_SharedImage::ShareableBitmap(Gfx_ShareableBitmap(Some(bmp))) = img {
+                            backing_stores.insert(id, bmp);
+                        }
+                    }
+                }
+                HubMessage::ViewPresentBackingStore(present) if present.view_id == view_id => {
+                    if let Some(bmp) = backing_stores.get(&present.bitmap_id) {
+                        let len = bmp.size_in_bytes();
+                        if len >= 4 {
+                            // SAFETY: read-only mmap of Hub-owned shared bitmap, unmapped immediately.
+                            let non_uniform = unsafe {
+                                let ptr = libc::mmap(
+                                    std::ptr::null_mut(),
+                                    len,
+                                    libc::PROT_READ,
+                                    libc::MAP_SHARED,
+                                    bmp.fd.as_raw_fd(),
+                                    0,
+                                );
+                                if ptr == libc::MAP_FAILED {
+                                    false
+                                } else {
+                                    let slice = std::slice::from_raw_parts(ptr as *const u8, len);
+                                    let first = &slice[0..4];
+                                    let varies = slice.chunks_exact(4).any(|px| px != first);
+                                    libc::munmap(ptr, len);
+                                    varies
+                                }
+                            };
+                            eprintln!("Popup frame presented: {:?}, non_uniform={non_uniform}", bmp.size);
+                            if non_uniform {
+                                presented_non_blank = true;
+                            }
+                        }
+                    }
+                }
+                HubMessage::ViewLoadFinish(client::ViewLoadFinish { view_id: v, url, .. })
+                    if v == view_id && url.as_str() == popup_url =>
+                {
+                    eprintln!("Popup ViewLoadFinish: {}", url.as_str());
+                    loaded = true;
+                    if !probe_sent {
+                        probe_sent = true;
+                        hub_conn
+                            .post(server::ViewEmbedderMessage {
+                                view_id,
+                                request_id: 99,
+                                world: Utf8String::from("test-probe"),
+                                script: Utf8String::from(
+                                    "JSON.stringify({ url: document.URL, text: document.body ? document.body.innerText : null, html: document.documentElement ? document.documentElement.outerHTML.slice(0, 400) : null, hasChrome: typeof chrome, hasBrowser: typeof browser, hasBridge: typeof __cgxBridge })",
+                                ),
+                            })
+                            .expect("ViewEmbedderMessage");
+                    }
+                }
+                HubMessage::ViewEmbedderReply(client::ViewEmbedderReply {
+                    view_id: v,
+                    request_id: 99,
+                    result_json,
+                    ..
+                }) if v == view_id => {
+                    let s = result_json.as_str().unwrap_or_default().to_string();
+                    eprintln!("Popup DOM probe: {s}");
+                    probe_reply = Some(s);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    eprintln!(
+        "Popup summary: loaded={loaded}, saw_popup_size={saw_popup_size}, saw_popup_ready={saw_popup_ready}, presented_non_blank={presented_non_blank}, probe={probe_reply:?}"
+    );
+    assert!(loaded, "Extension popup never finished loading {popup_url}");
+    assert!(saw_popup_size, "Extension popup never reported popup_size");
+    assert!(saw_popup_ready, "Extension popup never reported popup_ready");
+    assert!(
+        presented_non_blank,
+        "Extension popup rendered only a blank uniform frame!"
+    );
+    let reply = probe_reply.expect("Popup DOM probe reply");
+    assert!(
+        reply.contains("Ticks so far:"),
+        "Popup script did not populate DOM via chrome.storage/i18n: {reply}"
+    );
+}

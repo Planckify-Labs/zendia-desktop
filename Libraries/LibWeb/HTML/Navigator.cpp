@@ -121,15 +121,46 @@ void web_html_zendia_ask_embedder_with_blobs(
     copied_blobs.ensure_capacity(blob_count);
     for (size_t i = 0; i < blob_count; ++i)
         copied_blobs.unchecked_append(MUST(ByteBuffer::copy(ReadonlyBytes { blobs[i].data, blobs[i].length })));
+    struct EmbedderAnswerCallback {
+        void* context { nullptr };
+        void (*callback)(void*, u8 const*, size_t) { nullptr };
+        EmbedderAnswerCallback(void* context, void (*callback)(void*, u8 const*, size_t))
+            : context(context)
+            , callback(callback)
+        {
+        }
+        EmbedderAnswerCallback(EmbedderAnswerCallback&& other)
+            : context(exchange(other.context, nullptr))
+            , callback(exchange(other.callback, nullptr))
+        {
+        }
+        EmbedderAnswerCallback(EmbedderAnswerCallback const&) = delete;
+        ~EmbedderAnswerCallback()
+        {
+            // Release Rust-owned context without touching the JS heap if the page closed before answering.
+            if (callback) {
+                auto fn = exchange(callback, nullptr);
+                auto* ctx = exchange(context, nullptr);
+                fn(ctx, nullptr, 0);
+            }
+        }
+        void visit_edges(GC::Cell::Visitor&) const { }
+        void invoke(String const& answer_json)
+        {
+            if (callback) {
+                auto fn = exchange(callback, nullptr);
+                auto* ctx = exchange(context, nullptr);
+                fn(ctx, answer_json.bytes().data(), answer_json.bytes().size());
+            }
+        }
+    };
     window->page().zendia_ask_embedder(
         document.id(),
         move(kind),
         move(details),
         move(copied_blobs),
-        GC::create_function(window->heap(), GC::captures(reinterpret_cast<FlatPtr>(callback_context), reinterpret_cast<FlatPtr>(callback)), [](FlatPtr context_addr, FlatPtr callback_addr, String const& answer_json) {
-            auto callback_fn = reinterpret_cast<void (*)(void*, u8 const*, size_t)>(callback_addr);
-            if (callback_fn)
-                callback_fn(reinterpret_cast<void*>(context_addr), answer_json.bytes().data(), answer_json.bytes().size());
+        GC::create_function(window->heap(), GC::captures(EmbedderAnswerCallback { callback_context, callback }), [](EmbedderAnswerCallback& owner, String const& answer_json) {
+            owner.invoke(answer_json);
         }));
 }
 

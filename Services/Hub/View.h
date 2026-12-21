@@ -39,6 +39,9 @@ public:
     };
 
     explicit View(InitialState);
+    virtual ~View() override;
+
+    static View* find_live_hub_view(u64 view_id);
 
     ErrorOr<void> initialize(Optional<WebView::CanonicalTraversable&>);
     InitialState initial_state_for_related_view() const;

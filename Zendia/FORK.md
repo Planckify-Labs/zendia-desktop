@@ -31,7 +31,9 @@ Rust, so their extension checks are in the Rust bindings, which ask C++ through 
 world too).
 
 - `Libraries/LibWeb/Bindings/Rust/src/bindings/environment_settings_object.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/exception_reporting.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/mod.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/scripts.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/zendia_worlds.rs`
 - `Libraries/LibWeb/CMakeLists.txt`
 - `Libraries/LibWeb/DOM/Document.cpp`
@@ -93,6 +95,7 @@ reserves for user gestures without a synthetic click into the page. Only the emb
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
 - `Libraries/LibWebView/CMakeLists.txt`
+- `Libraries/LibWebView/CanonicalDocument.cpp`
 - `Libraries/LibWebView/EmbedderExtensionBridge.cpp`
 - `Libraries/LibWebView/EmbedderExtensionBridge.h`
 - `Libraries/LibWebView/HeadlessWebView.cpp`

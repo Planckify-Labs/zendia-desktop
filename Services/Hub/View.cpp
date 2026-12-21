@@ -104,6 +104,17 @@ static void take_browser_system_theme(View const& view, Core::AnonymousBuffer co
         Application::the().set_browser_system_theme(theme);
 }
 
+static HashMap<u64, View*>& live_hub_views()
+{
+    static HashMap<u64, View*> s_views;
+    return s_views;
+}
+
+View* View::find_live_hub_view(u64 view_id)
+{
+    return live_hub_views().get(view_id).value_or(nullptr);
+}
+
 View::View(InitialState initial_state)
     : ViewImplementation(initial_state.is_private, initial_state.zendia_container.has_value() ? RefPtr<WebView::BrowsingSession> { Application::the().zendia_container_session(*initial_state.zendia_container) } : nullptr)
     , m_zendia_container(initial_state.zendia_container)
@@ -112,6 +123,7 @@ View::View(InitialState initial_state)
     , m_websites_prefer_dark(initial_state.websites_prefer_dark)
     , m_is_tab(initial_state.is_tab)
 {
+    live_hub_views().set(view_id(), this);
     m_device_pixel_ratio = initial_state.device_pixel_ratio;
     m_is_extension_popup = initial_state.is_extension_popup;
     m_extension_sidebar_window = initial_state.extension_sidebar_window;
@@ -184,8 +196,14 @@ void View::set_screen_rects(ScreenRects screen_rects)
     update_screen_rects();
 }
 
+View::~View()
+{
+    live_hub_views().remove(view_id());
+}
+
 void View::did_unregister_view_id()
 {
+    live_hub_views().remove(view_id());
     FFI::hub_did_close_browsing_context(&Application::the().browser(), view_id());
 }
 

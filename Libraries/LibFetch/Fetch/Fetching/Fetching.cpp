@@ -1212,6 +1212,7 @@ NonnullRefPtr<PendingResponse> scheme_fetch(Infrastructure::FetchParams const& f
                 response->set_body(Infrastructure::byte_sequence_as_response_body(resource->body.bytes()));
                 return PendingResponse::create(fetch_params, response);
             }
+            return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Extension resource not found"_string));
         }
         return nonstandard_resource_loader_file_or_http_network_fetch(fetch_params);
     }

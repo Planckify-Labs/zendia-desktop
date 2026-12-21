@@ -670,9 +670,13 @@ impl Navigator {
 
         let ctx = Box::into_raw(Box::new(navigator_root)).cast::<c_void>();
         unsafe extern "C" fn on_share_answer(ctx: *mut c_void, answer_data: *const u8, answer_len: usize) {
-            // SAFETY: Allocated with Box::into_raw above; called once by C++.
+            // SAFETY: Allocated with Box::into_raw above; called at most once by C++ (either with an answer or with
+            //         `(null, 0)` on teardown to release the CellRoot without touching the JS heap).
             let navigator_root =
                 unsafe { Box::from_raw(ctx.cast::<CellRoot<libjs_rust::api::EmbedderCell<Wrapped<Navigator>>>>()) };
+            if answer_data.is_null() && answer_len == 0 {
+                return;
+            }
             let answer_bytes = if answer_data.is_null() || answer_len == 0 {
                 b"{}".as_slice()
             } else {
