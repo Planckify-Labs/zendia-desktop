@@ -50,6 +50,8 @@ pub struct MediaButton {
     pub feedback: Option<String>,
     /// The pointer is on the button (it then shows whole, and stays while the page has lost the pointer).
     pub hovered: State<bool>,
+    /// Shared open state for the quality dropdown menu so `PageArea` keeps the button mounted while the menu is open.
+    pub menu_open: State<bool>,
     /// Gallery override to preview the quality dropdown already open.
     pub initial_menu_open: bool,
 }
@@ -110,12 +112,14 @@ impl Component for MediaButton {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let reduce_motion = use_glass_appearance().reduce_motion;
-        let mut menu_open = use_state(|| self.initial_menu_open);
-        let mut last_initial = use_state(|| self.initial_menu_open);
+        let mut menu_open = self.menu_open;
+        let mut last_initial = use_state(|| false);
         if *last_initial.peek() != self.initial_menu_open {
             last_initial.set(self.initial_menu_open);
-            menu_open.set(self.initial_menu_open);
+            menu_open.set_if_modified(self.initial_menu_open);
         }
+        let mut pill_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
+        let mut menu_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
 
         let is_menu_open = *menu_open.read();
         let whole = *self.hovered.read() || is_menu_open;
@@ -161,36 +165,41 @@ impl Component for MediaButton {
             _ => Vec::new(),
         };
         let has_menu = !picks.is_empty();
+        if !has_menu && *menu_open.peek() {
+            menu_open.set_if_modified(false);
+        }
 
         let pill = rect()
+            .on_sized(move |e: Event<SizedEventData>| {
+                pill_area.set_if_modified((e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height()));
+            })
             .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .child(
                 Glass::new()
-            .corners(Corners::Capsule)
-            .variant(GlassVariant::Default)
-            .flips(true)
-            .elevated(true)
-            .pops_in(true)
-            .clarity(0.70)
-            .tune(GlassTune {
-                blur: Some(6.0),
-                saturate: Some(1.85),
-                rim_shine: Some(0.55),
-                ..GlassTune::default()
-            })
-            .presence(presence_t)
-            .child(PillContents {
-                primary_text,
-                quality_badge,
-                compact,
-                protected: self.protected,
-                looking,
-                confirmed,
-                has_menu,
-                menu_open,
-                hovered,
-            }),
+                    .corners(Corners::Capsule)
+                    .variant(GlassVariant::Default)
+                    .flips(true)
+                    .elevated(true)
+                    .pops_in(true)
+                    .clarity(0.70)
+                    .tune(GlassTune {
+                        blur: Some(6.0),
+                        saturate: Some(1.85),
+                        rim_shine: Some(0.55),
+                        ..GlassTune::default()
+                    })
+                    .presence(presence_t)
+                    .child(PillContents {
+                        primary_text,
+                        quality_badge,
+                        compact,
+                        protected: self.protected,
+                        looking,
+                        confirmed,
+                        has_menu,
+                        menu_open,
+                        hovered,
+                    }),
             );
 
         let menu = (show_menu_mounted && has_menu).then(|| {
@@ -203,8 +212,10 @@ impl Component for MediaButton {
                 } else {
                     Interactive::No
                 })
+                .on_sized(move |e: Event<SizedEventData>| {
+                    menu_area.set_if_modified((e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height()));
+                })
                 .on_pointer_over(move |_| hovered.set_if_modified(true))
-                .on_pointer_out(move |_| hovered.set_if_modified(false))
                 .child(
                     surface_glass(MENU_RADIUS)
                         .shown(is_menu_open)
@@ -212,6 +223,7 @@ impl Component for MediaButton {
                         .child(QualityMenuBody {
                             picks: picks_for_menu,
                             menu_open,
+                            hovered,
                             on_pick: EventHandler::new(move |pick_id: String| {
                                 core_for_menu.invoke_or_log(Command::DownloadVideoButtonPick { pick: pick_id });
                             }),
@@ -233,9 +245,24 @@ impl Component for MediaButton {
         };
         let align = if at_left { Alignment::Start } else { Alignment::End };
         let mut stack = rect()
+            .on_pointer_over(move |_| hovered.set_if_modified(true))
+            .on_pointer_out(move |_| hovered.set_if_modified(false))
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
                 if *menu_open.peek() && e.key == Key::Named(NamedKey::Escape) {
                     menu_open.set(false);
+                }
+            })
+            .on_global_pointer_down(move |e: Event<PointerEventData>| {
+                if !*menu_open.peek() {
+                    return;
+                }
+                let at = (e.global_location().x as f32, e.global_location().y as f32);
+                let inside = |(x, y, w, h): (f32, f32, f32, f32)| {
+                    w > 0.0 && h > 0.0 && (x..=x + w).contains(&at.0) && (y..=y + h).contains(&at.1)
+                };
+                if !inside(*pill_area.peek()) && !inside(*menu_area.peek()) {
+                    menu_open.set_if_modified(false);
+                    hovered.set_if_modified(false);
                 }
             })
             .spacing(6.0)
@@ -558,6 +585,7 @@ impl Component for PillDismissAction {
 struct QualityMenuBody {
     picks: Vec<Pick>,
     menu_open: State<bool>,
+    hovered: State<bool>,
     on_pick: EventHandler<String>,
 }
 
@@ -594,6 +622,7 @@ impl Component for QualityMenuBody {
                 let is_best = p.id == "best";
                 let on_pick = self.on_pick.clone();
                 let mut menu_open = self.menu_open;
+                let mut hovered = self.hovered;
                 let mut hovered_index = hovered_index;
 
                 rows.push(
@@ -618,6 +647,7 @@ impl Component for QualityMenuBody {
                         .on_press(move |e: Event<PressEventData>| {
                             e.stop_propagation();
                             menu_open.set(false);
+                            hovered.set_if_modified(false);
                             on_pick.call(id.clone());
                         })
                         .child(
@@ -693,6 +723,7 @@ impl Component for QualityMenuBody {
         row_tops.push(y_cursor);
         let on_all = self.on_pick.clone();
         let mut menu_open = self.menu_open;
+        let mut hovered = self.hovered;
         let mut hovered_all = hovered_index;
         rows.push(
             rect()
@@ -712,6 +743,7 @@ impl Component for QualityMenuBody {
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
                     menu_open.set(false);
+                    hovered.set_if_modified(false);
                     on_all.call("all".into());
                 })
                 .child(Icon::new("sliders").size(IconSize::Regular).on_glass(true).color(muted))

@@ -491,6 +491,7 @@ struct ServerState {
     pending_start_reasons: HashMap<String, StartReason>,
     active_tab_id: Option<i64>,
     last_network_interest: u32,
+    startup_network_ready_sent: bool,
 }
 
 impl ServerState {
@@ -529,6 +530,7 @@ impl ServerState {
             pending_start_reasons: HashMap::new(),
             active_tab_id: None,
             last_network_interest: 0,
+            startup_network_ready_sent: false,
         }
     }
 
@@ -916,6 +918,34 @@ impl ServerState {
 
         self.push_network_interest();
         self.push_ui_state();
+        if !self.has_enabled_startup_network_extension() {
+            self.notify_startup_network_ready();
+        }
+    }
+
+    fn has_enabled_startup_network_extension(&self) -> bool {
+        self.dispatcher.installed_ids().iter().any(|id| {
+            if self.disabled_ids.contains(id) || self.dispatcher.background_url(id).is_none() {
+                return false;
+            }
+            self.dispatcher
+                .info_for(id)
+                .and_then(|info| info.get("permissions").and_then(Value::as_array).cloned())
+                .is_some_and(|perms| {
+                    perms.iter().filter_map(Value::as_str).any(|p| {
+                        matches!(p, "webRequest" | "webRequestBlocking" | "webNavigation")
+                    })
+                })
+        })
+    }
+
+    fn notify_startup_network_ready(&mut self) {
+        if !self.startup_network_ready_sent {
+            self.startup_network_ready_sent = true;
+            self.shared.borrow_mut().send_ui(&Frame::event(json!({
+                "op": "startup_network_ready",
+            })));
+        }
     }
 
     fn handle_hub_frame(&mut self, frame: Frame) {
@@ -2099,6 +2129,9 @@ impl ServerState {
                 "op": "set_network_interest",
                 "stages": stages,
             })));
+            if stages != 0 {
+                self.notify_startup_network_ready();
+            }
         }
     }
 

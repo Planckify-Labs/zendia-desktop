@@ -913,6 +913,7 @@ impl Component for ContextMenuLevelCard {
             )
         });
 
+        let extensions_for_icons = core.model().read().extensions.clone();
         let rows: Vec<Element> = self
             .items
             .iter()
@@ -936,6 +937,7 @@ impl Component for ContextMenuLevelCard {
 
                 context_menu_row(
                     &theme,
+                    &extensions_for_icons,
                     item,
                     idx,
                     has_gutter,
@@ -1205,6 +1207,7 @@ pub(crate) fn context_menu_separator(theme: &ResolvedTheme, key: usize) -> Eleme
 
 fn context_menu_row(
     theme: &ResolvedTheme,
+    extensions: &[zendia_browser_core::modules::ExtensionInfo],
     item: &ResolvedMenuItem,
     key: usize,
     show_gutter: bool,
@@ -1236,6 +1239,16 @@ fn context_menu_row(
             _ => menu_item_icon(item).as_ref().map(|icon| {
                 if let Some(site_icon) = icon.strip_prefix("chat-site:") {
                     chat_site_logo(site_icon, 15.0, text_color)
+                } else if let Some(ext_id) = icon.strip_prefix("ext-icon:") {
+                    let ext = extensions.iter().find(|e| e.id.as_str() == ext_id);
+                    crate::ui::extensions::ExtensionIconView::new(
+                        format!("ctx-ext-{ext_id}"),
+                        ext.map(|e| e.icon.as_str()).unwrap_or("extensions"),
+                        ext.and_then(|e| e.icon_data.clone()),
+                        15.0,
+                        ThemeRole::TextMuted,
+                    )
+                    .into_element()
                 } else {
                     // The label is the main thing: the icon takes the secondary text colour (IconGuide.md).
                     Icon::new(icon.clone())

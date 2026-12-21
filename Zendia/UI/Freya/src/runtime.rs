@@ -257,6 +257,7 @@ pub struct BrowserRuntime {
     rich_clipboard: Mutex<Option<Web_Clipboard_SystemClipboardItem>>,
     tasks_started: AtomicBool,
     initial_tabs_opened: AtomicBool,
+    quitting: AtomicBool,
     shut_down: AtomicBool,
     clear_on_exit_ran: AtomicBool,
     shutdown_clear_waiter: Arc<Mutex<Option<ShutdownClearWaiter>>>,
@@ -419,6 +420,7 @@ impl BrowserRuntime {
         let ext = ExtensionAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
         stub.attach_extension_source(Arc::clone(&ext) as Arc<dyn ExtensionSource>);
         if let Err(err) = ext.start() {
+            ext.signal_startup_network_ready();
             eprintln!("zendia: ExtensionServer failed to start: {err}");
         }
         let agent = AgentAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
@@ -676,6 +678,7 @@ impl BrowserRuntime {
             rich_clipboard: Mutex::new(None),
             tasks_started: AtomicBool::new(false),
             initial_tabs_opened: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
             shut_down: AtomicBool::new(false),
             clear_on_exit_ran: AtomicBool::new(false),
             shutdown_clear_waiter: Arc::new(Mutex::new(None)),
@@ -739,6 +742,20 @@ impl BrowserRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&window_id);
+        // Reconcile if an OS window vanished outside `TabAction::WindowClose` (e.g. WM destroy or forced close)
+        // so it can never linger as a ghost window in `BrowserCore` or `session.json`.
+        if !self.quitting.load(Ordering::SeqCst) && !self.shut_down.load(Ordering::SeqCst) {
+            let model = self.core.model();
+            if model.window(window_id).is_some() {
+                let is_last = model.windows.len() <= 1;
+                drop(model);
+                if is_last {
+                    let _ = self.core.complete_app_quit();
+                } else {
+                    let _ = self.core.complete_window_close(window_id);
+                }
+            }
+        }
     }
 
     /// Opens the initial tabs or restores the multi-window startup session once the first stage knows its size.
@@ -746,6 +763,10 @@ impl BrowserRuntime {
         if self.initial_tabs_opened.swap(true, Ordering::SeqCst) {
             return;
         }
+        // Let startup `webRequest`/`webNavigation` extensions (e.g. uBlock Origin) register blocking listeners before
+        // restored/initial tabs navigate so early page & video-ad requests do not race past content blockers.
+        self.ext_adapter
+            .wait_for_startup_network_ready(std::time::Duration::from_millis(1500));
         let restored = self
             .startup_session
             .lock()
@@ -1491,6 +1512,7 @@ impl BrowserRuntime {
                 }
             }
             CoreEvent::QuitRequested => {
+                self.quitting.store(true, Ordering::SeqCst);
                 // Picture-in-picture closes first, as in Firefox: its window goes before the browser's. (The Hub's own
                 // teardown handles an open one too, see `Hub::Application::~Application`.)
                 if self.core.model().pip.is_some() {

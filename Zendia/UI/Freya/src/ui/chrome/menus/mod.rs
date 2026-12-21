@@ -269,7 +269,7 @@ pub fn open_hub_context_menu(
                 "ext.page.ctx.sep",
             ));
         }
-        items.extend(convert_extension_menu_items(&extension_items, extension_target_json));
+        items.extend(convert_extension_menu_items(&extension_items, extension_target_json, true));
     }
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
@@ -284,6 +284,7 @@ pub fn open_hub_context_menu(
 fn convert_extension_menu_items(
     items: &[zendia_browser_core::modules::ExtensionContextMenuItem],
     target_json: &str,
+    include_extension_icon: bool,
 ) -> Vec<zendia_browser_core::menus::ResolvedMenuItem> {
     use zendia_browser_core::contributions::MenuEntryKind;
     use zendia_browser_core::menus::ResolvedMenuItem;
@@ -307,15 +308,21 @@ fn convert_extension_menu_items(
             if item.is_separator {
                 return ResolvedMenuItem::separator(id);
             }
+            let ext_icon = include_extension_icon.then(|| format!("ext-icon:{}", item.extension_id.as_str()));
             if !item.children.is_empty() {
                 let mut sub = ResolvedMenuItem::action(id, item.title.clone(), "");
                 sub.kind = MenuEntryKind::Submenu;
                 sub.enabled = item.enabled;
-                sub.children = convert_extension_menu_items(&item.children, target_json);
+                sub.icon = ext_icon;
+                sub.children = convert_extension_menu_items(&item.children, target_json, false);
                 return sub;
             }
             let mut action = ResolvedMenuItem::action(id, item.title.clone(), "extension.context_menu_click");
+            if matches!(item.kind.as_str(), "checkbox" | "radio") {
+                action.kind = MenuEntryKind::Checkable { checked: item.checked };
+            }
             action.enabled = item.enabled;
+            action.icon = ext_icon;
             action.command_args = vec![
                 ("extension_id".to_string(), item.extension_id.0.clone()),
                 ("item_id".to_string(), item.item_id.clone()),
@@ -493,5 +500,83 @@ pub fn open_extension_context_menu(
             tab_id: None,
             open_submenu: None,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zendia_browser_core::contributions::MenuEntryKind;
+    use zendia_browser_core::modules::{ExtensionContextMenuItem, ExtensionId};
+
+    #[test]
+    fn extension_context_menu_items_include_top_level_icons_and_checkable_state() {
+        let single_group = ExtensionContextMenuItem {
+            extension_id: ExtensionId::new("uBlock0@raymondhill.net"),
+            item_id: String::new(),
+            title: "uBlock Origin".into(),
+            enabled: true,
+            is_separator: false,
+            kind: "group".into(),
+            checked: false,
+            children: vec![ExtensionContextMenuItem {
+                extension_id: ExtensionId::new("uBlock0@raymondhill.net"),
+                item_id: "\"uBlock0-blockElement\"".into(),
+                title: "Block element...".into(),
+                enabled: true,
+                is_separator: false,
+                kind: "normal".into(),
+                checked: false,
+                children: Vec::new(),
+            }],
+        };
+        let multi_group = ExtensionContextMenuItem {
+            extension_id: ExtensionId::new("adguard@example.test"),
+            item_id: String::new(),
+            title: "AdGuard AdBlocker".into(),
+            enabled: true,
+            is_separator: false,
+            kind: "group".into(),
+            checked: false,
+            children: vec![
+                ExtensionContextMenuItem {
+                    extension_id: ExtensionId::new("adguard@example.test"),
+                    item_id: "\"pause\"".into(),
+                    title: "Pause protection".into(),
+                    enabled: true,
+                    is_separator: false,
+                    kind: "checkbox".into(),
+                    checked: true,
+                    children: Vec::new(),
+                },
+                ExtensionContextMenuItem {
+                    extension_id: ExtensionId::new("adguard@example.test"),
+                    item_id: "\"block\"".into(),
+                    title: "Block ads manually".into(),
+                    enabled: true,
+                    is_separator: false,
+                    kind: "normal".into(),
+                    checked: false,
+                    children: Vec::new(),
+                },
+            ],
+        };
+
+        let resolved = convert_extension_menu_items(&[single_group, multi_group], r#"{"tabId":1}"#, true);
+        assert_eq!(resolved.len(), 2);
+
+        // Single-item group flattens and keeps the extension icon.
+        assert_eq!(resolved[0].label, "Block element...");
+        assert_eq!(resolved[0].icon.as_deref(), Some("ext-icon:uBlock0@raymondhill.net"));
+        assert_eq!(resolved[0].command, "extension.context_menu_click");
+
+        // Multi-item group becomes a submenu with the extension icon on the parent only.
+        assert_eq!(resolved[1].label, "AdGuard AdBlocker");
+        assert_eq!(resolved[1].icon.as_deref(), Some("ext-icon:adguard@example.test"));
+        assert!(resolved[1].is_submenu());
+        assert_eq!(resolved[1].children.len(), 2);
+        assert_eq!(resolved[1].children[0].icon, None);
+        assert_eq!(resolved[1].children[0].kind, MenuEntryKind::Checkable { checked: true });
+        assert_eq!(resolved[1].children[1].icon, None);
     }
 }

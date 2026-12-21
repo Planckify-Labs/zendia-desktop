@@ -1917,9 +1917,18 @@ impl Component for WindowControls {
                 level: close_level,
                 width: btn_w,
                 height: btn_h,
-                on_press: EventHandler::new(move |_| {
-                    if interactive {
-                        Platform::get().close_window(Platform::window_id());
+                on_press: EventHandler::new({
+                    let core = core.clone();
+                    move |_| {
+                        if interactive {
+                            if core.window_id().is_some() {
+                                core.invoke_or_log(Command::Tabs(
+                                    zendia_browser_core::tab_actions::TabAction::WindowClose,
+                                ));
+                            } else {
+                                Platform::get().close_window(Platform::window_id());
+                            }
+                        }
                     }
                 }),
             })

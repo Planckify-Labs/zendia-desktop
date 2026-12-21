@@ -497,6 +497,9 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                 } else {
                     None
                 };
+                if own_tabs.is_empty() && active_shared_tab.is_none() {
+                    continue;
+                }
 
                 window_records.push(WindowRecord {
                     kind: window_kind_name(WindowKind::Normal).to_string(),
@@ -875,9 +878,14 @@ pub fn restore(
     let mut restored_window_summaries = vec![(primary_window_id, primary_active_tab)];
 
     // Restore additional saved windows (secondary synced normal windows & blank unsynced windows).
-    for (next_window_id, win_record) in (primary_window_id.0 + 1..).zip(file.windows.iter().skip(1)) {
-        let win_id = WindowId(next_window_id);
+    let mut next_window_id = primary_window_id.0 + 1;
+    for win_record in file.windows.iter().skip(1) {
         let kind = window_kind_of(&win_record.kind);
+        if !kind.is_blank() && win_record.tabs.is_empty() && win_record.active_shared_tab.is_none() {
+            continue;
+        }
+        let win_id = WindowId(next_window_id);
+        next_window_id += 1;
 
         let local_space_ids: Vec<SpaceId> = if kind.is_blank() {
             if win_record.spaces.is_empty() {
@@ -1389,5 +1397,30 @@ mod tests {
             .unwrap();
         model.tabs[blank].url = "about:blank".into();
         assert_eq!(snapshot(&model, 0).windows[0].tabs.len(), before - 2);
+    }
+
+    #[test]
+    fn empty_secondary_normal_windows_are_not_saved_or_restored() {
+        let mut model = crate::stub::sample_model(true);
+        let space1 = model.spaces[0].id;
+        model.windows.push(Window::new_normal(WindowId(2), Some(space1), None));
+
+        let file = snapshot(&model, 1234);
+        assert_eq!(
+            file.windows.len(),
+            1,
+            "empty secondary normal window must not be saved"
+        );
+
+        // Also ensure pre-existing session.json files containing an empty secondary normal window skip it on restore.
+        let mut legacy = file;
+        legacy.windows.push(WindowRecord {
+            kind: "normal".to_string(),
+            ..WindowRecord::default()
+        });
+        let mut restored = crate::stub::sample_model(false);
+        let (summary, ..) = restore(&mut restored, &legacy, 2000, 500, 300);
+        assert_eq!(summary.windows.len(), 1);
+        assert_eq!(restored.windows.len(), 1);
     }
 }

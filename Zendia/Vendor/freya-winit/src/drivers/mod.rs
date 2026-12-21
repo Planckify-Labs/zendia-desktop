@@ -289,6 +289,7 @@ pub use vulkan::{
 #[derive(Clone, Debug)]
 pub struct PresentationGpuInfo {
     pub device_identity: [u8; 32],
+    pub render_node: Option<(u32, u32)>,
     pub drm_format_modifiers: Vec<u64>,
 }
 

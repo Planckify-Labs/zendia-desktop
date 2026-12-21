@@ -96,6 +96,10 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
     let presentation_gpu_device = gpu_info.as_ref().map(|info| Gfx_GpuDeviceIdentity {
         bytes: info.device_identity.to_vec(),
     });
+    let presentation_render_node = gpu_info
+        .as_ref()
+        .and_then(|info| info.render_node)
+        .map(|(major, minor)| Gfx_DrmRenderNode { major, minor });
     let presentation_drm_format_modifiers = gpu_info.map(|info| info.drm_format_modifiers).unwrap_or_default();
     Hub_UIInfo {
         browser_shortcuts: Vec::new(),
@@ -124,7 +128,7 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         prefers_more_contrast,
         preferred_languages: vec![Utf8String::from(locale)],
         presentation_gpu_device,
-        presentation_render_node: None,
+        presentation_render_node,
         presentation_drm_format_modifiers,
     }
 }

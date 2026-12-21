@@ -153,6 +153,8 @@ const DRM_FORMAT_XBGR8888: u32 = u32::from_le_bytes(*b"XB24");
 pub struct PresentationGpuInfo {
     /// 32-byte `deviceUUID || driverUUID`, matching Ladybird's `Gfx::GpuDeviceIdentity`.
     pub device_identity: [u8; 32],
+    /// DRM render node `(major, minor)` when `VK_EXT_physical_device_drm` reports one.
+    pub render_node: Option<(u32, u32)>,
     /// Single-plane DRM format modifiers importable for `VK_FORMAT_B8G8R8A8_UNORM`.
     pub drm_format_modifiers: Vec<u64>,
 }
@@ -463,6 +465,22 @@ fn probe_physical_device_dmabuf(
     device_identity[..16].copy_from_slice(&id_props.device_uuid);
     device_identity[16..].copy_from_slice(&id_props.driver_uuid);
 
+    let render_node = unsafe { instance.enumerate_device_extension_properties(physical_device) }
+        .ok()
+        .filter(|exts| {
+            exts.iter().any(|ext| {
+                let name = unsafe { std::ffi::CStr::from_ptr(ext.extension_name.as_ptr()) };
+                name == ash::vk::EXT_PHYSICAL_DEVICE_DRM_NAME
+            })
+        })
+        .and_then(|_| {
+            let mut drm = ash::vk::PhysicalDeviceDrmPropertiesEXT::default();
+            let mut drm_props2 = ash::vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
+            unsafe { instance.get_physical_device_properties2(physical_device, &mut drm_props2) };
+            (drm.has_render != 0 && drm.render_major >= 0 && drm.render_minor >= 0)
+                .then_some((drm.render_major as u32, drm.render_minor as u32))
+        });
+
     let mut mod_list = ash::vk::DrmFormatModifierPropertiesListEXT::default();
     let mut format_props = ash::vk::FormatProperties2::default().push_next(&mut mod_list);
     unsafe {
@@ -541,6 +559,7 @@ fn probe_physical_device_dmabuf(
     );
     Some(PresentationGpuInfo {
         device_identity,
+        render_node,
         drm_format_modifiers: importable_modifiers,
     })
 }

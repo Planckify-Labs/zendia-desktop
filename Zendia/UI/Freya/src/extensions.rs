@@ -19,8 +19,8 @@ use libipc_rust::wire::{File, Utf8String};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
 use zendia_browser_core::contributions::ContributionId;
@@ -83,6 +83,7 @@ pub struct ExtensionAdapter {
     tx_ui: async_channel::Sender<ExtensionUiEvent>,
     rx_ui: async_channel::Receiver<ExtensionUiEvent>,
     live: Mutex<LiveService>,
+    startup_network_ready: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl ExtensionAdapter {
@@ -99,7 +100,37 @@ impl ExtensionAdapter {
                 shutting_down: false,
                 generation: 0,
             }),
+            startup_network_ready: Arc::new((Mutex::new(false), Condvar::new())),
         })
+    }
+
+    pub(crate) fn signal_startup_network_ready(&self) {
+        let (lock, cvar) = &*self.startup_network_ready;
+        let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !*ready {
+            *ready = true;
+            cvar.notify_all();
+        }
+    }
+
+    /// Waits briefly for startup `webRequest`/`webNavigation` extensions (e.g. uBlock Origin) to attach their
+    /// blocking listeners before initial/restored tabs navigate, avoiding initial-load ad leaks while bounding delay.
+    pub fn wait_for_startup_network_ready(&self, max_wait: Duration) {
+        let (lock, cvar) = &*self.startup_network_ready;
+        let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + max_wait;
+        while !*ready {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (guard, timeout) = cvar
+                .wait_timeout(ready, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            ready = guard;
+            if timeout.timed_out() {
+                break;
+            }
+        }
     }
 
     pub fn receiver(&self) -> async_channel::Receiver<ExtensionUiEvent> {
@@ -197,6 +228,7 @@ impl ExtensionAdapter {
         if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
             let reason = format!("ExtensionServer init failed: {err}");
             self.stop_child(false);
+            self.signal_startup_network_ready();
             self.core.feed_extension_service_status(ServiceStatus::Stopped {
                 reason: Some(reason.clone()),
             });
@@ -296,6 +328,7 @@ impl ExtensionAdapter {
             }
         };
         if should_notify {
+            self.signal_startup_network_ready();
             let reason = "ExtensionServer process exited unexpectedly".to_string();
             self.core.feed_extension_prompt(None);
             self.core.feed_extension_service_status(ServiceStatus::Stopped {
@@ -312,6 +345,9 @@ impl ExtensionAdapter {
             return;
         };
         match op {
+            "startup_network_ready" => {
+                self.signal_startup_network_ready();
+            }
             "ui_state" => {
                 if let Some(snapshot) = frame.json.get("snapshot") {
                     let (extensions, commands) = parse_ui_snapshot(snapshot);

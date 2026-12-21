@@ -247,8 +247,9 @@ impl Component for PageArea {
         let page_ctx = try_consume_context::<PageSurfaceContext>();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
         let mut area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
-        // The download button over videos: the last video reported, kept while the pointer is on the button.
+        // The download button over videos: the last video reported, kept while the pointer is on the button or its menu is open.
         let media_button_hovered = use_state(|| false);
+        let media_button_menu_open = use_state(|| false);
         let mut last_media = use_state(|| None::<zendia_browser_core::downloads::video::MediaHover>);
         // The Picture-in-Picture hover toggle on the right edge of videos >= 45 s.
         let pip_toggle_hovered = use_state(|| false);
@@ -486,6 +487,8 @@ impl Component for PageArea {
             last_active.set(active_tab);
             let mut media_hovered = media_button_hovered;
             media_hovered.set_if_modified(false);
+            let mut media_menu_open = media_button_menu_open;
+            media_menu_open.set_if_modified(false);
             let mut pip_hovered = pip_toggle_hovered;
             pip_hovered.set_if_modified(false);
         }
@@ -867,7 +870,7 @@ impl Component for PageArea {
                 last_media.set(now.clone());
             }
             let shown = now.or_else(|| {
-                if *media_button_hovered.read() {
+                if *media_button_hovered.read() || *media_button_menu_open.read() {
                     last_media.peek().clone()
                 } else {
                     None
@@ -893,6 +896,7 @@ impl Component for PageArea {
                         lookup,
                         feedback,
                         hovered: media_button_hovered,
+                        menu_open: media_button_menu_open,
                         initial_menu_open: media_button_menu_hint,
                     }
                     .into_element(),
