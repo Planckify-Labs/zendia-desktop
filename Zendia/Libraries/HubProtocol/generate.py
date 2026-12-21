@@ -224,6 +224,23 @@ def main() -> None:
     needed, undeclared = collect_types(carried + wanted["Types"], declarations)
 
     handwritten = args.handwritten.read_text(encoding="utf-8")
+    # Fail at build time if a hand-written type in src/ipc_types.rs duplicates a declaration that now lives in an
+    # upstream .ipc file: those must be generated via [Types] in messages.txt so they can never drift from C++.
+    declared_by_rust_name = {ipc.rust_field_name(decl.rust_name()): cpp_name for cpp_name, decl in declarations.items()}
+    handwritten_defs = set(
+        re.findall(r"^\s*(?:pub\s+(?:struct|enum)\s+|wire_enum!\s*\(\s*)(\w+)", handwritten, re.MULTILINE)
+    )
+    duplicated = sorted(
+        f"{rust_name} ({declared_by_rust_name[rust_name]})"
+        for rust_name in handwritten_defs
+        if rust_name in declared_by_rust_name
+    )
+    if duplicated:
+        raise RuntimeError(
+            f"{args.handwritten.name} hand-writes types that are declared in .ipc files "
+            f"(add them under [Types] in messages.txt and remove the duplicates): {', '.join(duplicated)}"
+        )
+
     missing = sorted(
         cpp_type
         for cpp_type in undeclared

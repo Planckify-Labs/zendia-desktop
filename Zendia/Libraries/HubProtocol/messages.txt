@@ -365,4 +365,16 @@ zendia_widevine_crashed
 [Types]
 Gfx::IntPoint
 Gfx::IntSize
+HTTP::Cookie::SameSiteStatus
+Web::Fetch::Infrastructure::RequestReferrer
+Web::MixedContent::ProhibitsMixedSecurityContexts
+Web::ReferrerPolicy::ReferrerPolicy
+Web::UpgradeInsecureRequests::InsecureRequestsPolicy
+WebView::AccessibilityNodeData::CheckedState
+WebView::AccessibilityNodeData::ExpandedState
+WebView::AccessibilityNodeData::PressedState
+WebView::AccessibilityNodeDetails
+WebView::AccessibilityTextGeometry
 WebView::AccessibilityTextRange
+WebView::AccessibilityTextStyle
+WebView::AccessibilityTreeDelta

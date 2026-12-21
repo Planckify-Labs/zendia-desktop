@@ -342,6 +342,7 @@ pub struct URL_OriginTuple {
 pub struct URL_OpaqueOrigin {
     pub nonce: [u8; 16],
     pub kind: u8,
+    pub precursor: Option<URL_OriginTuple>,
 }
 
 /// `URL::Origin`: whether it is opaque, as a bool, then what the origin is. A bool goes as the u8 index of a variant.
@@ -583,18 +584,11 @@ impl Decode for Gfx_LinuxDmaBufHandle {
     }
 }
 
-#[derive(Debug, Encode, Decode)]
-pub struct Gfx_WindowsD3DHandle {
-    pub size: Gfx_IntSize,
-    pub file: File,
-}
-
 /// `Gfx::SharedImage`, off macOS: the kind of memory it is in, as a u8, then the image.
 #[derive(Debug, Encode, Decode)]
 pub enum Gfx_SharedImage {
     ShareableBitmap(Gfx_ShareableBitmap),
     LinuxDmaBuf(Gfx_LinuxDmaBufHandle),
-    WindowsD3DTexture(Gfx_WindowsD3DHandle),
 }
 
 wire_enum!(Gfx_StandardCursor: i32 {
@@ -726,29 +720,13 @@ wire_enum!(Web_HTML_POSTResource_RequestContentType: i32 {
     MultipartFormData,
     TextPlain,
 });
-wire_enum!(Web_ReferrerPolicy_ReferrerPolicy: i32 {
-    EmptyString,
-    NoReferrer,
-    NoReferrerWhenDowngrade,
-    SameOrigin,
-    Origin,
-    StrictOrigin,
-    OriginWhenCrossOrigin,
-    StrictOriginWhenCrossOrigin,
-    UnsafeURL,
-});
 wire_enum!(Web_HTML_UserNavigationInvolvement: i32 { BrowserUI, Activation, None });
 wire_enum!(Web_HTML_InitialInsertion: u8 { Yes, No });
 wire_enum!(Web_ContentSecurityPolicy_Directives_NavigationType: i32 { FormSubmission, Other });
 wire_enum!(Web_Bindings_SecurityPolicyViolationEventDisposition: u8 { Enforce, Report });
 wire_enum!(Web_ContentSecurityPolicy_PolicySource: i32 { Header, Meta });
 wire_enum!(Web_HTML_EmbedderPolicyValue: u8 { UnsafeNone, RequireCorp, Credentialless });
-wire_enum!(Web_UpgradeInsecureRequests_InsecureRequestsPolicy: u8 { DoNotUpgrade, Upgrade });
 wire_enum!(Web_HTML_CanUseCrossOriginIsolatedAPIs: u8 { No, Yes });
-wire_enum!(Web_MixedContent_ProhibitsMixedSecurityContexts: u8 {
-    ProhibitsMixedSecurityContexts,
-    DoesNotRestrictMixedSecurityContexts,
-});
 wire_enum!(Web_HTML_CrossOriginIsolationMode: u8 { None, Logical, Concrete });
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -921,8 +899,6 @@ pub struct Web_CSSPixelPoint {
 
 wire_enum!(Web_HTML_ScrollRestorationMode: i32 { Auto, Manual });
 wire_enum!(Web_HTML_DocumentStateClient: i32 { Tag });
-wire_enum!(Web_Fetch_Infrastructure_RequestReferrer: i32 { NoReferrer, Client });
-wire_enum!(HTTP_Cookie_SameSiteStatus: u8 { CrossSite, SameSite });
 wire_enum!(Web_HTML_UserAgentInitiated: i32 { No, Yes });
 
 /// `Variant<Web::HTML::SerializedPolicyContainer, Web::HTML::DocumentStateClient>`.
@@ -1114,41 +1090,16 @@ wire_enum!(WebView_NewWindow: i32 { No, Yes, Private });
 
 // The accessibility tree a view's page has, as LibWebCommon/WebView/AccessibilityNodeData.cpp writes it: the nodes go
 // IPC-encoded in shared memory, and the details, text style and text geometry a node shares with others go as whether
-// it has any, then the value.
-wire_enum!(WebView_AccessibilityNodeData_CheckedState: u8 { NotApplicable, Unchecked, Checked, Mixed });
-wire_enum!(WebView_AccessibilityNodeData_ExpandedState: u8 { NotApplicable, Collapsed, Expanded });
-wire_enum!(WebView_AccessibilityNodeData_PressedState: u8 { NotApplicable, NotPressed, Pressed, Mixed });
-
-/// `WebView::AccessibilityNodeDetails`: what fewer nodes have, kept apart so that nodes can share it.
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
-pub struct WebView_AccessibilityNodeDetails {
-    pub description: Utf8String,
-    pub value: Utf8String,
-    pub url: Utf8String,
-    pub language: Utf8String,
-    pub live: Utf8String,
-    pub keybinding: Utf8String,
-    pub column_span: i32,
-    pub row_span: i32,
-    pub cell_column_index: i32,
-    pub table_row_index: i32,
-    pub table_row_count: i32,
-    pub table_column_count: i32,
-    pub table_caption_id: i64,
-    pub table_summary: Utf8String,
-    pub column_header_ids: Vec<i64>,
-    pub row_header_ids: Vec<i64>,
-    pub value_numeric: Option<f64>,
-    pub value_minimum: Option<f64>,
-    pub value_maximum: Option<f64>,
-    pub value_step: Option<f64>,
-}
-
+// it has any, then the value. The nested types (`AccessibilityNodeDetails`, `AccessibilityTextStyle`,
+// `AccessibilityTextGeometry`, `AccessibilityTreeDelta`, and the state enums) are generated from
+// `Libraries/LibWebCommon/WebView/AccessibilityNodeData.ipc`.
 impl Default for WebView_AccessibilityNodeDetails {
     fn default() -> Self {
         Self {
             description: Utf8String::default(),
             value: Utf8String::default(),
+            text_control_selection_utf16: None,
+            text_control_origin: Gfx_IntPoint { x: 0, y: 0 },
             url: Utf8String::default(),
             language: Utf8String::default(),
             live: Utf8String::default(),
@@ -1169,24 +1120,6 @@ impl Default for WebView_AccessibilityNodeDetails {
             value_step: None,
         }
     }
-}
-
-/// `WebView::AccessibilityTextStyle`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct WebView_AccessibilityTextStyle {
-    pub font_family: Utf8String,
-    pub font_size: Utf8String,
-    pub font_weight: Utf8String,
-    pub font_style: Utf8String,
-    pub color: Utf8String,
-    pub background_color: Utf8String,
-    pub text_decoration: Utf8String,
-}
-
-/// `WebView::AccessibilityTextGeometry`: the character offsets and lines of a text node, packed into one array.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode)]
-pub struct WebView_AccessibilityTextGeometry {
-    pub data: Vec<i32>,
 }
 
 /// `WebView::AccessibilityNodeData`.
@@ -1221,13 +1154,6 @@ pub struct WebView_AccessibilityNodeData {
     pub details: Option<WebView_AccessibilityNodeDetails>,
     pub text_style: Option<WebView_AccessibilityTextStyle>,
     pub text_geometry: Option<WebView_AccessibilityTextGeometry>,
-}
-
-/// `WebView::AccessibilityTreeDelta`.
-#[derive(Clone, Debug, Default, PartialEq, Encode, Decode)]
-pub struct WebView_AccessibilityTreeDelta {
-    pub changed_nodes: Vec<WebView_AccessibilityNodeData>,
-    pub removed_ids: Vec<i64>,
 }
 
 /// `WebView::EncodedAccessibilityTree`: the nodes of a tree, IPC-encoded in shared memory.
