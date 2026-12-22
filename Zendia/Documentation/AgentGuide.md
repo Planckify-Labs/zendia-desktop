@@ -59,6 +59,10 @@ There are two separate builds. Both are incremental and expensive to recreate, s
 anything inside them**: no `rm -rf Build`, no `rm -rf Zendia/target`, no `cargo clean`, no deleting `Build/caches` or
 `Build/vcpkg-release`. Only the user decides to delete build output.
 
+When the disk is nearly full, run `Zendia/Meta/clean-storage.sh --dry-run` and show the user what it finds. By default it
+only lists output that no build can use again, so the next build is as fast as before. What costs build time to get back
+(`--debug`, `--intermediates`, `--caches`, `--all`) is listed with its size and needs its own option.
+
 | Directory | What it is | Rebuilt by | Needed when |
 | --- | --- | --- | --- |
 | `Build/release/` | Upstream Ladybird in C++: the Hub, WebContent and the other engine processes | `Meta/ladybird.py build`, or `Zendia/Meta/zendia.py build`/`run` without `--skip-upstream` | Only when upstream files changed, which in this repo means after `Zendia/Meta/merge-upstream.sh`. Zendia work never needs it. |
