@@ -16,15 +16,17 @@ from shapes import (
     arrow,
     badge,
     badged,
-    bot,
     bubble,
+    corner_bubble,
     frame,
     gear,
     head,
+    helmet,
     page_shape,
     play_shape,
     slash,
     slashed,
+    small_helmet,
     solid_head,
     speaker,
 )
@@ -1261,26 +1263,20 @@ def sparkles(g):
 
 @icon("agent", "An agent you can chat with: the agent panel", motion="Activity")
 def agent(g):
-    return bot(g)
+    return helmet(g)
 
 
 @icon("agents", "All your agents and their chats, running or open")
 def agents(g):
-    eye = max(1.5, g.w * 0.75)
-    back = g.rect(8.5, 2.5, 13, 10, 3.6)
-    front = bubble(g, 2.5, 8, 15, 11, 4.2, 6.5)
-    return [
-        P(back),
-        F(front),
-        H(g.rect(10 - 3.3 - eye / 2, 11.6, eye, 3.8, eye / 2, snap=False), name="eyes"),
-        H(g.rect(10 + 3.3 - eye / 2, 11.6, eye, 3.8, eye / 2, snap=False), name="eyes"),
-    ]
+    # A board of tiles, one of them an agent: everything they are doing, in one place.
+    far, tile = (13.2, 9.3) if g.display else (13.5, 9)
+    tiles = [g.rect(x, y, tile, tile, 2.7) for x, y in ((1.5, 1.5), (far, 1.5), (1.5, far))]
+    return [*(P(d) for d in tiles), *small_helmet(g, 16.8, 16.8, 6.9)]
 
 
 @icon("new-agent", "Start a new agent")
 def new_agent(g):
-    layers = bot(g, 10.0, 12.6, 15.5, 11, smile=False)
-    return [*layers, *badge(g, "plus", 18.2, 18.2, 5.2)]
+    return [*small_helmet(g, 10, 10, 8.4, "primary"), *badge(g, "plus", 18.2, 18.2, 5.2)]
 
 
 @icon("unknown-agent", "An agent Zendia has no logo for")
@@ -1341,7 +1337,14 @@ def chat(g):
 
 @icon("web-chat", "Chat sites (AI chat in a panel)", aliases=("webchat",))
 def web_chat(g):
-    return [*frame(g, 2.5, 3, 19, 18, 3.5), P(g.rect(2.5, 3, 19, 5, (3.5, 3.5, 0, 0))), F(bubble(g, 6.2, 10.2, 11.6, 6.8, 2.6, 9.4))]
+    # A browser window, its bar parted from the page, with a bubble in front.
+    bar = g.gap if g.display else round(g.gap)
+    top = g.snap(6)
+    return [
+        P(g.rect(1.5, 1.5, 19.5, 16.5, 4.2)),
+        H(g.rect(0, top, 24, bar / g.s, snap=False)),
+        F(corner_bubble(g)),
+    ]
 
 
 @icon("account", "A signed-in account", aliases=("accounts", "person", "people"))

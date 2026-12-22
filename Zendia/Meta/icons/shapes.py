@@ -147,6 +147,15 @@ def bubble(g: Grid, x=2.5, y=3.5, w=19.0, h=14.0, r=5.0, tail_x=7.0) -> str:
     )
 
 
+def corner_bubble(g: Grid) -> str:
+    """The bubble in front of something else: at the bottom right, on whole pixels, its tail at the right."""
+    x0, y0, x1, y1 = g.snap(9), g.snap(10.5), g.snap(22.5), g.snap(19.5)
+    return g.poly(
+        [(x0, y0), (x1, y0), (x1, y1), (18.9, y1), (19.35, y1 + 3.3), (14.82, y1), (x0, y1)],
+        [3.9, 3.9, 3.9, 0.8, 0.9, 0.8, 3.9],
+    )
+
+
 def speaker(g: Grid, x: float = 2.8) -> str:
     """A loudspeaker facing right, its back at `x`."""
     return g.poly(
@@ -163,22 +172,35 @@ def play_shape(g: Grid, cx: float = 12.0, cy: float = 12.0, h: float = 15.0) -> 
     return g.poly([(x0, cy - h / 2), (x0 + w, cy), (x0, cy + h / 2)], [r, r, r])
 
 
-def bot(g: Grid, cx: float = 12.0, cy: float = 12.75, w: float = 19.0, h: float = 12.5, smile: bool = True) -> list[Layer]:
-    """The agent: a speech bubble with a face, so it says "talk to me". An antenna on top marks it as an agent rather
-    than a person; the eyes (named, they look around while the agent works) and a smile are cut out."""
-    x, y = cx - w / 2, cy - h / 2
-    tail = x + w * 0.26
-    eye = max(1.7, g.w * 0.8)
-    spread = w * 0.21
-    eye_h = 3.4 if smile else min(4.6, h * 0.36)
-    eye_y = cy - 1.55 if smile else cy
-    layers = [
-        P(bubble(g, x, y, w, h, min(5.0, h * 0.4), tail)),
-        L(g.line((cx, y - 1.0), (cx, y - 2.6)), "primary"),
-        P(g.circle(cx, y - 3.3, 1.7)),
-        H(g.rect(cx - spread - eye / 2, eye_y - eye_h / 2, eye, eye_h, eye / 2, snap=False), name="eyes"),
-        H(g.rect(cx + spread - eye / 2, eye_y - eye_h / 2, eye, eye_h, eye / 2, snap=False), name="eyes"),
-    ]
-    if smile:
-        layers.append(L(g.arc(cx, cy - 0.15, h * 0.21, 120, 240), "hole"))
+def visor(g: Grid, cx: float, cy: float, w: float, h: float, spread: float, eye: dict, inset: dict) -> list[Layer]:
+    """The agent's face: a visor cut out of the helmet, with two eyes in it. `spread` is how far each eye sits from
+    the middle; `eye` (width) and `inset` (from the visor's top and bottom) are px per size. Everything sits on whole
+    pixels and mirrors about `cx`, so the eyes stay sharp and even. The eyes are named: they look around while the
+    agent works."""
+    px = (lambda v: v) if g.display else round
+    unit = 1 / g.s
+    middle = cx * g.s if g.display else round(cx * g.s * 2) / 2
+    half = w * g.s / 2 if g.display else round(w * g.s / 2)
+    if not g.display and (2 * middle) % 2:
+        half += 0.5
+    top, bottom = px((cy - h / 2) * g.s), px((cy + h / 2) * g.s)
+    size, pad = eye[g.size], inset[g.size]
+    left = px(middle - spread * g.s - size / 2)
+    layers = [H(g.rect((middle - half) * unit, top * unit, 2 * half * unit, (bottom - top) * unit, h / 2, snap=False))]
+    for x in (left, 2 * middle - left - size):
+        d = g.rect(x * unit, (top + pad) * unit, size * unit, (bottom - top - 2 * pad) * unit, size * unit / 2, snap=False)
+        layers.append(P(d, name="eyes"))
     return layers
+
+
+def helmet(g: Grid) -> list[Layer]:
+    """The agent: a round helmet with a visor and eyes."""
+    eye, inset = {12: 1, 16: 2, 20: 2, 32: 4}, {12: 1, 16: 1, 20: 2, 32: 3}
+    return [P(g.circle(12, 12, 10.4)), *visor(g, 12, 12, 15, 9, 2.85, eye, inset)]
+
+
+def small_helmet(g: Grid, cx: float, cy: float, r: float, role: str = "front") -> list[Layer]:
+    """The agent beside something else: the same helmet with slimmer eyes, parted from what is behind it."""
+    eye, inset = {12: 1, 16: 1, 20: 2, 32: 3}, {12: 1, 16: 1, 20: 1, 32: 2.5}
+    w = r * 1.48 if g.display else r * 1.3
+    return [Layer(g.circle(cx, cy, r), role), *visor(g, cx, cy - 0.3, w, r * 0.87, r * 0.305, eye, inset)]

@@ -431,9 +431,11 @@ spread while sound plays and mute morphs to the slash, media controls morph play
 the Slash variant when blocked (the slash draws on), the site panel's bookmark draws its star in, copy confirms with
 a check, dictation's bars move while it listens, the library button's books lean on hover (the Zen sprite is gone).
 
-Agent icons (2026-12-16): `agent` is a speech bubble with a face (antenna, eyes, smile), so it says "chat with me";
-`new-agent` is the same face without the smile under the plus badge. `agents` is two bubbles, the front one with the
-agent's eyes: all your agents and their chats, running or open. The panel layout pictures come in both sides
+Agent icons (2026-12-22, the user's choice): the agent is a round helmet with a visor and two eyes. `agent` is the
+helmet alone (one agent to chat with), `new-agent` is the helmet under the plus badge, and `agents` is a board of
+tiles with the helmet as one of them: all your agents and their chats, running or open. `web-chat` is a browser
+window with a bubble in front. The helmet's parts are in `shapes.py` (`helmet`, `small_helmet`, `visor`), and its
+eyes are the named layer that moves while an agent works. The panel layout pictures come in both sides
 (`float` / `float-left`, `panel-right` / `panel-left`, `panel-beside` / `panel-beside-left`) and `swap-sides` moves a
 panel across; `split` (pages side by side) is a different meaning and keeps its drawing.
 
