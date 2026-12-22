@@ -736,6 +736,7 @@ fn is_stream_playlist(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::with_slashes;
     use super::*;
     use crate::BrowserCore;
     use crate::download_source::DownloadSource;
@@ -953,13 +954,16 @@ mod tests {
         core.invoke(Command::DownloadGrabberStart { later: false }).unwrap();
         let rows = core.model().downloads;
         let a = rows.iter().find(|d| d.filename == "a.bin").unwrap();
-        assert_eq!(a.target_folder.as_deref(), Some("/dl/pub"));
+        assert_eq!(a.target_folder.as_deref().map(with_slashes).as_deref(), Some("/dl/pub"));
         assert_eq!(
             a.checksum.as_ref().and_then(|c| c.expected_hex.clone()),
             Some("b".repeat(64))
         );
         let c = rows.iter().find(|d| d.filename == "c.bin").unwrap();
-        assert_eq!(c.target_folder.as_deref(), Some("/dl/pub/sub"));
+        assert_eq!(
+            c.target_folder.as_deref().map(with_slashes).as_deref(),
+            Some("/dl/pub/sub")
+        );
         assert!(!rows.iter().any(|d| d.filename == "skip.bin"));
         let left = grabber(&core);
         assert_eq!(left.packages.len(), 1, "the unticked link stays");
@@ -1010,7 +1014,7 @@ mod tests {
         core.invoke(Command::DownloadGrabberZipToggle { index: 1 }).unwrap();
         core.invoke(Command::DownloadGrabberZipFetch).unwrap();
         let (row, indexes, dest) = fake.fetched.lock().unwrap()[0].clone();
-        assert_eq!((indexes, dest.as_str()), (vec![1], "/dl/big"));
+        assert_eq!((indexes, with_slashes(&dest).as_str()), (vec![1], "/dl/big"));
         core.feed_extracted(
             row,
             zendia_download_protocol::archive::ExtractResult {

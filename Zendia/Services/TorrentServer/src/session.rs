@@ -704,7 +704,13 @@ impl Torrents {
     }
 
     pub fn shutdown(&self) {
-        if let Some(session) = self.session() {
+        let Some(session) = self.session() else {
+            return;
+        };
+        // NB: Session::stop() always takes a second, for its torrents to say goodbye and save.
+        if session.with_torrents(|torrents| torrents.next().is_none()) {
+            session.cancellation_token().cancel();
+        } else {
             self.runtime.block_on(session.stop());
         }
     }

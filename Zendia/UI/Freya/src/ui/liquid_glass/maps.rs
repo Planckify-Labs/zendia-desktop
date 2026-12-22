@@ -451,14 +451,22 @@ impl Rgba {
             data: vec![0; columns * rows * 4],
         }
     }
+}
 
-    #[inline]
-    fn grey(&mut self, i: usize, value: u8, alpha: u8) {
-        self.data[i] = value;
-        self.data[i + 1] = value;
-        self.data[i + 2] = value;
-        self.data[i + 3] = alpha;
-    }
+#[inline]
+fn grey(data: &mut [u8], i: usize, value: u8, alpha: u8) {
+    data[i] = value;
+    data[i + 1] = value;
+    data[i + 2] = value;
+    data[i + 3] = alpha;
+}
+
+/// The same grey over the pixels `from..to`.
+fn greys(data: &mut [u8], from: usize, to: usize, value: u8, alpha: u8) {
+    data[from * 4..to * 4]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([value, value, value, alpha]);
 }
 
 /// A lens's maps, sized in device pixels.
@@ -485,61 +493,154 @@ fn js_round(value: f64) -> f64 {
     (value + 0.5).floor()
 }
 
+// How far in from its sides a lens is flat: nothing bends there, no light is caught, and every pixel is the same. Only a
+// bezel ends; a dome's pull fades out without reaching none.
+fn flat_from(shape: &Shape, options: &LensOptions, light: &Light) -> Option<f64> {
+    options.bezel.then(|| {
+        let corner = shape.radii.into_iter().fold(shape.radius, f32::max) as f64;
+        // A pixel more, to be past the smoothing at the edge and any rounding.
+        depth_of(shape, options).max(corner).max(light.edge_width).max(0.0) + 1.0
+    })
+}
+
 /// Draws a lens's map, after Aave's (glisse's `lensMap`).
 pub fn lens_map(shape: &Shape, options: &LensOptions, light: &Light, density: f64) -> LensMap {
-    let width = shape.width as f64;
-    let height = shape.height as f64;
-    let half_width = width / 2.0;
-    let half_height = height / 2.0;
+    draw_lens_map(shape, options, light, density, flat_from(shape, options, light))
+}
+
+fn draw_lens_map(shape: &Shape, options: &LensOptions, light: &Light, density: f64, flat: Option<f64>) -> LensMap {
     let (columns, rows) = grid(shape, density);
-    let mut across = Rgba::new(columns, rows);
-    let mut down = Rgba::new(columns, rows);
-    let mut caught = Rgba::new(columns, rows);
-    let mut mask = Rgba::new(columns, rows);
-
-    let pull_at = puller(shape, options);
-    let mut pull = Pull::default();
-    let cos = (light.angle * std::f64::consts::PI / 180.0).cos();
-    let sin = (light.angle * std::f64::consts::PI / 180.0).sin();
-    let glow_start = (1.0 - light.spread) * std::f64::consts::SQRT_2;
-    let glow_range = light.spread * std::f64::consts::SQRT_2;
-
-    for row in 0..rows {
-        for column in 0..columns {
-            let i = (row * columns + column) * 4;
-            let x = ((column as f64 + 0.5) / columns as f64) * width - half_width;
-            let y = ((row as f64 + 0.5) / rows as f64) * height - half_height;
-            pull_at(x, y, &mut pull);
-            let edge = pull.edge;
-            let falloff = pull.amount;
-            let inside = byte(255.0 * clamp(-edge, 0.0, 1.0));
-            if edge >= 0.0 {
-                mask.grey(i, 0, inside);
-                across.grey(i, 128, 255);
-                down.grey(i, 128, 255);
-                caught.grey(i, 128, 0);
-                continue;
-            }
-            mask.grey(i, byte(255.0 * falloff), inside);
-            across.grey(i, byte((0.5 - 0.5 * pull.x * falloff) * 255.0), 255);
-            down.grey(i, byte((0.5 - 0.5 * pull.y * falloff) * 255.0), 255);
-
-            let facing = (clamp(x / half_width, -1.0, 1.0) * cos + clamp(y / half_height, -1.0, 1.0) * sin).abs();
-            let glow = if glow_range > 0.001 {
-                light.glow * clamp((facing - glow_start) / glow_range, 0.0, 1.0).powf(light.glow_power) * falloff
-            } else {
-                0.0
+    let mut map = LensMap {
+        across: Rgba::new(columns, rows),
+        down: Rgba::new(columns, rows),
+        light: Rgba::new(columns, rows),
+        shape: Rgba::new(columns, rows),
+    };
+    // Big glass is drawn in bands at once: it's drawn in the frame it first has its size in, which would be a late one.
+    let threads = if columns * rows < BIG_MAP {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |threads| threads.get().min(MOST_BANDS))
+    };
+    let band_rows = rows.div_ceil(threads);
+    let band_bytes = band_rows * columns * 4;
+    std::thread::scope(|scope| {
+        let bands = (map.across.data.chunks_mut(band_bytes))
+            .zip(map.down.data.chunks_mut(band_bytes))
+            .zip(map.light.data.chunks_mut(band_bytes))
+            .zip(map.shape.data.chunks_mut(band_bytes));
+        for (index, (((across, down), caught), mask)) in bands.enumerate() {
+            let band = LensBand {
+                first_row: index * band_rows,
+                across,
+                down,
+                caught,
+                mask,
             };
-            let rim = light.edge * (1.0 + edge / light.edge_width).max(0.0) * facing.powf(light.edge_power);
-            let amount = 1f64.min(glow + rim);
-            caught.grey(i, byte(127.0 * amount + 128.0), byte(255.0 * bends(&pull)));
+            if threads == 1 {
+                band.draw(shape, options, light, (columns, rows), flat);
+            } else {
+                scope.spawn(move || band.draw(shape, options, light, (columns, rows), flat));
+            }
         }
-    }
-    LensMap {
-        across,
-        down,
-        light: caught,
-        shape: mask,
+    });
+    map
+}
+
+/// Maps of fewer pixels than this are drawn sooner than threads start.
+const BIG_MAP: usize = 96 * 1024;
+/// More are no quicker: the rest of the time goes to memory.
+const MOST_BANDS: usize = 2;
+
+/// Some of the rows of a lens's maps.
+struct LensBand<'a> {
+    first_row: usize,
+    across: &'a mut [u8],
+    down: &'a mut [u8],
+    caught: &'a mut [u8],
+    mask: &'a mut [u8],
+}
+
+impl LensBand<'_> {
+    fn draw(
+        self,
+        shape: &Shape,
+        options: &LensOptions,
+        light: &Light,
+        (columns, rows): (usize, usize),
+        flat: Option<f64>,
+    ) {
+        let Self {
+            first_row,
+            across,
+            down,
+            caught,
+            mask,
+        } = self;
+        let width = shape.width as f64;
+        let height = shape.height as f64;
+        let half_width = width / 2.0;
+        let half_height = height / 2.0;
+
+        let pull_at = puller(shape, options);
+        let mut pull = Pull::default();
+        let cos = (light.angle * std::f64::consts::PI / 180.0).cos();
+        let sin = (light.angle * std::f64::consts::PI / 180.0).sin();
+        let glow_start = (1.0 - light.spread) * std::f64::consts::SQRT_2;
+        let glow_range = light.spread * std::f64::consts::SQRT_2;
+
+        for row in first_row..first_row + mask.len() / (columns * 4) {
+            let row_start = (row - first_row) * columns;
+            let y = ((row as f64 + 0.5) / rows as f64) * height - half_height;
+            // The columns of this row that are flat, which big glass is nearly all made of.
+            let (from, to) = match flat {
+                Some(inset) if half_height - y.abs() >= inset && half_width > inset => {
+                    let from = ((inset / width) * columns as f64).ceil() as usize;
+                    (from, columns.saturating_sub(from))
+                }
+                _ => (columns, columns),
+            };
+            if from < to {
+                let (first, last) = (row_start + from, row_start + to);
+                greys(mask, first, last, 0, 255);
+                greys(across, first, last, 128, 255);
+                greys(down, first, last, 128, 255);
+                greys(caught, first, last, 128, 0);
+            }
+            for column in (0..from.min(columns)).chain(to.max(from)..columns) {
+                let i = (row_start + column) * 4;
+                let x = ((column as f64 + 0.5) / columns as f64) * width - half_width;
+                pull_at(x, y, &mut pull);
+                let edge = pull.edge;
+                let falloff = pull.amount;
+                let inside = byte(255.0 * clamp(-edge, 0.0, 1.0));
+                if edge >= 0.0 {
+                    grey(mask, i, 0, inside);
+                    grey(across, i, 128, 255);
+                    grey(down, i, 128, 255);
+                    grey(caught, i, 128, 0);
+                    continue;
+                }
+                grey(mask, i, byte(255.0 * falloff), inside);
+                grey(across, i, byte((0.5 - 0.5 * pull.x * falloff) * 255.0), 255);
+                grey(down, i, byte((0.5 - 0.5 * pull.y * falloff) * 255.0), 255);
+
+                let facing = (clamp(x / half_width, -1.0, 1.0) * cos + clamp(y / half_height, -1.0, 1.0) * sin).abs();
+                let glow = if glow_range > 0.001 && facing > glow_start && falloff > 0.0 {
+                    light.glow * clamp((facing - glow_start) / glow_range, 0.0, 1.0).powf(light.glow_power) * falloff
+                } else {
+                    0.0
+                };
+                let lit = (1.0 + edge / light.edge_width).max(0.0);
+                let rim = if lit > 0.0 {
+                    light.edge * lit * facing.powf(light.edge_power)
+                } else {
+                    0.0
+                };
+                let amount = 1f64.min(glow + rim);
+                grey(caught, i, byte(127.0 * amount + 128.0), byte(255.0 * bends(&pull)));
+            }
+        }
     }
 }
 
@@ -786,6 +887,32 @@ mod tests {
         assert!((127..=128).contains(&map.across.data[i]));
         assert!((127..=128).contains(&map.down.data[i]));
         assert_eq!(map.light.data[i + 3], 0);
+    }
+
+    #[test]
+    fn skipping_the_flat_middle_changes_no_byte() {
+        for (width, height, radii) in [
+            (301.0, 187.5, [22.0; 4]),
+            (640.0, 96.0, [30.0, 4.0, 0.0, 48.0]),
+            (90.0, 90.0, [45.0; 4]),
+            (12.0, 7.0, [3.0; 4]),
+            // Drawn in bands.
+            (613.0, 471.0, [22.0; 4]),
+        ] {
+            for corner in [1.0, 1.4, 12.0] {
+                let shape = Shape::with_corner_radii(width, height, radii, corner);
+                for light in [DARK_LIGHT, LIGHT_LIGHT] {
+                    for density in [1.0, 1.25, 2.0] {
+                        let quick = lens_map(&shape, &GLASS, &light, density);
+                        let full = draw_lens_map(&shape, &GLASS, &light, density, None);
+                        assert!(quick.across.data == full.across.data, "across, {shape:?} at {density}");
+                        assert!(quick.down.data == full.down.data, "down, {shape:?} at {density}");
+                        assert!(quick.light.data == full.light.data, "light, {shape:?} at {density}");
+                        assert!(quick.shape.data == full.shape.data, "shape, {shape:?} at {density}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

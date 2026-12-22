@@ -456,4 +456,8 @@ endpoint WebContentServer routed by Web::PageId page_id
     zendia_cdm_expiration_change(Web::PageId page_id, u64 instance_id, String session_id, double new_expiry_time) =|
     zendia_cdm_session_closed(Web::PageId page_id, u64 instance_id, String session_id) =|
     zendia_cdm_crashed(Web::PageId page_id, u64 instance_id) =|
+
+    // Zendia: take_document_screenshot() of an area, in device pixels from the corner of the document or the viewport, or
+    // of all of it. A capture as a document may be larger than a bitmap.
+    zendia_capture_page(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, bool from_the_viewport, Optional<Gfx::IntRect> area, bool as_document) =|
 }

@@ -267,6 +267,29 @@ fn validate_paint_style(
 }
 
 // The runs must split the glyphs exactly, since the player hands each run the glyphs that follow the previous run.
+fn validate_glyph_run_text(payload: Payload, glyph_count: usize) -> Result<(), ValidationError> {
+    let (text_start, text_size) = payload.span_at(offset_of!(DrawGlyphRun, text))?;
+    let cluster_count = payload.array_span_at::<u32>(offset_of!(DrawGlyphRun, text_clusters))?;
+    if text_size == 0 && cluster_count == 0 {
+        return Ok(());
+    }
+    if cluster_count != glyph_count {
+        return Err("Glyph run text does not have a cluster for each glyph");
+    }
+    let Ok(text) = std::str::from_utf8(&payload.bytes[text_start..text_start + text_size]) else {
+        return Err("Glyph run text is not UTF-8");
+    };
+    let (clusters_start, _) = payload.span_at(offset_of!(DrawGlyphRun, text_clusters))?;
+    let starts_in_text = |index: usize| {
+        let offset = payload.u32_at(clusters_start + index * size_of::<u32>()) as usize;
+        offset < text.len() && text.is_char_boundary(offset)
+    };
+    if !(0..cluster_count).all(starts_in_text) {
+        return Err("Glyph run text has a cluster that starts at no character");
+    }
+    Ok(())
+}
+
 fn validate_canvas_2d_glyph_runs(payload: Payload) -> Result<(), ValidationError> {
     const MISMATCH: ValidationError = "Canvas glyph runs do not cover their glyphs";
 
@@ -358,7 +381,8 @@ fn validate_command_fields(
             if !stroke_width.is_finite() || stroke_width < 0.0 {
                 return Err("Glyph run stroke width must be finite and nonnegative");
             }
-            p.array_span_at::<DisplayListGlyph>(offset_of!(DrawGlyphRun, glyphs))?;
+            let glyph_count = p.array_span_at::<DisplayListGlyph>(offset_of!(DrawGlyphRun, glyphs))?;
+            validate_glyph_run_text(p, glyph_count)?;
             p.enum_at::<GlyphRunOrientation>(offset_of!(DrawGlyphRun, orientation))?;
         }
         T::FillRect => {
@@ -884,6 +908,57 @@ mod tests {
                 .ink_bounds
                 .contains_rect(IntRect::new(0, 0, 10, 10))
         );
+    }
+
+    #[test]
+    fn a_glyph_run_whose_clusters_start_at_no_character_is_rejected() {
+        use crate::display_list::commands::{DisplayListDataSpan, FontResourceId};
+        use libgfx_rust::FloatPoint;
+        // Two glyphs, then their clusters, then the text.
+        let validated = |clusters: &[u32], text: &[u8]| {
+            let glyphs_start = size_of::<DrawGlyphRun>();
+            let glyphs_size = 2 * size_of::<DisplayListGlyph>();
+            let clusters_start = glyphs_start + glyphs_size;
+            let text_start = clusters_start + size_of_val(clusters);
+            let span = |offset: usize, size: usize| DisplayListDataSpan {
+                offset: offset as u32,
+                size: size as u32,
+            };
+            let mut data = vec![0; glyphs_size];
+            data.extend(clusters.iter().flat_map(|cluster| cluster.to_ne_bytes()));
+            data.extend(text);
+            let mut builder = DisplayListBuilder::new();
+            builder.append(
+                &DrawGlyphRun {
+                    stroke_width: 0.0,
+                    font_id: FontResourceId(1),
+                    glyphs: span(glyphs_start, glyphs_size),
+                    rect: IntRect::new(0, 0, 10, 10),
+                    glyph_bounding_rect: IntRect::new(0, 0, 10, 10),
+                    translation: FloatPoint::default(),
+                    scale: 1.0,
+                    color: Color::default(),
+                    orientation: GlyphRunOrientation::Horizontal,
+                    font_smoothing: 0,
+                    text: span(text_start, text.len()),
+                    text_clusters: span(clusters_start, size_of_val(clusters)),
+                },
+                &data,
+                ContextRef::default(),
+            );
+            let recorded = builder.finish();
+            validate_tape(&recorded.bytes, &run_table_bytes(&recorded.command_runs)).map(|_| ())
+        };
+        let text = "a\u{E9}".as_bytes();
+        assert_eq!(validated(&[], &[]), Ok(()));
+        assert_eq!(validated(&[0, 1], text), Ok(()));
+        assert_eq!(validated(&[1, 0], text), Ok(()));
+        assert!(validated(&[0], text).is_err(), "a glyph has no cluster");
+        assert!(validated(&[], text).is_err(), "no glyph has a cluster");
+        assert!(validated(&[0, 2], text).is_err(), "a cluster starts inside a character");
+        assert!(validated(&[0, 3], text).is_err(), "a cluster starts past the text");
+        assert!(validated(&[0, 0], &[]).is_err(), "there is no text");
+        assert!(validated(&[0, 1], &[b'a', 0xE9]).is_err(), "the text is not UTF-8");
     }
 
     #[test]

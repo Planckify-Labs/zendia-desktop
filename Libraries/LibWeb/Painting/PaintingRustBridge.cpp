@@ -502,6 +502,7 @@ static void fill_recording_inputs(RecordingInputsStorage& storage, Layout::Begun
     inputs.records_in_finest_runs = config.records_in_finest_runs;
     inputs.records_whole_document = config.records_whole_document;
     inputs.notes_record_origins = config.notes_record_origins;
+    inputs.records_text = config.records_text;
     inputs.has_blocking_wheel_event_region_covering_viewport = has_root_blocking_wheel_event_listener;
     inputs.wheel_event_listener_state_generation = document.page().wheel_event_listener_state_generation();
     inputs.chrome_metrics = document.page().chrome_metrics();

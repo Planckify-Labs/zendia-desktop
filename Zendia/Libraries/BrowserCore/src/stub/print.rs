@@ -24,6 +24,18 @@ fn lays_out_differently(a: &PrintSettings, b: &PrintSettings) -> bool {
         || a.backgrounds != b.backgrounds
         || a.simplify != b.simplify
         || a.selection_only != b.selection_only
+        || a.color != b.color
+}
+
+fn settings_for_locale() -> PrintSettings {
+    PrintSettings {
+        paper: PaperSize::for_locale(
+            &std::env::var("LC_PAPER")
+                .or_else(|_| std::env::var("LANG"))
+                .unwrap_or_default(),
+        ),
+        ..PrintSettings::default()
+    }
 }
 
 /// Where each destination's settings are kept (`<profile>/print.json`).
@@ -134,8 +146,9 @@ fn apply_setting(settings: &mut PrintSettings, key: &str, value: &str) -> Result
             Ok(false)
         }
         "color" => {
-            settings.color = truthy(value);
-            Ok(false)
+            let before = std::mem::replace(&mut settings.color, truthy(value));
+            // The engine writes the sheets in color or in gray.
+            Ok(before != settings.color)
         }
         "pages_per_sheet" => {
             settings.pages_per_sheet = value
@@ -224,6 +237,24 @@ fn apply_setting(settings: &mut PrintSettings, key: &str, value: &str) -> Result
 
 impl StubBackend {
     /// Opens the print dialog for `tab_id` (the focused tab when `None`), with the settings used last this session.
+    /// The settings of a page that is saved as a PDF without the dialog: the paper that was printed on last, and
+    /// nothing else that was chosen for one printout.
+    pub fn settings_of_new_print(&self) -> PrintSettings {
+        let last = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .print_settings
+            .clone();
+        PrintSettings {
+            paper: last
+                .or_else(last_saved_settings)
+                .unwrap_or_else(settings_for_locale)
+                .paper,
+            ..PrintSettings::default()
+        }
+    }
+
     pub(super) fn open_print_dialog(&self, tab_id: Option<TabId>) -> CommandResult {
         let dialog = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -243,14 +274,7 @@ impl StubBackend {
                 .print_settings
                 .clone()
                 .or_else(last_saved_settings)
-                .unwrap_or_else(|| PrintSettings {
-                    paper: PaperSize::for_locale(
-                        &std::env::var("LC_PAPER")
-                            .or_else(|_| std::env::var("LANG"))
-                            .unwrap_or_default(),
-                    ),
-                    ..PrintSettings::default()
-                });
+                .unwrap_or_else(settings_for_locale);
             let printers = state
                 .model
                 .print_dialog
@@ -544,6 +568,15 @@ mod tests {
             core.model().print_dialog.clone().unwrap().status,
             PrintStatus::Rendering
         );
+        for (value, renders_again) in [("true", false), ("false", true), ("false", false)] {
+            let before = core.model().print_dialog.clone().unwrap().job;
+            core.invoke(Command::PrintSet {
+                key: "color".to_string(),
+                value: value.to_string(),
+            })
+            .unwrap();
+            assert_eq!(core.model().print_dialog.clone().unwrap().job > before, renders_again);
+        }
         assert!(
             core.invoke(Command::PrintSet {
                 key: "scale".to_string(),

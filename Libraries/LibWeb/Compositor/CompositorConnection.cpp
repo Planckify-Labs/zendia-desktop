@@ -768,14 +768,14 @@ bool CompositorConnection::name_screenshot_frame(Web::CompositorContextId contex
     return true;
 }
 
-void CompositorConnection::prepare_remote_descendants_for_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Function<void()>&& callback)
+void CompositorConnection::prepare_remote_descendants_for_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, bool records_text, Function<void()>&& callback)
 {
     if (!can_send_message_to_compositor()) {
         callback();
         return;
     }
     m_remote_descendant_preparations.set(request_id, move(callback));
-    async_prepare_remote_descendants_for_screenshot(request_id, context_id);
+    async_prepare_remote_descendants_for_screenshot(request_id, context_id, records_text);
 }
 
 void CompositorConnection::remote_descendants_prepared_for_screenshot(Compositing::ScreenshotRequestId request_id)
@@ -859,7 +859,7 @@ void CompositorConnection::placeholder_canvas_committed(Compositing::CanvasId ca
     Web::HTML::HTMLCanvasElement::placeholder_frame_committed(canvas_id, size, origin_clean);
 }
 
-void CompositorConnection::paint_contexts_for_screenshot(u64 preparation_id, Vector<Web::CompositorContextId> context_ids)
+void CompositorConnection::paint_contexts_for_screenshot(u64 preparation_id, Vector<Web::CompositorContextId> context_ids, bool records_text)
 {
     // The compositor names a context before those below it, and each is painted after them, as a rendering update would.
     GC::RootVector<GC::Ref<Web::HTML::LocalNavigable>> navigables;
@@ -881,7 +881,7 @@ void CompositorConnection::paint_contexts_for_screenshot(u64 preparation_id, Vec
     // A document that has just loaded may not have painted since, and the screenshot would show the frame it painted
     // before, so paint each one.
     for (auto& navigable : navigables)
-        navigable->paint_next_frame_if_needed(Web::DOM::UpdateLayoutReason::ProcessScreenshot);
+        navigable->paint_next_frame_for_screenshot(records_text);
     // The frames reach the compositor on this connection once the Paint thread has handed them over, ahead of the
     // answer.
     Web::HTML::main_thread_event_loop().take_committed_frames_in();

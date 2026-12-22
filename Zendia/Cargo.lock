@@ -9771,6 +9771,8 @@ dependencies = [
  "sha2",
  "tungstenite",
  "url",
+ "weezl",
+ "windows 0.62.2",
  "windows-sys 0.60.2",
  "zbus",
  "zendia-automation",

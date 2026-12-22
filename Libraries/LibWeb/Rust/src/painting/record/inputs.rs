@@ -77,6 +77,8 @@ pub(crate) struct RecordingInputs {
     /// Notes beside the records which box and phase recorded each and the text each glyph run draws, for the display
     /// list dump.
     pub notes_record_origins: bool,
+    /// Zendia: records the text of each glyph run with it, for a capture of the page as a document.
+    pub records_text: bool,
     pub canvas_fill_rect: Option<IntRect>,
     pub opaque_canvas: bool,
     pub bitmap_rect: IntRect,

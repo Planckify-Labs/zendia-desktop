@@ -291,6 +291,7 @@ private:
     virtual void zendia_screenshot_taken(u64, u64, Optional<Gfx::ShareableBitmap>) override { }
     virtual void zendia_download_offered(u64, u64, URL::URL, String, Optional<String>, ByteString, Optional<u64>, Optional<String>, WebView::IsPrivate, String, String) override { }
     virtual void zendia_widevine_crashed(u64, String) override { }
+    virtual void zendia_page_captured(u64, u64, Optional<Gfx::ShareableBitmap>, Optional<Core::AnonymousBuffer>) override { }
 };
 
 }

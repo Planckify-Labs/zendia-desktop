@@ -123,9 +123,9 @@ void CompositorContextHandle::hurry_rendering_opportunity()
     m_host.hurry_rendering_opportunity(m_context_id);
 }
 
-void CompositorContextHandle::prepare_remote_descendants_for_screenshot(Compositing::ScreenshotRequestId request_id, Function<void()>&& callback)
+void CompositorContextHandle::prepare_remote_descendants_for_screenshot(Compositing::ScreenshotRequestId request_id, bool records_text, Function<void()>&& callback)
 {
-    m_host.prepare_remote_descendants_for_screenshot(m_context_id, request_id, move(callback));
+    m_host.prepare_remote_descendants_for_screenshot(m_context_id, request_id, records_text, move(callback));
 }
 
 bool CompositorContextHandle::name_screenshot_frame(Compositing::ScreenshotRequestId request_id, Gfx::IntSize size, Gfx::IntPoint origin)
@@ -443,10 +443,10 @@ void CompositorHost::hurry_rendering_opportunity(Web::CompositorContextId contex
         connection->hurry_rendering_opportunity(context_id);
 }
 
-void CompositorHost::prepare_remote_descendants_for_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, Function<void()>&& callback)
+void CompositorHost::prepare_remote_descendants_for_screenshot(Web::CompositorContextId context_id, Compositing::ScreenshotRequestId request_id, bool records_text, Function<void()>&& callback)
 {
     if (auto* connection = compositor_connection()) {
-        connection->prepare_remote_descendants_for_screenshot(context_id, request_id, move(callback));
+        connection->prepare_remote_descendants_for_screenshot(context_id, request_id, records_text, move(callback));
         return;
     }
     callback();

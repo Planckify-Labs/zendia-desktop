@@ -17,9 +17,10 @@
 //! - Clear glass knows when it needs its dimming layer.
 //!
 //! Reading pixels back is cheap on the CPU and a small stall on the GPU, so a probe reads at most every
-//! [`PROBE_INTERVAL`], and asks for one more frame when it skipped one, so the last thing drawn is always measured.
+//! [`PROBE_INTERVAL`], and asks for one more frame when it skipped one, so the last thing drawn is always measured. Every
+//! probe reads in that catch-up frame: one that skipped it would ask for the next, and the window would never rest.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -88,17 +89,63 @@ pub fn lightness(r: u8, g: u8, b: u8) -> f32 {
     (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0
 }
 
+thread_local! {
+    /// Counts the frames asked for to catch up. All windows are drawn on this thread.
+    static CATCH_UPS: Cell<u64> = const { Cell::new(0) };
+}
+
 #[derive(Default)]
 struct ProbeState {
     /// When it last read, and where (device px).
     read_at: Option<Instant>,
     read_where: Option<SkRect>,
+    /// The catch-up it last read in.
+    caught_up: u64,
+    /// The first frame drawn since the last read that it left unread, and the one its task was last told of.
+    unread_since: Option<Instant>,
+    told_of: Option<Instant>,
     measured: Option<Underneath>,
     /// A new reading the component hasn't taken yet.
     fresh: bool,
-    /// A frame went unread: one more is wanted.
-    owed: bool,
     waker: Option<Waker>,
+}
+
+impl ProbeState {
+    /// Whether to read in the frame drawn at `now` with the glass at `device`.
+    fn reads(&mut self, now: Instant, device: SkRect, catch_ups: u64) -> bool {
+        let moved = self.read_where.is_none_or(|was| {
+            (was.left - device.left).abs() > 2.0
+                || (was.top - device.top).abs() > 2.0
+                || (was.width() - device.width()).abs() > 2.0
+                || (was.height() - device.height()).abs() > 2.0
+        });
+        let due = self.read_at.is_none_or(|at| now.duration_since(at) >= PROBE_INTERVAL);
+        if !due && !moved && self.caught_up == catch_ups {
+            if self.unread_since.is_none() {
+                self.unread_since = Some(now);
+                self.wake();
+            }
+            return false;
+        }
+        self.read_at = Some(now);
+        self.read_where = Some(device);
+        self.caught_up = catch_ups;
+        self.unread_since = None;
+        true
+    }
+
+    fn wake(&mut self) {
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+/// What a probe's task waits for.
+enum ProbeNews {
+    Reading,
+    /// The frame drawn then went unread.
+    Unread(Instant),
 }
 
 /// Reads what's behind a piece of glass as it's drawn. Clone it into the glass's render callback.
@@ -116,34 +163,15 @@ impl Probe {
     /// before drawing the glass, so only what's behind it is read.
     pub fn measure(&self, canvas: &Canvas, device: SkRect) {
         let mut state = self.0.borrow_mut();
-        let now = Instant::now();
-        let moved = state.read_where.is_none_or(|was| {
-            (was.left - device.left).abs() > 2.0
-                || (was.top - device.top).abs() > 2.0
-                || (was.width() - device.width()).abs() > 2.0
-                || (was.height() - device.height()).abs() > 2.0
-        });
-        let due = state.read_at.is_none_or(|at| now.duration_since(at) >= PROBE_INTERVAL);
-        if !due && !moved {
-            if !state.owed {
-                state.owed = true;
-                if let Some(waker) = state.waker.take() {
-                    waker.wake();
-                }
-            }
+        if !state.reads(Instant::now(), device, CATCH_UPS.get()) {
             return;
         }
-        state.read_at = Some(now);
-        state.read_where = Some(device);
-        state.owed = false;
         if let Some(found) = read_behind(canvas, device)
             && state.measured != Some(found)
         {
             state.measured = Some(found);
             state.fresh = true;
-            if let Some(waker) = state.waker.take() {
-                waker.wake();
-            }
+            state.wake();
         }
     }
 
@@ -152,35 +180,49 @@ impl Probe {
         self.0.borrow().measured
     }
 
-    /// Waits for a new reading or an owed frame; returns which (`true` for a reading).
-    fn next(&self) -> impl Future<Output = bool> + '_ {
+    /// Waits for a new reading, or for a frame that went unread.
+    fn next(&self) -> impl Future<Output = ProbeNews> + '_ {
         Next(self)
+    }
+
+    /// Whether the frame drawn at `since` is still unread.
+    fn still_unread(&self, since: Instant) -> bool {
+        self.0.borrow().unread_since == Some(since)
     }
 }
 
 struct Next<'a>(&'a Probe);
 
 impl Future for Next<'_> {
-    type Output = bool;
+    type Output = ProbeNews;
 
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<bool> {
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<ProbeNews> {
         let mut state = self.0.0.borrow_mut();
         if state.fresh {
             state.fresh = false;
-            return Poll::Ready(true);
+            return Poll::Ready(ProbeNews::Reading);
         }
-        if state.owed {
-            state.owed = false;
-            return Poll::Ready(false);
+        if let Some(since) = state.unread_since
+            && state.told_of != Some(since)
+        {
+            state.told_of = Some(since);
+            return Poll::Ready(ProbeNews::Unread(since));
         }
         state.waker = Some(context.waker().clone());
         Poll::Pending
     }
 }
 
+/// Each read waits for the GPU to finish what it was given, which takes longer than copying this many pixels.
+const MOST_PIXELS_AT_ONCE: usize = 1024 * 1024;
+
 /// Rows of pixels across `device`, read from the canvas's surface: as many as one every 6px, from 3 to 9, each as wide
 /// as the glass (up to 1024 px, the rest skipped evenly).
 fn read_behind(canvas: &Canvas, device: SkRect) -> Option<Underneath> {
+    Underneath::of_rows(&rows_behind(canvas, device, MOST_PIXELS_AT_ONCE)?)
+}
+
+fn rows_behind(canvas: &Canvas, device: SkRect, most_at_once: usize) -> Option<Vec<Vec<u8>>> {
     let size = canvas.base_layer_size();
     let bounds = SkRect::from_wh(size.width as f32, size.height as f32);
     let mut area = device;
@@ -190,21 +232,31 @@ fn read_behind(canvas: &Canvas, device: SkRect) -> Option<Underneath> {
     let left = area.left.floor() as i32;
     let width = (area.right.ceil() as i32 - left).clamp(1, size.width.max(1));
     let rows = ((area.height() / 6.0).round() as i32).clamp(3, 9);
-    let info = ImageInfo::new(ISize::new(width, 1), ColorType::RGBA8888, AlphaType::Premul, None);
     let step = (width as usize).div_ceil(1024).max(1);
-    let mut read = Vec::with_capacity(rows as usize);
-    for index in 0..rows {
-        let y = (area.top + area.height() * (index as f32 + 0.5) / rows as f32).floor() as i32;
-        let mut row = vec![0u8; width as usize * 4];
-        if !canvas.read_pixels(&info, &mut row, width as usize * 4, IPoint::new(left, y)) {
-            return None;
-        }
+    let row_bytes = width as usize * 4;
+    let at = |index: i32| (area.top + area.height() * (index as f32 + 0.5) / rows as f32).floor() as i32;
+    let read = |top: i32, height: i32| {
+        let info = ImageInfo::new(ISize::new(width, height), ColorType::RGBA8888, AlphaType::Premul, None);
+        let mut pixels = vec![0u8; row_bytes * height as usize];
+        canvas
+            .read_pixels(&info, &mut pixels, row_bytes, IPoint::new(left, top))
+            .then_some(pixels)
+    };
+    let thin = |row: &[u8]| -> Vec<u8> {
         if step > 1 {
-            row = row.as_chunks::<4>().0.iter().step_by(step).flatten().copied().collect();
+            row.as_chunks::<4>().0.iter().step_by(step).flatten().copied().collect()
+        } else {
+            row.to_vec()
         }
-        read.push(row);
+    };
+
+    let (first, last) = (at(0), at(rows - 1));
+    if width as usize * (last - first + 1) as usize <= most_at_once {
+        let pixels = read(first, last - first + 1)?;
+        let row = |index| &pixels[(at(index) - first) as usize * row_bytes..][..row_bytes];
+        return Some((0..rows).map(|index| thin(row(index))).collect());
     }
-    Underneath::of_rows(&read)
+    (0..rows).map(|index| Some(thin(&read(at(index), 1)?))).collect()
 }
 
 /// A probe and the reading it last gave, kept in the component; a task takes each new reading into state, and asks
@@ -219,21 +271,27 @@ pub fn use_probe(active: bool) -> (Probe, Option<Underneath>) {
         let window = Platform::get().current_window();
         spawn(async move {
             loop {
-                if probe.next().await {
-                    let found = probe.measured();
-                    // Small changes aren't worth a render.
-                    let worth = match (*seen.peek(), found) {
-                        (Some(was), Some(now)) => {
-                            (was.light - now.light).abs() > 0.02 || (was.busy - now.busy).abs() > 0.05
+                match probe.next().await {
+                    ProbeNews::Reading => {
+                        let found = probe.measured();
+                        // Small changes aren't worth a render.
+                        let worth = match (*seen.peek(), found) {
+                            (Some(was), Some(now)) => {
+                                (was.light - now.light).abs() > 0.02 || (was.busy - now.busy).abs() > 0.05
+                            }
+                            (was, now) => was != now,
+                        };
+                        if worth {
+                            seen.set(found);
                         }
-                        (was, now) => was != now,
-                    };
-                    if worth {
-                        seen.set(found);
                     }
-                } else {
-                    timer(PROBE_INTERVAL).await;
-                    window.send(UserEvent::RequestRedraw);
+                    ProbeNews::Unread(since) => {
+                        timer(PROBE_INTERVAL.saturating_sub(since.elapsed())).await;
+                        if probe.still_unread(since) {
+                            CATCH_UPS.set(CATCH_UPS.get() + 1);
+                            window.send(UserEvent::RequestRedraw);
+                        }
+                    }
                 }
             }
         });
@@ -345,6 +403,96 @@ fn set_eased(transition: &mut Transition, to: f32, seconds: f32, ease: [f32; 4])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws `frames` (ms) in a window of probes that first appear at `appear` (ms), then the frames they ask for.
+    /// Returns when each frame was drawn, and the probes.
+    fn draw(appear: &[u64], frames: &[u64]) -> (Vec<u64>, Vec<ProbeState>) {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut probes: Vec<ProbeState> = appear.iter().map(|_| ProbeState::default()).collect();
+        let mut asked: std::collections::BTreeSet<u64> = frames.iter().copied().collect();
+        let mut timers: Vec<(u64, usize, Instant)> = Vec::new();
+        let (mut drawn, mut catch_ups) = (Vec::new(), 0);
+        for now in 0..5000 {
+            timers.retain(|&(due, index, since)| {
+                if due == now && probes[index].unread_since == Some(since) {
+                    catch_ups += 1;
+                    asked.insert(now);
+                }
+                due > now
+            });
+            if !asked.remove(&now) {
+                continue;
+            }
+            drawn.push(now);
+            for (index, probe) in probes.iter_mut().enumerate().filter(|(index, _)| appear[*index] <= now) {
+                probe.reads(at(now), SkRect::from_wh(100.0, 40.0), catch_ups);
+                if let Some(since) = probe.unread_since
+                    && probe.told_of != Some(since)
+                {
+                    probe.told_of = Some(since);
+                    timers.push((now + PROBE_INTERVAL.as_millis() as u64, index, since));
+                }
+            }
+        }
+        (drawn, probes)
+    }
+
+    #[test]
+    fn a_window_at_rest_stops_drawing() {
+        // Pieces of glass that appeared at different times read out of step.
+        let (drawn, probes) = draw(&[0, 30, 55], &[0, 30, 55, 70]);
+        assert!(drawn.len() <= 7, "{drawn:?}");
+        assert!(*drawn.last().unwrap() < 300, "{drawn:?}");
+        assert!(
+            probes.iter().all(|probe| probe.unread_since.is_none()),
+            "the last frame was read by all"
+        );
+    }
+
+    #[test]
+    fn an_animation_is_not_read_more_often_than_every_interval() {
+        let frames: Vec<u64> = (0..60).map(|frame| frame * 17).collect();
+        let (drawn, _) = draw(&[0, 34, 51], &frames);
+        assert!(
+            drawn.len() <= frames.len() + 3,
+            "only the end needs catching up: {}",
+            drawn.len()
+        );
+    }
+
+    #[test]
+    fn rows_read_at_once_are_the_rows_read_one_by_one() {
+        let (width, height) = (1300, 260);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((width, height)).unwrap();
+        let mut paint = skia_safe::Paint::default();
+        for y in 0..height {
+            for x in (0..width).step_by(7) {
+                let shade = (x * 31 + y * 17) as u32;
+                paint.set_color(skia_safe::Color::new(
+                    0xff00_0000 | shade.wrapping_mul(2_654_435_761) >> 8,
+                ));
+                surface
+                    .canvas()
+                    .draw_rect(SkRect::from_xywh(x as f32, y as f32, 7.0, 1.0), &paint);
+            }
+        }
+        for (x, y, w, h) in [
+            (0.0, 0.0, 1300.0, 260.0),
+            (20.4, 10.6, 640.3, 200.2),
+            (700.0, 5.0, 40.0, 3.0),
+            (5.5, 40.0, 90.0, 31.0),
+            (-30.0, -12.0, 200.0, 90.0),
+            (1250.2, 230.7, 200.0, 90.0),
+            (1299.6, 259.5, 9.0, 9.0),
+        ] {
+            let device = SkRect::from_xywh(x, y, w, h);
+            let at_once = rows_behind(surface.canvas(), device, usize::MAX);
+            let one_by_one = rows_behind(surface.canvas(), device, 0);
+            assert!(at_once.is_some(), "{device:?}");
+            assert!(at_once == one_by_one, "{device:?}");
+        }
+    }
 
     fn row(values: &[u8]) -> Vec<u8> {
         values.iter().flat_map(|&v| [v, v, v, 255]).collect()

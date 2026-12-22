@@ -637,6 +637,10 @@ pub struct DrawGlyphRun {
     pub color: Color,
     pub orientation: GlyphRunOrientation,
     pub font_smoothing: u8,
+    /// Zendia: the text the glyphs stand for, as UTF-8, and where in it the cluster of each glyph starts. Only a capture
+    /// of the page as a document records them.
+    pub text: DisplayListDataSpan,
+    pub text_clusters: DisplayListDataSpan,
 }
 display_list_record_fields!(DrawGlyphRun {
     stroke_width,
@@ -648,7 +652,9 @@ display_list_record_fields!(DrawGlyphRun {
     scale = 1.0,
     color,
     orientation,
-    font_smoothing
+    font_smoothing,
+    text,
+    text_clusters
 });
 
 impl DisplayListCommand for DrawGlyphRun {

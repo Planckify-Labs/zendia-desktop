@@ -10,19 +10,26 @@
 //! right), drag or click to pick a region (its box, eight handles, its size in a glass chip, then ✕ / Copy / Download
 //! in a glass bar under it), or a preview of a visible or full-page shot: the page frosts over behind a glass sheet,
 //! the shot sits on it with rounded corners, and Retry, ✕, Copy and Download head it. Escape cancels at any step.
-//! Captures come from the Hub (`zendia_take_screenshot`), as bitmaps.
+//! Captures come from the Hub (`zendia_capture_page`), as bitmaps. Copy and Download give a PNG, or with SVG chosen
+//! beside them, the same part of the page as a drawing with its text and shapes.
 
-use crate::hub_adapter::HubTabAdapter;
-use crate::ui::core_view::use_core;
+use crate::hub_adapter::{HubTabAdapter, ScreenshotPixels, device_rect};
+use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::focus_trap::focus_ring_border;
-use crate::ui::kit::{Icon, IconSize, KitTooltip, Spinner, surface_glass, use_interactive_feedback, use_liquid_press};
+use crate::ui::kit::{
+    Icon, IconSize, KitTooltip, SelectionPlate, Spinner, surface_glass, use_interactive_feedback, use_liquid_press,
+};
 use crate::ui::liquid_glass::{Corners, GlassTune};
 use crate::ui::page::surface_store::use_page_surfaces;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use zendia_automation::{AutomationRequest, AutomationResponse};
+use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::TabId;
 
@@ -48,6 +55,7 @@ enum ShotStage {
     Preview {
         png: Bytes,
         rgba: Arc<(u32, u32, Vec<u8>)>,
+        full_page: bool,
     },
 }
 
@@ -56,6 +64,23 @@ enum AfterCapture {
     Preview,
     Copy(ShotRect),
     Download(ShotRect),
+}
+
+/// What Copy and Download give.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ShotFormat {
+    #[default]
+    Png,
+    Svg,
+}
+
+/// The part of the page that an SVG is of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SvgPart {
+    /// A region of what is in view, in the page's CSS pixels.
+    Region(ShotRect),
+    Visible,
+    FullPage,
 }
 
 /// How a pointer drag on a region changes it.
@@ -89,6 +114,8 @@ pub struct ScreenshotTool {
     hover: State<Option<ShotRect>>,
     /// Playing its way out: the session stays until the motion ends (see `ScreenshotOverlay`).
     closing: State<bool>,
+    /// What the user chose last stays chosen for the next shot.
+    format: State<ShotFormat>,
     adapter: Option<Arc<HubTabAdapter>>,
 }
 
@@ -97,6 +124,7 @@ impl PartialEq for ScreenshotTool {
         self.session == other.session
             && self.hover == other.hover
             && self.closing == other.closing
+            && self.format == other.format
             && match (&self.adapter, &other.adapter) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -130,18 +158,96 @@ impl ScreenshotTool {
     pub fn is_open(&self) -> bool {
         self.session.peek().is_some()
     }
+
+    /// Copies or downloads a part of a page as SVG, on a worker thread.
+    fn take_svg(&self, core: &CoreView, view_id: u64, part: SvgPart, title: String, url: String, copies: bool) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        let core = core.backend();
+        std::thread::spawn(move || {
+            let scale = adapter.viewport().1 as f32;
+            let svg = match part {
+                SvgPart::Region(region) => {
+                    let [x0, y0, x1, y1] = device_edges(region, scale);
+                    adapter.capture_svg(
+                        view_id,
+                        Some(device_rect(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))),
+                        true,
+                    )
+                }
+                SvgPart::Visible => adapter.capture_svg(view_id, None, true),
+                SvgPart::FullPage => adapter.capture_svg(view_id, None, false),
+            };
+            let result = svg.and_then(|svg| {
+                if copies {
+                    copy_text(String::from_utf8_lossy(&svg).into_owned())
+                } else {
+                    save_svg(&*core, &title, &url, &svg)
+                }
+            });
+            match result {
+                Ok(()) if copies => show_toast(&*core, "Screenshot copied as SVG!"),
+                Ok(()) => {}
+                Err(error) => show_toast(&*core, &format!("Could not take the screenshot: {error}")),
+            }
+        });
+    }
+
+    /// Saves the box of the element that DevTools has selected as SVG. `path` and `tag` lead to it
+    /// (`AutomationRequest::ElementBoxOf`).
+    pub fn save_element_as_svg(&self, core: &CoreView, view_id: u64, path: Vec<i32>, tag: String) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        let core = core.backend();
+        std::thread::spawn(move || {
+            let answer = adapter.eval_automation_view_sync(
+                view_id,
+                AutomationRequest::ElementBoxOf { path, tag: tag.clone() },
+                Duration::from_secs(5),
+            );
+            let svg = match answer {
+                Ok(AutomationResponse::ElementBox { x, y, width, height }) if width > 0.0 && height > 0.0 => {
+                    let left = x.floor().max(0.0) as u32;
+                    let top = y.floor().max(0.0) as u32;
+                    let right = (x + width).ceil().max(0.0) as u32;
+                    let bottom = (y + height).ceil().max(0.0) as u32;
+                    let area = device_rect(left, top, right.saturating_sub(left), bottom.saturating_sub(top));
+                    adapter.capture_svg(view_id, Some(area), false)
+                }
+                _ => Err("it has no box on the page".to_string()),
+            };
+            let url = {
+                let model = core.model();
+                let tab = model.tabs.iter().find(|tab| tab.view_id == Some(view_id));
+                tab.map(|tab| tab.url.clone()).unwrap_or_default()
+            };
+            match svg.and_then(|svg| save_svg(&*core, &tag.to_ascii_lowercase(), &url, &svg)) {
+                Ok(()) => show_toast(&*core, "Element saved as SVG"),
+                Err(error) => show_toast(&*core, &format!("Could not save the element: {error}")),
+            }
+        });
+    }
 }
 
 pub fn use_provide_screenshot_tool(adapter: Option<Arc<HubTabAdapter>>) -> ScreenshotTool {
     let session = use_state(|| None);
     let hover = use_state(|| None);
     let closing = use_state(|| false);
+    let format = use_state(ShotFormat::default);
     use_provide_context(|| ScreenshotTool {
         session,
         hover,
         closing,
+        format,
         adapter,
     })
+}
+
+/// The window's screenshot tool, where there is one (the gallery has none).
+pub fn try_use_screenshot_tool() -> Option<ScreenshotTool> {
+    try_consume_context::<ScreenshotTool>()
 }
 
 pub fn use_screenshot_tool() -> ScreenshotTool {
@@ -161,6 +267,12 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The left, top, right and bottom edges of `rect` in device pixels.
+fn device_edges(rect: ShotRect, scale: f32) -> [u32; 4] {
+    let [x, y, w, h] = rect;
+    [x, y, x + w, y + h].map(|edge| (edge * scale).round().max(0.0) as u32)
+}
+
 /// Cuts `rect` (CSS pixels of a `css_width`-wide page) out of a capture.
 fn crop(capture: &(u32, u32, Vec<u8>), rect: ShotRect, css_width: f32) -> (u32, u32, Vec<u8>) {
     let (width, height, rgba) = capture;
@@ -169,10 +281,8 @@ fn crop(capture: &(u32, u32, Vec<u8>), rect: ShotRect, css_width: f32) -> (u32, 
     } else {
         1.0
     };
-    let x0 = ((rect[0] * scale).round().max(0.0) as u32).min(*width);
-    let y0 = ((rect[1] * scale).round().max(0.0) as u32).min(*height);
-    let x1 = (((rect[0] + rect[2]) * scale).round().max(0.0) as u32).min(*width);
-    let y1 = (((rect[1] + rect[3]) * scale).round().max(0.0) as u32).min(*height);
+    let [x0, y0, x1, y1] = device_edges(rect, scale);
+    let (x0, y0, x1, y1) = (x0.min(*width), y0.min(*height), x1.min(*width), y1.min(*height));
     let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for row in y0..y1 {
@@ -182,24 +292,41 @@ fn crop(capture: &(u32, u32, Vec<u8>), rect: ShotRect, css_width: f32) -> (u32, 
     (w, h, out)
 }
 
-/// Puts an image on the clipboard. The clipboard object stays alive so X11 keeps serving it.
-fn copy_image(width: u32, height: u32, rgba: &[u8]) -> bool {
+/// Runs `copy` with the clipboard. The clipboard object stays alive so X11 keeps serving what was put on it.
+fn with_clipboard(copy: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>) -> bool {
     static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
     let slot = CLIPBOARD.get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()));
     let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
-    guard.as_mut().is_some_and(|clipboard| {
-        clipboard
-            .set_image(arboard::ImageData {
-                width: width as usize,
-                height: height as usize,
-                bytes: std::borrow::Cow::Borrowed(rgba),
-            })
-            .is_ok()
+    guard.as_mut().is_some_and(|clipboard| copy(clipboard).is_ok())
+}
+
+fn copy_image(width: u32, height: u32, rgba: &[u8]) -> bool {
+    with_clipboard(|clipboard| {
+        clipboard.set_image(arboard::ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: std::borrow::Cow::Borrowed(rgba),
+        })
     })
 }
 
+fn copy_text(text: String) -> Result<(), String> {
+    with_clipboard(|clipboard| clipboard.set_text(text))
+        .then_some(())
+        .ok_or_else(|| "the clipboard did not take it".to_string())
+}
+
+fn show_toast(core: &dyn BrowserCore, message: &str) {
+    let _ = core.invoke(Command::ToastShow {
+        message: message.to_string(),
+        timeout_ms: None,
+        action_label: None,
+        action_command: None,
+    });
+}
+
 /// Firefox Screenshots' file name: `Screenshot 2026-12-02 at 19-45-07 <page title>.png`, local time.
-fn screenshot_file_name(title: &str) -> String {
+fn screenshot_file_name(title: &str, extension: &str) -> String {
     #[cfg(unix)]
     let stamp = {
         let now = std::time::SystemTime::now()
@@ -255,7 +382,7 @@ fn screenshot_file_name(title: &str) -> String {
         name.truncate(cut);
         name.push_str("[...]");
     }
-    format!("{name}.png")
+    format!("{name}.{extension}")
 }
 
 /// The eight resize handles' centres for `rect`, clockwise from the top left.
@@ -378,7 +505,16 @@ impl Component for ScreenshotOverlay {
                 let Some(adapter) = adapter.clone() else {
                     return;
                 };
-                let request = adapter.request_screenshot(view_id, full_page);
+                static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+                let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+                let (sender, receiver) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = sender.send(if full_page {
+                        adapter.capture_whole_page(view_id)
+                    } else {
+                        adapter.capture_visible(view_id)
+                    });
+                });
                 let current = session.peek().clone();
                 if let Some(mut s) = current {
                     s.stage = ShotStage::Capturing { request, then };
@@ -390,16 +526,13 @@ impl Component for ScreenshotOverlay {
                 let toast = toast.clone();
                 spawn_in_scope(
                     async move {
-                        let mut waited = Duration::ZERO;
+                        // Each capture gives up by itself when the page does not answer.
                         let capture = loop {
-                            if let Some(result) = adapter.take_screenshot_result(request) {
-                                break result;
+                            match receiver.try_recv() {
+                                Ok(result) => break result,
+                                Err(TryRecvError::Disconnected) => break Err("the capture stopped".to_string()),
+                                Err(TryRecvError::Empty) => timer(Duration::from_millis(16)).await,
                             }
-                            if waited > Duration::from_secs(20) {
-                                break None;
-                            }
-                            timer(Duration::from_millis(16)).await;
-                            waited += Duration::from_millis(16);
                         };
                         let still_ours = matches!(
                             session.peek().as_ref().map(|s| &s.stage),
@@ -408,18 +541,23 @@ impl Component for ScreenshotOverlay {
                         if !still_ours {
                             return;
                         }
-                        let Some(capture) = capture else {
-                            close();
-                            return;
+                        let capture = match capture {
+                            Ok(capture) => capture,
+                            Err(error) => {
+                                close();
+                                toast(&format!("Could not take the screenshot: {error}"));
+                                return;
+                            }
                         };
                         match then {
                             AfterCapture::Preview => {
-                                let png = encode_png(capture.0, capture.1, &capture.2).unwrap_or_default();
+                                let png = preview_picture(&capture);
                                 let current = session.peek().clone();
                                 if let Some(mut s) = current {
                                     s.stage = ShotStage::Preview {
                                         png: Bytes::from(png),
                                         rgba: Arc::new(capture),
+                                        full_page,
                                     };
                                     session.set(Some(s));
                                 }
@@ -439,6 +577,23 @@ impl Component for ScreenshotOverlay {
                         }
                     },
                     overlay_scope,
+                );
+            }
+        };
+
+        let format = tool.format;
+        let take_svg = {
+            let tool = tool.clone();
+            let core = core.clone();
+            let current = current.clone();
+            move |part: SvgPart, copies: bool| {
+                tool.take_svg(
+                    &core,
+                    current.view_id,
+                    part,
+                    current.title.clone(),
+                    current.url.clone(),
+                    copies,
                 );
             }
         };
@@ -776,6 +931,8 @@ impl Component for ScreenshotOverlay {
                 );
                 // ✕ / Copy / Download on a glass bar, 10 px under the region, its right edge on the region's.
                 let copy_capture = start_capture.clone();
+                let copy_svg = take_svg.clone();
+                let download_svg = take_svg.clone();
                 let download_capture = start_capture.clone();
                 let buttons_y = (y + h + 10.0).min(page_h - 54.0).max(4.0);
                 let right = (page_w - x - w).clamp(4.0, (page_w - SHOT_BAR_WIDTH).max(4.0));
@@ -799,20 +956,29 @@ impl Component for ScreenshotOverlay {
                                         tone: ShotTone::Plain,
                                         on_press: EventHandler::new(move |_| close()),
                                     })
+                                    .child(FormatChoice { format: tool.format })
                                     .child(ShotButton {
                                         icon: Some("copy"),
                                         text: Some("Copy"),
                                         tone: ShotTone::Plain,
-                                        on_press: EventHandler::new(move |_| {
-                                            copy_capture(false, AfterCapture::Copy(area))
+                                        on_press: EventHandler::new(move |_| match *format.peek() {
+                                            ShotFormat::Png => copy_capture(false, AfterCapture::Copy(area)),
+                                            ShotFormat::Svg => {
+                                                close();
+                                                copy_svg(SvgPart::Region(area), true);
+                                            }
                                         }),
                                     })
                                     .child(ShotButton {
                                         icon: Some("downloads"),
                                         text: Some("Download"),
                                         tone: ShotTone::Primary,
-                                        on_press: EventHandler::new(move |_| {
-                                            download_capture(false, AfterCapture::Download(area))
+                                        on_press: EventHandler::new(move |_| match *format.peek() {
+                                            ShotFormat::Png => download_capture(false, AfterCapture::Download(area)),
+                                            ShotFormat::Svg => {
+                                                close();
+                                                download_svg(SvgPart::Region(area), false);
+                                            }
                                         }),
                                     }),
                             ),
@@ -835,13 +1001,16 @@ impl Component for ScreenshotOverlay {
                     t,
                 ));
             }
-            ShotStage::Preview { png, rgba } => {
+            ShotStage::Preview { png, rgba, full_page } => {
                 let retry_title = current.title.clone();
                 let retry_url = current.url.clone();
                 let copy_rgba = Arc::clone(&rgba);
                 let download_rgba = Arc::clone(&rgba);
                 let download_core = core.clone();
                 let copy_toast = toast.clone();
+                let copy_svg = take_svg.clone();
+                let download_svg = take_svg.clone();
+                let part = if full_page { SvgPart::FullPage } else { SvgPart::Visible };
                 let (img_w, img_h) = (rgba.0 as f32, rgba.1 as f32);
                 let frame_w = page_w * 0.84;
                 // Room under the header; a taller capture (a full page) scrolls inside it.
@@ -942,13 +1111,16 @@ impl Component for ScreenshotOverlay {
                                             tone: ShotTone::Plain,
                                             on_press: EventHandler::new(move |_| close()),
                                         })
+                                        .child(FormatChoice { format: tool.format })
                                         .child(ShotButton {
                                             icon: Some("copy"),
                                             text: Some("Copy"),
                                             tone: ShotTone::Plain,
                                             on_press: EventHandler::new(move |_| {
                                                 close();
-                                                if copy_image(copy_rgba.0, copy_rgba.1, &copy_rgba.2) {
+                                                if *format.peek() == ShotFormat::Svg {
+                                                    copy_svg(part, true);
+                                                } else if copy_image(copy_rgba.0, copy_rgba.1, &copy_rgba.2) {
                                                     copy_toast("Screenshot copied!");
                                                 }
                                             }),
@@ -962,6 +1134,10 @@ impl Component for ScreenshotOverlay {
                                                 let url = current.url.clone();
                                                 move |_| {
                                                     close();
+                                                    if *format.peek() == ShotFormat::Svg {
+                                                        download_svg(part, false);
+                                                        return;
+                                                    }
                                                     save_download(
                                                         &download_core,
                                                         &title,
@@ -1001,7 +1177,7 @@ const PREVIEW_BOTTOM: f32 = 24.0;
 /// The shot's corners.
 const PREVIEW_RADIUS: f32 = 14.0;
 /// About how wide the region's ✕ / Copy / Download bar is, to keep it on the page.
-const SHOT_BAR_WIDTH: f32 = 250.0;
+const SHOT_BAR_WIDTH: f32 = 350.0;
 
 /// The glass sheet a preview sits on: it covers the whole page and frosts it so the shot stands out, the way the
 /// agent's Instructions sheet hides the conversation under it (full tint, 22 px frost). `content` goes inside the
@@ -1161,6 +1337,114 @@ impl Component for ShotButton {
 
 const SHOT_BUTTON_HEIGHT: f32 = 32.0;
 
+const FORMAT_WIDTH: f32 = 42.0;
+/// Between the choice's track and the plate on it.
+const FORMAT_INSET: f32 = 3.0;
+
+/// PNG or SVG, on a capsule track, with a plate that glides to the one chosen.
+#[derive(Clone, PartialEq)]
+struct FormatChoice {
+    format: State<ShotFormat>,
+}
+
+impl Component for FormatChoice {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let chosen = *self.format.read();
+        let formats = [
+            (ShotFormat::Png, "PNG", "A picture"),
+            (
+                ShotFormat::Svg,
+                "SVG",
+                "A drawing: text and shapes stay sharp at any size",
+            ),
+        ];
+        let index = formats.iter().position(|(format, _, _)| *format == chosen).unwrap_or(0);
+        let mut segments = rect()
+            .direction(Direction::Horizontal)
+            .cross_align(Alignment::center())
+            .padding(Gaps::new(0.0, FORMAT_INSET, 0.0, FORMAT_INSET));
+        for (format, name, about) in formats {
+            segments = segments.child(KitTooltip::new(about).key(name).child(FormatSegment {
+                name,
+                chosen: format == chosen,
+                format,
+                choice: self.format,
+            }));
+        }
+        rect()
+            .a11y_role(AccessibilityRole::RadioGroup)
+            .a11y_alt("File format")
+            .width(Size::px(2.0 * FORMAT_WIDTH + 2.0 * FORMAT_INSET))
+            .height(Size::px(SHOT_BUTTON_HEIGHT))
+            .corner_radius(CornerRadius::new_all(SHOT_BUTTON_HEIGHT / 2.0))
+            .background(theme.color(ThemeRole::Hover))
+            .main_align(Alignment::center())
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .child(
+                SelectionPlate::new(
+                    Some((FORMAT_INSET + index as f32 * FORMAT_WIDTH, FORMAT_WIDTH)),
+                    theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(),
+                )
+                .horizontal()
+                .corner_radius(SHOT_BUTTON_HEIGHT / 2.0 - FORMAT_INSET)
+                .inset(FORMAT_INSET)
+                .key("format-plate"),
+            )
+            .child(segments)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct FormatSegment {
+    name: &'static str,
+    chosen: bool,
+    format: ShotFormat,
+    choice: State<ShotFormat>,
+}
+
+impl Component for FormatSegment {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let feedback = use_interactive_feedback(true);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+        let (format, mut choice) = (self.format, self.choice);
+        let muted = theme.color(ThemeRole::TextMuted);
+        let text = theme.color(ThemeRole::Text);
+        rect()
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
+            .a11y_role(AccessibilityRole::RadioButton)
+            .a11y_alt(self.name)
+            .width(Size::px(FORMAT_WIDTH))
+            .height(Size::px(SHOT_BUTTON_HEIGHT - 2.0 * FORMAT_INSET))
+            .corner_radius(CornerRadius::new_all(SHOT_BUTTON_HEIGHT / 2.0 - FORMAT_INSET))
+            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+            .center()
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                choice.set_if_modified(format);
+            })
+            .child(
+                label()
+                    .text(self.name)
+                    .font_size(12.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .max_lines(1)
+                    .color(if self.chosen {
+                        text
+                    } else {
+                        feedback.background(muted, text, text)
+                    }),
+            )
+    }
+}
+
 /// "Save visible" / "Save full page": a large icon over its label, on the select step's glass. Lifts into glass
 /// while it's pressed.
 #[derive(Clone, PartialEq)]
@@ -1233,14 +1517,52 @@ fn region_box(area: ShotRect, outline: Color) -> Element {
         .into_element()
 }
 
+/// A shot as the preview shows it: one that is taller than the GPU holds is made smaller, which the preview does to
+/// a shot that wide anyway.
+fn preview_picture(capture: &ScreenshotPixels) -> Vec<u8> {
+    const MOST: u32 = 16_000;
+    let (width, height, rgba) = capture;
+    let factor = height.div_ceil(MOST).max(1) as usize;
+    if factor == 1 {
+        return encode_png(*width, *height, rgba).unwrap_or_default();
+    }
+    let (from_width, from_height) = (*width as usize, *height as usize);
+    let (small_width, small_height) = ((from_width / factor).max(1), from_height / factor);
+    let mut small = Vec::with_capacity(small_width * small_height * 4);
+    for y in 0..small_height {
+        for x in 0..small_width {
+            let mut sums = [0u32; 4];
+            for row in y * factor..(y + 1) * factor {
+                let from = (row * from_width + x * factor) * 4;
+                for pixel in rgba[from..].as_chunks::<4>().0.iter().take(factor) {
+                    for (sum, channel) in sums.iter_mut().zip(pixel) {
+                        *sum += u32::from(*channel);
+                    }
+                }
+            }
+            small.extend(sums.map(|sum| (sum / (factor * factor) as u32) as u8));
+        }
+    }
+    encode_png(small_width as u32, small_height as u32, &small).unwrap_or_default()
+}
+
+fn save_svg(core: &dyn BrowserCore, title: &str, url: &str, svg: &[u8]) -> Result<(), String> {
+    let dir = zendia_browser_core::downloads_store::default_user_downloads_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(screenshot_file_name(title, "svg"));
+    std::fs::write(&path, svg).map_err(|error| error.to_string())?;
+    crate::save_page::record_file(core, &path, url);
+    Ok(())
+}
+
 /// Saves a shot to the downloads folder under Firefox's name and lists it as a finished download.
-fn save_download(core: &crate::ui::core_view::CoreView, title: &str, url: &str, width: u32, height: u32, rgba: &[u8]) {
+fn save_download(core: &CoreView, title: &str, url: &str, width: u32, height: u32, rgba: &[u8]) {
     let Some(png) = encode_png(width, height, rgba) else {
         return;
     };
     let dir = zendia_browser_core::downloads_store::default_user_downloads_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(screenshot_file_name(title));
+    let path = dir.join(screenshot_file_name(title, "png"));
     if let Err(error) = std::fs::write(&path, png) {
         eprintln!("zendia: failed to save the screenshot to {}: {error}", path.display());
         return;
@@ -1265,8 +1587,23 @@ mod tests {
     }
 
     #[test]
+    fn a_very_tall_shot_is_previewed_smaller() {
+        let (width, height) = (4u32, 32_002u32);
+        let rgba = [[0u8, 0, 0, 255], [200, 200, 200, 255]]
+            .concat()
+            .repeat((width / 2 * height) as usize);
+        let png = preview_picture(&(width, height, rgba));
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut small = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut small).unwrap();
+        // Three rows of three pixels each are one.
+        assert_eq!((info.width, info.height), (1, 10_667));
+        assert_eq!(small[..4], [66, 66, 66, 255]);
+    }
+
+    #[test]
     fn file_names_follow_firefox() {
-        let name = screenshot_file_name("Example: Domain / test");
+        let name = screenshot_file_name("Example: Domain / test", "png");
         assert!(name.starts_with("Screenshot "));
         assert!(name.ends_with(" Example Domain _ test.png"), "{name}");
     }

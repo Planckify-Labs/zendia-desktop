@@ -243,6 +243,30 @@ pub unsafe extern "C" fn compositor_core_paint_screenshot(
     core.paint_screenshot(CompositorContextId(context_id), &surface, origin, time(now_nanoseconds))
 }
 
+/// Zendia: replays the context into a surface that writes what is drawn into it as a document, answering false for a
+/// context with nothing to paint yet.
+///
+/// # Safety
+///
+/// `surface` must be a live surface.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn compositor_core_paint_vector_screenshot(
+    core: &CompositorCore,
+    context_id: u64,
+    surface: *const PaintingSurface,
+    origin_x: i32,
+    origin_y: i32,
+    now_nanoseconds: i64,
+) -> bool {
+    // SAFETY: The caller lends a live surface, which the painting holds while it lasts.
+    let surface = unsafe { PaintingSurface::retained_from_ffi(surface) };
+    let origin = IntPoint {
+        x: origin_x,
+        y: origin_y,
+    };
+    core.paint_vector_screenshot(CompositorContextId(context_id), &surface, origin, time(now_nanoseconds))
+}
+
 /// The surface that holds the frame on screen as a whole, with one reference that the caller takes over, and the size
 /// of the frame in it. Answers null where no frame is on screen.
 #[unsafe(no_mangle)]

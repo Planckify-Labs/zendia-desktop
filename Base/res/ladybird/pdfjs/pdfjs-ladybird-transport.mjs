@@ -1,3 +1,5 @@
+import "./pdfjs-zendia-print.mjs";
+
 async function openPdf(response) {
     await window.PDFViewerApplication.initializedPromise;
 

@@ -26,6 +26,7 @@ from .linux import (
     _discover_runtime_dlopen_libs,
     _read_elf_runpaths,
     _rewrite_elf_runpath,
+    _strip_debug_info,
     _verify_packaged_runpaths,
 )
 
@@ -251,6 +252,42 @@ class ElfRunpathTests(unittest.TestCase):
             self.assertTrue(_rewrite_elf_runpath(copy_bin, "$ORIGIN:$ORIGIN/../lib"))
             out = subprocess.check_output([readelf, "-d", str(copy_bin)], text=True)
             self.assertIn("[$ORIGIN:$ORIGIN/../lib]", out)
+
+    def test_strip_keeps_function_names_and_never_touches_a_shared_file(self) -> None:
+        compiler, nm, readelf = (shutil.which(tool) for tool in ("cc", "nm", "readelf"))
+        if not compiler or not nm or not readelf or not shutil.which("strip"):
+            self.skipTest("cc, nm, readelf or strip not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            names = ("a.c", "built.so", "copied.so", "plain.so", "text.txt")
+            source, built, copied, plain, text = (Path(tmp) / name for name in names)
+            source.write_text("static __attribute__((noinline, used)) int hidden_function(int a) { return a + 1; }\n")
+            subprocess.run([compiler, "-g", "-shared", "-fPIC", "-Wl,--build-id", "-o", built, source], check=True)
+            shutil.copy2(built, copied)
+            copied.chmod(0o555)
+            text.write_text("not a program")
+            subprocess.run([compiler, "-shared", "-fPIC", "-o", plain, source], check=True)
+            plain_bytes = plain.read_bytes()
+
+            def sections(path: Path) -> str:
+                return subprocess.check_output([readelf, "-SW", path], text=True)
+
+            def build_id(path: Path) -> str:
+                return subprocess.check_output([readelf, "-n", path], text=True).split("Build ID:")[1].split()[0]
+
+            self.assertIn(".debug_info", sections(copied))
+            _strip_debug_info([copied, plain, text])
+            self.assertEqual(plain.read_bytes(), plain_bytes, "a library without debug info is left alone")
+            self.assertNotIn(".debug_", sections(copied))
+            self.assertIn("hidden_function", subprocess.check_output([nm, copied], text=True))
+            self.assertEqual(build_id(copied), build_id(built))
+            self.assertEqual(stat.S_IMODE(copied.stat().st_mode), 0o555)
+            self.assertEqual(text.read_text(), "not a program")
+
+            linked = Path(tmp) / "linked.so"
+            os.link(built, linked)
+            with self.assertRaises(RuntimeError):
+                _strip_debug_info([linked])
+            self.assertIn(".debug_info", sections(built))
 
     def test_discover_runtime_dlopen_libs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

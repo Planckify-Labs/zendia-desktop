@@ -615,6 +615,8 @@ impl OverlayRecorder<'_> {
                 color,
                 orientation: GlyphRunOrientation::Horizontal,
                 font_smoothing: 0,
+                text: DisplayListDataSpan::default(),
+                text_clusters: DisplayListDataSpan::default(),
             },
             &inline_data,
         );

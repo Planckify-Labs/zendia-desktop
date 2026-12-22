@@ -11,6 +11,8 @@
 //! copies, scale, margins, "Print backgrounds" (off) and "Print headers and footers" (on: the title and the address
 //! above, the page number and the date below), and "Simplify page" for pages Reader View can show.
 
+use crate::pdf_import::{ImportedPages, PdfDocument, packed_stream};
+use crate::pdf_tab::PdfTabDocument;
 use std::fmt::Write as _;
 use std::io::Write as _;
 
@@ -65,6 +67,18 @@ impl PaperSize {
             Self::A3 => "A3",
             Self::A5 => "A5",
             Self::Tabloid => "Tabloid",
+        }
+    }
+
+    /// The number Windows knows the paper by (`DEVMODEW::dmPaperSize`).
+    pub fn windows_paper(self) -> i16 {
+        match self {
+            Self::Letter => 1,
+            Self::Tabloid => 3,
+            Self::Legal => 5,
+            Self::A3 => 8,
+            Self::A4 => 9,
+            Self::A5 => 11,
         }
     }
 
@@ -428,6 +442,15 @@ pub fn cut_sheets(
     sheets
 }
 
+/// The sheets of a part of a page, as [`cut_sheets`] cuts it, that stay where they are once the rest is seen: the last
+/// one ends where the part does, unless the page ends there too.
+pub fn settled_sheets(mut sheets: Vec<(usize, usize)>, ends_the_page: bool) -> Vec<(usize, usize)> {
+    if !ends_the_page {
+        sheets.pop();
+    }
+    sheets
+}
+
 /// How far the dialog's job is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrintStatus {
@@ -504,13 +527,36 @@ pub struct SheetTextRun {
     pub text: String,
 }
 
-/// One sheet's picture: RGB rows, `width` × `height`, plus optional invisible text runs for PDF search/selection.
+/// A link on a sheet, in tenths of a device pixel.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetLink {
+    pub x_tenths: i32,
+    pub y_tenths: i32,
+    pub width_tenths: i32,
+    pub height_tenths: i32,
+    pub target: LinkTarget,
+}
+
+/// Where a link leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    Address(String),
+    /// Page `page` (0-based) of the same printout, `y_tenths` down its sheet.
+    Page {
+        page: usize,
+        y_tenths: i32,
+    },
+}
+
+/// One sheet's picture: RGB rows, `width` × `height`, plus optional invisible text runs for PDF search/selection and
+/// the links on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SheetImage {
     pub width: usize,
     pub height: usize,
     pub rgb: Vec<u8>,
     pub text_runs: Vec<SheetTextRun>,
+    pub links: Vec<SheetLink>,
 }
 
 /// Cuts a sheet out of the rendered page (RGBA), dropping alpha over white, as paper is.
@@ -527,8 +573,119 @@ pub fn sheet_image(rgba: &[u8], width: usize, rows: (usize, usize)) -> SheetImag
         width,
         height: end - start,
         rgb,
-        text_runs: Vec::new(),
+        ..Default::default()
     }
+}
+
+/// A sheet's picture with each `factor` by `factor` pixels made one, for a page too long to keep as sharp as it was
+/// pictured. Its text runs and links are measured in the smaller pixels then.
+pub fn reduced_sheet(sheet: SheetImage, factor: usize) -> SheetImage {
+    if factor <= 1 || sheet.width < factor || sheet.height == 0 {
+        return sheet;
+    }
+    let width = sheet.width / factor;
+    let height = sheet.height.div_ceil(factor);
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        let rows = y * factor..((y + 1) * factor).min(sheet.height);
+        for x in 0..width {
+            let mut sums = [0u32; 3];
+            for row in rows.clone() {
+                let from = (row * sheet.width + x * factor) * 3;
+                for pixel in sheet.rgb[from..from + factor * 3].as_chunks::<3>().0 {
+                    for (sum, channel) in sums.iter_mut().zip(pixel) {
+                        *sum += u32::from(*channel);
+                    }
+                }
+            }
+            let count = (rows.len() * factor) as u32;
+            rgb.extend(sums.map(|sum| (sum / count) as u8));
+        }
+    }
+    let smaller = |tenths: i32| (f64::from(tenths) / factor as f64).round() as i32;
+    SheetImage {
+        width,
+        height,
+        rgb,
+        text_runs: sheet
+            .text_runs
+            .into_iter()
+            .map(|run| SheetTextRun {
+                x_tenths: smaller(run.x_tenths),
+                y_tenths: smaller(run.y_tenths),
+                width_tenths: smaller(run.width_tenths),
+                height_tenths: smaller(run.height_tenths),
+                font_size_tenths: smaller(run.font_size_tenths as i32) as u32,
+                text: run.text,
+            })
+            .collect(),
+        links: sheet
+            .links
+            .into_iter()
+            .map(|link| SheetLink {
+                x_tenths: smaller(link.x_tenths),
+                y_tenths: smaller(link.y_tenths),
+                width_tenths: smaller(link.width_tenths),
+                height_tenths: smaller(link.height_tenths),
+                target: match link.target {
+                    LinkTarget::Page { page, y_tenths } => LinkTarget::Page {
+                        page,
+                        y_tenths: smaller(y_tenths),
+                    },
+                    address @ LinkTarget::Address(_) => address,
+                },
+            })
+            .collect(),
+    }
+}
+
+/// The sheets `chosen` (0-based) of a printout. A link to another sheet leads to where that one is among them, and is
+/// left out if it is not.
+pub fn chosen_sheets(sheets: &[SheetImage], chosen: &[usize]) -> Vec<SheetImage> {
+    chosen
+        .iter()
+        .map(|index| {
+            let mut sheet = sheets[*index].clone();
+            sheet.links.retain_mut(|link| match &mut link.target {
+                LinkTarget::Address(_) => true,
+                LinkTarget::Page { page, .. } => {
+                    let place = chosen.iter().position(|chosen| chosen == page);
+                    *page = place.unwrap_or_default();
+                    place.is_some()
+                }
+            });
+            sheet
+        })
+        .collect()
+}
+
+/// Slices page-level links (`x, y, w, h, url` in CSS pixels) into the sheet covering device rows `[start, end)`; one
+/// that a cut goes through is on both sheets.
+pub fn slice_links<'a>(
+    links: impl IntoIterator<Item = (f64, f64, f64, f64, &'a str)>,
+    dpr: f64,
+    rows: (usize, usize),
+) -> Vec<SheetLink> {
+    let (start, end) = (rows.0 as f64, rows.1 as f64);
+    links
+        .into_iter()
+        .filter_map(|(x, y, w, h, url)| {
+            let top = (y * dpr).max(start);
+            let bottom = ((y + h) * dpr).min(end);
+            let is_shown = bottom - top >= 1.0 && w * dpr >= 1.0;
+            let leads_out = ["http://", "https://", "mailto:", "tel:"].iter().any(|scheme| {
+                url.get(..scheme.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+            });
+            (is_shown && leads_out).then(|| SheetLink {
+                x_tenths: (x * dpr * 10.0).round() as i32,
+                y_tenths: ((top - start) * 10.0).round() as i32,
+                width_tenths: (w * dpr * 10.0).round() as i32,
+                height_tenths: ((bottom - top) * 10.0).round() as i32,
+                target: LinkTarget::Address(url.to_string()),
+            })
+        })
+        .collect()
 }
 
 /// Slices page-level CSS-pixel text runs (`x, y, w, h, font_size, text`) into the sheet covering device rows `[start, end)`.
@@ -564,11 +721,34 @@ pub fn slice_text_runs<'a>(
 }
 
 /// What the headers and footers say.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct PageTexts {
     pub title: String,
     pub url: String,
     pub date: String,
+    /// Draws what the PDF's own font has no letters for.
+    pub outline: Option<fn(&str) -> Option<OutlinedText>>,
+}
+
+/// A line of text as shapes, from left to right.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutlinedText {
+    /// How wide it is at a size of 1.
+    pub width: f64,
+    pub letters: Vec<OutlinedLetter>,
+}
+
+/// What is drawn for one letter, or for several that are drawn as one, in thousandths of the text's size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlinedLetter {
+    pub text: String,
+    /// Where it starts on the line.
+    pub x: f64,
+    pub advance: f64,
+    /// PDF path operators, from its start on the baseline upwards. Empty for a space.
+    pub path: String,
+    /// The left, bottom, right and top of the path.
+    pub bounds: [f64; 4],
 }
 
 /// How the PDF lays out its pages.
@@ -588,33 +768,210 @@ impl Default for PdfLayout {
     }
 }
 
-/// Writes the pages as a PDF: each inside its margins, scaled to the printable width (`content_width_px` pixels
-/// across), `layout.pages_per_sheet` to a sheet of paper, with the headers and footers when `texts` is given.
-pub fn write_pdf(
+/// The sheets as a document, with their text and shapes.
+#[derive(Debug)]
+pub enum SheetsDocument {
+    /// What the engine wrote of a page, a sheet to a page.
+    Engine(PdfDocument),
+    /// The document of a PDF tab.
+    Tab(PdfTabDocument),
+}
+
+impl SheetsDocument {
+    /// The sheets `wanted` as form XObjects; `area` is the printable area in points.
+    fn import(
+        &self,
+        wanted: &[usize],
+        first_number: usize,
+        area: (f64, f64),
+        grayscale: bool,
+    ) -> Option<ImportedPages> {
+        match self {
+            Self::Engine(document) => document.import(wanted, first_number),
+            Self::Tab(document) => document.import(wanted, first_number, area, grayscale),
+        }
+    }
+}
+
+/// The document that has the pages, and which of its pages each page to write is.
+#[derive(Clone, Copy)]
+pub struct EnginePages<'a> {
+    pub document: &'a SheetsDocument,
+    pub wanted: &'a [usize],
+}
+
+/// Where a page's picture goes on a sheet of paper, in points from the sheet's lower left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedPage {
+    pub index: usize,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// The page with its margins: left, bottom, width and height.
+    pub outline: [f64; 4],
+}
+
+/// The sheets of paper a printout takes, and what is on each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paper {
+    pub width_pt: f64,
+    pub height_pt: f64,
+    /// How much smaller the pages are than on a sheet of their own.
+    pub fit: f64,
+    pub sheets: Vec<Vec<PlacedPage>>,
+}
+
+impl Paper {
+    /// The sheet that page `index` is on, and where.
+    fn find(&self, index: usize) -> Option<(usize, &PlacedPage)> {
+        self.sheets
+            .iter()
+            .enumerate()
+            .find_map(|(sheet, pages)| Some((sheet, pages.iter().find(|page| page.index == index)?)))
+    }
+}
+
+pub fn lay_out_paper(
     pages: &[SheetImage],
     geometry: &PageGeometry,
     content_width_px: usize,
-    texts: Option<&PageTexts>,
-    layout: PdfLayout,
-) -> Vec<u8> {
-    let (mut cols, mut rows, turn) = pages_per_sheet_grid(layout.pages_per_sheet);
+    pages_per_sheet: u32,
+) -> Paper {
+    let (mut cols, mut rows, turn) = pages_per_sheet_grid(pages_per_sheet);
     let per_sheet = cols * rows;
-    let (sheet_w, sheet_h) = if turn {
+    let (width_pt, height_pt) = if turn {
         (geometry.page_height_pt, geometry.page_width_pt)
     } else {
         (geometry.page_width_pt, geometry.page_height_pt)
     };
     // NB: The grid runs along the sheet's long side: landscape pages turned onto an upright sheet stack.
-    if (sheet_h > sheet_w) != (rows > cols) && cols != rows {
+    if (height_pt > width_pt) != (rows > cols) && cols != rows {
         std::mem::swap(&mut cols, &mut rows);
     }
+    let [top_m, right_m, _, left_m] = geometry.margins_pt;
+    let points_per_px = (geometry.page_width_pt - left_m - right_m) / content_width_px.max(1) as f64;
+    // A page's box in its cell of the sheet, as the page would be on a sheet of its own, scaled.
+    let cell_w = width_pt / cols as f64;
+    let cell_h = height_pt / rows as f64;
+    let fit = (cell_w / geometry.page_width_pt).min(cell_h / geometry.page_height_pt);
+    let place = |index: usize| {
+        let (col, row) = (index % per_sheet % cols, index % per_sheet / cols);
+        // The page's own box, centred in its cell.
+        let box_w = geometry.page_width_pt * fit;
+        let box_h = geometry.page_height_pt * fit;
+        let box_x = col as f64 * cell_w + (cell_w - box_w) / 2.0;
+        let box_y = height_pt - (row as f64 * cell_h + (cell_h - box_h) / 2.0) - box_h;
+        let width = pages[index].width as f64 * points_per_px * fit;
+        let height = pages[index].height as f64 * points_per_px * fit;
+        PlacedPage {
+            index,
+            x: box_x + left_m * fit,
+            y: box_y + box_h - top_m * fit - height,
+            width,
+            height,
+            outline: [box_x, box_y, box_w, box_h],
+        }
+    };
     let sheet_count = pages.len().div_ceil(per_sheet).max(1);
+    Paper {
+        width_pt,
+        height_pt,
+        fit,
+        sheets: (0..sheet_count)
+            .map(|sheet| {
+                (sheet * per_sheet..((sheet + 1) * per_sheet).min(pages.len()))
+                    .map(place)
+                    .collect()
+            })
+            .collect(),
+    }
+}
+
+/// The size of the headers and footers, in points.
+pub const PAGE_TEXT_SIZE: f64 = 8.5;
+
+/// A header or a footer: `x` is where it starts, or where it ends if it is right-aligned; `y` is its baseline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedText {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    pub right_aligned: bool,
+    /// How to draw it where the PDF's own font cannot.
+    pub outline: Option<OutlinedText>,
+}
+
+/// The headers and footers of sheet `sheet` (0-based), where its margins have room for them.
+pub fn sheet_texts(texts: &PageTexts, geometry: &PageGeometry, paper: &Paper, sheet: usize) -> Vec<PlacedText> {
+    let [top_m, right_m, bottom_m, left_m] = geometry.margins_pt;
+    if top_m.min(bottom_m) < 14.0 {
+        return Vec::new();
+    }
+    let usable = paper.width_pt - left_m - right_m;
+    let header_y = paper.height_pt - top_m / 2.0 - PAGE_TEXT_SIZE / 3.0;
+    let footer_y = bottom_m / 2.0 - PAGE_TEXT_SIZE / 3.0;
+    let number = format!("{} of {}", sheet + 1, paper.sheets.len());
+    [
+        (texts.title.as_str(), header_y, false, usable * 0.55),
+        (texts.url.as_str(), header_y, true, usable * 0.42),
+        (number.as_str(), footer_y, false, usable * 0.4),
+        (texts.date.as_str(), footer_y, true, usable * 0.4),
+    ]
+    .into_iter()
+    .map(|(raw, y, right_aligned, room)| {
+        let raw = &raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (text, outline) = fit_outlined_text(raw, room, PAGE_TEXT_SIZE, texts.outline).map_or_else(
+            || (fit_text(raw, room, PAGE_TEXT_SIZE), None),
+            |(text, outline)| (text, Some(outline)),
+        );
+        PlacedText {
+            text,
+            x: if right_aligned {
+                paper.width_pt - right_m
+            } else {
+                left_m
+            },
+            y,
+            right_aligned,
+            outline,
+        }
+    })
+    .filter(|text| !text.text.is_empty())
+    .collect()
+}
+
+/// Writes the pages as a PDF: each inside its margins, scaled to the printable width (`content_width_px` pixels
+/// across), `layout.pages_per_sheet` to a sheet of paper, with the headers and footers when `texts` is given. They are
+/// what the engine wrote of them where `engine_pages` is given and has them all, and their pictures otherwise.
+pub fn write_pdf(
+    pages: &[SheetImage],
+    engine_pages: Option<EnginePages<'_>>,
+    geometry: &PageGeometry,
+    content_width_px: usize,
+    texts: Option<&PageTexts>,
+    layout: PdfLayout,
+) -> Vec<u8> {
+    let paper = lay_out_paper(pages, geometry, content_width_px, layout.pages_per_sheet);
+    let (sheet_w, sheet_h, fit) = (paper.width_pt, paper.height_pt, paper.fit);
+    let sheet_count = paper.sheets.len();
     let mut out: Vec<u8> = Vec::new();
     let mut offsets: Vec<usize> = Vec::new();
-    out.extend_from_slice(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+    out.extend_from_slice(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n");
     // Objects: 1 catalog, 2 pages, 3 font, then each sheet's page and contents, then each page's image.
     let sheet_ids: Vec<usize> = (0..sheet_count).map(|i| 4 + i * 2).collect();
     let image_ids: Vec<usize> = (0..pages.len()).map(|i| 4 + sheet_count * 2 + i).collect();
+    let area = (
+        geometry.page_width_pt - geometry.margins_pt[1] - geometry.margins_pt[3],
+        geometry.page_height_pt - geometry.margins_pt[0] - geometry.margins_pt[2],
+    );
+    let forms: Option<ImportedPages> = engine_pages
+        .filter(|engine_pages| engine_pages.wanted.len() == pages.len())
+        .and_then(|engine_pages| {
+            engine_pages
+                .document
+                .import(engine_pages.wanted, 4 + sheet_count * 2, area, layout.grayscale)
+        });
     let object = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &[u8]| {
         offsets.push(out.len());
         let id = offsets.len();
@@ -622,7 +979,10 @@ pub fn write_pdf(
         out.extend_from_slice(body);
         out.extend_from_slice(b"\nendobj\n");
     };
-    object(&mut out, &mut offsets, b"<< /Type /Catalog /Pages 2 0 R >>");
+    let mut catalog = b"<< /Type /Catalog /Pages 2 0 R".to_vec();
+    catalog.extend(forms.iter().flat_map(|forms| &forms.catalog));
+    catalog.extend_from_slice(b" >>");
+    object(&mut out, &mut offsets, &catalog);
     let kids: String = sheet_ids.iter().map(|id| format!("{id} 0 R ")).collect();
     object(
         &mut out,
@@ -634,48 +994,64 @@ pub fn write_pdf(
         &mut offsets,
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
     );
-    let [top_m, right_m, bottom_m, left_m] = geometry.margins_pt;
+    let sheet_texts: Vec<Vec<PlacedText>> = (0..sheet_count)
+        .map(|sheet| texts.map_or_else(Vec::new, |texts| sheet_texts(texts, geometry, &paper, sheet)))
+        .collect();
+    // The fonts of the outlined letters come after everything else.
+    let pages_objects = forms.as_ref().map_or(pages.len(), |forms| forms.objects.len());
+    let letters = LetterFonts::of(
+        sheet_texts.iter().flatten().filter_map(|text| text.outline.as_ref()),
+        4 + sheet_count * 2 + pages_objects,
+    );
+    let [_, right_m, _, left_m] = geometry.margins_pt;
     let points_per_px = (geometry.page_width_pt - left_m - right_m) / content_width_px.max(1) as f64;
-    // A page's box in its cell of the sheet, as the page would be on a sheet of its own, scaled.
-    let cell_w = sheet_w / cols as f64;
-    let cell_h = sheet_h / rows as f64;
-    let fit = (cell_w / geometry.page_width_pt).min(cell_h / geometry.page_height_pt);
     for (sheet, sheet_id) in sheet_ids.iter().enumerate() {
-        let first = sheet * per_sheet;
-        let on_sheet: Vec<usize> = (first..(first + per_sheet).min(pages.len())).collect();
+        let on_sheet = &paper.sheets[sheet];
         let xobjects: String = on_sheet
             .iter()
-            .map(|i| format!("/Im{i} {} 0 R ", image_ids[*i]))
+            .map(|page| format!("/Im{} {} 0 R ", page.index, image_ids[page.index]))
             .collect();
-        object(
-            &mut out,
-            &mut offsets,
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {sheet_w:.2} {sheet_h:.2}] /Resources << /Font << /F1 3 0 R >> \
-                 /XObject << {xobjects}>> >> /Contents {} 0 R >>",
-                sheet_id + 1
-            )
-            .as_bytes(),
-        );
+        let mut annotations = String::new();
         let mut content = String::new();
-        for (slot, index) in on_sheet.iter().enumerate() {
-            let image = &pages[*index];
-            let (col, row) = (slot % cols, slot / cols);
-            // The page's own box, centred in its cell.
-            let box_w = geometry.page_width_pt * fit;
-            let box_h = geometry.page_height_pt * fit;
-            let box_x = col as f64 * cell_w + (cell_w - box_w) / 2.0;
-            let box_y = sheet_h - (row as f64 * cell_h + (cell_h - box_h) / 2.0) - box_h;
-            let image_w = image.width as f64 * points_per_px * fit;
-            let image_h = image.height as f64 * points_per_px * fit;
-            let x = box_x + left_m * fit;
-            let y = box_y + box_h - top_m * fit - image_h;
+        for page in on_sheet {
+            let PlacedPage { index, x, y, .. } = *page;
+            let (image_w, image_h) = (page.width, page.height);
+            let image = &pages[index];
+            // A picture is one unit wide and high, and a form is as large as its page was.
+            let (unit_w, unit_h) = forms.as_ref().map_or((1.0, 1.0), |forms| forms.sizes[index]);
             let _ = writeln!(
                 content,
-                "q {image_w:.3} 0 0 {image_h:.3} {x:.3} {y:.3} cm /Im{index} Do Q"
+                "q {:.6} 0 0 {:.6} {x:.3} {y:.3} cm /Im{index} Do Q",
+                image_w / unit_w,
+                image_h / unit_h
             );
+            for link in &image.links {
+                let point = |tenths: i32| f64::from(tenths) / 10.0 * points_per_px * fit;
+                let left = x + point(link.x_tenths);
+                let top = y + image_h - point(link.y_tenths);
+                let action = match &link.target {
+                    LinkTarget::Address(url) => format!("/A << /S /URI /URI ({}) >>", pdf_uri(url)),
+                    LinkTarget::Page { page, y_tenths } => {
+                        let Some((sheet, page)) = paper.find(*page) else {
+                            continue;
+                        };
+                        format!(
+                            "/Dest [{} 0 R /XYZ {:.2} {:.2} null]",
+                            sheet_ids[sheet],
+                            page.outline[0],
+                            page.y + page.height - point(*y_tenths)
+                        )
+                    }
+                };
+                let _ = write!(
+                    annotations,
+                    "<< /Type /Annot /Subtype /Link /Border [0 0 0] /Rect [{left:.2} {:.2} {:.2} {top:.2}] {action} >> ",
+                    top - point(link.height_tenths),
+                    left + point(link.width_tenths),
+                );
+            }
             // Invisible searchable/selectable text layer (`3 Tr` = neither fill nor stroke) aligned over the sheet raster.
-            if !image.text_runs.is_empty() {
+            if forms.is_none() && !image.text_runs.is_empty() {
                 let px_to_pt = points_per_px * fit;
                 let _ = writeln!(content, "BT 3 Tr");
                 for run in &image.text_runs {
@@ -699,55 +1075,60 @@ pub fn write_pdf(
                 }
                 let _ = writeln!(content, "0 Tr 100 Tz ET");
             }
-            if per_sheet > 1 {
+            if layout.pages_per_sheet > 1 {
                 // A thin frame shows where each page is.
+                let [box_x, box_y, box_w, box_h] = page.outline;
                 let _ = writeln!(
                     content,
                     "q 0.8 0.8 0.8 RG 0.5 w {box_x:.2} {box_y:.2} {box_w:.2} {box_h:.2} re S Q"
                 );
             }
         }
-        if let Some(texts) = texts
-            && top_m.min(bottom_m) >= 14.0
-        {
-            let size = 8.5;
-            let usable = sheet_w - left_m - right_m;
-            let header_y = sheet_h - top_m / 2.0 - size / 3.0;
-            let footer_y = bottom_m / 2.0 - size / 3.0;
-            let text = |content: &mut String, raw: &str, y: f64, right_aligned: bool, room: f64| {
-                let fitted = fit_text(raw, room, size);
-                if fitted.is_empty() {
-                    return;
-                }
-                let x = if right_aligned {
-                    sheet_w - right_m - text_width(&fitted, size)
-                } else {
-                    left_m
-                };
-                let _ = writeln!(
-                    content,
-                    "BT /F1 {size} Tf 0.27 0.27 0.27 rg {x:.2} {y:.2} Td ({}) Tj ET",
-                    pdf_string(&fitted)
-                );
-            };
-            text(&mut content, &texts.title, header_y, false, usable * 0.55);
-            text(&mut content, &texts.url, header_y, true, usable * 0.42);
-            text(
-                &mut content,
-                &format!("{} of {sheet_count}", sheet + 1),
-                footer_y,
-                false,
-                usable * 0.4,
+        for text in &sheet_texts[sheet] {
+            let width = text.outline.as_ref().map_or_else(
+                || text_width(&text.text, PAGE_TEXT_SIZE),
+                |outline| outline.width * PAGE_TEXT_SIZE,
             );
-            text(&mut content, &texts.date, footer_y, true, usable * 0.4);
+            let x = if text.right_aligned { text.x - width } else { text.x };
+            let _ = writeln!(content, "0.27 0.27 0.27 rg");
+            match &text.outline {
+                Some(outline) => letters.write(&mut content, outline, x, text.y),
+                None => {
+                    let _ = writeln!(
+                        content,
+                        "BT /F1 {PAGE_TEXT_SIZE} Tf {x:.2} {:.2} Td ({}) Tj ET",
+                        text.y,
+                        pdf_string(&text.text)
+                    );
+                }
+            }
         }
+        let annotations = if annotations.is_empty() {
+            annotations
+        } else {
+            format!(" /Annots [{}]", annotations.trim_end())
+        };
+        object(
+            &mut out,
+            &mut offsets,
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {sheet_w:.2} {sheet_h:.2}] /Resources << /Font << /F1 3 0 R {}>> \
+                 /XObject << {xobjects}>> >> /Contents {} 0 R{annotations} >>",
+                letters.resources(),
+                sheet_id + 1
+            )
+            .as_bytes(),
+        );
         let compressed = deflate(content.as_bytes());
         let mut body = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", compressed.len()).into_bytes();
         body.extend_from_slice(&compressed);
         body.extend_from_slice(b"\nendstream");
         object(&mut out, &mut offsets, &body);
     }
-    for image in pages {
+    for form in forms.iter().flat_map(|forms| &forms.objects) {
+        object(&mut out, &mut offsets, form);
+    }
+    for image in pages.iter().filter(|_| forms.is_none()) {
         let (color_space, pixels) = if layout.grayscale {
             let gray: Vec<u8> = image
                 .rgb
@@ -772,6 +1153,9 @@ pub fn write_pdf(
         body.extend_from_slice(b"\nendstream");
         object(&mut out, &mut offsets, &body);
     }
+    for font in letters.objects() {
+        object(&mut out, &mut offsets, &font);
+    }
     let xref = out.len();
     let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1);
     for offset in &offsets {
@@ -792,44 +1176,234 @@ fn deflate(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap_or_default()
 }
 
-/// Helvetica's average glyph width, enough to keep a header inside its share of the line.
+/// How wide `text` is in Helvetica, whose widths are in every reader.
 fn text_width(text: &str, size: f64) -> f64 {
-    text.chars().count() as f64 * size * 0.52
+    /// From the space to the tilde, in thousandths of the size.
+    const WIDTHS: [u16; 95] = [
+        278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556,
+        556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667,
+        556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556,
+        556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722,
+        500, 500, 500, 334, 260, 334, 584,
+    ];
+    let thousandths: u32 = text
+        .chars()
+        .map(|c| match c {
+            ' '..='~' => u32::from(WIDTHS[c as usize - ' ' as usize]),
+            '\u{2014}' | '\u{2026}' => 1000,
+            '\u{2018}' | '\u{2019}' => 222,
+            '\u{201c}' | '\u{201d}' => 333,
+            // Ideographs, kana and the like are as wide as they are high.
+            '\u{1100}'..='\u{11ff}' | '\u{2e80}'.. => 1000,
+            _ => 556,
+        })
+        .sum();
+    f64::from(thousandths) / 1000.0 * size
+}
+
+/// `text` as it is, or as much of it as `fits` with an ellipsis after it.
+fn shortened(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_string();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let cut = |letters: usize| format!("{}\u{2026}", text[..ends[letters]].trim_end());
+    let keep = ends
+        .iter()
+        .enumerate()
+        .collect::<Vec<_>>()
+        .partition_point(|(letters, _)| fits(&cut(*letters)));
+    if keep <= 1 { String::new() } else { cut(keep - 1) }
 }
 
 /// `text` shortened with an ellipsis to fit `room` points.
 fn fit_text(text: &str, room: f64, size: f64) -> String {
-    let text = text.trim();
-    if text_width(text, size) <= room {
-        return text.to_string();
-    }
-    let keep = ((room / (size * 0.52)) as usize).saturating_sub(1);
-    let mut short: String = text.chars().take(keep).collect();
-    short.push('\u{2026}');
-    short
+    shortened(text.trim(), |text| text_width(text, size) <= room)
 }
 
-/// A PDF literal string in WinAnsiEncoding: what Latin-1 cannot say becomes "?" (Helvetica has no other glyphs).
+/// The same for a text that the PDF's own font has not all letters of, with how to draw it.
+fn fit_outlined_text(
+    text: &str,
+    room: f64,
+    size: f64,
+    outline: Option<fn(&str) -> Option<OutlinedText>>,
+) -> Option<(String, OutlinedText)> {
+    let text = text.trim();
+    if text.chars().all(|c| in_win_ansi(c).is_some()) {
+        return None;
+    }
+    let outline = outline?;
+    let fitted = shortened(text, |text| {
+        outline(text).is_some_and(|outlined| outlined.width * size <= room)
+    });
+    let outlined = outline(&fitted)?;
+    Some((fitted, outlined))
+}
+
+/// Letters that were outlined, as fonts of the PDF, so that the text can be found and copied. A font has 256 codes.
+struct LetterFonts<'a> {
+    letters: Vec<&'a OutlinedLetter>,
+    first_object: usize,
+}
+
+/// One less than it can have: the last is a letter "m" that is never written, by whose width Poppler (which Evince and
+/// Okular read PDFs with) tells how large such a font is.
+const LETTERS_IN_FONT: usize = 255;
+const SIZE_OF_M: u32 = 600;
+
+impl<'a> LetterFonts<'a> {
+    fn of(texts: impl Iterator<Item = &'a OutlinedText>, first_object: usize) -> Self {
+        let mut letters: Vec<&OutlinedLetter> = Vec::new();
+        for letter in texts.flat_map(|text| &text.letters) {
+            if !letters.iter().any(|known| is_same_letter(known, letter)) {
+                letters.push(letter);
+            }
+        }
+        Self { letters, first_object }
+    }
+
+    /// Each font: its index, its first object (the font, its map to text, the unused letter, then its own) and its letters.
+    fn fonts(&self) -> impl Iterator<Item = (usize, usize, &[&'a OutlinedLetter])> {
+        self.letters
+            .chunks(LETTERS_IN_FONT)
+            .enumerate()
+            .map(|(font, letters)| (font, self.first_object + font * (LETTERS_IN_FONT + 3), letters))
+    }
+
+    fn resources(&self) -> String {
+        self.fonts()
+            .map(|(font, number, _)| format!("/G{font} {number} 0 R "))
+            .collect()
+    }
+
+    fn write(&self, content: &mut String, text: &OutlinedText, x: f64, y: f64) {
+        for letter in &text.letters {
+            let Some(at) = self.letters.iter().position(|known| is_same_letter(known, letter)) else {
+                continue;
+            };
+            let _ = writeln!(
+                content,
+                "BT /G{} {PAGE_TEXT_SIZE} Tf {:.3} {y:.2} Td <{:02x}> Tj ET",
+                at / LETTERS_IN_FONT,
+                x + letter.x / 1000.0 * PAGE_TEXT_SIZE,
+                at % LETTERS_IN_FONT
+            );
+        }
+    }
+
+    fn objects(&self) -> Vec<Vec<u8>> {
+        let stream = |content: &str| packed_stream("", content.as_bytes()).unwrap_or_default();
+        let mut objects = Vec::new();
+        for (_, number, letters) in self.fonts() {
+            let mut font =
+                "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /Resources << >> ".to_string();
+            let around = letters.iter().fold([0.0f64; 4], |around, letter| {
+                [
+                    around[0].min(letter.bounds[0]),
+                    around[1].min(letter.bounds[1]),
+                    around[2].max(letter.bounds[2]),
+                    around[3].max(letter.bounds[3]),
+                ]
+            });
+            let _ = write!(
+                font,
+                "/FontBBox [{:.0} {:.0} {:.0} {:.0}] /FirstChar 0 /LastChar {LETTERS_IN_FONT} /ToUnicode {} 0 R /Widths [",
+                around[0].floor(),
+                around[1].floor(),
+                around[2].ceil(),
+                around[3].ceil(),
+                number + 1
+            );
+            for code in 0..LETTERS_IN_FONT {
+                let _ = write!(font, "{:.1} ", letters.get(code).map_or(0.0, |letter| letter.advance));
+            }
+            let _ = write!(font, "{SIZE_OF_M}");
+            font.push_str("] /Encoding << /Type /Encoding /Differences [0");
+            for code in 0..letters.len() {
+                let _ = write!(font, " /l{code}");
+            }
+            let _ = write!(font, " {LETTERS_IN_FONT} /m] >> /CharProcs << /m {} 0 R", number + 2);
+            for code in 0..letters.len() {
+                let _ = write!(font, " /l{code} {} 0 R", number + 3 + code);
+            }
+            font.push_str(" >> >>");
+            objects.push(font.into_bytes());
+
+            let mut map =
+                "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Letters def /CMapType 2 def \
+                           1 begincodespacerange <00> <ff> endcodespacerange\n"
+                    .to_string();
+            for (part, letters) in letters.chunks(100).enumerate() {
+                let _ = writeln!(map, "{} beginbfchar", letters.len());
+                for (index, letter) in letters.iter().enumerate() {
+                    let text: String = letter.text.encode_utf16().map(|unit| format!("{unit:04x}")).collect();
+                    let _ = writeln!(map, "<{:02x}> <{text}>", part * 100 + index);
+                }
+                map.push_str("endbfchar\n");
+            }
+            map.push_str("endcmap CMapName currentdict /CMap defineresource pop end end");
+            objects.push(stream(&map));
+            objects.push(stream(&format!("{SIZE_OF_M} 0 0 0 0 0 d1")));
+
+            for letter in letters {
+                let [left, bottom, right, top] = letter.bounds;
+                objects.push(stream(&format!(
+                    "{:.1} 0 {left:.1} {bottom:.1} {right:.1} {top:.1} d1 {}",
+                    letter.advance,
+                    if letter.path.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} f", letter.path)
+                    }
+                )));
+            }
+        }
+        objects
+    }
+}
+
+/// Whether two letters look and read the same, wherever they are.
+fn is_same_letter(one: &OutlinedLetter, other: &OutlinedLetter) -> bool {
+    one.text == other.text && one.path == other.path && one.advance == other.advance
+}
+
+/// How WinAnsiEncoding writes a letter in a PDF literal string, if it has it.
+fn in_win_ansi(c: char) -> Option<String> {
+    Some(match c {
+        '(' | ')' | '\\' => format!("\\{c}"),
+        '\u{2026}' => "\\205".to_string(),
+        '\u{2013}' => "\\226".to_string(),
+        '\u{2014}' => "\\227".to_string(),
+        '\u{2018}' => "\\221".to_string(),
+        '\u{2019}' => "\\222".to_string(),
+        '\u{201c}' => "\\223".to_string(),
+        '\u{201d}' => "\\224".to_string(),
+        ' '..='~' => c.to_string(),
+        '\u{a0}'..='\u{ff}' => format!("\\{:03o}", c as u32),
+        _ => return None,
+    })
+}
+
+/// A PDF literal string in WinAnsiEncoding: what it has no letter for becomes "?".
 fn pdf_string(text: &str) -> String {
+    text.chars()
+        .map(|c| in_win_ansi(c).unwrap_or_else(|| "?".to_string()))
+        .collect()
+}
+
+/// An address as a PDF literal string, which holds ASCII alone.
+fn pdf_uri(url: &str) -> String {
     let mut out = String::new();
-    for c in text.chars() {
-        match c {
-            '(' | ')' | '\\' => {
+    for byte in url.bytes() {
+        match byte {
+            b'(' | b')' | b'\\' => {
                 out.push('\\');
-                out.push(c);
+                out.push(char::from(byte));
             }
-            '\u{2026}' => out.push_str("\\205"),
-            '\u{2013}' => out.push_str("\\226"),
-            '\u{2014}' => out.push_str("\\227"),
-            '\u{2018}' => out.push_str("\\221"),
-            '\u{2019}' => out.push_str("\\222"),
-            '\u{201c}' => out.push_str("\\223"),
-            '\u{201d}' => out.push_str("\\224"),
-            c if (' '..='~').contains(&c) => out.push(c),
-            c if (c as u32) >= 0xa0 && (c as u32) <= 0xff => {
-                let _ = write!(out, "\\{:03o}", c as u32);
+            0x21..=0x7e => out.push(char::from(byte)),
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
             }
-            _ => out.push('?'),
         }
     }
     out
@@ -1027,29 +1601,32 @@ mod tests {
             width: 2,
             height: 2,
             rgb: vec![255; 12],
-            text_runs: Vec::new(),
+            ..Default::default()
         };
         let geometry = PrintSettings::default().geometry();
         let texts = PageTexts {
             title: "Caf\u{e9} (menu)".to_string(),
             url: "https://example.org/".to_string(),
             date: "12/10/2026".to_string(),
+            outline: None,
         };
         let pdf = write_pdf(
             &[sheet.clone(), sheet.clone()],
+            None,
             &geometry,
             2,
             Some(&texts),
             PdfLayout::default(),
         );
         let text = String::from_utf8_lossy(&pdf);
-        assert!(text.starts_with("%PDF-1.4"));
+        assert!(text.starts_with("%PDF-1.7"));
         assert!(text.contains("/Count 2"));
         assert!(text.ends_with("%%EOF\n"));
         assert_eq!(text.matches("/Type /Page ").count(), 2);
         // Four pages two to a sheet: two sheets, turned sideways, in grey.
         let pdf = write_pdf(
             &[sheet.clone(), sheet.clone(), sheet.clone(), sheet],
+            None,
             &geometry,
             2,
             None,
@@ -1092,9 +1669,10 @@ mod tests {
             height: 500,
             rgb: vec![255; 400 * 500 * 3],
             text_runs: sheet1_runs,
+            ..Default::default()
         };
         let geometry = PrintSettings::default().geometry();
-        let pdf = write_pdf(&[sheet], &geometry, 400, None, PdfLayout::default());
+        let pdf = write_pdf(&[sheet], None, &geometry, 400, None, PdfLayout::default());
         // Decompress the first FlateDecode stream to confirm the invisible text layer (`3 Tr`) is emitted.
         let needle = b"stream\n";
         let start = pdf
@@ -1113,5 +1691,202 @@ mod tests {
         std::io::Read::read_to_string(&mut decoder, &mut decompressed).unwrap();
         assert!(decompressed.contains("BT 3 Tr"), "{decompressed}");
         assert!(decompressed.contains("(Hello Zendia) Tj"), "{decompressed}");
+    }
+
+    #[test]
+    fn a_page_cut_a_part_at_a_time_is_cut_as_a_whole() {
+        let (width, height, sheet_rows) = (3usize, 2000usize, 300usize);
+        // Lines of text 17 rows high with 6 plain rows between them.
+        let mut rgba = vec![255u8; width * height * 4];
+        for y in 0..height {
+            if y % 23 < 17 {
+                rgba[y * width * 4 + 4..y * width * 4 + 7].fill(0);
+            }
+        }
+        let breaks = [450, 1200, 1201];
+        let whole = cut_sheets(&rgba, width, height, sheet_rows, &breaks);
+        for window in [2 * sheet_rows, 2 * sheet_rows + 7, 5 * sheet_rows] {
+            let mut sheets = Vec::new();
+            let mut top = 0;
+            while top < height {
+                let end = (top + window).min(height);
+                let breaks: Vec<usize> = breaks.iter().filter_map(|y| y.checked_sub(top)).collect();
+                let part = &rgba[top * width * 4..end * width * 4];
+                let settled = settled_sheets(cut_sheets(part, width, end - top, sheet_rows, &breaks), end == height);
+                sheets.extend(settled.iter().map(|(a, b)| (a + top, b + top)));
+                top = sheets.last().unwrap().1;
+            }
+            assert_eq!(sheets, whole, "{window} rows at a time");
+        }
+    }
+
+    #[test]
+    fn a_reduced_sheet_averages_its_pixels() {
+        let sheet = SheetImage {
+            width: 5,
+            height: 3,
+            rgb: (0..15u8).flat_map(|i| [i * 10; 3]).collect(),
+            ..Default::default()
+        };
+        assert_eq!(reduced_sheet(sheet.clone(), 1), sheet);
+        let reduced = reduced_sheet(sheet, 2);
+        assert_eq!((reduced.width, reduced.height), (2, 2));
+        assert_eq!(reduced.rgb.as_chunks::<3>().0, [[30; 3], [50; 3], [105; 3], [125; 3]]);
+    }
+
+    #[test]
+    fn the_pages_of_the_engine_go_in_with_their_text_and_links() {
+        let document = SheetsDocument::Engine(PdfDocument::read(crate::pdf_import::tests::sample(3)).unwrap());
+        let links = slice_links(
+            [
+                (10.0, 20.0, 100.0, 10.0, "https://example.org/a(b)?q=\u{e9}"),
+                (10.0, 140.0, 100.0, 20.0, "https://example.org/both"),
+                (10.0, 30.0, 100.0, 10.0, "javascript:void(0)"),
+            ],
+            2.0,
+            (0, 300),
+        );
+        assert_eq!(links.len(), 2, "a script is no link on paper");
+        assert_eq!(links[1].height_tenths, 200, "the rest is on the next sheet");
+        let sheet = SheetImage {
+            width: 200,
+            height: 300,
+            rgb: vec![255; 200 * 300 * 3],
+            text_runs: vec![SheetTextRun {
+                x_tenths: 0,
+                y_tenths: 0,
+                width_tenths: 100,
+                height_tenths: 100,
+                font_size_tenths: 100,
+                text: "unseen".into(),
+            }],
+            links,
+        };
+        let geometry = PrintSettings::default().geometry();
+        let write = |pages: &[SheetImage], wanted: &[usize]| {
+            let engine_pages = EnginePages {
+                document: &document,
+                wanted,
+            };
+            write_pdf(pages, Some(engine_pages), &geometry, 200, None, PdfLayout::default())
+        };
+        let pdf = write(&[sheet.clone(), sheet.clone()], &[2, 1]);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/Subtype /Form").count(), 2);
+        assert_eq!(text.matches("/Subtype /Image").count(), 0);
+        assert_eq!(text.matches("/Subtype /Link").count(), 4);
+        assert!(text.contains("/URI (https://example.org/a\\(b\\)?q=%C3%A9)"), "{text}");
+        assert!(text.contains("(page 2) Tj") && text.contains("(page 1) Tj") && !text.contains("(page 0) Tj"));
+        // What was written can be read back, so every object is where the table says it is.
+        assert_eq!(PdfDocument::read(pdf.clone()).unwrap().page_count(), 2);
+        // Pages the engine did not write print as pictures.
+        let pdf = write(&[sheet.clone(), sheet], &[2, 7]);
+        assert_eq!(String::from_utf8_lossy(&pdf).matches("/Subtype /Image").count(), 2);
+    }
+
+    /// A letter a size wide each, drawn as a square.
+    fn squares(text: &str) -> Option<OutlinedText> {
+        let letters: Vec<OutlinedLetter> = text
+            .chars()
+            .enumerate()
+            .map(|(index, letter)| OutlinedLetter {
+                text: letter.to_string(),
+                x: index as f64 * 1000.0,
+                advance: 1000.0,
+                path: "0 0 m 900 0 l 900 900 l 0 900 l h ".to_string(),
+                bounds: [0.0, 0.0, 900.0, 900.0],
+            })
+            .collect();
+        Some(OutlinedText {
+            width: letters.len() as f64,
+            letters,
+        })
+    }
+
+    #[test]
+    fn letters_the_font_lacks_are_drawn() {
+        assert!(fit_outlined_text("Caf\u{e9}", 100.0, 10.0, Some(squares)).is_none());
+        assert!(fit_outlined_text("\u{65e5}", 100.0, 10.0, None).is_none());
+        let (text, outline) =
+            fit_outlined_text(" \u{65e5}\u{672c}\u{8a9e}\u{65e5} ", 30.0, 10.0, Some(squares)).unwrap();
+        assert_eq!(text, "\u{65e5}\u{672c}\u{2026}");
+        assert_eq!(outline.width, 3.0);
+
+        let settings = PrintSettings {
+            headers_footers: true,
+            ..PrintSettings::default()
+        };
+        let geometry = settings.geometry();
+        let texts = PageTexts {
+            title: "\u{65e5}\u{672c}\u{65e5}".to_string(),
+            url: "https://example.org/".to_string(),
+            date: "12/10/2026".to_string(),
+            outline: Some(squares),
+        };
+        let sheet = SheetImage {
+            width: 1,
+            height: 1,
+            rgb: vec![255; 3],
+            ..SheetImage::default()
+        };
+        let pdf = write_pdf(
+            &[sheet.clone(), sheet],
+            None,
+            &geometry,
+            1,
+            Some(&texts),
+            PdfLayout::default(),
+        );
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches("/Subtype /Type3").count(), 1);
+        assert_eq!(text.matches("/G0 ").count(), 2, "both sheets have it");
+        assert!(
+            text.contains(" /l1 ") && !text.contains("/l2 "),
+            "the letter that comes twice is there once"
+        );
+        let document = PdfDocument::read(pdf.clone());
+        assert!(document.is_ok(), "every object is where the table says");
+    }
+
+    #[test]
+    fn links_lead_to_the_sheets_that_print() {
+        let to = |page| SheetLink {
+            x_tenths: 0,
+            y_tenths: 0,
+            width_tenths: 100,
+            height_tenths: 100,
+            target: LinkTarget::Page { page, y_tenths: 40 },
+        };
+        let sheet = |links| SheetImage {
+            width: 100,
+            height: 100,
+            rgb: vec![255; 100 * 100 * 3],
+            links,
+            ..SheetImage::default()
+        };
+        let sheets = [sheet(vec![to(1), to(2)]), sheet(Vec::new()), sheet(vec![to(0)])];
+        let chosen = chosen_sheets(&sheets, &[2, 0]);
+        assert_eq!(chosen[0].links[0].target, LinkTarget::Page { page: 1, y_tenths: 40 });
+        assert_eq!(
+            chosen[1].links.iter().map(|link| &link.target).collect::<Vec<_>>(),
+            [&LinkTarget::Page { page: 0, y_tenths: 40 }],
+            "the page that is not printed is no place to go"
+        );
+        assert_eq!(reduced_sheet(chosen[0].clone(), 2).links[0].width_tenths, 50);
+
+        let pdf = write_pdf(
+            &chosen,
+            None,
+            &PrintSettings::default().geometry(),
+            100,
+            None,
+            PdfLayout::default(),
+        );
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("/Dest [6 0 R /XYZ "),
+            "the first sheet leads to the second"
+        );
+        assert!(text.contains("/Dest [4 0 R /XYZ "), "and back");
     }
 }

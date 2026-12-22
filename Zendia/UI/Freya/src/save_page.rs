@@ -6,7 +6,8 @@
 
 //! "Save Page As…" (`page.save`), as Firefox does it: a save dialog named after the page, then "Web Page, complete"
 //! (the HTML plus a `<name>_files` folder with its images, stylesheets, scripts and icons, links rewritten to them) or,
-//! when the file is named `.txt`, "Text Files" (the page's text). The page itself serializes the document through the
+//! when the file is named `.txt`, "Text Files" (the page's text). Named `.pdf` or `.svg`, the whole page is saved as
+//! it looks, with its text and shapes: as Print makes a PDF of it, or as one drawing. The page itself serializes the document through the
 //! Automation World. Its images, stylesheets, scripts and icons are downloads, so the download manager fetches them
 //! into the folder (`download.add`) and lists them like every other download.
 
@@ -47,9 +48,26 @@ pub fn file_name_for_title(title: &str, url: &str) -> String {
     let cleaned = cleaned.trim_matches(['.', ' ']).chars().take(120).collect::<String>();
     if cleaned.is_empty() {
         "page".to_string()
+    } else if is_windows_device(&cleaned) {
+        format!("_{cleaned}")
     } else {
         cleaned
     }
+}
+
+/// Whether Windows takes the name for one of its devices, which it does whatever extension follows.
+fn is_windows_device(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|port| {
+            stem.strip_prefix(port)
+                .is_some_and(|number| matches!(number.as_bytes(), [b'1'..=b'9']))
+        })
 }
 
 /// Asks where to save `tab_id` and saves it, on a worker thread (the dialog and the fetches block).
@@ -114,6 +132,14 @@ pub fn save_simplified_page(core: Arc<StubBackend>, html: String, suggested_name
         });
 }
 
+/// Lists a file that was saved here with the downloads.
+pub fn record_file(core: &dyn BrowserCore, path: &Path, url: &str) {
+    let _ = core.invoke(Command::DownloadRecordFile {
+        path: path.to_string_lossy().into_owned(),
+        url: url.to_string(),
+    });
+}
+
 fn run(adapter: &HubTabAdapter, core: &StubBackend, tab_id: TabId) -> Result<Option<String>, String> {
     let (view_id, title, url) = {
         let model = core.model();
@@ -130,10 +156,23 @@ fn run(adapter: &HubTabAdapter, core: &StubBackend, tab_id: TabId) -> Result<Opt
         .set_file_name(&suggested)
         .add_filter("Web Page, complete", &["html", "htm"])
         .add_filter("Text Files", &["txt"])
+        .add_filter("PDF Document", &["pdf"])
+        .add_filter("SVG Drawing", &["svg"])
         .save_file()
     else {
         return Ok(None);
     };
+    let is_named = |kind: &str| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(kind));
+    if is_named("pdf") || is_named("svg") {
+        let document = if is_named("pdf") {
+            crate::print::page_as_pdf(adapter, core, tab_id)?
+        } else {
+            adapter.capture_svg(view_id, None, false)?
+        };
+        std::fs::write(&path, document).map_err(|error| error.to_string())?;
+        record_file(core, &path, &url);
+        return Ok(path.file_name().and_then(|s| s.to_str()).map(str::to_string));
+    }
     let as_text = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("page").to_string();
     let files_dir = format!("{stem}_files");
@@ -208,5 +247,9 @@ mod tests {
         );
         assert_eq!(file_name_for_title("", "https://x.test/"), "x.test");
         assert_eq!(file_name_for_title("...", "https://x.test/"), "page");
+        assert_eq!(file_name_for_title("Con", "https://x.test/"), "_Con");
+        assert_eq!(file_name_for_title("aux.html", "https://x.test/"), "_aux.html");
+        assert_eq!(file_name_for_title("Contact", "https://x.test/"), "Contact");
+        assert_eq!(file_name_for_title("COM port", "https://x.test/"), "COM port");
     }
 }

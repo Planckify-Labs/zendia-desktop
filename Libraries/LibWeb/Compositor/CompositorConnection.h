@@ -114,7 +114,7 @@ public:
     void hurry_rendering_opportunity(Web::CompositorContextId);
     // For the screenshot the Browser asked for, has the processes that own the context's descendants in other processes
     // paint them, and calls `callback` once the compositor has their frames, or once it is lost.
-    void prepare_remote_descendants_for_screenshot(Web::CompositorContextId, Compositing::ScreenshotRequestId, Function<void()>&& callback);
+    void prepare_remote_descendants_for_screenshot(Web::CompositorContextId, Compositing::ScreenshotRequestId, bool records_text, Function<void()>&& callback);
     // Tells the compositor that the frames of the screenshot the Browser asked for have been handed over, after the
     // frames handed to the Paint thread before. Answers false if the compositor can't be reached.
     [[nodiscard]] bool name_screenshot_frame(Web::CompositorContextId, Compositing::ScreenshotRequestId, Gfx::IntSize, Gfx::IntPoint origin);
@@ -144,7 +144,7 @@ private:
     virtual void raster_scale_of_embedding_changed(Web::CompositorContextId, double raster_scale) override;
     bool did_rasterize(Layout::RustFFI::RasterizationOutcome);
     virtual void video_sink_is_up_to_date(u64 token) override;
-    virtual void paint_contexts_for_screenshot(u64 preparation_id, Vector<Web::CompositorContextId>) override;
+    virtual void paint_contexts_for_screenshot(u64 preparation_id, Vector<Web::CompositorContextId>, bool records_text) override;
     virtual void remote_descendants_prepared_for_screenshot(Compositing::ScreenshotRequestId) override;
     virtual void did_lose_compositor() override;
     virtual void placeholder_canvas_committed(Compositing::CanvasId, Gfx::IntSize, bool origin_clean) override;

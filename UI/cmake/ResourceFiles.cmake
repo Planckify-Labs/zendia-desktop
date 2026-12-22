@@ -108,6 +108,7 @@ if (PDFJS_FOUND)
     set(PDFJS_WEB_BASE_FILES
         "${_pdfjs_ladybird_dir}/pdfjs-ladybird-storage.mjs"
         "${_pdfjs_ladybird_dir}/pdfjs-ladybird-transport.mjs"
+        "${_pdfjs_ladybird_dir}/pdfjs-zendia-print.mjs"
         "${PDFJS_DIR}/web/viewer.mjs"
         "${PDFJS_DIR}/web/viewer.css"
     )

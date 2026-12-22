@@ -16,7 +16,10 @@ use freya::elements::image::ImageHandle;
 use freya::engine::prelude::{AlphaType, ColorType, ISize, ImageInfo, SkData, SkImage, raster_from_data};
 use freya::prelude::Bytes;
 use hub_protocol::ipc_types::hub_server::messages as server;
-use hub_protocol::{Gfx_IntSize, Gfx_ShareableBitmap, Gfx_SharedImage, SharedBitmap, alpha_type, bitmap_format};
+use hub_protocol::{
+    Core_AnonymousBuffer, Gfx_IntSize, Gfx_ShareableBitmap, Gfx_SharedImage, OwnedDescriptor, SharedBitmap, alpha_type,
+    bitmap_format,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
@@ -34,7 +37,10 @@ unsafe impl Send for Mapping {}
 
 impl Mapping {
     fn new(bitmap: &SharedBitmap) -> std::io::Result<Self> {
-        let length = bitmap.size_in_bytes();
+        Self::of_shared_memory(&bitmap.fd, bitmap.size_in_bytes())
+    }
+
+    fn of_shared_memory(memory: &OwnedDescriptor, length: usize) -> std::io::Result<Self> {
         if length == 0 {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
@@ -47,7 +53,7 @@ impl Mapping {
                     length,
                     libc::PROT_READ,
                     libc::MAP_SHARED,
-                    bitmap.fd.as_raw_fd(),
+                    memory.as_raw_fd(),
                     0,
                 )
             };
@@ -62,7 +68,7 @@ impl Mapping {
             use windows_sys::Win32::System::Memory::{FILE_MAP_READ, MapViewOfFile};
 
             // SAFETY: Maps the shared memory section handle read-only for `length` bytes; unmapped in `Drop`.
-            let view = unsafe { MapViewOfFile(bitmap.fd.as_raw() as HANDLE, FILE_MAP_READ, 0, 0, length) };
+            let view = unsafe { MapViewOfFile(memory.as_raw() as HANDLE, FILE_MAP_READ, 0, 0, length) };
             if view.Value.is_null() {
                 return Err(std::io::Error::last_os_error());
             }
@@ -201,6 +207,13 @@ pub fn read_bitmap_as_rgba(bitmap: &SharedBitmap) -> Option<(u32, u32, Vec<u8>)>
         }
     }
     Some((width as u32, height as u32, rgba))
+}
+
+/// The bytes of shared memory that the Hub handed over.
+pub fn read_shared_memory(buffer: &Core_AnonymousBuffer) -> Option<Vec<u8>> {
+    let (size, memory) = buffer.shared_memory.as_ref()?;
+    let mapping = Mapping::of_shared_memory(memory, usize::try_from(*size).ok()?).ok()?;
+    Some(mapping.bytes().to_vec())
 }
 
 /// What the UI does with a frame the Hub presents.

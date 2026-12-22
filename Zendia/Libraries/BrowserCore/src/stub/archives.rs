@@ -431,6 +431,7 @@ impl StubBackend {
 
 #[cfg(test)]
 mod tests {
+    use super::super::with_slashes;
     use super::*;
     use crate::BrowserCore;
     use crate::download_prefs::SecretStore;
@@ -550,7 +551,7 @@ mod tests {
         .unwrap();
         let (_, job, extract) = fake.jobs.lock().unwrap().last().cloned().unwrap();
         assert!(extract);
-        assert_eq!(job.dest, "/dl/pack");
+        assert_eq!(with_slashes(&job.dest), "/dl/pack");
         core.feed_extracted(
             DownloadId(1),
             ExtractResult {

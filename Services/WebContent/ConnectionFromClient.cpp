@@ -2929,6 +2929,17 @@ void ConnectionFromClient::take_dom_node_screenshot(Web::PageId page_id, Composi
     page->queue_screenshot_task(request_id, node_id);
 }
 
+void ConnectionFromClient::zendia_capture_page(Web::PageId page_id, Compositing::ScreenshotRequestId request_id, bool from_the_viewport, Optional<Gfx::IntRect> area, bool as_document)
+{
+    auto page = this->page(page_id);
+    if (!page.has_value())
+        return;
+
+    page->page().queue_page_capture_task(request_id, from_the_viewport ? Web::ScreenshotOrigin::Viewport : Web::ScreenshotOrigin::Document,
+        area.map([](auto const& rect) { return rect.template to_type<Web::DevicePixels>(); }),
+        as_document ? Web::maximum_vector_screenshot_dimension : Web::maximum_screenshot_dimension);
+}
+
 void ConnectionFromClient::screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId request_id)
 {
     if (auto page = this->page(page_id); page.has_value())

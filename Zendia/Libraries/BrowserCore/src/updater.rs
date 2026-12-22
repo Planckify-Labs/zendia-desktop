@@ -1825,8 +1825,16 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Windows before 10 has no `tar`, and neither has Wine; the archives it unpacks are for the other systems.
+    fn has_tar() -> bool {
+        !cfg!(target_os = "windows") || ProcessCommand::new("tar").arg("--version").output().is_ok()
+    }
+
     #[test]
     fn linux_local_install_update_extracts_verifies_and_swaps_directory() {
+        if !has_tar() {
+            return;
+        }
         let dir = temp_dir("local-install");
         let install_dir = dir.join("zendia");
         fs::create_dir_all(install_dir.join("bin")).unwrap();
@@ -1978,6 +1986,9 @@ mod tests {
 
     #[test]
     fn macos_and_windows_updates_stage_and_swap_atomically() {
+        if !has_tar() {
+            return;
+        }
         let dir = temp_dir("macos-win-swap");
 
         // 1. macOS .app bundle update

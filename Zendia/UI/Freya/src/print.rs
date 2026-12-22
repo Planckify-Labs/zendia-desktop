@@ -6,23 +6,37 @@
 
 //! Printing (`print.rs` in the core): the print dialog's page is copied (scripts left out, its stylesheets read as on
 //! paper), loaded into a hidden view at the paper's width, pictured, and cut into sheets between lines of text. The
-//! sheets make the dialog's preview, and the PDF that Print saves or hands to CUPS (`lp`).
+//! sheets make the dialog's preview, and the PDF that Print saves or hands to CUPS (`lp`). A PDF tab prints its own
+//! pages instead, a sheet to each.
 
-use crate::hub_adapter::HubTabAdapter;
+mod text;
+
+use crate::hub_adapter::{HubTabAdapter, PageCapture, PageCaptureRequest, WIDEST_CAPTURE, device_rect};
+use base64::Engine as _;
+use hub_protocol::Compositing_PageCaptureFormat;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use zendia_automation::{AutomationRequest, AutomationResponse};
+use zendia_automation::{AutomationRequest, AutomationResponse, PdfLayer};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::model::TabId;
-use zendia_browser_core::print::{self, Destination, PageTexts, PdfLayout, PrintSettings, RenderInfo, SheetImage};
+use zendia_browser_core::pdf_import::PdfDocument;
+use zendia_browser_core::pdf_tab::{PdfTabDocument, TabTarget};
+use zendia_browser_core::print::{
+    self, Destination, EnginePages, LinkTarget, PageGeometry, PageTexts, PdfLayout, PrintSettings, RenderInfo,
+    SheetImage, SheetLink, SheetsDocument,
+};
 use zendia_browser_core::stub::StubBackend;
 
 /// How sharp the sheets are: device pixels per CSS pixel (192 dpi at 100%).
 const PRINT_DPR: f64 = 2.0;
-/// The most pixels a rendered page may have before it is pictured less sharply (about 240 MB of RGBA).
+const LEAST_DPR: f64 = 0.5;
+/// The most pixels the sheets of a page are kept with, and are pictured with at once (about 240 MB of RGBA).
 const MOST_PIXELS: f64 = 60_000_000.0;
+/// The most rows of pixels the engine writes as a document (`Web::maximum_vector_screenshot_dimension`): about 500
+/// sheets.
+const MOST_ROWS: usize = 1 << 20;
 /// The width of a preview picture of a sheet.
 const PREVIEW_WIDTH: usize = 420;
 
@@ -30,6 +44,8 @@ const PREVIEW_WIDTH: usize = 420;
 /// their size).
 pub struct RenderedJob {
     pub sheets: Vec<SheetImage>,
+    /// The same sheets with their text and shapes, unless there are only pictures of them.
+    pub document: Option<SheetsDocument>,
     pub content_width_px: usize,
     /// The page the user was reading.
     pub current_page: usize,
@@ -74,13 +90,14 @@ pub fn sample_job(pages: usize) -> RenderedJob {
                 width,
                 height,
                 rgb,
-                text_runs: Vec::new(),
+                ..Default::default()
             }
         })
         .collect();
-    let previews = sheets.iter().map(|sheet| preview_png(sheet, height)).collect();
+    let previews = sheets.iter().map(|sheet| preview_png(sheet, height, false)).collect();
     RenderedJob {
         sheets,
+        document: None,
         content_width_px: width,
         current_page: 0,
         has_selection: false,
@@ -138,115 +155,231 @@ fn render_job(
         .tab(tab_id)
         .and_then(|tab| tab.view_id)
         .ok_or("The page is not loaded")?;
-    // A PDF prints its own pages, as the viewer's pdf.js renders them for printing (as Firefox prints a PDF).
     let geometry = settings.geometry();
-    let pdf = if settings.simplify {
-        None
-    } else {
-        pdf_pages(adapter, view_id)?
-    };
+    if !settings.simplify
+        && let Some(rendered) = render_pdf(adapter, view_id, settings, &geometry)?
+    {
+        return Ok(rendered);
+    }
     let marker = format!("{:x}", u128::from(view_id) ^ rand_seed());
-    let (html, has_selection, scroll_fraction) = if let Some(pages) = &pdf {
-        (
-            pdf_copy(pages, geometry.content_width_css, geometry.content_height_css),
-            false,
-            0.0,
-        )
-    } else if settings.simplify {
+    let (html, has_selection, scroll_fraction) = if settings.simplify {
         (simplified_copy(adapter, core, view_id)?, false, 0.0)
     } else {
         page_copy(adapter, view_id, settings.selection_only)?
     };
     let html = with_marker(&html, &marker);
 
+    // NB: A page whose sheets are very large is laid out less sharply, so that two of them can be pictured at once.
+    let dpr = (MOST_PIXELS / (geometry.content_width_css * geometry.content_height_css * 2.0))
+        .sqrt()
+        .clamp(LEAST_DPR, PRINT_DPR);
     let print_view = adapter
-        .create_print_view(html, geometry.content_width_css, geometry.content_height_css, PRINT_DPR)
+        .create_print_view(html, geometry.content_width_css, geometry.content_height_css, dpr)
         .ok_or("Could not open the print view")?;
-    let result = picture_copy(
-        adapter,
-        print_view,
-        settings,
-        &marker,
-        geometry.content_width_css,
-        geometry.content_height_css,
-    );
+    let result = wait_for_copy(adapter, print_view, settings, &marker)
+        .and_then(|copy| capture_copy(adapter, print_view, settings, &geometry, dpr, &copy));
     adapter.destroy_print_view(print_view);
-    let (rgba, width, height, dpr, breaks, text_runs) = result?;
+    let CapturedCopy {
+        sheets,
+        content_width_px,
+        document,
+    } = result?;
 
-    let sheet_rows = (geometry.content_height_css * dpr).floor() as usize;
-    let breaks: Vec<usize> = breaks.iter().map(|y| (y * dpr).round() as usize).collect();
-    let cuts = print::cut_sheets(&rgba, width, height, sheet_rows, &breaks);
-    let sheets: Vec<SheetImage> = cuts
+    let sheet_rows = sheets.iter().map(|sheet| sheet.height).max().unwrap_or(1);
+    let sheet_rows = sheet_rows
+        .max((geometry.content_height_css / geometry.content_width_css * content_width_px as f64).floor() as usize);
+    let previews = sheets
         .iter()
-        .map(|rows| {
-            let mut sheet = print::sheet_image(&rgba, width, *rows);
-            sheet.text_runs = print::slice_text_runs(
-                text_runs
-                    .iter()
-                    .map(|r| (r.x, r.y, r.w, r.h, r.font_size, r.text.as_str())),
-                dpr,
-                *rows,
-            );
-            sheet
-        })
+        .map(|sheet| preview_png(sheet, sheet_rows, !settings.color))
         .collect();
-    let previews = sheets.iter().map(|sheet| preview_png(sheet, sheet_rows)).collect();
     let current_page = ((scroll_fraction * sheets.len() as f64) as usize).min(sheets.len().saturating_sub(1));
     Ok(RenderedJob {
         current_page,
         has_selection,
-        content_width_px: (geometry.content_width_css * dpr).round() as usize,
+        content_width_px,
         sheets,
+        document,
         previews,
     })
 }
 
-/// A PDF tab's pages for printing (PNG data URLs), or `None` when the tab is not the PDF viewer. The viewer draws
-/// them at its page width, behind the dialog, and goes back to the zoom and place the user had.
-fn pdf_pages(adapter: &HubTabAdapter, view_id: u64) -> Result<Option<Vec<String>>, String> {
-    let pages = match adapter.eval_automation_view_sync(
-        view_id,
-        AutomationRequest::PdfPrintCapture { render: true },
-        Duration::from_secs(180),
-    ) {
-        Ok(AutomationResponse::PdfPrintCapture { pages }) => pages,
-        Ok(AutomationResponse::Message { text }) => return Err(text),
-        _ => return Ok(None),
+/// A PDF tab's own pages, a sheet to each, or `None` when the tab is not the PDF viewer.
+fn render_pdf(
+    adapter: &HubTabAdapter,
+    view_id: u64,
+    settings: &PrintSettings,
+    geometry: &PageGeometry,
+) -> Result<Option<RenderedJob>, String> {
+    let shape = geometry.content_height_css / geometry.content_width_css;
+    let across = |width: f64| (width, (width * shape).round());
+    // Windows prints the pictures, so they have to be sharp. Elsewhere they are for the preview.
+    let (width, height) = across(if cfg!(target_os = "windows") {
+        geometry.content_width_css * PRINT_DPR
+    } else {
+        PREVIEW_WIDTH as f64
+    });
+    let Some(mut capture) = capture_pdf(adapter, view_id, width, height, true)? else {
+        return Ok(None);
     };
+    let [top, right, bottom, left] = geometry.margins_pt;
+    let area = (
+        geometry.page_width_pt - left - right,
+        geometry.page_height_pt - top - bottom,
+    );
+    let document = capture
+        .document
+        .take()
+        .ok_or_else(|| "the viewer could not write it".to_string())
+        .and_then(|bytes| PdfTabDocument::read(bytes, capture.sheets.len(), capture.rotation, &capture.layers))
+        .inspect_err(|error| eprintln!("zendia: printing pictures of the PDF: {error}"))
+        .ok();
+    if let Some(document) = &document {
+        for (index, sheet) in capture.sheets.iter_mut().enumerate() {
+            let tenths = |points: f64| (points * width / area.0 * 10.0).round() as i32;
+            sheet.links = document
+                .links(index, area)
+                .into_iter()
+                .map(|link| SheetLink {
+                    x_tenths: tenths(link.x),
+                    y_tenths: tenths(link.y),
+                    width_tenths: tenths(link.width),
+                    height_tenths: tenths(link.height),
+                    target: match link.target {
+                        TabTarget::Address(address) => LinkTarget::Address(address),
+                        TabTarget::Page { page, y } => LinkTarget::Page {
+                            page,
+                            y_tenths: tenths(y),
+                        },
+                    },
+                })
+                .collect();
+        }
+    } else {
+        // As sharp as so many pictures can be.
+        let pages = capture.sheets.len() as f64;
+        let sharpest = (MOST_PIXELS / pages / shape).sqrt();
+        let (sharp_width, sharp_height) = across(sharpest.min(geometry.content_width_css * PRINT_DPR).floor());
+        if sharp_width > width {
+            capture = capture_pdf(adapter, view_id, sharp_width, sharp_height, false)?
+                .ok_or("The PDF is no longer in its tab")?;
+        }
+    }
+    let previews = capture
+        .sheets
+        .iter()
+        .map(|sheet| preview_png(sheet, sheet.height, !settings.color))
+        .collect();
+    Ok(Some(RenderedJob {
+        content_width_px: capture.sheets.first().map_or(1, |sheet| sheet.width),
+        current_page: 0,
+        has_selection: false,
+        sheets: capture.sheets,
+        document: document.map(SheetsDocument::Tab),
+        previews,
+    }))
+}
+
+struct CapturedPdf {
+    sheets: Vec<SheetImage>,
+    document: Option<Vec<u8>>,
+    rotation: u32,
+    layers: Vec<PdfLayer>,
+}
+
+/// Has the PDF viewer draw its pages onto sheets of `width` by `height` pixels, and write the document when it is
+/// wanted.
+fn capture_pdf(
+    adapter: &HubTabAdapter,
+    view_id: u64,
+    width: f64,
+    height: f64,
+    wants_document: bool,
+) -> Result<Option<CapturedPdf>, String> {
+    let request = AutomationRequest::PdfPrintCapture {
+        width: width as u32,
+        height: height as u32,
+        wants_document,
+    };
+    let (pages, document_characters, rotation, layers) =
+        match adapter.eval_automation_view_sync(view_id, request, Duration::from_secs(600)) {
+            Ok(AutomationResponse::PdfPrintCapture {
+                pages,
+                document_characters,
+                rotation,
+                layers,
+            }) => (pages as usize, document_characters as usize, rotation, layers),
+            Ok(AutomationResponse::Message { text }) => return Err(text),
+            _ => return Ok(None),
+        };
     if pages == 0 {
         return Ok(None);
     }
-    (0..pages)
-        .map(|index| {
-            match adapter.eval_automation_view_sync(
-                view_id,
-                AutomationRequest::PdfPrintPage { index },
-                Duration::from_secs(30),
-            ) {
-                Ok(AutomationResponse::PdfPrintPage { png }) if png.starts_with("data:image/") => Ok(png),
-                _ => Err("The PDF could not be prepared for printing".to_string()),
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
+    let lost = || "The PDF could not be prepared for printing".to_string();
+    let most_characters = zendia_automation::PDF_PRINT_BATCH;
+    let ask = |request| adapter.eval_automation_view_sync(view_id, request, Duration::from_secs(60));
+    let mut sheets = Vec::with_capacity(pages);
+    while sheets.len() < pages {
+        let first = sheets.len() as u32;
+        let request = AutomationRequest::PdfPrintPages { first, most_characters };
+        let Ok(AutomationResponse::PdfPrintPages { pngs }) = ask(request) else {
+            return Err(lost());
+        };
+        if pngs.is_empty() {
+            return Err(lost());
+        }
+        for png in &pngs {
+            sheets.push(sheet_of_picture(png, width as usize, height as usize).ok_or_else(lost)?);
+        }
+    }
+    let mut base64 = String::with_capacity(document_characters);
+    while base64.len() < document_characters {
+        let first = base64.len() as u32;
+        match ask(AutomationRequest::PdfPrintDocument { first, most_characters }) {
+            Ok(AutomationResponse::PdfPrintDocument { base64: part }) if !part.is_empty() => base64.push_str(&part),
+            _ => return Err(lost()),
+        }
+    }
+    let document = (!base64.is_empty())
+        .then(|| base64::engine::general_purpose::STANDARD.decode(&base64).ok())
+        .flatten();
+    Ok(Some(CapturedPdf {
+        sheets,
+        document,
+        rotation,
+        layers,
+    }))
 }
 
-/// A PDF's pages as a print copy: each page fitted into a box the size of the printable area, a page break after
-/// each, so the sheets are its pages.
-fn pdf_copy(pages: &[String], width_css: f64, height_css: f64) -> String {
-    let mut html = format!(
-        "<!DOCTYPE html><html><head><style>html, body {{ margin: 0; background: #fff; }} \
-         .page {{ width: {width_css}px; height: {height_css}px; display: flex; justify-content: center; \
-         align-items: flex-start; break-after: page; overflow: hidden; }} \
-         .page img {{ max-width: 100%; max-height: 100%; object-fit: contain; }}</style></head><body>"
-    );
-    for page in pages {
-        html.push_str("<div class=\"page\"><img src=\"");
-        html.push_str(page);
-        html.push_str("\"></div>");
+/// A sheet with a picture (a PNG data URL) at the top and in the middle.
+fn sheet_of_picture(url: &str, width: usize, height: usize) -> Option<SheetImage> {
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(url.strip_prefix("data:image/png;base64,")?)
+        .ok()?;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
     }
-    html.push_str("</body></html>");
-    html
+    let (picture_width, picture_height) = (info.width as usize, info.height as usize);
+    let picture = print::sheet_image(&pixels, picture_width, (0, picture_height));
+    let mut rgb = vec![255; width * height * 3];
+    let shown = picture_width.min(width) * 3;
+    let left = (width - picture_width.min(width)) / 2 * 3;
+    for (row, source) in rgb
+        .chunks_exact_mut(width * 3)
+        .zip(picture.rgb.chunks_exact(picture_width * 3))
+    {
+        row[left..left + shown].copy_from_slice(&source[..shown]);
+    }
+    Some(SheetImage {
+        width,
+        height,
+        rgb,
+        ..Default::default()
+    })
 }
 
 fn rand_seed() -> u128 {
@@ -395,26 +528,24 @@ fn simplified_copy(adapter: &HubTabAdapter, core: &StubBackend, view_id: u64) ->
     ))
 }
 
-type Picture = (
-    Vec<u8>,
-    usize,
-    usize,
-    f64,
-    Vec<f64>,
-    Vec<zendia_automation::PrintTextRun>,
-);
+/// The print copy as it is laid out, in CSS pixels.
+struct CopyLayout {
+    width: f64,
+    height: f64,
+    breaks: Vec<f64>,
+    text_runs: Vec<zendia_automation::PrintTextRun>,
+    links: Vec<zendia_automation::PrintLink>,
+}
 
-/// Waits for the copy, measures it and pictures it whole.
-fn picture_copy(
+/// Waits for the copy and measures it.
+fn wait_for_copy(
     adapter: &HubTabAdapter,
     view_id: u64,
     settings: &PrintSettings,
     marker: &str,
-    width_css: f64,
-    height_css: f64,
-) -> Result<Picture, String> {
+) -> Result<CopyLayout, String> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let (layout_height, breaks, text_runs) = loop {
+    loop {
         if Instant::now() > deadline {
             return Err("The page took too long to lay out for printing".to_string());
         }
@@ -426,41 +557,153 @@ fn picture_copy(
             Duration::from_secs(15),
         ) {
             Ok(AutomationResponse::PrintLayout {
+                width,
                 height,
                 breaks,
                 marker: seen,
                 text_runs,
-                ..
+                links,
             }) if seen == marker => {
-                break (height, breaks, text_runs);
+                return Ok(CopyLayout {
+                    width,
+                    height,
+                    breaks,
+                    text_runs,
+                    links,
+                });
             }
             _ => std::thread::sleep(Duration::from_millis(250)),
         }
-    };
-    // NB: A long page is pictured less sharply rather than not at all.
-    let mut dpr = PRINT_DPR;
-    let pixels = width_css * layout_height.max(height_css) * dpr * dpr;
-    if pixels > MOST_PIXELS {
-        dpr = (MOST_PIXELS / (width_css * layout_height.max(1.0))).sqrt().max(0.75);
-        adapter.set_print_view_size(view_id, width_css, height_css, dpr);
-        std::thread::sleep(Duration::from_millis(400));
-    }
-    let request = adapter.request_screenshot(view_id, true);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(result) = adapter.take_screenshot_result(request) {
-            let (width, height, rgba) = result.ok_or("The page could not be pictured")?;
-            return Ok((rgba, width as usize, height as usize, dpr, breaks, text_runs));
-        }
-        if Instant::now() > deadline {
-            return Err("The page could not be pictured".to_string());
-        }
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
+struct CapturedCopy {
+    sheets: Vec<SheetImage>,
+    content_width_px: usize,
+    document: Option<SheetsDocument>,
+}
+
+/// Pictures the copy a few sheets at a time, cuts it between lines, and has the engine write the sheets as a PDF.
+fn capture_copy(
+    adapter: &HubTabAdapter,
+    view_id: u64,
+    settings: &PrintSettings,
+    geometry: &PageGeometry,
+    dpr: f64,
+    copy: &CopyLayout,
+) -> Result<CapturedCopy, String> {
+    let width = ((copy.width.max(geometry.content_width_css) * dpr).ceil() as u32).min(WIDEST_CAPTURE);
+    let laid_out_rows = (copy.height.max(1.0) * dpr).ceil() as usize;
+    let sheet_rows = ((geometry.content_height_css * dpr).floor() as usize).max(1);
+    if laid_out_rows > MOST_ROWS {
+        return Err(format!(
+            "The page is too long to print ({} sheets)",
+            laid_out_rows.div_ceil(sheet_rows)
+        ));
+    }
+    let breaks: Vec<usize> = copy.breaks.iter().map(|y| (y * dpr).round() as usize).collect();
+    // NB: The sheets of a long page are kept less sharp than they are pictured; the PDF has them as they are.
+    let factor = ((f64::from(width) * laid_out_rows as f64 / MOST_PIXELS).sqrt().ceil() as usize).max(1);
+    let window_rows = (MOST_PIXELS as usize / 2 / width as usize / sheet_rows).max(2) * sheet_rows;
+
+    let mut sheets = Vec::new();
+    let mut cuts: Vec<(usize, usize)> = Vec::new();
+    let mut top = 0;
+    let mut rows = laid_out_rows;
+    let mut pictured_width = width;
+    while top < rows {
+        let wanted = window_rows.min(rows - top);
+        let (part_width, part_rows, rgba) = adapter.capture_rows(view_id, width, top as u32, wanted as u32)?;
+        let part_rows = part_rows as usize;
+        if part_rows < wanted {
+            // The document may end a rounding away from where its layout does, and nowhere before that.
+            if part_rows == 0 || laid_out_rows - (top + part_rows) > (4.0 * dpr).ceil() as usize {
+                return Err(format!(
+                    "Only {} of the page's {laid_out_rows} rows could be pictured",
+                    top + part_rows
+                ));
+            }
+            rows = top + part_rows;
+        }
+        pictured_width = part_width;
+        let part_breaks: Vec<usize> = breaks.iter().filter_map(|y| y.checked_sub(top)).collect();
+        let part_width = part_width as usize;
+        let settled = print::settled_sheets(
+            print::cut_sheets(&rgba, part_width, part_rows, sheet_rows, &part_breaks),
+            top + part_rows == rows,
+        );
+        if settled.is_empty() {
+            return Err("The page could not be cut into sheets".to_string());
+        }
+        for cut in &settled {
+            let on_page = (cut.0 + top, cut.1 + top);
+            let mut sheet = print::sheet_image(&rgba, part_width, *cut);
+            sheet.text_runs = print::slice_text_runs(
+                copy.text_runs
+                    .iter()
+                    .map(|r| (r.x, r.y, r.w, r.h, r.font_size, r.text.as_str())),
+                dpr,
+                on_page,
+            );
+            sheet.links = print::slice_links(
+                copy.links.iter().map(|l| (l.x, l.y, l.w, l.h, l.url.as_str())),
+                dpr,
+                on_page,
+            );
+            sheets.push(print::reduced_sheet(sheet, factor));
+            cuts.push(on_page);
+        }
+        top = cuts.last().map_or(rows, |cut| cut.1);
+    }
+
+    let document = engine_document(adapter, view_id, settings, pictured_width, rows, &cuts)
+        // The sheets print as pictures then, with their text to be found in them.
+        .inspect_err(|error| eprintln!("zendia: printing pictures of the page: {error}"))
+        .map(SheetsDocument::Engine)
+        .ok();
+    Ok(CapturedCopy {
+        content_width_px: (geometry.content_width_css * dpr / factor as f64).round() as usize,
+        sheets,
+        document,
+    })
+}
+
+/// The sheets as the engine writes them, with their text, shapes and fonts.
+fn engine_document(
+    adapter: &HubTabAdapter,
+    view_id: u64,
+    settings: &PrintSettings,
+    width: u32,
+    rows: usize,
+    cuts: &[(usize, usize)],
+) -> Result<PdfDocument, String> {
+    let request = PageCaptureRequest {
+        sheets: cuts
+            .iter()
+            .map(|(start, end)| device_rect(0, *start as u32, width, (end - start) as u32))
+            .collect(),
+        grayscale: !settings.color,
+        ..PageCaptureRequest::new(
+            Compositing_PageCaptureFormat::Pdf,
+            Some(device_rect(0, 0, width, rows as u32)),
+        )
+    };
+    let PageCapture::Document(pdf) = adapter.capture_page(view_id, request, Duration::from_secs(180))? else {
+        return Err("The page came as a picture in place of a PDF".to_string());
+    };
+    let document = PdfDocument::read(pdf)?;
+    if document.page_count() != cuts.len() {
+        return Err(format!(
+            "The PDF of the page has {} pages in place of {}",
+            document.page_count(),
+            cuts.len()
+        ));
+    }
+    Ok(document)
+}
+
 /// A small picture of a sheet for the preview, on a white sheet of the paper's proportions.
-fn preview_png(sheet: &SheetImage, sheet_rows: usize) -> (freya::prelude::Bytes, u32, u32) {
+fn preview_png(sheet: &SheetImage, sheet_rows: usize, grayscale: bool) -> (freya::prelude::Bytes, u32, u32) {
     let scale = PREVIEW_WIDTH as f64 / sheet.width.max(1) as f64;
     let width = PREVIEW_WIDTH;
     let height = ((sheet_rows.max(sheet.height)) as f64 * scale).round().max(1.0) as usize;
@@ -472,7 +715,13 @@ fn preview_png(sheet: &SheetImage, sheet_rows: usize) -> (freya::prelude::Bytes,
             let sx = ((x as f64 / scale) as usize).min(sheet.width.saturating_sub(1));
             let src = (sy * sheet.width + sx) * 3;
             let dst = (y * width + x) * 4;
-            rgba[dst..dst + 3].copy_from_slice(&sheet.rgb[src..src + 3]);
+            let pixel = &sheet.rgb[src..src + 3];
+            if grayscale {
+                let luma = (u32::from(pixel[0]) * 299 + u32::from(pixel[1]) * 587 + u32::from(pixel[2]) * 114) / 1000;
+                rgba[dst..dst + 3].fill(luma as u8);
+            } else {
+                rgba[dst..dst + 3].copy_from_slice(pixel);
+            }
         }
     }
     let mut out = Vec::new();
@@ -491,7 +740,7 @@ fn preview_png(sheet: &SheetImage, sheet_rows: usize) -> (freya::prelude::Bytes,
 pub fn list_printers() -> Vec<String> {
     #[cfg(target_os = "windows")]
     {
-        windows_list_printers()
+        zendia_browser_core::windows_printing::list_printers()
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -512,196 +761,12 @@ pub fn list_printers() -> Vec<String> {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn windows_list_printers() -> Vec<String> {
-    use windows_sys::Win32::Graphics::Printing::{
-        EnumPrintersW, GetDefaultPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_4W,
-    };
-
-    let mut default_len: u32 = 0;
-    let default_name = unsafe {
-        GetDefaultPrinterW(std::ptr::null_mut(), &mut default_len);
-        if default_len > 1 {
-            let mut buf = vec![0u16; default_len as usize];
-            if GetDefaultPrinterW(buf.as_mut_ptr(), &mut default_len) != 0 {
-                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                Some(String::from_utf16_lossy(&buf[..end]))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-
-    let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
-    let mut needed: u32 = 0;
-    let mut returned: u32 = 0;
-    unsafe {
-        EnumPrintersW(flags, std::ptr::null_mut(), 4, std::ptr::null_mut(), 0, &mut needed, &mut returned);
-    }
-    if needed == 0 {
-        return default_name.into_iter().collect();
-    }
-    let mut buf = vec![0u8; needed as usize];
-    let ok = unsafe {
-        EnumPrintersW(
-            flags,
-            std::ptr::null_mut(),
-            4,
-            buf.as_mut_ptr(),
-            needed,
-            &mut needed,
-            &mut returned,
-        )
-    };
-    if ok == 0 {
-        return default_name.into_iter().collect();
-    }
-    let infos = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<PRINTER_INFO_4W>(), returned as usize) };
-    let mut names: Vec<String> = Vec::new();
-    for info in infos {
-        if info.pPrinterName.is_null() {
-            continue;
-        }
-        let mut len = 0usize;
-        while unsafe { *info.pPrinterName.add(len) } != 0 {
-            len += 1;
-        }
-        let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(info.pPrinterName, len) });
-        if !name.trim().is_empty() && !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    if let Some(def) = default_name
-        && let Some(pos) = names.iter().position(|n| n.eq_ignore_ascii_case(&def))
-    {
-        let item = names.remove(pos);
-        names.insert(0, item);
-    }
-    names
-}
-
-#[cfg(target_os = "windows")]
-fn windows_print_sheets(
-    printer: &str,
-    sheets: &[SheetImage],
-    settings: &PrintSettings,
-    doc_title: &str,
-) -> Result<Option<String>, String> {
-    use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DIB_RGB_COLORS, DeleteDC, GetDeviceCaps, HORZRES,
-        SRCCOPY, StretchDIBits, VERTRES,
-    };
-    use windows_sys::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
-
-    let driver: Vec<u16> = "WINSPOOL\0".encode_utf16().collect();
-    let device: Vec<u16> = printer.encode_utf16().chain(std::iter::once(0)).collect();
-    let dc = unsafe { CreateDCW(driver.as_ptr(), device.as_ptr(), std::ptr::null(), std::ptr::null()) };
-    if dc.is_null() {
-        return Err(format!("Could not open Windows printer \u{201c}{printer}\u{201d}"));
-    }
-
-    let doc_name: Vec<u16> = doc_title.encode_utf16().chain(std::iter::once(0)).collect();
-    let doc_info = DOCINFOW {
-        cbSize: std::mem::size_of::<DOCINFOW>() as i32,
-        lpszDocName: doc_name.as_ptr(),
-        lpszOutput: std::ptr::null(),
-        lpszDatatype: std::ptr::null(),
-        fwType: 0,
-    };
-
-    if unsafe { StartDocW(dc, &doc_info) } <= 0 {
-        unsafe { DeleteDC(dc) };
-        return Err(format!("Could not start print job on \u{201c}{printer}\u{201d}"));
-    }
-
-    let page_w = unsafe { GetDeviceCaps(dc, HORZRES as i32) }.max(1);
-    let page_h = unsafe { GetDeviceCaps(dc, VERTRES as i32) }.max(1);
-    let copies = settings.copies.max(1);
-
-    for _ in 0..copies {
-        for sheet in sheets {
-            if unsafe { StartPage(dc) } <= 0 {
-                unsafe {
-                    EndDoc(dc);
-                    DeleteDC(dc);
-                }
-                return Err(format!("Failed while printing to \u{201c}{printer}\u{201d}"));
-            }
-            let src_w = sheet.width as i32;
-            let src_h = sheet.height as i32;
-            if src_w > 0 && src_h > 0 && sheet.rgb.len() >= (sheet.width * sheet.height * 3) as usize {
-                // Convert RGB24 -> top-down BGRA32 (and optionally grayscale).
-                let mut bgra = vec![0u8; (sheet.width * sheet.height * 4) as usize];
-                for (px, dst) in sheet.rgb.chunks_exact(3).zip(bgra.chunks_exact_mut(4)) {
-                    if settings.color {
-                        dst[0] = px[2];
-                        dst[1] = px[1];
-                        dst[2] = px[0];
-                    } else {
-                        let luma = ((u16::from(px[0]) * 77 + u16::from(px[1]) * 150 + u16::from(px[2]) * 29) >> 8) as u8;
-                        dst[0] = luma;
-                        dst[1] = luma;
-                        dst[2] = luma;
-                    }
-                    dst[3] = 255;
-                }
-                let scale = (page_w as f64 / src_w as f64).min(page_h as f64 / src_h as f64);
-                let dst_w = ((src_w as f64 * scale).round() as i32).max(1);
-                let dst_h = ((src_h as f64 * scale).round() as i32).max(1);
-                let dst_x = (page_w - dst_w) / 2;
-                let dst_y = (page_h - dst_h) / 2;
-
-                let mut bmi: BITMAPINFO = unsafe { std::mem::zeroed() };
-                bmi.bmiHeader = BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: src_w,
-                    biHeight: -src_h, // top-down DIB
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    biSizeImage: 0,
-                    biXPelsPerMeter: 0,
-                    biYPelsPerMeter: 0,
-                    biClrUsed: 0,
-                    biClrImportant: 0,
-                };
-                unsafe {
-                    StretchDIBits(
-                        dc,
-                        dst_x,
-                        dst_y,
-                        dst_w,
-                        dst_h,
-                        0,
-                        0,
-                        src_w,
-                        src_h,
-                        bgra.as_ptr().cast(),
-                        &bmi,
-                        DIB_RGB_COLORS,
-                        SRCCOPY,
-                    );
-                }
-            }
-            unsafe { EndPage(dc) };
-        }
-    }
-
-    unsafe {
-        EndDoc(dc);
-        DeleteDC(dc);
-    }
-    Ok(Some(format!("Sent to {printer}")))
-}
-
 /// Saves job `job` as a PDF, or sends it to the printer, on a worker thread; tells the core.
 pub fn output(core: Arc<StubBackend>, job: u64, settings: PrintSettings, title: String, url: String) {
     let _ = std::thread::Builder::new()
         .name("zendia-print-output".into())
         .spawn(move || {
-            let result = output_job(job, &settings, &title, &url);
+            let result = output_job(&core, job, &settings, &title, &url);
             if let Err(error) = &result
                 && !error.is_empty()
             {
@@ -711,21 +776,63 @@ pub fn output(core: Arc<StubBackend>, job: u64, settings: PrintSettings, title: 
         });
 }
 
-fn output_job(job_id: u64, settings: &PrintSettings, title: &str, url: &str) -> Result<Option<String>, String> {
+fn pdf_of(
+    rendered: &RenderedJob,
+    chosen: &[usize],
+    sheets: &[SheetImage],
+    geometry: &PageGeometry,
+    texts: Option<&PageTexts>,
+    layout: PdfLayout,
+) -> Vec<u8> {
+    let engine_pages = rendered.document.as_ref().map(|document| EnginePages {
+        document,
+        wanted: chosen,
+    });
+    print::write_pdf(sheets, engine_pages, geometry, rendered.content_width_px, texts, layout)
+}
+
+/// A page as a PDF of its own, for Save Page As: on the paper Print is set to, with its backgrounds, and without
+/// headers and footers.
+pub fn page_as_pdf(adapter: &HubTabAdapter, core: &StubBackend, tab_id: TabId) -> Result<Vec<u8>, String> {
+    let settings = PrintSettings {
+        backgrounds: true,
+        headers_footers: false,
+        ..core.settings_of_new_print()
+    };
+    let rendered = render_job(adapter, core, tab_id, &settings)?;
+    let all: Vec<usize> = (0..rendered.sheets.len()).collect();
+    Ok(pdf_of(
+        &rendered,
+        &all,
+        &rendered.sheets,
+        &settings.geometry(),
+        None,
+        PdfLayout::default(),
+    ))
+}
+
+fn output_job(
+    core: &StubBackend,
+    job_id: u64,
+    settings: &PrintSettings,
+    title: &str,
+    url: &str,
+) -> Result<Option<String>, String> {
     let rendered = job(job_id).ok_or("The preview is gone; open Print again")?;
     let chosen = settings.chosen_pages(rendered.sheets.len(), rendered.current_page)?;
-    let sheets: Vec<SheetImage> = chosen.iter().map(|i| rendered.sheets[*i].clone()).collect();
+    let sheets = print::chosen_sheets(&rendered.sheets, &chosen);
     let texts = settings.headers_footers.then(|| PageTexts {
         title: title.to_string(),
         url: url.to_string(),
         date: today(),
+        outline: Some(text::outlined),
     });
     let geometry = settings.geometry();
     let layout = PdfLayout {
         pages_per_sheet: settings.pages_per_sheet,
         grayscale: !settings.color,
     };
-    let pdf = print::write_pdf(&sheets, &geometry, rendered.content_width_px, texts.as_ref(), layout);
+    let pdf = pdf_of(&rendered, &chosen, &sheets, &geometry, texts.as_ref(), layout);
     match &settings.destination {
         Destination::SaveAsPdf => {
             let suggested = format!("{}.pdf", crate::save_page::file_name_for_title(title, url));
@@ -739,6 +846,7 @@ fn output_job(job_id: u64, settings: &PrintSettings, title: &str, url: &str) -> 
             };
             let path = with_pdf_extension(path);
             std::fs::write(&path, &pdf).map_err(|error| format!("Could not save the PDF: {error}"))?;
+            crate::save_page::record_file(core, &path, url);
             let name = path
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -750,7 +858,19 @@ fn output_job(job_id: u64, settings: &PrintSettings, title: &str, url: &str) -> 
             #[cfg(target_os = "windows")]
             {
                 let doc_title = if title.trim().is_empty() { url } else { title };
-                return windows_print_sheets(printer, &sheets, settings, doc_title);
+                zendia_browser_core::windows_printing::print(
+                    printer,
+                    &zendia_browser_core::windows_printing::Printout {
+                        pdf: &pdf,
+                        pages: &sheets,
+                        geometry: &geometry,
+                        content_width_px: rendered.content_width_px,
+                        texts: texts.as_ref(),
+                        settings,
+                        title: doc_title,
+                    },
+                )?;
+                Ok(Some(format!("Sent to {printer}")))
             }
             #[cfg(not(target_os = "windows"))]
             {

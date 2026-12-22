@@ -86,11 +86,19 @@ struct PainterOptions {
     bool draws_text_unhinted_and_uncached { false };
 };
 
+// What a host gives a painting to, and ends the painting by destroying.
+class RasterPainterBase {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    virtual ~RasterPainterBase() = default;
+};
+
 // Paints with Skia whatever a Rust replay draws through the raster painter it is handed. It knows nothing of the
 // visual context tree, scroll offsets or frames: every value it gets is resolved for what it draws. A painter is made
 // for one painting, or for all that a 2D canvas draws, into the surface, from the matrix and the clip, and with the
 // resources that it is made with. It leaves the canvas of the surface as it found it.
-class SkiaPainter final {
+class SkiaPainter final : public RasterPainterBase {
     AK_MAKE_NONCOPYABLE(SkiaPainter);
     AK_MAKE_NONMOVABLE(SkiaPainter);
 
@@ -98,7 +106,7 @@ public:
     AK_ALLOC_WITH_KMALLOC;
 
     SkiaPainter(Gfx::PaintingSurface&, Compositing::RustFFI::CanvasAtStart const&, PainterResources const&, PainterOptions);
-    ~SkiaPainter();
+    ~SkiaPainter() override;
 
     // What the Rust replay drives the painter through.
     Compositing::RustFFI::FfiRasterPainter raster_painter();

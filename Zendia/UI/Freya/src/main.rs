@@ -14,6 +14,9 @@ use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use libipc_rust::wire::Utf8String;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use zendia::ui::liquid_glass::appearance::GlassAppearance;
 use zendia::{browser, hub, settings};
 use zendia_browser_core::profiles::{
     ActiveProfile, CliProfileFlags, StartupProfileDecision, default_registry_roots, hub_profile_id,
@@ -53,7 +56,18 @@ fn to_hub_capture_auth(
     }
 }
 
-fn ui_info(locale: &str) -> Hub_UIInfo {
+/// How long starting the Hub waits for the desktop's motion and contrast settings. The Hub is told of later answers.
+const DESKTOP_SETTINGS_WAIT: Duration = Duration::from_millis(100);
+
+/// The desktop's settings, when they didn't come in time for the Hub's start.
+type LateDesktopSettings = mpsc::Receiver<GlassAppearance>;
+
+fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
+    let asked_at = Instant::now();
+    let (answer, desktop_settings) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = answer.send(GlassAppearance::from_desktop());
+    });
     let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
     let location_authorization = has_location_source.then(|| {
         match zendia_browser_core::permissions::check_os_capture_permission(
@@ -88,10 +102,6 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let (microphone_authorization, camera_authorization) = (None, None);
 
-    let (prefers_reduced_motion, prefers_more_contrast) = {
-        let desktop = zendia::ui::liquid_glass::appearance::GlassAppearance::from_desktop();
-        (desktop.reduce_motion, desktop.increase_contrast)
-    };
     let gpu_info = freya_winit::probe_presentation_gpu();
     let presentation_gpu_device = gpu_info.as_ref().map(|info| Gfx_GpuDeviceIdentity {
         bytes: info.device_identity.to_vec(),
@@ -101,7 +111,12 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         .and_then(|info| info.render_node)
         .map(|(major, minor)| Gfx_DrmRenderNode { major, minor });
     let presentation_drm_format_modifiers = gpu_info.map(|info| info.drm_format_modifiers).unwrap_or_default();
-    Hub_UIInfo {
+    let desktop = desktop_settings
+        .recv_timeout(DESKTOP_SETTINGS_WAIT.saturating_sub(asked_at.elapsed()))
+        .ok();
+    let late_settings = desktop.is_none().then_some(desktop_settings);
+    let desktop = desktop.unwrap_or_default();
+    let info = Hub_UIInfo {
         browser_shortcuts: Vec::new(),
         ui_font_family: None,
         system_font_family: None,
@@ -124,13 +139,29 @@ fn ui_info(locale: &str) -> Hub_UIInfo {
         reports_scroll_momentum: false,
         scrolls_elastically: false,
         scrollbar_track_press_jumps: false,
-        prefers_reduced_motion,
-        prefers_more_contrast,
+        prefers_reduced_motion: desktop.reduce_motion,
+        prefers_more_contrast: desktop.increase_contrast,
         preferred_languages: vec![Utf8String::from(locale)],
         presentation_gpu_device,
         presentation_render_node,
         presentation_drm_format_modifiers,
-    }
+    };
+    (info, late_settings)
+}
+
+/// Tells the Hub the desktop's settings once they come, if they aren't what it was started with.
+fn send_late_settings(late_settings: LateDesktopSettings, mut info: Hub_UIInfo) {
+    std::thread::spawn(move || {
+        let Ok(desktop) = late_settings.recv() else {
+            return;
+        };
+        let started_with = (info.prefers_reduced_motion, info.prefers_more_contrast);
+        if (desktop.reduce_motion, desktop.increase_contrast) != started_with {
+            info.prefers_reduced_motion = desktop.reduce_motion;
+            info.prefers_more_contrast = desktop.increase_contrast;
+            hub::connection().post_or_log(server::UiInfoChanged { info });
+        }
+    });
 }
 
 struct ParsedCliArgs {
@@ -426,7 +457,9 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
     }
     let locale = system_locale();
     // NB: The Hub takes the same arguments as the Qt UI does, such as the URLs to open and the profile to use.
-    let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, ui_info(&locale), &hub_extra_env)?;
+    let (info, late_settings) = ui_info(&locale);
+    let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, info.clone(), &hub_extra_env)?;
+    zendia::perf::mark("hub_spawned");
 
     let (sender, receiver) = async_channel::unbounded();
     let connection = HubConnection::new(socket, move |incoming| {
@@ -445,6 +478,8 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
             return Err(format!("the Hub did not start: {error} ({status})").into());
         }
     };
+
+    zendia::perf::mark("hub_ready");
 
     let data_directory = PathBuf::from(String::from_utf8_lossy(&state.data_directory.0).into_owned());
     let config_directory = PathBuf::from(String::from_utf8_lossy(&state.config_directory.0).into_owned());
@@ -493,6 +528,9 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
         load_extensions: cli.load_extensions.clone(),
         auto_accept_extension_prompts: cli.auto_accept_extension_prompts,
     });
+    if let Some(late_settings) = late_settings {
+        send_late_settings(late_settings, info);
+    }
     Ok(Some(child))
 }
 
@@ -530,6 +568,7 @@ fn main() {
         }));
     }
 
+    zendia::perf::mark("main");
     let cli = parse_cli_args();
     let mut hub_process = match connect_to_hub(&cli) {
         Ok(Some(process)) => process,
@@ -548,8 +587,12 @@ fn main() {
     // Touchpad pinch on X11, which winit doesn't read.
     zendia::ui::page::x11_pinch::start();
 
+    let mut launch_config = LaunchConfig::new();
+    if zendia::perf::enabled() {
+        launch_config = launch_config.with_plugin(zendia::perf::PerfPlugin::default());
+    }
     launch(
-        LaunchConfig::new()
+        launch_config
             .with_pinch_handler(|delta, phase, cursor, modifiers| {
                 zendia::ui::page::gestures::dispatch_pinch_gesture_immediate(
                     zendia::ui::page::gestures::RawPinchGesture {
@@ -599,21 +642,25 @@ fn main() {
             .with_window(browser::primary_window_config()),
     );
 
+    zendia::perf::mark("windows_closed");
+
     // Cleanly flush profile state and stop background services now that every OS window has closed.
     browser::shutdown_runtime();
+    zendia::perf::mark("services_stopped");
 
     // NB: The Hub ends by itself once its connection to the UI closes, but that connection lives in a static for as
     //     long as this process does: close it, then wait. A Hub that is still there after 5 s is stopped.
     hub::connection().shutdown();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while matches!(hub_process.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     if matches!(hub_process.try_wait(), Ok(None)) {
         eprintln!("zendia: the Hub did not exit after its connection closed; stopping it");
         let _ = hub_process.kill();
         let _ = hub_process.wait();
     }
+    zendia::perf::mark("hub_stopped");
 
     if let Some(relaunch) = zendia::updater::take_pending_relaunch() {
         #[cfg(target_os = "windows")]

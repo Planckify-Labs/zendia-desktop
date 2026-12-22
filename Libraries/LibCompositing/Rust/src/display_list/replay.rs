@@ -522,6 +522,18 @@ pub trait CompositedContexts {
         canvas_matrix: &FloatMatrix4x4,
         visible_device_rect: IntRect,
     ) -> Option<ResolvedCompositedContext>;
+
+    /// Zendia: replays the frame of the child context straight into what the replay draws into, in place of a frame of
+    /// it that `resolve` answers, where the replay writes a document that holds no frames. Answers false where it did not.
+    fn replay_in_place(
+        &self,
+        _child_context_id: u64,
+        _destination_rect: FloatRect,
+        _canvas_matrix: &FloatMatrix4x4,
+        _visible_device_rect: IntRect,
+    ) -> bool {
+        false
+    }
 }
 
 /// The contexts of a replay that draws no other context.
@@ -1519,6 +1531,8 @@ fn play_record_resolving_frame_state<'t, Painter: ReplayPainter + ?Sized>(
                 font_smoothing: command.font_smoothing,
                 lcd_antialiased: canvas.draws_glyph_run_with_lcd_antialiasing(&command),
                 stroke_width: command.stroke_width,
+                text: Span::new(span_bytes(payload, command.text)),
+                text_clusters: span_of_validated_values(payload, command.text_clusters),
             };
             let paint = Paint::new(PaintSource::Color(command.color));
             draw_glyph_run_along_orientation(canvas, &draw, &paint, command.rect, command.orientation);
@@ -1589,6 +1603,14 @@ fn play_record_resolving_frame_state<'t, Painter: ReplayPainter + ?Sized>(
                 dst_rect.y = dst_rect.y.round();
                 dst_rect.width = dst_rect.width.round();
                 dst_rect.height = dst_rect.height.round();
+            }
+            if context.frame.composited_contexts.replay_in_place(
+                command.child_context_id.0,
+                dst_rect,
+                &canvas.matrix(),
+                canvas.visible_rect(),
+            ) {
+                return;
             }
             let Some(resolved_context) = context.frame.composited_contexts.resolve(
                 command.child_context_id.0,

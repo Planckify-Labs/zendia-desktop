@@ -1,4 +1,5 @@
 #include <LibCompositing/Types.h>
+#include <LibCore/AnonymousBuffer.h>
 #include <LibGfx/DrmRenderNode.h>
 #include <LibGfx/GpuDeviceIdentity.h>
 #include <LibGfx/ShareableBitmap.h>
@@ -9,4 +10,7 @@ endpoint CompositorControlClient
     // render node through which other processes reach it, where the system has them.
     gpu_device_reported(Optional<Gfx::GpuDeviceIdentity> identity, Optional<Gfx::DrmRenderNode> render_node) =|
     did_take_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot) =|
+
+    // Zendia: the document zendia_take_vector_screenshot() asked for, or none if it was not taken.
+    zendia_did_take_vector_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer> document) =|
 }

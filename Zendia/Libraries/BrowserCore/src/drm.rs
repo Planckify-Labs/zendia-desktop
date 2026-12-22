@@ -1050,6 +1050,19 @@ mod tests {
         assert_eq!(parse_omaha_response(body).unwrap(), OmahaCheckResult::UpToDate);
     }
 
+    /// Where a package has the module of this system.
+    fn module_path() -> &'static str {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "aarch64") => "_platform_specific/win_arm64/widevinecdm.dll",
+            ("windows", "x86") => "_platform_specific/win_x86/widevinecdm.dll",
+            ("windows", _) => "_platform_specific/win_x64/widevinecdm.dll",
+            ("macos", "aarch64") => "_platform_specific/mac_arm64/libwidevinecdm.dylib",
+            ("macos", _) => "_platform_specific/mac_x64/libwidevinecdm.dylib",
+            (_, "aarch64") => "_platform_specific/linux_arm64/libwidevinecdm.so",
+            _ => "_platform_specific/linux_x64/libwidevinecdm.so",
+        }
+    }
+
     #[test]
     fn installs_crx3_verifies_sha256_and_persists_metadata() {
         let manifest = br#"{
@@ -1060,11 +1073,7 @@ mod tests {
         }"#;
         let zip = build_test_zip(&[
             ("manifest.json", manifest, true),
-            (
-                "_platform_specific/linux_x64/libwidevinecdm.so",
-                b"\x7fELF-fake-cdm",
-                true,
-            ),
+            (module_path(), b"\x7fELF-fake-cdm", true),
         ]);
         let crx = wrap_crx3(&zip);
         let expected_hash = sha256_hex(&crx);
@@ -1146,14 +1155,8 @@ mod tests {
         let manifest_old =
             br#"{"version":"4.10.2800.0","x-cdm-codecs":"avc1","x-cdm-supported-encryption-schemes":["cenc"]}"#;
         let manifest_new = br#"{"version":"4.10.3112.0","x-cdm-codecs":"vp8,vp09,avc1,av01","x-cdm-supported-encryption-schemes":["cenc","cbcs"]}"#;
-        let zip_old = build_test_zip(&[
-            ("manifest.json", manifest_old, false),
-            ("_platform_specific/linux_x64/libwidevinecdm.so", b"old", false),
-        ]);
-        let zip_new = build_test_zip(&[
-            ("manifest.json", manifest_new, false),
-            ("_platform_specific/linux_x64/libwidevinecdm.so", b"new", false),
-        ]);
+        let zip_old = build_test_zip(&[("manifest.json", manifest_old, false), (module_path(), b"old", false)]);
+        let zip_new = build_test_zip(&[("manifest.json", manifest_new, false), (module_path(), b"new", false)]);
         extract_zip_to_dir(&zip_old, &tmp.join("4.10.2800.0")).unwrap();
         extract_zip_to_dir(&zip_new, &tmp.join("4.10.3112.0")).unwrap();
         let (found, _) = find_installed_cdm_in_root(&tmp).expect("shared cdm found");

@@ -18,6 +18,7 @@
 #include <AK/Variant.h>
 #include <AK/WeakPtr.h>
 #include <LibCompositing/Forward.h>
+#include <LibCompositing/PageCapture.h>
 #include <LibCompositing/Types.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibCore/EventLoop.h>
@@ -508,6 +509,8 @@ public:
     // Asks the Compositor for a screenshot that the page names the context and area of once it is sent the request. The
     // callback is called once the Compositor answers, or the page's process says it won't name them, or goes away.
     Compositing::ScreenshotRequestId request_screenshot(WebContentPage&, Function<void(Optional<Gfx::ShareableBitmap>)>);
+    // Zendia: the same, answered with a document.
+    Compositing::ScreenshotRequestId request_vector_screenshot(WebContentPage&, Compositing::VectorScreenshot, Function<void(Optional<Core::AnonymousBuffer>)>);
     void cancel_screenshot(Compositing::ScreenshotRequestId);
     void web_content_did_cancel_screenshot(WebContentClient&, Compositing::ScreenshotRequestId);
     bool handle_and_dispatch_key_event_in_compositor(Web::CompositorContextId, Web::KeyEvent const&, bool allow_keyboard_scroll);
@@ -974,11 +977,15 @@ private:
         WeakPtr<WebContentClient> client;
         Web::PageId page_id;
         Function<void(Optional<Gfx::ShareableBitmap>)> callback;
+        // Zendia: what to write the screenshot as, where it was asked for as a document.
+        Optional<Compositing::VectorScreenshot> vector {};
     };
     void ask_compositor_for_screenshot(Compositing::ScreenshotRequestId, i32 web_content_connection_id);
     void did_take_screenshot(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>);
+    void did_take_vector_screenshot(Compositing::ScreenshotRequestId, Optional<Core::AnonymousBuffer>);
     void fail_screenshots_of_closed_web_content_clients();
     HashMap<Compositing::ScreenshotRequestId, PendingScreenshot> m_pending_screenshots;
+    HashMap<Compositing::ScreenshotRequestId, Function<void(Optional<Core::AnonymousBuffer>)>> m_vector_screenshot_callbacks;
     u64 m_next_screenshot_request_id { 1 };
 
     struct WebDriverScreenshotCommand {

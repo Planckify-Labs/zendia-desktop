@@ -12147,3 +12147,9 @@ fn with_plugin_keymaps(user_json: Option<&str>, keymaps: &[(String, String, Stri
     }
     Some(root.to_string())
 }
+
+/// A path as Linux writes it, for tests whose folders are made up: Windows joins paths with its own separator.
+#[cfg(test)]
+fn with_slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}

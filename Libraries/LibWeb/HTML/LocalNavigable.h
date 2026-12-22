@@ -335,7 +335,8 @@ public:
     // Commits the frame that brings the compositor context up to date to the render owner, which presents it beside the
     // event loop: a new display list, or what changed for the one it has. Answers whether it committed one.
     bool commit_frame(PaintConfig);
-    void paint_next_frame();
+    void paint_next_frame(bool records_text = false);
+    void paint_next_frame_for_screenshot(bool records_text);
     // Commits a frame that sends the compositor the render state's visual context tree, whose structure the display
     // list the compositor has was not recorded against, for a test of the compositor.
     void commit_mismatched_visual_context_tree_for_testing();

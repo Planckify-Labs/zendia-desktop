@@ -21,7 +21,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 use zendia_automation::{AUTOMATION_WORLD_NAME, AutomationRequest, build_eval_script};
 use zendia_service::{ServiceConnection, spawn_service, verify_service_handshake};
@@ -314,6 +314,86 @@ fn live_vim_automation_visual_and_input_latency() {
         i2_dt < Duration::from_millis(250),
         "InputChoose regression: took {i2_dt:?} (expected <250ms)"
     );
+}
+
+/// A Hub that crashes as it exits leaves its temporary profile behind and spends a second on a crash dump.
+#[test]
+fn live_hub_exits_cleanly_with_a_media_session() {
+    let Some(hub_path) = find_hub_executable() else {
+        eprintln!("skipping: ladybird-hub not built");
+        return;
+    };
+    let (url, _srv) = spawn_local_http_server(
+        "<!doctype html><audio loop></audio><script>\
+         const seconds = 20, wav = new DataView(new ArrayBuffer(44 + 8000 * seconds));\
+         const text = (at, value) => [...value].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)));\
+         text(0, 'RIFF'); wav.setUint32(4, wav.byteLength - 8, true); text(8, 'WAVEfmt '); wav.setUint32(16, 16, true);\
+         wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, 8000, true);\
+         wav.setUint32(28, 8000, true); wav.setUint16(32, 1, true); wav.setUint16(34, 8, true); text(36, 'data');\
+         wav.setUint32(40, 8000 * seconds, true); new Uint8Array(wav.buffer, 44).fill(128);\
+         document.querySelector('audio').src = URL.createObjectURL(new Blob([wav.buffer], { type: 'audio/wav' }));\
+         navigator.mediaSession.metadata = new MediaMetadata({ title: 'Silence' });</script>"
+            .to_string(),
+    );
+    let (mut hub, socket) =
+        spawn_hub(&hub_path, &["--temporary-profile".to_string()], test_ui_info()).expect("spawn hub");
+    let (sender, incoming) = mpsc::channel();
+    let connection = HubConnection::new(socket, move |message| {
+        let _ = sender.send(message);
+    })
+    .expect("HubConnection");
+    connection.send_sync(server::Initialize).expect("Initialize");
+    connection.post(server::UiDidStart).expect("UiDidStart");
+    let view_id = connection
+        .send_sync(server::CreateView {
+            request: test_new_view_request(true),
+        })
+        .expect("CreateView")
+        .view_id;
+    connection
+        .post(server::ViewLoad {
+            view_id,
+            url: Some(URL_URL::from_serialization(url.clone())),
+            history_behavior: Web_Bindings_NavigationHistoryBehavior::Auto,
+        })
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut has_session = false;
+    while !has_session && Instant::now() < deadline {
+        let Ok(Incoming::Message(message)) = incoming.recv_timeout(Duration::from_millis(100)) else {
+            continue;
+        };
+        match *message {
+            HubMessage::ViewLoadFinish(client::ViewLoadFinish { url: loaded, .. }) if loaded.as_str() == url => {
+                connection
+                    .post(server::ViewEmbedderMessage {
+                        view_id,
+                        request_id: 1,
+                        world: Utf8String::from(format!("{AUTOMATION_WORLD_NAME}#activation")),
+                        script: Utf8String::from("document.querySelector('audio').play()"),
+                    })
+                    .unwrap();
+            }
+            HubMessage::ZendiaViewMediaSessionUpdate(_) => has_session = true,
+            _ => {}
+        }
+    }
+
+    connection.shutdown();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = hub.try_wait().expect("wait for the Hub") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = hub.kill();
+            panic!("the Hub did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(has_session, "the page's media session never reached the UI");
+    assert!(status.success(), "the Hub crashed as it exited: {status}");
 }
 
 #[test]
@@ -791,6 +871,10 @@ fn run_cgx_suite(
     wait_secs: u64,
     done_marker: &str,
 ) -> Vec<String> {
+    // The suites' pages have the server's port in them, so only one suite can run at a time.
+    static SERVER_PORT: Mutex<()> = Mutex::new(());
+    let _port = SERVER_PORT.lock().unwrap_or_else(|error| error.into_inner());
+
     let log_path = std::env::temp_dir().join(format!("zendia-live-suite-{}-{}.jsonl", std::process::id(), wait_secs));
     let _ = std::fs::remove_file(&log_path);
     let py = std::process::Command::new("python3")

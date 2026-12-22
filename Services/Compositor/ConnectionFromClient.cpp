@@ -24,6 +24,9 @@ ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transpo
     m_compositor_state->on_screenshot_taken = [this](Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot) {
         async_did_take_screenshot(request_id, move(screenshot));
     };
+    m_compositor_state->on_vector_screenshot_taken = [this](Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer> document) {
+        async_zendia_did_take_vector_screenshot(request_id, move(document));
+    };
 }
 
 void ConnectionFromClient::die()
@@ -120,6 +123,16 @@ void ConnectionFromClient::take_screenshot(i32 web_content_connection_id, Compos
         return;
     }
     m_compositor_state->request_screenshot(request_id, **connection);
+}
+
+void ConnectionFromClient::zendia_take_vector_screenshot(i32 web_content_connection_id, Compositing::ScreenshotRequestId request_id, Compositing::PageCaptureFormat format, Vector<Gfx::IntRect> sheets, bool grayscale, float device_pixels_per_unit)
+{
+    auto connection = m_web_content_connections.get(web_content_connection_id);
+    if (!connection.has_value() || (format != Compositing::PageCaptureFormat::Pdf && format != Compositing::PageCaptureFormat::Svg)) {
+        async_zendia_did_take_vector_screenshot(request_id, {});
+        return;
+    }
+    m_compositor_state->request_vector_screenshot(request_id, **connection, { format, move(sheets), grayscale, device_pixels_per_unit });
 }
 
 void ConnectionFromClient::cancel_screenshot(Compositing::ScreenshotRequestId request_id)

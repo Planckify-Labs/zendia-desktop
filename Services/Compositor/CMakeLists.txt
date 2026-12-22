@@ -10,6 +10,7 @@ set(SOURCES
     DrawnResources.cpp
     FontSkia.cpp
     GainMapSkia.cpp
+    GrayscaleCanvas.cpp
     ConnectionFromClient.cpp
     ConnectionFromPresentation.cpp
     ConnectionFromWebContent.cpp
@@ -20,6 +21,8 @@ set(SOURCES
     SkiaBackendContext.cpp
     SkiaPainter.cpp
     SkiaUtils.cpp
+    SvgPainter.cpp
+    VectorScreenshot.cpp
     VideoFrameHolds.cpp
     VideoFrameSkia.cpp
     VideoFrameView.cpp
@@ -47,6 +50,9 @@ test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME compositor_core)
 add_library(compositorservice STATIC ${SOURCES} ${GENERATED_SOURCES})
 ladybird_generated_sources(compositorservice)
 
+# Derives from a canvas of Skia, which is built without run-time type information.
+set_source_files_properties(GrayscaleCanvas.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_FRONTEND_VARIANT:MSVC>,/GR-,-fno-rtti>")
+
 add_executable(Compositor main.cpp)
 
 if (LINUX)
@@ -61,7 +67,7 @@ target_include_directories(compositorservice PRIVATE ${LADYBIRD_SOURCE_DIR}/Serv
 target_link_libraries(Compositor PRIVATE compositorservice LibCore LibGfx LibMain LibPlatformFeatures LibSandbox)
 # ANGLE must precede Skia so macOS GLES symbols bind to ANGLE rather than the
 # OpenGL framework pulled in by Skia.
-target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderClient LibIPC LibMediaCodecs LibCompositing compositor_core ${ANGLE_TARGETS} skia)
+target_link_libraries(compositorservice PRIVATE LibCore LibGfx LibImageDecoderClient LibIPC LibMediaCodecs LibCompositing LibThreading compositor_core ${ANGLE_TARGETS} skia)
 
 if (HAS_FONTCONFIG)
     target_link_libraries(compositorservice PRIVATE Fontconfig::Fontconfig)

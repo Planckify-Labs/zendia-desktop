@@ -13,6 +13,8 @@
 //! [`use_glass_appearance`], which also folds in the window's real focus. [`GlassAppearance::from_desktop`] reads what
 //! the desktop says about contrast and motion.
 
+use std::sync::Mutex;
+
 use freya::prelude::*;
 
 /// The person's glass settings.
@@ -75,6 +77,10 @@ impl GlassAppearance {
     /// call it off the UI thread ([`use_desktop_glass_appearance`] does).
     pub fn from_desktop() -> Self {
         let mut appearance = Self::default();
+        // NB: One question at a time, over all who ask (the Hub's start and the first window do at once): a slow portal
+        //     that answers in turn would take longer than the deadline for the last of them, and that answer be lost.
+        static ASKING: Mutex<()> = Mutex::new(());
+        let _turn = ASKING.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(contrast) = desktop::high_contrast() {
             appearance.increase_contrast = contrast;
         }

@@ -26,7 +26,9 @@
 #include <Compositor/VideoPresentationClient.h>
 #include <LibCompositing/DisplayList/DisplayListResources.h>
 #include <LibCompositing/Forward.h>
+#include <LibCompositing/PageCapture.h>
 #include <LibCompositing/Types.h>
+#include <LibCore/AnonymousBuffer.h>
 #include <LibCore/Forward.h>
 #include <LibGfx/Point.h>
 #include <LibGfx/Rect.h>
@@ -101,14 +103,17 @@ public:
     // A screenshot for the Browser of a context of the client, which names the context and area once it has handed over
     // their frames. The Browser is answered through on_screenshot_taken.
     void request_screenshot(Compositing::ScreenshotRequestId, ConnectionFromWebContent& client);
+    // Zendia: the same, written as a document, which the Browser is answered with through on_vector_screenshot_taken.
+    void request_vector_screenshot(Compositing::ScreenshotRequestId, ConnectionFromWebContent& client, Compositing::VectorScreenshot);
     // Has each process that owns a descendant of the context in another process paint it, along with whatever lies below
     // it, and tells the client once every one of them has handed over its frames, or gone away. Only a screenshot that
     // the Browser asked the client for, of a context the client owns, has them paint.
-    void prepare_remote_descendants_for_screenshot(ConnectionFromWebContent& client, Compositing::ScreenshotRequestId, Web::CompositorContextId);
+    void prepare_remote_descendants_for_screenshot(ConnectionFromWebContent& client, Compositing::ScreenshotRequestId, Web::CompositorContextId, bool records_text);
     void screenshot_frame_ready(ConnectionFromWebContent& client, Compositing::ScreenshotRequestId, Web::CompositorContextId, Gfx::IntSize, Gfx::IntPoint origin);
     void cancel_screenshot(Compositing::ScreenshotRequestId);
     void did_paint_contexts_for_screenshot(ConnectionFromWebContent& painter, u64 preparation_id);
     Function<void(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>)> on_screenshot_taken;
+    Function<void(Compositing::ScreenshotRequestId, Optional<Core::AnonymousBuffer>)> on_vector_screenshot_taken;
     Optional<Gfx::ShareableBitmap> take_frame_snapshot(Web::CompositorContextId);
     void presented_bitmap_ready_to_paint(Web::CompositorContextId, i32 bitmap_id);
 
@@ -240,6 +245,10 @@ private:
     void finish_screenshot(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>);
     // The screenshots waiting for their clients to name their frames.
     HashMap<Compositing::ScreenshotRequestId, WebContentClientId> m_requested_screenshots;
+    // Zendia: what to write the screenshots as that were asked for as documents, until they are answered.
+    HashMap<Compositing::ScreenshotRequestId, Compositing::VectorScreenshot> m_vector_screenshots;
+    void paint_vector_screenshot(ScreenshotFrame const&, Compositing::VectorScreenshot const&);
+    void finish_vector_screenshot(Compositing::ScreenshotRequestId, Optional<Core::AnonymousBuffer>);
     struct ScreenshotPreparation {
         WebContentClientId requester;
         Compositing::ScreenshotRequestId request_id;

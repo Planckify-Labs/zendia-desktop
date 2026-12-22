@@ -11,3 +11,8 @@ command running end to end. Tests of a single crate stay in that crate. The cgx-
   they drifted, every `tabs.create` failed and AdGuard stayed on "Loading extension..." for good. Run it after changing
   `UI/Freya/src/extensions.rs`, tab views in `hub_adapter.rs`, or cgx-webext. Build every binary first
   (`cargo build --release --workspace --bins`): `zendia` runs the `zendia-extension-server` beside it.
+
+## Performance
+
+`Performance/perf.py` measures start-up, UI response, smoothness, pages, memory, idle use, Speedometer and size on a hidden
+desktop, and compares two measurements. The baseline is in `Performance/Results`. See `Documentation/Performance.md`.

@@ -383,6 +383,7 @@ private:
 
     virtual void take_document_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, bool from_the_viewport) override;
     virtual void take_dom_node_screenshot(Web::PageId page_id, Compositing::ScreenshotRequestId, Web::UniqueNodeID node_id) override;
+    virtual void zendia_capture_page(Web::PageId page_id, Compositing::ScreenshotRequestId, bool from_the_viewport, Optional<Gfx::IntRect> area, bool as_document) override;
     virtual void screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId) override;
 
     virtual void request_internal_page_info(Web::PageId page_id, WebView::PageInfoType) override;

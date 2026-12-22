@@ -36,4 +36,10 @@ void CompositorClient::did_take_screenshot(Compositing::ScreenshotRequestId requ
         on_screenshot_taken(request_id, move(screenshot));
 }
 
+void CompositorClient::zendia_did_take_vector_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer> document)
+{
+    if (on_vector_screenshot_taken)
+        on_vector_screenshot_taken(request_id, move(document));
+}
+
 }

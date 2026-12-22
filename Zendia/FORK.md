@@ -152,6 +152,66 @@ renderer's document screenshot, as `take_screenshot` does.
 - `Services/Hub/HubServer.ipc`
 - `UI/Qt/HubConnection.h`
 
+### Pages captured as documents (seam)
+
+`zendia_capture_page` / `zendia_page_captured` capture any part of a page as a bitmap, a PDF or an SVG, for Print, Save
+Page As, the screenshot tool and the inspector's Save SVG. Three limits of the engine's own screenshots are why:
+
+- A screenshot is at most 16,384 pixels a side (`Web::maximum_screenshot_dimension`) and leaves out the rest without
+  saying so. A capture takes an area, so a long page is pictured a part at a time.
+- A bitmap has no text. The Compositor replays the display list into Skia's PDF backend (`PdfTarget`) or an SVG writer
+  (`SvgPainter`), so text and shapes stay what they are. Both are `VectorTarget`s, which the replay draws straight into
+  through `FfiRasterPainter`: no tiles, no GPU, and iframes in place (`CompositedContexts::replay_in_place`).
+- A tab whose page was swapped during a screenshot answered no later one.
+
+Glyphs alone do not say what they stand for: a font names no character for joined Arabic letters, conjuncts and many
+ligatures, and says U+2F47 for U+65E5. So the frame painted for a document records the text of each glyph run with it
+(`PaintConfig::records_text`, `DrawGlyphRun::text` and `text_clusters`; empty in every other frame). Skia writes it into
+the PDF, and the SVG writer puts it over the outlines as unseen `<text>`. The processes that paint the frames of other
+sites are told to record it as well (`records_text` of `prepare_remote_descendants_for_screenshot` and
+`paint_contexts_for_screenshot`).
+
+A PDF tab prints its document, not a capture: `pdfjs-zendia-print.mjs`, which the viewer loads, has pdf.js draw the
+pages for the preview and write the document, and `BrowserCore/src/pdf_tab.rs` puts its pages onto the sheets.
+
+A document is recorded on the Compositor's main thread and written on a thread of its own. One that would pass 128 MiB
+is given up with an error. The SVG writer began as a port of the one in steren's fork of Ladybird (BSD-2-Clause) onto
+the raster painter. Skia needs its `pdf` and `jpeg` features, which `vcpkg.json` asks for.
+
+- `Base/res/ladybird/pdfjs/pdfjs-zendia-print.mjs` (new), `pdfjs-ladybird-transport.mjs` (loads it)
+- `Libraries/LibCompositing/PageCapture.h` (new)
+- `Libraries/LibCompositing/Rust/src/display_list/commands.rs`, `replay.rs`, `validate.rs`, `Rust/src/host/replay.rs`
+- `Libraries/LibWeb/Compositor/CompositorConnection.cpp`, `CompositorConnection.h`, `CompositorHost.cpp`,
+  `CompositorHost.h`
+- `Libraries/LibWeb/HTML/LocalNavigable.cpp`, `LocalNavigable.h`, `PaintConfig.h`
+- `Libraries/LibWeb/Page/Page.cpp`, `Page.h`
+- `Libraries/LibWeb/Painting/PaintingRustBridge.cpp`
+- `Libraries/LibWeb/Rust/src/painting/display_list/recorder.rs`, `host/paint.rs`, `record/frame_inputs.rs`,
+  `record/inputs.rs`, `record/paint/text.rs`
+- `Libraries/LibWebCommon/Page/Screenshot.h`
+- `Libraries/LibWebView/Application.cpp`, `Application.h`
+- `Libraries/LibWebView/CompositorClient.cpp`, `CompositorClient.h`
+- `Libraries/LibWebView/ViewImplementation.cpp`, `ViewImplementation.h`
+- `Services/Compositor/CMakeLists.txt`
+- `Services/Compositor/CompositorControlClient.ipc`, `CompositorControlServer.ipc`
+- `Services/Compositor/CompositorState.cpp`, `CompositorState.h`
+- `Services/Compositor/CompositorWebContentClient.ipc`, `CompositorWebContentServer.ipc`
+- `Services/Compositor/ConnectionFromClient.cpp`, `ConnectionFromClient.h`
+- `Services/Compositor/ConnectionFromWebContent.cpp`, `ConnectionFromWebContent.h`
+- `Services/Compositor/Forward.h`
+- `Services/Compositor/GrayscaleCanvas.cpp`, `GrayscaleCanvas.h` (new)
+- `Services/Compositor/PaintingSurface.cpp`, `PaintingSurface.h`
+- `Services/Compositor/Rust/src/core/mod.rs`, `core/presenting.rs`, `ffi.rs`, `overlays.rs`
+- `Services/Compositor/SkiaPainter.cpp`, `SkiaPainter.h`
+- `Services/Compositor/SvgPainter.cpp`, `SvgPainter.h` (new)
+- `Services/Compositor/VectorScreenshot.cpp`, `VectorScreenshot.h` (new)
+- `Services/Hub/HubClient.ipc`, `HubServer.ipc`, `Operations.cpp`, `Rust/src/commands.rs`
+- `Services/WebContent/ConnectionFromClient.cpp`, `ConnectionFromClient.h`, `WebContentServer.ipc`
+- `UI/Qt/HubConnection.h`
+- `UI/cmake/ResourceFiles.cmake`
+- `Tests/Compositor/CMakeLists.txt`, `TestVectorScreenshot.cpp` (new)
+- `vcpkg.json`
+
 ### Clearing one site's data (seam)
 
 `zendia_site_data_info` / `zendia_clear_site_data`, `Application::clear_site_data`, `CookieJar::expire_cookies_for_domain`

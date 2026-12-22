@@ -30,6 +30,7 @@ use hub_protocol::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::address_bar::SearchEngine;
@@ -41,7 +42,58 @@ use zendia_browser_core::tab_source::{PointerEventKind, PointerStep, TabSource, 
 use zendia_browser_core::vim_keys::{FieldEdit, VimCommand};
 
 /// A screenshot answer: width, height and RGBA pixels.
-type ScreenshotPixels = (u32, u32, Vec<u8>);
+pub type ScreenshotPixels = (u32, u32, Vec<u8>);
+
+/// A page as [`HubTabAdapter::capture_page`] gives it.
+pub enum PageCapture {
+    Picture(ScreenshotPixels),
+    /// A PDF or an SVG.
+    Document(Vec<u8>),
+}
+
+/// What of a page to capture, in device pixels, and as what.
+pub struct PageCaptureRequest {
+    pub format: Compositing_PageCaptureFormat,
+    /// `area` is measured from the corner of what is scrolled into view, not from the top of the document.
+    pub from_the_viewport: bool,
+    /// Everything there is when `None`. What lies outside the page is left out.
+    pub area: Option<Gfx_IntRect>,
+    /// The parts of the area that are the pages of a PDF; one page of all of it when empty.
+    pub sheets: Vec<Gfx_IntRect>,
+    pub grayscale: bool,
+    /// The device pixels that one unit of an SVG is.
+    pub device_pixels_per_unit: f32,
+}
+
+impl PageCaptureRequest {
+    pub fn new(format: Compositing_PageCaptureFormat, area: Option<Gfx_IntRect>) -> Self {
+        Self {
+            format,
+            from_the_viewport: false,
+            area,
+            sheets: Vec::new(),
+            grayscale: false,
+            device_pixels_per_unit: 1.0,
+        }
+    }
+}
+
+pub fn device_rect(x: u32, y: u32, width: u32, height: u32) -> Gfx_IntRect {
+    let pixels = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+    Gfx_IntRect {
+        x: pixels(x),
+        y: pixels(y),
+        width: pixels(width),
+        height: pixels(height),
+    }
+}
+
+/// The engine pictures at most 16,384 pixels a side at once (`Web::maximum_screenshot_dimension`), and leaves out
+/// what is past them.
+pub const WIDEST_CAPTURE: u32 = 16_384;
+const MOST_ROWS_PER_CAPTURE: u32 = 8_192;
+/// As large as a picture of a whole page may get (480 MB of RGBA).
+const MOST_PIXELS_OF_A_PICTURE: u64 = 120_000_000;
 
 struct QueuedPointerAction {
     view_id: u64,
@@ -219,6 +271,8 @@ pub struct HubTabAdapter {
     pending_permission_prompts: Mutex<Vec<PendingPermissionPrompt>>,
     /// Screenshot tool captures: request id -> RGBA, or `None` when the Hub could not take it.
     screenshot_results: Mutex<HashMap<u64, Option<ScreenshotPixels>>>,
+    /// Who waits for the captures of [`HubTabAdapter::capture_page`].
+    page_captures: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<PageCapture>>>>,
     /// The screenshot tool's latest hover box: `(request number, box in viewport CSS pixels)`.
     element_box: Arc<Mutex<(u64, Option<[f32; 4]>)>>,
     /// Reactive UI observer notified whenever `pending_permission_prompts` changes.
@@ -297,6 +351,7 @@ impl HubTabAdapter {
             agent_ui_views: Mutex::new(HashMap::new()),
             pending_permission_prompts: Mutex::new(Vec::new()),
             screenshot_results: Mutex::new(HashMap::new()),
+            page_captures: Mutex::new(HashMap::new()),
             element_box: Arc::new(Mutex::new((0, None))),
             permission_prompts_observer: Mutex::new(None),
             dictation_text_sink: Mutex::new(None),
@@ -825,6 +880,140 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&request_id)
+    }
+
+    /// Has the Hub picture a page, or write it as a document, and waits for it. Not for the UI thread.
+    pub fn capture_page(
+        &self,
+        view_id: u64,
+        request: PageCaptureRequest,
+        timeout: Duration,
+    ) -> Result<PageCapture, String> {
+        static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
+        let request_id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let captures = || self.page_captures.lock().unwrap_or_else(|error| error.into_inner());
+        captures().insert(request_id, sender);
+        hub::connection().post_or_log(server::ZendiaCapturePage {
+            view_id,
+            request_id,
+            format: request.format,
+            from_the_viewport: request.from_the_viewport,
+            area: request.area,
+            sheets: request.sheets,
+            grayscale: request.grayscale,
+            device_pixels_per_unit: request.device_pixels_per_unit,
+        });
+        let answer = receiver.recv_timeout(timeout);
+        captures().remove(&request_id);
+        match answer {
+            Ok(Some(capture)) => Ok(capture),
+            Ok(None) => Err("The page could not be captured".to_string()),
+            Err(_) => Err("The page took too long to be captured".to_string()),
+        }
+    }
+
+    /// The Hub's answer to [`Self::capture_page`].
+    pub fn on_page_captured(&self, request_id: u64, capture: Option<PageCapture>) {
+        let waiting = self
+            .page_captures
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&request_id);
+        if let Some(waiting) = waiting {
+            let _ = waiting.send(capture);
+        }
+    }
+
+    /// Pictures rows of a page `width` device pixels wide, from the top of its document, in parts that the engine
+    /// takes. Fewer rows than `count` come back where the page ends before them.
+    pub fn capture_rows(&self, view_id: u64, width: u32, top: u32, count: u32) -> Result<ScreenshotPixels, String> {
+        let mut rows = (0, 0, Vec::new());
+        while rows.1 < count {
+            let part = (count - rows.1).min(MOST_ROWS_PER_CAPTURE);
+            let area = device_rect(0, top + rows.1, width, part);
+            let capture = self.capture_page(
+                view_id,
+                PageCaptureRequest::new(Compositing_PageCaptureFormat::Bitmap, Some(area)),
+                Duration::from_secs(60),
+            )?;
+            let PageCapture::Picture((part_width, part_height, pixels)) = capture else {
+                return Err("The page came as a document in place of a picture".to_string());
+            };
+            if rows.1 > 0 && part_width != rows.0 {
+                return Err("The page changed while it was pictured".to_string());
+            }
+            rows.0 = part_width;
+            rows.1 += part_height;
+            if rows.2.is_empty() {
+                rows.2 = pixels;
+            } else {
+                rows.2.extend_from_slice(&pixels);
+            }
+            if part_height < part {
+                break;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Pictures a whole page, however tall it is.
+    pub fn capture_whole_page(&self, view_id: u64) -> Result<ScreenshotPixels, String> {
+        const ROWS: u32 = MOST_ROWS_PER_CAPTURE - 1;
+        let mut whole: ScreenshotPixels = (0, 0, Vec::new());
+        loop {
+            // One row more than is kept says whether the page goes on.
+            let (width, height, mut pixels) = self.capture_rows(view_id, WIDEST_CAPTURE, whole.1, ROWS + 1)?;
+            if whole.1 > 0 && width != whole.0 {
+                return Err("The page changed while it was pictured".to_string());
+            }
+            let goes_on = height > ROWS;
+            let kept = height.min(ROWS);
+            pixels.truncate(width as usize * kept as usize * 4);
+            whole.0 = width;
+            whole.1 += kept;
+            if whole.2.is_empty() {
+                whole.2 = pixels;
+            } else {
+                whole.2.extend_from_slice(&pixels);
+            }
+            if !goes_on {
+                return Ok(whole);
+            }
+            if u64::from(whole.0) * u64::from(whole.1) > MOST_PIXELS_OF_A_PICTURE {
+                return Err("The page is too tall for a picture. Save it as SVG or PDF".to_string());
+            }
+        }
+    }
+
+    /// Pictures what is scrolled into view of a page.
+    pub fn capture_visible(&self, view_id: u64) -> Result<ScreenshotPixels, String> {
+        let request = PageCaptureRequest {
+            from_the_viewport: true,
+            ..PageCaptureRequest::new(Compositing_PageCaptureFormat::Bitmap, None)
+        };
+        match self.capture_page(view_id, request, Duration::from_secs(20))? {
+            PageCapture::Picture(picture) => Ok(picture),
+            PageCapture::Document(_) => Err("The page came as a document in place of a picture".to_string()),
+        }
+    }
+
+    /// Writes a page as SVG: `area` of the viewport in device pixels, or the whole page.
+    pub fn capture_svg(
+        &self,
+        view_id: u64,
+        area: Option<Gfx_IntRect>,
+        from_the_viewport: bool,
+    ) -> Result<Vec<u8>, String> {
+        let request = PageCaptureRequest {
+            from_the_viewport,
+            device_pixels_per_unit: self.viewport().1 as f32,
+            ..PageCaptureRequest::new(Compositing_PageCaptureFormat::Svg, area)
+        };
+        match self.capture_page(view_id, request, Duration::from_secs(120))? {
+            PageCapture::Document(svg) => Ok(svg),
+            PageCapture::Picture(_) => Err("The page came as a picture in place of SVG".to_string()),
+        }
     }
 
     /// Asks `tab_id`'s page for the element box under `(x, y)` on a worker thread; [`Self::element_box`] has the

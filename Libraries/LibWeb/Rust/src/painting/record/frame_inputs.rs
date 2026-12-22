@@ -23,6 +23,7 @@ pub(crate) struct FrameInputs {
     pub(crate) should_paint_overlay: bool,
     dims_page_for_find_in_page: bool,
     records_in_finest_runs: bool,
+    records_text: bool,
     pub(crate) uncaptured: UncapturedContentInputs,
     // Whether any box but the viewport could take or keep a wheel event decides if the scroll metadata
     // inside subtree captures carries per-box wheel hit-test targets.
@@ -52,6 +53,7 @@ impl FrameInputs {
             should_paint_overlay: inputs.should_paint_overlay,
             dims_page_for_find_in_page: inputs.dims_page_for_find_in_page,
             records_in_finest_runs: inputs.records_in_finest_runs,
+            records_text: inputs.records_text,
             uncaptured: inputs.uncaptured,
             has_non_viewport_wheel_scroll_target_candidate: paint_state.has_non_viewport_wheel_scroll_target_candidate,
             selection_colors: SelectionColors {

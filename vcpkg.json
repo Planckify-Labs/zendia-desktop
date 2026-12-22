@@ -201,7 +201,9 @@
         "metal",
         "fontconfig",
         "harfbuzz",
-        "icu"
+        "icu",
+        "jpeg",
+        "pdf"
       ]
     },
     {
@@ -212,6 +214,8 @@
         "freetype",
         "harfbuzz",
         "icu",
+        "jpeg",
+        "pdf",
         "direct3d"
       ]
     },
@@ -224,6 +228,8 @@
         "fontconfig",
         "harfbuzz",
         "icu",
+        "jpeg",
+        "pdf",
         "vulkan"
       ]
     },

@@ -15,6 +15,7 @@ use crate::ui::kit::TextField;
 use crate::ui::theme::{ResolvedTheme, ThemeRole};
 use freya::prelude::*;
 use std::sync::Arc;
+use zendia_automation::{INTO_FRAME, INTO_SHADOW_ROOT};
 
 pub(super) struct InspectorUiState {
     pub dom_filter: State<String>,
@@ -27,6 +28,34 @@ pub(super) struct InspectorUiState {
     pub attr_val_input: State<String>,
     pub html_editor_open: State<bool>,
     pub html_editor_buf: State<String>,
+}
+
+/// How to get to an element from the document (`AutomationRequest::ElementBoxOf`), or `None` for what has no box of
+/// its own or is not in the document.
+fn path_to_element(snapshot: &DevToolsSnapshot, actor: &str) -> Option<Vec<i32>> {
+    let mut path = Vec::new();
+    let mut node = snapshot.nodes.get(actor).filter(|node| node.node_type == 1)?;
+    while let Some(parent_actor) = &node.parent {
+        let parent = snapshot.nodes.get(parent_actor)?;
+        let is_element = |node: &DomNode| {
+            node.node_type == 1 && !node.node_name.starts_with("::") && !node.node_name.starts_with("_moz")
+        };
+        if node.is_shadow_root {
+            path.push(INTO_SHADOW_ROOT);
+        } else if node.node_type == 9 {
+            path.push(INTO_FRAME);
+        } else {
+            let siblings = snapshot.children.get(parent_actor)?;
+            let index = siblings
+                .iter()
+                .filter(|sibling| snapshot.nodes.get(*sibling).is_some_and(is_element))
+                .position(|sibling| *sibling == node.actor)?;
+            path.push(i32::try_from(index).ok()?);
+        }
+        node = parent;
+    }
+    path.reverse();
+    (node.node_type == 9).then_some(path)
 }
 
 fn collect_dom_rows(
@@ -163,6 +192,7 @@ pub(super) fn render(
     snapshot: &DevToolsSnapshot,
     session: Option<Arc<DevToolsSessionController>>,
     mut ui: InspectorUiState,
+    save_element: Option<Callback<(Vec<i32>, String), ()>>,
     is_narrow: bool,
 ) -> Element {
     let filter_text = ui.dom_filter.read().trim().to_ascii_lowercase();
@@ -367,6 +397,17 @@ pub(super) fn render(
                     .tone(GlassActionTone::Ghost)
                     .compact(true)
                     .on_press(move |_| copy_to_clipboard(sel_summary.clone())),
+            )
+            .maybe_child(
+                path_to_element(snapshot, &sel.actor)
+                    .zip(save_element)
+                    .map(|(path, save)| {
+                        let tag = sel.node_name.clone();
+                        GlassActionButton::new("Save SVG")
+                            .tone(GlassActionTone::Ghost)
+                            .compact(true)
+                            .on_press(move |_| save.call((path.clone(), tag.clone())))
+                    }),
             )
             .child(rect().width(Size::flex(1.0)))
             .child(

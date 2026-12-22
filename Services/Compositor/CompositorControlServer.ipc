@@ -1,7 +1,9 @@
 #include <AK/Optional.h>
+#include <LibCompositing/PageCapture.h>
 #include <LibCompositing/Types.h>
 #include <LibCompositing/UIOverlays.h>
 #include <LibGfx/Point.h>
+#include <LibGfx/Rect.h>
 #include <LibGfx/Size.h>
 #include <LibIPC/File.h>
 #include <LibIPC/TransportHandle.h>
@@ -47,4 +49,8 @@ endpoint CompositorControlServer
     [RustReceiver] set_context_presents_from_cpu_memory(Web::CompositorContextId context_id, bool presents_from_cpu_memory) =|
     [RustReceiver] set_context_scales_frames_to_fit(Web::CompositorContextId context_id, bool scales_frames_to_fit) =|
     crash() =|
+
+    // Zendia: take_screenshot(), answered with a PDF or an SVG document of the area in zendia_did_take_vector_screenshot().
+    // The sheets are the parts of the area that the pages of a PDF show, measured from its corner.
+    zendia_take_vector_screenshot(i32 web_content_connection_id, Compositing::ScreenshotRequestId request_id, Compositing::PageCaptureFormat format, Vector<Gfx::IntRect> sheets, bool grayscale, float device_pixels_per_unit) => ()
 }

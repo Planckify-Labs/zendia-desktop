@@ -514,11 +514,21 @@ mod tests {
 
     #[test]
     fn power_commands_and_wake_units() {
-        assert_eq!(power_command(WhenDone::Sleep), Some(("systemctl", &["suspend"][..])));
-        assert_eq!(
-            power_command(WhenDone::ShutDown),
-            Some(("systemctl", &["poweroff"][..]))
-        );
+        let (sleep, shut_down): ((&str, &[&str]), (&str, &[&str])) = if cfg!(target_os = "windows") {
+            (
+                ("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"]),
+                ("shutdown.exe", &["/s", "/t", "0"]),
+            )
+        } else if cfg!(target_os = "macos") {
+            (
+                ("/usr/bin/pmset", &["sleepnow"]),
+                ("/usr/bin/osascript", &["-e", "tell app \"System Events\" to shut down"]),
+            )
+        } else {
+            (("systemctl", &["suspend"]), ("systemctl", &["poweroff"]))
+        };
+        assert_eq!(power_command(WhenDone::Sleep), Some(sleep));
+        assert_eq!(power_command(WhenDone::ShutDown), Some(shut_down));
         assert_eq!(power_command(WhenDone::QuitZendia), None);
         assert_eq!(wake_unit("q3"), "zendia-wake-q3");
         assert_eq!(wake_unit("a b/c"), "zendia-wake-a-b-c");

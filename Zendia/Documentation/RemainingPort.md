@@ -366,18 +366,38 @@ What to do, in two steps:
 > settings paper size, scale, pages per sheet (laid out as Firefox does), margins (default, minimum, none, custom),
 > two-sided (printers), headers and footers, backgrounds, Simplify page (Reader View's) and Print selection only.
 > Settings are kept per destination in `<profile>/print.json`. Printers get the PDF through `lp` with the copies,
-> paper, sides and colour mode. A PDF tab prints its own pages: the viewer (pdf.js) draws each at page width behind
-> the dialog and the user's zoom and place come back (its own print path never reaches the native print here).
+> paper, sides and colour mode. A PDF tab prints its own pages, a sheet to each (its own print path never reaches the native
+> print here).
 > Checked live: `qa_print.py` (Save with landscape, black and white, two per sheet and a range, checked with
-> poppler; `window.print()`; a CUPS printer through a fake `lp`; a PDF tab). Not done: the PDF has pictures of the
-> pages, not text (a vector PDF needs the compositor to paint to Skia's PDF backend); stylesheets of other sites
+> poppler; `window.print()`; a CUPS printer through a fake `lp`; a PDF tab). Not done: stylesheets of other sites
 > that do not allow reading keep their links, so their `@media print` rules do not apply; closed shadow roots.
+>
+> **Ported (2026-12-22): pages as PDF and SVG** (`zendia_capture_page`, see "Pages captured as documents" in
+> `FORK.md`). The engine writes the sheets of a printout itself, with their fonts, text that can be selected, shapes
+> and links, and Zendia puts them on paper with the headers and footers (`BrowserCore/src/pdf_import.rs`,
+> `print::write_pdf`). The copy is still pictured, a few sheets at a time, to find where to cut it and for the
+> preview; where the engine cannot write the document the pictures print. This also fixed long printouts, which lost
+> everything past 16,384 rows (some eight sheets) without a word: a capture that comes back short is an error now.
+> Save Page As writes `.pdf` and `.svg` as well, by the name the file is given. The screenshot tool has a PNG/SVG
+> choice, and its full-page shot goes to the end of the page. The inspector's "Save SVG" saves the selected element.
+> SVG text is outlines, so that it looks the same without the fonts of the page, under unseen text to select and
+> search. A PDF tab prints its document: pdf.js draws the pages for the preview and writes the document, with what the
+> user filled in, and its pages go onto the sheets with their text, annotations and links, both to web addresses and to
+> pages that print too
+> (`pdfjs-zendia-print.mjs`, `BrowserCore/src/pdf_tab.rs`). It prints pictures of the pages where only pdf.js can say
+> how they look: XFA forms, annotations without an appearance, changed forms in an encrypted file, and layers whose
+> names do not tell them apart. Windows printers take no PDF: `BrowserCore/src/windows_printing.rs`
+> has Windows' own PDF renderer draw the finished one at the printer's resolution (up to 600 dpi), with the job's
+> paper, orientation, sides, colour and copies, and draws pictures in the same places where that renderer fails.
+> The pictures were printed under Wine; the renderer still has to be tried on a real Windows. Headers and footers in
+> scripts that a PDF's own fonts lack (Japanese, Arabic and so on) are drawn as the shapes of the system's letters, in a
+> font of the PDF's own, so that they can be selected and searched (`UI/Freya/src/print/text.rs`).
 
 | Gap | Now | What it needs |
 | --- | --- | --- |
-| Print | **Done (2026-12-11)**, see above | Later: a vector PDF (selectable text) through the compositor and Skia's PDF backend; macOS and Windows print dialogs |
+| Print | **Done (2026-12-11)**, see above | Later: macOS and Windows print dialogs |
 | Print dialog (old fork) | **Done (2026-12-11)**: every option of Firefox's dialog but "selection only" being per page range and the link to the system dialog | — |
-| Save Page | `page.save` returns `Ok(())` and does nothing | "Save Page As": HTML only, or complete with a `_files` folder, or as a single-file archive. The page side can use `view_get_source`-style requests or the Automation World. The file dialog already exists for downloads |
+| Save Page | **Done (2026-12-07; PDF and SVG 2026-12-22)**, see above | Later: a single-file archive |
 | Save Link As, Save Image | Parsed (`commands.rs:3307`) | Check them live |
 
 ## Fullscreen

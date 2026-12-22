@@ -179,6 +179,7 @@ ViewImplementation::~ViewImplementation()
     Application::the().view_will_be_destroyed(view_id());
     if (m_pending_screenshot_request_id.has_value())
         Application::the().cancel_screenshot(*m_pending_screenshot_request_id);
+    fail_pending_page_captures();
     Application::the().media_session_coordinator().remove_view(view_id());
     // The frontend may be torn down already, so clearing the ongoing navigation must not report a URL change to it, nor
     // cancelling the view's location requests or closing the view's page (which revokes its audio playback and capture)
@@ -5029,6 +5030,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
         Application::the().cancel_screenshot(*request_id);
     if (auto pending_screenshot = move(m_pending_screenshot))
         pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
+    fail_pending_page_captures();
     if (auto pending_info_request = move(m_pending_info_request))
         pending_info_request->reject(Error::from_string_literal("The displayed page changed before sending its info"));
 
@@ -5841,6 +5843,7 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason 
             Application::the().cancel_screenshot(*request_id);
         if (auto pending_screenshot = move(m_pending_screenshot))
             pending_screenshot->reject(Error::from_string_literal("The tab closed before taking the screenshot"));
+        fail_pending_page_captures();
         if (auto pending_info_request = move(m_pending_info_request))
             pending_info_request->reject(Error::from_string_literal("The tab closed before sending its page info"));
         answer_pending_console_input_completions();
@@ -6490,6 +6493,33 @@ Compositing::ScreenshotRequestId ViewImplementation::request_screenshot_of_page(
     });
     m_pending_screenshot_request_id = request_id;
     return request_id;
+}
+
+void ViewImplementation::capture_page(Compositing::VectorScreenshot capture, bool from_the_viewport, Optional<Gfx::IntRect> area, Function<void(PageCapture)> callback)
+{
+    auto capture_id = m_next_page_capture_id++;
+    auto answer = [weak_this = make_weak_ptr(), capture_id](PageCapture result) {
+        if (!weak_this)
+            return;
+        if (auto pending = weak_this->m_pending_page_captures.take(capture_id); pending.has_value())
+            pending->callback(move(result));
+    };
+    auto is_document = capture.format != Compositing::PageCaptureFormat::Bitmap;
+    auto request_id = is_document
+        ? Application::the().request_vector_screenshot(page(), move(capture), [answer](Optional<Core::AnonymousBuffer> document) { answer({ .bitmap = {}, .document = move(document) }); })
+        : Application::the().request_screenshot(page(), [answer](Optional<Gfx::ShareableBitmap> bitmap) { answer({ .bitmap = move(bitmap), .document = {} }); });
+    m_pending_page_captures.set(capture_id, { request_id, move(callback) });
+    page().async_zendia_capture_page(request_id, from_the_viewport, area, is_document);
+}
+
+void ViewImplementation::fail_pending_page_captures()
+{
+    if (auto pending = move(m_pending_bitmap_screenshot))
+        pending->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
+    for (auto& [_, capture] : exchange(m_pending_page_captures, {})) {
+        Application::the().cancel_screenshot(capture.request_id);
+        capture.callback({});
+    }
 }
 
 void ViewImplementation::did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const& screenshot)

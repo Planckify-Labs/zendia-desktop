@@ -735,6 +735,21 @@ impl CompositorCore {
         painted
     }
 
+    /// Zendia: replays the context into a surface that writes what is drawn into it as a document.
+    pub fn paint_vector_screenshot(
+        &self,
+        context_id: CompositorContextId,
+        target: &Rc<PaintingSurface>,
+        origin: IntPoint,
+        now: MonotonicTime,
+    ) -> bool {
+        let _entered = self.enter();
+
+        let painted = self.paint_vector_screenshot_inner(context_id, target, origin, now);
+        self.finish_entry(now);
+        painted
+    }
+
     // Returns false, leaving everything as it was, for scrolling state with numbers no scroll can be calculated with.
     pub fn install_display_list_update(
         &self,

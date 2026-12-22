@@ -2739,13 +2739,45 @@ Compositing::ScreenshotRequestId Application::request_screenshot(WebContentPage&
 void Application::ask_compositor_for_screenshot(Compositing::ScreenshotRequestId request_id, i32 web_content_connection_id)
 {
     // A Compositor that dies before it is asked is asked once it is replaced.
-    if (can_send_compositor_process_ipc(m_compositor_client))
-        (void)m_compositor_client->try_take_screenshot(web_content_connection_id, request_id);
+    if (!can_send_compositor_process_ipc(m_compositor_client))
+        return;
+    if (auto pending = m_pending_screenshots.get(request_id); pending.has_value() && pending->vector.has_value()) {
+        auto const& vector = *pending->vector;
+        (void)m_compositor_client->try_zendia_take_vector_screenshot(web_content_connection_id, request_id, vector.format, vector.sheets, vector.grayscale, vector.device_pixels_per_unit);
+        return;
+    }
+    (void)m_compositor_client->try_take_screenshot(web_content_connection_id, request_id);
+}
+
+// NB: Whatever ends a screenshot without one calls its callback, which for a document then answers that there is none.
+Compositing::ScreenshotRequestId Application::request_vector_screenshot(WebContentPage& page, Compositing::VectorScreenshot vector, Function<void(Optional<Core::AnonymousBuffer>)> callback)
+{
+    auto& web_content_client = page.client();
+    auto request_id = Compositing::ScreenshotRequestId { m_next_screenshot_request_id++ };
+    m_vector_screenshot_callbacks.set(request_id, move(callback));
+    PendingScreenshot screenshot { web_content_client.make_weak_ptr<WebContentClient>(), page.id(), [this, request_id](auto const&) {
+                                      if (auto callback = m_vector_screenshot_callbacks.take(request_id); callback.has_value())
+                                          (*callback)({});
+                                  },
+        move(vector) };
+    m_pending_screenshots.set(request_id, move(screenshot));
+    if (auto web_content_connection_id = web_content_client.compositor_connection_id({}); web_content_connection_id.has_value())
+        ask_compositor_for_screenshot(request_id, *web_content_connection_id);
+    return request_id;
+}
+
+void Application::did_take_vector_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer> document)
+{
+    auto callback = m_vector_screenshot_callbacks.take(request_id);
+    did_take_screenshot(request_id, {});
+    if (callback.has_value())
+        (*callback)(move(document));
 }
 
 void Application::cancel_screenshot(Compositing::ScreenshotRequestId request_id)
 {
     auto screenshot = m_pending_screenshots.take(request_id);
+    m_vector_screenshot_callbacks.remove(request_id);
     if (!screenshot.has_value())
         return;
     if (can_send_compositor_process_ipc(m_compositor_client))
@@ -3493,6 +3525,9 @@ ErrorOr<void> Application::launch_compositor_process()
     };
     m_compositor_client->on_screenshot_taken = [this](Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot) {
         did_take_screenshot(request_id, move(screenshot));
+    };
+    m_compositor_client->on_vector_screenshot_taken = [this](Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer> document) {
+        did_take_vector_screenshot(request_id, move(document));
     };
 
     update_compositor_high_dynamic_range_surfaces();

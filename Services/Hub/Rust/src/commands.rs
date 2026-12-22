@@ -636,6 +636,7 @@ impl Handler for Rc<Service> {
         zendia_dispatch_push => ZendiaDispatchPush,
         zendia_set_widevine_cdm => ZendiaSetWidevineCdm,
         zendia_dispatch_push_subscription_change => ZendiaDispatchPushSubscriptionChange,
+        zendia_capture_page => ZendiaCapturePage,
     }
 
     view_commands! { find {

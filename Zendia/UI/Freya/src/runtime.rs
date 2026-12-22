@@ -18,7 +18,7 @@ use crate::downloads::{DownloadAdapter, DownloadUiEvent};
 use crate::extensions::{ExtensionAdapter, ExtensionUiEvent};
 use crate::frames::{self, RawFrame};
 use crate::hub::{self, startup};
-use crate::hub_adapter::HubTabAdapter;
+use crate::hub_adapter::{HubTabAdapter, PageCapture};
 use crate::sync_adapter::{SyncAdapter, SyncUiEvent};
 use crate::ui::devtools::{CompositorLayersWindowHost, TaskManagerWindowHost};
 use crate::ui::page::surface_store::{
@@ -2244,6 +2244,7 @@ impl BrowserRuntime {
                     });
                 }
                 if result.presented {
+                    crate::perf::page_frame(present.view_id, result.first_frame);
                     if result.first_frame {
                         {
                             let mut latest = self.latest_surfaces.lock().unwrap_or_else(|e| e.into_inner());
@@ -2267,6 +2268,24 @@ impl BrowserRuntime {
                     .and_then(|bitmap| bitmap.0)
                     .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap));
                 adapter.on_screenshot_taken(request_id, rgba);
+            }
+            HubMessage::ZendiaPageCaptured(client::ZendiaPageCaptured {
+                request_id,
+                bitmap,
+                document,
+                ..
+            }) => {
+                let picture = bitmap
+                    .and_then(|bitmap| bitmap.0)
+                    .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap))
+                    .map(PageCapture::Picture);
+                let document = || {
+                    document
+                        .as_ref()
+                        .and_then(crate::frames::read_shared_memory)
+                        .map(PageCapture::Document)
+                };
+                adapter.on_page_captured(request_id, picture.or_else(document));
             }
             HubMessage::SettingsChanged(client::SettingsChanged { settings_json, .. }) => {
                 adapter.on_settings_json(&settings_json.0);

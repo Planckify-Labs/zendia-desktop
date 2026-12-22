@@ -24,6 +24,7 @@
 #include <AK/Utf16String.h>
 #include <AK/Weakable.h>
 #include <LibAudio/Audibility.h>
+#include <LibCompositing/PageCapture.h>
 #include <LibCompositing/UIOverlays.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibCore/Forward.h>
@@ -736,6 +737,13 @@ public:
     void take_and_save_screenshot(ScreenshotType);
     // Zendia: a screenshot handed to the caller instead of saved, for a UI that shows and saves it itself.
     NonnullRefPtr<Core::Promise<NonnullRefPtr<Gfx::Bitmap>>> take_screenshot_bitmap(ScreenshotType);
+    // Zendia: an area of the page, measured from the corner of the document or the viewport, or all of it, as a bitmap or
+    // a document. The callback is given neither if the capture fails.
+    struct PageCapture {
+        Optional<Gfx::ShareableBitmap> bitmap {};
+        Optional<Core::AnonymousBuffer> document {};
+    };
+    void capture_page(Compositing::VectorScreenshot, bool from_the_viewport, Optional<Gfx::IntRect> area, Function<void(PageCapture)>);
     void save_screenshot(Gfx::Bitmap const&);
     NonnullRefPtr<Core::Promise<LexicalPath>> take_dom_node_screenshot(Web::UniqueNodeID);
     virtual void did_receive_screenshot(Badge<ViewImplementation>, Gfx::ShareableBitmap const&);
@@ -1381,6 +1389,14 @@ protected:
 
     RefPtr<Core::Promise<LexicalPath>> m_pending_screenshot;
     RefPtr<Core::Promise<NonnullRefPtr<Gfx::Bitmap>>> m_pending_bitmap_screenshot;
+    // Zendia: the captures the page was asked for, which only it can answer.
+    void fail_pending_page_captures();
+    struct PendingPageCapture {
+        Compositing::ScreenshotRequestId request_id;
+        Function<void(PageCapture)> callback;
+    };
+    HashMap<u64, PendingPageCapture> m_pending_page_captures;
+    u64 m_next_page_capture_id { 1 };
     Optional<Compositing::ScreenshotRequestId> m_pending_screenshot_request_id;
     RefPtr<Core::Promise<String>> m_pending_info_request;
 

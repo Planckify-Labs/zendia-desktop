@@ -1,4 +1,5 @@
 #include <AK/JsonValue.h>
+#include <LibCore/AnonymousBuffer.h>
 #include <LibHTTP/Header.h>
 #include <LibCompositing/Types.h>
 #include <LibCore/GeolocationAuthorization.h>
@@ -636,4 +637,7 @@ endpoint HubClient
 
     // Zendia: the sandboxed Widevine CDM process serving this view crashed unexpectedly.
     zendia_widevine_crashed(u64 view_id, String version) =|
+
+    // Zendia: the answer to zendia_capture_page(), with the bitmap or the document, or neither if the capture failed.
+    zendia_page_captured(u64 view_id, u64 request_id, Optional<Gfx::ShareableBitmap> bitmap, Optional<Core::AnonymousBuffer> document) =|
 }

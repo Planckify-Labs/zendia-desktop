@@ -1556,6 +1556,7 @@ pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::with_slashes;
     use super::*;
     use crate::BrowserCore;
     use crate::download_source::DownloadSource;
@@ -1906,7 +1907,7 @@ mod tests {
         .unwrap();
         let row = core.model().downloads.into_iter().find(|d| d.id == ids[0]).unwrap();
         assert_eq!(
-            row.target_path.as_deref(),
+            row.target_path.as_deref().map(with_slashes).as_deref(),
             Some("/tmp/zd3/new/renamed.bin"),
             "not started: at once"
         );
@@ -1931,7 +1932,7 @@ mod tests {
         let to = dir.join("moved").join("final.bin");
         let props = format!(
             r#"{{"filename":"final.bin","folder":"{}"}}"#,
-            dir.join("moved").display()
+            with_slashes(&dir.join("moved").to_string_lossy())
         );
         core.feed_engine_progress(running, 1, Some(2), None, None, None, 1, Vec::new(), false, None);
         run(

@@ -40,6 +40,7 @@ private:
     virtual void set_context_visibility(Web::CompositorContextId, Compositing::ContextVisibility) override;
     virtual void take_screenshot(i32 web_content_connection_id, Compositing::ScreenshotRequestId) override;
     virtual void cancel_screenshot(Compositing::ScreenshotRequestId) override;
+    virtual void zendia_take_vector_screenshot(i32 web_content_connection_id, Compositing::ScreenshotRequestId, Compositing::PageCaptureFormat, Vector<Gfx::IntRect> sheets, bool grayscale, float device_pixels_per_unit) override;
     virtual void crash() override;
 
     HashMap<i32, NonnullRefPtr<ConnectionFromWebContent>> m_web_content_connections;

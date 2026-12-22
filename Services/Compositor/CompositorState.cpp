@@ -16,6 +16,7 @@
 #include <Compositor/ConnectionFromWebContent.h>
 #include <Compositor/OpenGLContext.h>
 #include <Compositor/SkiaUtils.h>
+#include <Compositor/VectorScreenshot.h>
 #include <Compositor/VideoFrameSkia.h>
 #include <LibCompositing/CanvasColorSpace.h>
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
@@ -29,6 +30,7 @@
 #include <LibGfx/ExportFormat.h>
 #include <LibIPC/Message.h>
 #include <LibIPC/RawAttachment.h>
+#include <LibThreading/Thread.h>
 #include <LibWebCommon/Page/Screenshot.h>
 #include <core/SkCanvas.h>
 #include <core/SkImage.h>
@@ -87,6 +89,14 @@ public:
                 if (auto result = Core::Platform::set_current_thread_qos(Core::Platform::ThreadQoS::UserInitiated); result.is_error())
                     warnln("Could not set the QoS of a compositor client worker: {}", result.error()); },
         };
+    }
+
+    void run_on_state(auto callback)
+    {
+        m_event_loop->deferred_invoke([wake = NonnullRefPtr { *this }, callback = move(callback)] mutable {
+            if (wake->m_state)
+                callback(*wake->m_state);
+        });
     }
 
 private:
@@ -849,6 +859,12 @@ void CompositorState::request_screenshot(Compositing::ScreenshotRequestId reques
     m_requested_screenshots.set(request_id, client.web_content_client_id());
 }
 
+void CompositorState::request_vector_screenshot(Compositing::ScreenshotRequestId request_id, ConnectionFromWebContent& client, Compositing::VectorScreenshot vector)
+{
+    m_vector_screenshots.set(request_id, move(vector));
+    request_screenshot(request_id, client);
+}
+
 void CompositorState::screenshot_frame_ready(ConnectionFromWebContent& client, Compositing::ScreenshotRequestId request_id, Web::CompositorContextId context_id, Gfx::IntSize size, Gfx::IntPoint origin)
 {
     // A screenshot the Browser didn't ask this client for, or one that it already named the frame of, is not taken.
@@ -858,7 +874,8 @@ void CompositorState::screenshot_frame_ready(ConnectionFromWebContent& client, C
     m_requested_screenshots.remove(request_id);
 
     auto is_owned = check_context_owner(context_id, client.web_content_client_id()) == ContextOwnerCheckResult::OwnedByClient;
-    auto is_within_limits = !size.is_empty() && size.width() <= Web::maximum_screenshot_dimension && size.height() <= Web::maximum_screenshot_dimension;
+    auto maximum_dimension = m_vector_screenshots.contains(request_id) ? Web::maximum_vector_screenshot_dimension : Web::maximum_screenshot_dimension;
+    auto is_within_limits = !size.is_empty() && size.width() <= maximum_dimension && size.height() <= maximum_dimension;
     if (!is_owned || !is_within_limits) {
         finish_screenshot(request_id, {});
         return;
@@ -884,6 +901,10 @@ void CompositorState::cancel_screenshot(Compositing::ScreenshotRequestId request
 
 void CompositorState::finish_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot)
 {
+    if (m_vector_screenshots.remove(request_id)) {
+        finish_vector_screenshot(request_id, {});
+        return;
+    }
     if (on_screenshot_taken)
         on_screenshot_taken(request_id, move(screenshot));
 }
@@ -894,12 +915,15 @@ void CompositorState::take_screenshot_of_frame(ScreenshotFrame frame)
         finish_screenshot(frame.request_id, {});
         return;
     }
-    auto bitmap_or_error = Gfx::Bitmap::create_shareable(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, frame.size);
-    if (bitmap_or_error.is_error()) {
-        finish_screenshot(frame.request_id, {});
-        return;
+    Gfx::ShareableBitmap target_bitmap;
+    if (!m_vector_screenshots.contains(frame.request_id)) {
+        auto bitmap_or_error = Gfx::Bitmap::create_shareable(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, frame.size);
+        if (bitmap_or_error.is_error()) {
+            finish_screenshot(frame.request_id, {});
+            return;
+        }
+        target_bitmap = Gfx::ShareableBitmap { bitmap_or_error.release_value(), Gfx::ShareableBitmap::ConstructWithKnownGoodBitmap };
     }
-    auto target_bitmap = Gfx::ShareableBitmap { bitmap_or_error.release_value(), Gfx::ShareableBitmap::ConstructWithKnownGoodBitmap };
 
     PendingScreenshot screenshot { frame, move(target_bitmap), {}, {} };
     catch_up_newly_drawn_screenshot_sinks(screenshot);
@@ -1006,6 +1030,10 @@ void CompositorState::paint_pending_screenshot(u64 screenshot_id)
     screenshot->deadline->stop();
 
     auto const& frame = screenshot->frame;
+    if (auto vector = m_vector_screenshots.take(frame.request_id); vector.has_value()) {
+        paint_vector_screenshot(frame, *vector);
+        return;
+    }
     auto painted = false;
     if (presented_context_if_present(frame.context_id) && screenshot->target_bitmap.is_valid() && screenshot->target_bitmap.bitmap()) {
         auto target_surface = Gfx::PaintingSurface::wrap_bitmap(*screenshot->target_bitmap.bitmap());
@@ -1018,11 +1046,51 @@ void CompositorState::paint_pending_screenshot(u64 screenshot_id)
     finish_screenshot(frame.request_id, move(taken_screenshot));
 }
 
+void CompositorState::finish_vector_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Core::AnonymousBuffer> document)
+{
+    if (on_vector_screenshot_taken)
+        on_vector_screenshot_taken(request_id, move(document));
+}
+
+void CompositorState::paint_vector_screenshot(ScreenshotFrame const& frame, Compositing::VectorScreenshot const& vector)
+{
+    Optional<VectorTarget::Writer> writer;
+    if (presented_context_if_present(frame.context_id)) {
+        auto target = VectorTarget::create(frame.size, vector);
+        auto surface = Gfx::PaintingSurface::create_for_vector_target(frame.size, *target);
+        if (RustFFI::compositor_core_paint_vector_screenshot(m_core, frame.context_id.value(), surface.ptr(), frame.origin.x(), frame.origin.y(), now_nanoseconds()))
+            writer = target->finish();
+    }
+    if (!writer.has_value()) {
+        finish_vector_screenshot(frame.request_id, {});
+        return;
+    }
+
+    // Fonts are cut down and images are encoded as a document is written, which the frames of the other tabs would wait
+    // for on this thread.
+    auto thread_or_error = Threading::Thread::try_create("Document"sv, [writer = writer.release_value(), wake = m_client_work_queue_wake, request_id = frame.request_id]() mutable -> intptr_t {
+        Optional<Core::AnonymousBuffer> document;
+        if (auto result = writer(); result.is_error())
+            dbgln("Compositor: Unable to write a page as a document: {}", result.error());
+        else
+            document = result.release_value();
+        wake->run_on_state([request_id, document = move(document)](CompositorState& state) mutable {
+            state.finish_vector_screenshot(request_id, move(document));
+        });
+        return 0;
+    });
+    if (thread_or_error.is_error() || thread_or_error.value()->try_start().is_error()) {
+        finish_vector_screenshot(frame.request_id, {});
+        return;
+    }
+    thread_or_error.value()->detach();
+}
+
 // How long a screenshot waits for the processes that paint its context's descendants. One whose script never yields
 // keeps its connection open without answering, and the screenshot then goes ahead with the frames it last handed over.
 static constexpr auto SCREENSHOT_PREPARATION_LIMIT = AK::Duration::from_seconds(10);
 
-void CompositorState::prepare_remote_descendants_for_screenshot(ConnectionFromWebContent& client, Compositing::ScreenshotRequestId request_id, Web::CompositorContextId context_id)
+void CompositorState::prepare_remote_descendants_for_screenshot(ConnectionFromWebContent& client, Compositing::ScreenshotRequestId request_id, Web::CompositorContextId context_id, bool records_text)
 {
     auto requested_client = m_requested_screenshots.get(request_id);
     auto is_requested = requested_client.has_value() && *requested_client == client.web_content_client_id();
@@ -1080,7 +1148,7 @@ void CompositorState::prepare_remote_descendants_for_screenshot(ConnectionFromWe
     m_screenshot_preparations.set(preparation_id, move(preparation));
     for (auto const& [painter, context_ids] : contexts_by_painter) {
         if (auto* client = web_content_client_if_present(painter))
-            client->async_paint_contexts_for_screenshot(preparation_id, context_ids);
+            client->async_paint_contexts_for_screenshot(preparation_id, context_ids, records_text);
     }
 }
 
@@ -1174,6 +1242,8 @@ Compositing::RustFFI::FfiRasterPainter CompositorState::begin_painting(Web::Comp
         VERIFY_NOT_REACHED();
     }();
     auto canvas_at_start = canvas_at_start_of(target_state);
+    if (auto* vector_target = surface.vector_target())
+        return vector_target->begin_painting(context_id.value(), surface, canvas_at_start, painter_resources);
     canvas_at_start.allows_lcd_text = allows_lcd_text && surface.canvas().getTopProps().pixelGeometry() != kUnknown_SkPixelGeometry;
     auto painter = make<SkiaPainter>(surface, canvas_at_start, painter_resources, PainterOptions { .gain_map_headroom = gain_map_headroom });
     auto raster_painter = painter->raster_painter();
@@ -1184,7 +1254,7 @@ Compositing::RustFFI::FfiRasterPainter CompositorState::begin_painting(Web::Comp
 
 void CompositorState::end_painting(void* painter)
 {
-    (void)adopt_own(*static_cast<SkiaPainter*>(painter));
+    (void)adopt_own(*static_cast<RasterPainterBase*>(painter));
 }
 
 namespace {
@@ -1775,6 +1845,10 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
             return &surface.release_value().leak_ref();
         },
         .surface_clear = [](Gfx::PaintingSurface const* surface, RustFFI::TargetState const* target_state, Gfx::Color color) {
+            if (auto* vector_target = surface->vector_target()) {
+                vector_target->clear(canvas_at_start_of(*target_state), color);
+                return;
+            }
             auto& canvas = canvas_of(surface);
             SkAutoCanvasRestore restore_canvas_when_cleared { &canvas, true };
             SkiaPainter::start_canvas(canvas, canvas_at_start_of(*target_state));

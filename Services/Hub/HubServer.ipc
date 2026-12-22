@@ -1,5 +1,6 @@
 #include <AK/ByteBuffer.h>
 #include <AK/JsonValue.h>
+#include <LibCompositing/PageCapture.h>
 #include <LibHTTP/Cache/CacheMode.h>
 #include <LibHTTP/Cookie/IncludeCredentials.h>
 #include <LibHTTP/Header.h>
@@ -470,4 +471,10 @@ endpoint HubServer
 
     // Zendia: notify a first-party service worker registration that its push subscription rotated or dropped.
     zendia_dispatch_push_subscription_change(String scope_url, bool is_private, String details_json) =|
+
+    // Zendia: captures an area of the view's page as a bitmap, a PDF or an SVG, which zendia_page_captured() answers with.
+    // The area is in device pixels from the corner of the document or the viewport, and is all of it if none is given.
+    // The sheets are the parts of the area that the pages of a PDF show, measured from its corner. An SVG is this many device
+    // pixels to its unit.
+    zendia_capture_page(u64 view_id, u64 request_id, Compositing::PageCaptureFormat format, bool from_the_viewport, Optional<Gfx::IntRect> area, Vector<Gfx::IntRect> sheets, bool grayscale, float device_pixels_per_unit) =|
 }

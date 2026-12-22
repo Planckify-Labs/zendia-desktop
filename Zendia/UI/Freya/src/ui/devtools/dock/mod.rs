@@ -22,6 +22,7 @@ use crate::devtools_client::{
 use crate::ui::core_view::use_core;
 use crate::ui::devtools::{GlassActionButton, GlassActionTone};
 use crate::ui::kit::{Icon, IconSize, surface_glass};
+use crate::ui::page::screenshot::try_use_screenshot_tool;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, ThemeRole, use_theme};
 use freya::prelude::*;
 use std::collections::HashSet;
@@ -102,6 +103,7 @@ impl Component for DevToolsDockPane {
         let core = use_core();
         let theme = use_theme();
         let session = try_use_devtools_session();
+        let screenshot_tool = try_use_screenshot_tool();
 
         let (dock_open, dock_side, dock_size, active_panel, split_console, port, active_view_id, pending_inspect_tab) = {
             let model = core.model().read();
@@ -312,6 +314,12 @@ impl Component for DevToolsDockPane {
                     html_editor_open,
                     html_editor_buf,
                 },
+                screenshot_tool.zip(active_view_id).map(|(tool, view_id)| {
+                    let core = core.clone();
+                    Callback::new(move |(path, tag): (Vec<i32>, String)| {
+                        tool.save_element_as_svg(&core, view_id, path, tag);
+                    })
+                }),
                 is_narrow,
             ),
             DevToolsPanelTab::Console => console::render(

@@ -214,7 +214,8 @@ impl StubBackend {
                     | AutomationResponse::PageSerialized { .. }
                     | AutomationResponse::PrintSnapshot { .. }
                     | AutomationResponse::PdfPrintCapture { .. }
-                    | AutomationResponse::PdfPrintPage { .. }
+                    | AutomationResponse::PdfPrintPages { .. }
+                    | AutomationResponse::PdfPrintDocument { .. }
                     | AutomationResponse::PrintLayout { .. }
                     | AutomationResponse::DownloadLinkClick { .. }
                     | AutomationResponse::GlanceOpen { .. }
@@ -881,7 +882,8 @@ impl StubBackend {
             | AutomationResponse::PageSerialized { .. }
             | AutomationResponse::PrintSnapshot { .. }
             | AutomationResponse::PdfPrintCapture { .. }
-            | AutomationResponse::PdfPrintPage { .. }
+            | AutomationResponse::PdfPrintPages { .. }
+            | AutomationResponse::PdfPrintDocument { .. }
             | AutomationResponse::PrintLayout { .. } => {}
             AutomationResponse::GlanceLinkBox { x, y, width, height } => {
                 self.record_glance_link_box(tab_id, crate::split::GlanceOrigin { x, y, width, height });

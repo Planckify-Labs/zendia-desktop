@@ -101,15 +101,16 @@ void ExtensionPopupInUI::did_become_ready_to_show()
 }
 
 MediaSessionPlatformBackendInUI::MediaSessionPlatformBackendInUI()
+    : m_zendia_coordinator(Application::the().media_session_coordinator())
 {
-    Application::the().media_session_coordinator().zendia_on_view_change = [this](u64 view_id) {
+    m_zendia_coordinator.zendia_on_view_change = [this](u64 view_id) {
         zendia_view_changed(view_id);
     };
 }
 
 MediaSessionPlatformBackendInUI::~MediaSessionPlatformBackendInUI()
 {
-    Application::the().media_session_coordinator().zendia_on_view_change = nullptr;
+    m_zendia_coordinator.zendia_on_view_change = nullptr;
 }
 
 void MediaSessionPlatformBackendInUI::update(Optional<WebView::NowPlayingState> const& state)
@@ -127,7 +128,7 @@ static bool zendia_same_view_state(WebView::NowPlayingState const& a, WebView::N
 
 void MediaSessionPlatformBackendInUI::zendia_view_changed(u64 view_id)
 {
-    auto state = Application::the().media_session_coordinator().zendia_own_state_for_view(view_id);
+    auto state = m_zendia_coordinator.zendia_own_state_for_view(view_id);
     if (state.has_value()) {
         if (auto sent = m_zendia_sent_view_states.get(view_id); sent.has_value() && zendia_same_view_state(*sent, *state))
             return;

@@ -9,6 +9,7 @@
 #include <Compositor/FontSkia.h>
 #include <Compositor/PaintingSurface.h>
 #include <Compositor/SkiaUtils.h>
+#include <Compositor/VectorScreenshot.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
 
@@ -57,6 +58,7 @@ struct PaintingSurface::Impl {
     bool is_drawn_outside_skia { false };
     Optional<GrSurfaceOrigin> origin_of_wrapped_texture {};
     sk_sp<SkImage> image_borrowing_wrapped_texture {};
+    Compositor::VectorTarget* vector_target { nullptr };
 #ifdef AK_OS_MACOS
     Optional<Core::IOSurfaceHandle> cpu_iosurface {};
     bool iosurface_write_lock_attempted { false };
@@ -286,6 +288,19 @@ ErrorOr<NonnullRefPtr<PaintingSurface>> PaintingSurface::try_create_with_size(In
     return adopt_impl(size, make<Impl>(context, surface, bitmap));
 }
 
+NonnullRefPtr<PaintingSurface> PaintingSurface::create_for_vector_target(IntSize size, Compositor::VectorTarget& target)
+{
+    // The one pixel is there for those that ask for the color space of the surface.
+    auto impl = make<Impl>(RefPtr<SkiaBackendContext> {}, SkSurfaces::Raster(SkImageInfo::MakeN32Premul(1, 1, SkColorSpace::MakeSRGB())), nullptr);
+    impl->vector_target = &target;
+    return adopt_impl(size, move(impl));
+}
+
+Compositor::VectorTarget* PaintingSurface::vector_target() const
+{
+    return impl().vector_target;
+}
+
 NonnullRefPtr<PaintingSurface> PaintingSurface::wrap_bitmap(Bitmap& bitmap, TextAntialiasing text_antialiasing)
 {
     auto color_type = to_skia_color_type(bitmap.format());
@@ -445,6 +460,10 @@ IntRect PaintingSurface::rect() const
 
 SkCanvas& PaintingSurface::canvas() const
 {
+    if (auto* target = impl().vector_target) {
+        if (auto* canvas = target->canvas())
+            return *canvas;
+    }
     return *impl().surface_for_writing().getCanvas();
 }
 

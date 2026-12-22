@@ -457,6 +457,48 @@ def _rewrite_elf_runpath(path: Path, new_runpath: str) -> bool:
     return True
 
 
+def _has_debug_info(path: Path) -> bool:
+    """Whether a file is a 64-bit little-endian ELF with a `.debug_info` section."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as f:
+        header = f.read(64)
+        if len(header) < 64 or header[:6] != b"\x7fELF\x02\x01":
+            return False
+        (sections_at,) = struct.unpack_from("<Q", header, 40)
+        entry_size, count, names_index = struct.unpack_from("<HHH", header, 58)
+        if not sections_at or names_index >= count:
+            return False
+        f.seek(sections_at + names_index * entry_size)
+        names_at, names_size = struct.unpack_from("<QQ", f.read(entry_size), 24)
+        f.seek(names_at)
+        return b"\0.debug_info\0" in f.read(names_size)
+
+
+def _strip_debug_info(paths: Iterable[Path]) -> None:
+    """Removes the debug info (line tables, types) of copied ELF files, a third of an installed Zendia.
+
+    The symbol tables stay: crash reports take the names of functions from them. The build ID stays too, so an address
+    in a report can still be looked up in the build tree's files.
+    """
+    # NB: Files without debug info must stay as they are: vcpkg patches the runpath of its libraries, and `strip` breaks
+    #     the segments of a library patched like that.
+    files = [path for path in paths if _has_debug_info(path)]
+    strip = shutil.which("strip")
+    if not strip:
+        print("`strip` is not installed: the package keeps its debug info and is larger than it needs to be")
+        return
+    for path in files:
+        if path.stat().st_nlink > 1:
+            raise RuntimeError(f"Refusing to strip {path}: it is shared with another file")
+        mode = stat.S_IMODE(path.stat().st_mode)
+        path.chmod(mode | stat.S_IWUSR)
+        try:
+            subprocess.run([strip, "--strip-debug", "--preserve-dates", str(path)], check=True)
+        finally:
+            path.chmod(mode)
+
+
 def _verify_packaged_runpaths(root: Path) -> None:
     """Ensures no packaged ELF file retains an absolute build-tree DT_RPATH / DT_RUNPATH."""
     bad: list[tuple[Path, str]] = []
@@ -747,6 +789,10 @@ class LinuxPackager(PlatformPackager):
                 if link_dst.exists() or link_dst.is_symlink():
                     link_dst.unlink()
                 os.symlink(real_target.name, link_dst)
+
+        # NB: `--link-engine` shares its files with the build tree, which keeps its debug info.
+        if not self.link_engine:
+            _strip_debug_info([*bin_dir.iterdir(), *libexec_dir.iterdir(), *lib_dir.iterdir()])
 
         # 3b. Rewrite build-tree DT_RUNPATH/DT_RPATH entries to `$ORIGIN`-relative paths.
         # Ladybird's `Process::helper_process_environment()` strips `LD_LIBRARY_PATH` when spawning sandboxed helpers

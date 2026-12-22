@@ -119,6 +119,7 @@ wire_enum!(WebView_PermissionPromptKind: u8 { Question, SystemDeniedNotice });
 wire_enum!(WebView_TabIndicator: u8 { PlayingAudio, UsingLocation, UsingMicrophone, UsingCamera });
 wire_enum!(WebView_ViewImplementation_WebContentCrashReason: i32 { ProcessCrash, RejectedIPC, ExceededMemoryLimit });
 wire_enum!(WebView_ViewImplementation_ScreenshotType: i32 { Visible, Full });
+wire_enum!(Compositing_PageCaptureFormat: u8 { Bitmap, Pdf, Svg });
 wire_enum!(Web_CSS_PreferredColorScheme: i32 { Auto, Dark, Light });
 wire_enum!(Web_CSS_PreferredContrast: i32 { Auto, Less, More, NoPreference });
 wire_enum!(Web_CSS_PreferredMotion: i32 { Auto, NoPreference, Reduce });

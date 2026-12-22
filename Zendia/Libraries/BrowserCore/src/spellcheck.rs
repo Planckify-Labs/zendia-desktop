@@ -1723,6 +1723,11 @@ mod tests {
             Some(dicts.clone()),
             vec!["en-US".to_string()],
         );
+        if !cfg!(target_os = "linux") && !backend.engine_available() {
+            // Windows and macOS check spelling themselves, and rarely have the library.
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
         assert!(backend.engine_available(), "system libhunspell should load on Linux");
         assert_eq!(backend.available_languages().len(), 2);
         assert_eq!(backend.active_languages(), vec!["en-US".to_string()]);

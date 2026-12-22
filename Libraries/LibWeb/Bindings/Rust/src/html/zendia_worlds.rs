@@ -9,16 +9,21 @@
 //! the realm of a world, running script in it for its completion value, the wrapper of an object in it, the object
 //! behind a wrapper, and calling a callback. Values cross as the raw bits that C++'s JS::Value has too.
 
+use core::cell::RefCell;
 use core::ffi::c_void;
 use core::ptr::NonNull;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use ak::{Utf16FlyString, Utf16String};
 use libjs_rust::api::{
-    Array, Attribute, ErrorKind, FunctionObject, Gc, NAMES, NativeFunction, Object, PrimitiveString, Promise,
-    PromiseState, PropertyAttributes, PropertyKey, Realm, Script, ThrowCompletionOr, Trace, Value, Visitor, Vm, call,
-    length_of_array_like, wrappable_of,
+    Array, Attribute, ErrorKind, ForeignCellSlot, FunctionObject, Gc, NAMES, NativeFunction, Object, PrimitiveString,
+    ProgramType, Promise, PromiseState, PropertyAttributes, PropertyKey, Realm, Script, ThrowCompletionOr, Trace,
+    Value, Visitor, Vm, call, length_of_array_like, wrappable_of,
 };
+use libjs_rust::compile::{CompiledScript, compile_script, parse};
+use libjs_rust::source_code::SourceCode;
 
 use crate::bindings::callback::CallbackFunction;
 use crate::bindings::conversions::ToJs;
@@ -154,6 +159,72 @@ pub unsafe extern "C" fn web_zendia_invoke_callback_with_string(
     callback.invoke_and_report(vm, Value::UNDEFINED, &[argument][..]);
 }
 
+/// The code of a large script the embedder ran, for the next document to run without parsing it again: the browser's own
+/// page runtime is over half a megabyte, and every frame of every page runs it.
+struct KeptScript {
+    source: Utf16String,
+    source_code: Rc<SourceCode>,
+    compiled: CompiledScript,
+}
+
+/// Scripts shorter than this, in code units, parse too fast to be worth keeping.
+const SHORTEST_KEPT_SCRIPT: usize = 64 * 1024;
+const MOST_KEPT_SCRIPTS: usize = 4;
+
+thread_local! {
+    /// The most recently run one is first.
+    static KEPT_SCRIPTS: RefCell<VecDeque<KeptScript>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// The Script Record of `source` in `realm`, or `None` if it has a syntax error.
+fn script_in_realm(vm: &Vm, source: Utf16String, realm: Gc<Realm>) -> Option<Gc<Script>> {
+    if source.length_in_code_units() < SHORTEST_KEPT_SCRIPT {
+        return Script::parse(vm, &source, realm).ok();
+    }
+    let kept = KEPT_SCRIPTS.with_borrow_mut(|scripts| {
+        let found = scripts.iter().position(|script| script.source == source)?;
+        let script = scripts.remove(found)?;
+        scripts.push_front(script);
+        Some((share(&scripts[0].compiled), Rc::clone(&scripts[0].source_code)))
+    });
+    let (compiled, source_code) = match kept {
+        Some(kept) => kept,
+        None => {
+            let parsed = parse(&source, ProgramType::Script, 1);
+            if parsed.has_errors() {
+                return None;
+            }
+            let compiled = compile_script(parsed);
+            let source_code = SourceCode::create(Utf16String::default(), source.clone());
+            KEPT_SCRIPTS.with_borrow_mut(|scripts| {
+                scripts.truncate(MOST_KEPT_SCRIPTS - 1);
+                scripts.push_front(KeptScript {
+                    source,
+                    source_code: Rc::clone(&source_code),
+                    compiled: share(&compiled),
+                });
+            });
+            (compiled, source_code)
+        }
+    };
+    // NB: Only the code is shared. Creating the script makes the realm its own functions and caches.
+    Some(Script::create(
+        vm,
+        realm,
+        compiled,
+        source_code,
+        "",
+        ForeignCellSlot::empty(),
+    ))
+}
+
+fn share(compiled: &CompiledScript) -> CompiledScript {
+    CompiledScript {
+        executable: Arc::clone(&compiled.executable),
+        declarations: Arc::clone(&compiled.declarations),
+    }
+}
+
 /// Runs the source as a classic script in the realm of the execution context.
 ///
 /// # Safety
@@ -172,12 +243,9 @@ unsafe fn evaluate_in_context(
     let realm = unsafe { context.as_ref() }
         .realm()
         .expect("a realm execution context has a realm");
-    let script = match Script::parse(vm, &source, realm) {
-        Ok(script) => script,
-        Err(_) => {
-            *result = Value::UNDEFINED.to_raw();
-            return false;
-        }
+    let Some(script) = script_in_realm(vm, source, realm) else {
+        *result = Value::UNDEFINED.to_raw();
+        return false;
     };
     // NB: The embedder runs this from outside any script, so the stack may be empty. The entry execution context is
     //     the realm execution context of a settings object, which a world's realm is not, so the principal realm's goes

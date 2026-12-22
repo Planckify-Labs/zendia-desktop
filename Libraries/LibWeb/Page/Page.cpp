@@ -335,6 +335,13 @@ void Page::queue_screenshot_task(Compositing::ScreenshotRequestId request_id, Op
     client().request_frame();
 }
 
+void Page::queue_page_capture_task(Compositing::ScreenshotRequestId request_id, ScreenshotOrigin origin, Optional<DevicePixelRect> area, int maximum_dimension)
+{
+    m_screenshot_tasks.enqueue({ .request_id = request_id, .node_id = {}, .origin = origin, .is_page_capture = true, .area = area, .maximum_dimension = maximum_dimension });
+    local_traversable()->set_needs_repaint();
+    client().request_frame();
+}
+
 // The Browser hears from the compositor whether the screenshot was taken.
 static void ignore_screenshot_result(Compositor::ScreenshotResult) { }
 
@@ -387,6 +394,22 @@ void Page::process_screenshot_requests()
             auto rect = enclosing_device_rect(scrollable_overflow_rect.value());
             auto origin = task.origin == ScreenshotOrigin::Viewport ? Gfx::IntPoint {} : screenshot_origin(rect);
             HTML::PaintConfig paint_config { .paint_overlay = true, .canvas_fill_rect = rect.to_type<int>() };
+            if (task.is_page_capture) {
+                // Zendia: the area is cut to what there is to show, so the size of the answer says how much of it that was.
+                auto is_of_viewport = task.origin == ScreenshotOrigin::Viewport;
+                DevicePixelRect whole { {}, is_of_viewport ? enclosing_device_rect(navigable->viewport_rect()).size() : rect.size() };
+                auto area = task.area.value_or(whole).intersected(whole);
+                if (area.is_empty()) {
+                    cancel_screenshot(task.request_id);
+                    continue;
+                }
+                auto size = area.size().to_type<int>();
+                size = { min(size.width(), task.maximum_dimension), min(size.height(), task.maximum_dimension) };
+                paint_config.paint_overlay = false;
+                paint_config.records_text = task.maximum_dimension == Web::maximum_vector_screenshot_dimension;
+                navigable->render_screenshot(task.request_id, size, paint_config, ignore_screenshot_result, origin + area.location().to_type<int>());
+                continue;
+            }
             navigable->render_screenshot(task.request_id, screenshot_size(rect), paint_config, ignore_screenshot_result, origin);
         }
     }

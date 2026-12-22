@@ -278,6 +278,12 @@ pub struct GlyphRunForRecording<Glyphs: IntoIterator<Item = DisplayListGlyph>> {
     pub glyphs: Glyphs,
 }
 
+/// Zendia: the text of a glyph run in UTF-8, and where in it the cluster of each glyph that is drawn starts.
+pub(crate) struct DocumentText {
+    pub(crate) text: String,
+    pub(crate) clusters: Vec<u32>,
+}
+
 pub struct IsolatedGroupEffects {
     pub clip_rect: FloatRect,
     pub opacity: f32,
@@ -375,6 +381,8 @@ pub struct DisplayListRecorder {
     enclosing_group_transform: Option<AffineTransform>,
     // Present only while a recording for the display list dump notes where its records come from.
     record_noting: Option<Box<RecordNoting>>,
+    // Zendia: the text of the glyph run being recorded, in a capture of the page as a document.
+    document_text: Option<DocumentText>,
 }
 
 impl DisplayListRecorder {
@@ -404,6 +412,11 @@ impl DisplayListRecorder {
         if let Some(noting) = &mut self.record_noting {
             noting.glyph_run_text = text;
         }
+    }
+
+    /// Zendia: the text to record with the glyph runs recorded from now on, until another is set.
+    pub(crate) fn set_document_text(&mut self, text: Option<DocumentText>) {
+        self.document_text = text;
     }
 
     /// The notes of the records recorded since the last chunk was taken, with offsets from where that chunk ended.
@@ -1251,6 +1264,18 @@ impl DisplayListRecorder {
         let color = self.resolve_color(color, force_dark_role);
         let mut payload = CommandPayloadBuilder::new::<DrawGlyphRun>(&self.builder);
         let glyphs = payload.append_objects(run.glyphs);
+        let (text, text_clusters) = match &self.document_text {
+            Some(DocumentText { text, clusters })
+                if stroke_width == 0.0
+                    && glyphs.size as usize == clusters.len() * std::mem::size_of::<DisplayListGlyph>() =>
+            {
+                (
+                    payload.append_data(text.as_bytes(), 1),
+                    payload.append_objects(clusters.iter().copied()),
+                )
+            }
+            _ => Default::default(),
+        };
         let stroke_width = stroke_width.min(crate::css::css_pixels::max_dimension_value().to_float());
         // A miter limit of 4 lets sharp glyph corners extend four half-widths beyond the fill bounds.
         let margin = (stroke_width * 2.0).ceil() as i32;
@@ -1266,6 +1291,8 @@ impl DisplayListRecorder {
             scale: scale as f32,
             color,
             orientation,
+            text,
+            text_clusters,
         };
         self.append_command(&command, payload.inline_data());
     }

@@ -12,21 +12,26 @@ use crate::context_state::ContextState;
 use crate::host::{PendingFrame, PresentScheduling, WebContentClientId};
 use crate::layer_plan::StackPreparationTask;
 use crate::presenting::pacing::PacedTickRequest;
-use crate::presenting::{ContextPresenting, LayerPlanRequest, NestedContexts, PresentingEnvironment};
+use crate::presenting::{
+    ContextPresenting, FrameToPaint, LayerPlanRequest, NestedContexts, PresentingEnvironment, RasterCachesOfContexts,
+    replay_into,
+};
 use crate::raster_host::{FrameHandOff, RasterHost};
 use crate::remote_layers::{RemoteLayer, ResizeNotice};
-use crate::surfaces::painting_surface::PaintingSurface;
+use crate::surfaces::painting_surface::{PaintingSurface, TargetState};
 use crate::window_server::{Frame, FrameSublayer};
 use ak::time::MonotonicTime;
 use libcompositing_rust::display_list::commands::CompositorContextId;
-use libcompositing_rust::display_list::replay::{CompositedContexts, NoCompositedContexts, ResolvedCompositedContext};
+use libcompositing_rust::display_list::replay::{
+    CompositedContexts, NoCompositedContexts, ReplaySelection, ResolvedCompositedContext,
+};
 use libcompositing_rust::ipc_types::{
     Compositing_ContextVisibility as ContextVisibility,
     Compositing_RenderingOpportunityFrameTime as RenderingOpportunityFrameTime, compositor_presentation_client,
     compositor_web_content_client,
 };
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
-use libgfx_rust::{FloatMatrix4x4, FloatRect, IntPoint, IntRect, IntSize};
+use libgfx_rust::{FloatMatrix4x4, FloatPoint, FloatRect, FloatSize, IntPoint, IntRect, IntSize};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
@@ -103,6 +108,96 @@ impl CompositedContexts for ContextsNestedIn<'_> {
             visible_device_rect,
             self.now,
         )
+    }
+}
+
+/// Zendia: a replay of a context, and of the contexts nested in it, into a surface that writes a document.
+struct DocumentReplay<'a> {
+    core: &'a CompositorCore,
+    target: &'a Rc<PaintingSurface>,
+    // The rasters that a painter of a document makes are of no use to any other painter, nor the other way around.
+    raster_caches: &'a RasterCachesOfContexts,
+    now: MonotonicTime,
+}
+
+struct ContextsReplayedInPlace<'a> {
+    replay: &'a DocumentReplay<'a>,
+    parent_context_id: CompositorContextId,
+}
+
+impl NestedContexts for ContextsReplayedInPlace<'_> {
+    fn frame_generation_of(&self, _child_context_id: CompositorContextId) -> Option<u64> {
+        None
+    }
+}
+
+impl CompositedContexts for ContextsReplayedInPlace<'_> {
+    // The frame of a context that is not replayed in place, as it is drawn turned or in perspective.
+    fn resolve(
+        &self,
+        child_context_id: u64,
+        destination_rect: FloatRect,
+        canvas_matrix: &FloatMatrix4x4,
+        visible_device_rect: IntRect,
+    ) -> Option<ResolvedCompositedContext> {
+        self.replay.core.resolve_composited_context(
+            self.parent_context_id,
+            CompositorContextId(child_context_id),
+            destination_rect,
+            canvas_matrix,
+            visible_device_rect,
+            self.replay.now,
+        )
+    }
+
+    fn replay_in_place(
+        &self,
+        child_context_id: u64,
+        destination_rect: FloatRect,
+        canvas_matrix: &FloatMatrix4x4,
+        visible_device_rect: IntRect,
+    ) -> bool {
+        let core = self.replay.core;
+        let child_context_id = CompositorContextId(child_context_id);
+        let Some(child) = core.context_if_present(child_context_id) else {
+            return false;
+        };
+        let viewport_rect = {
+            let Ok(child) = child.try_borrow() else {
+                return false;
+            };
+            if child.parent_context_id() != Some(self.parent_context_id) {
+                return false;
+            }
+            child.viewport_rect()
+        };
+        if viewport_rect.is_empty() || !canvas_matrix.is_2d_affine() {
+            return false;
+        }
+        let to_device = canvas_matrix.extract_2d_affine();
+        if to_device.b() != 0.0 || to_device.c() != 0.0 || to_device.a() <= 0.0 || to_device.d() <= 0.0 {
+            return false;
+        }
+        let state = TargetState {
+            scale_x: to_device.a(),
+            scale_y: to_device.d(),
+            translate_x: to_device.e(),
+            translate_y: to_device.f(),
+            device_clip: visible_device_rect.intersected(self.replay.target.target_state().device_clip),
+        }
+        .transformed(
+            FloatSize {
+                width: destination_rect.width / viewport_rect.width as f32,
+                height: destination_rect.height / viewport_rect.height as f32,
+            },
+            FloatPoint {
+                x: destination_rect.x,
+                y: destination_rect.y,
+            },
+        )
+        .clipped(viewport_rect);
+        // Nothing of it is seen, so there is nothing to draw in its place either.
+        state.device_clip.is_empty() || core.replay_into_document(self.replay, child_context_id, viewport_rect, state)
     }
 }
 
@@ -1532,6 +1627,88 @@ impl CompositorCore {
                 self.schedule_present_frame(context_id, PendingFrame::within(viewport_rect), now);
             }
         }
+        true
+    }
+
+    pub(super) fn paint_vector_screenshot_inner(
+        &self,
+        context_id: CompositorContextId,
+        target: &Rc<PaintingSurface>,
+        origin: IntPoint,
+        now: MonotonicTime,
+    ) -> bool {
+        let size = target.size();
+        self.replay_into_document(
+            &DocumentReplay {
+                core: self,
+                target,
+                raster_caches: &RasterCachesOfContexts::default(),
+                now,
+            },
+            context_id,
+            IntRect::new(origin.x, origin.y, size.width, size.height),
+            target.target_state(),
+        )
+    }
+
+    // Replays what the context shows in `rect_shown`, whose corner `state` puts where the replay starts. The list is
+    // replayed as a whole: the layers and the tiles that a frame is composited from are rasters, and a document is not.
+    fn replay_into_document(
+        &self,
+        replay: &DocumentReplay<'_>,
+        context_id: CompositorContextId,
+        rect_shown: IntRect,
+        state: TargetState,
+    ) -> bool {
+        let (Some(context), Some(presenting)) = (self.context_if_present(context_id), self.presenting_of(context_id))
+        else {
+            return false;
+        };
+        // This is held for as long as the context is replayed, so that one nested in itself, through others, is not
+        // replayed again.
+        let Ok(_presenting) = presenting.try_borrow_mut() else {
+            return false;
+        };
+        let Some(display_list) = context.borrow().display_list() else {
+            return false;
+        };
+        let frame_inputs = context
+            .borrow_mut()
+            .frame_inputs_for_screenshot(replay.now, rect_shown)
+            .frame_inputs;
+        let nested_contexts = ContextsReplayedInPlace {
+            replay,
+            parent_context_id: context_id,
+        };
+        let environment = PresentingEnvironment {
+            raster_caches_of_contexts: replay.raster_caches,
+            ..self.environment(context_id, replay.now, &nested_contexts)
+        };
+        let frame = FrameToPaint {
+            display_list: &display_list,
+            frame_inputs: &frame_inputs,
+            updates_layer_overlay: false,
+        };
+        let clear_color = frame.surface_clear_color();
+        let raster_state = match frame_inputs.raster_to_frame {
+            Some(transform) => state.transformed(
+                FloatSize {
+                    width: transform.a(),
+                    height: transform.d(),
+                },
+                FloatPoint {
+                    x: transform.e(),
+                    y: transform.f(),
+                },
+            ),
+            None => state,
+        };
+        replay.target.with_target_state(raster_state, || {
+            if clear_color.alpha() > 0 {
+                self.raster.clear(replay.target, clear_color);
+            }
+            replay_into(&environment, replay.target, &frame, ReplaySelection::default());
+        });
         true
     }
 

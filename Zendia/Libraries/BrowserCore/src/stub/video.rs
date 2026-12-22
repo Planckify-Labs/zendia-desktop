@@ -900,6 +900,7 @@ impl StubBackend {
 
 #[cfg(test)]
 mod tests {
+    use super::super::with_slashes;
     use super::*;
     use crate::BrowserCore;
     use crate::download_source::DownloadSource;
@@ -1139,18 +1140,18 @@ mod tests {
             url: "https://example.org/talk".into(),
         })
         .unwrap();
-        assert_eq!(core.model().video_panel.unwrap().folder, "/dl/Video");
+        assert_eq!(with_slashes(&core.model().video_panel.unwrap().folder), "/dl/Video");
         let req = fake.resolves.lock().unwrap()[0].0;
         core.feed_video_resolved(req, video());
-        assert_eq!(core.model().video_panel.unwrap().folder, "/dl/Video");
+        assert_eq!(with_slashes(&core.model().video_panel.unwrap().folder), "/dl/Video");
         core.invoke(Command::DownloadVideoPick { pick: "mp3".into() }).unwrap();
         assert_eq!(
-            core.model().video_panel.unwrap().folder,
+            with_slashes(&core.model().video_panel.unwrap().folder),
             "/dl/Music",
             "sound goes to Music"
         );
         core.invoke(Command::DownloadVideoPick { pick: "720p".into() }).unwrap();
-        assert_eq!(core.model().video_panel.unwrap().folder, "/dl/Video");
+        assert_eq!(with_slashes(&core.model().video_panel.unwrap().folder), "/dl/Video");
         core.invoke(Command::DownloadVideoClose).unwrap();
 
         // A song starts on its sound, in Music.
@@ -1168,7 +1169,7 @@ mod tests {
         core.feed_video_resolved(req, song);
         let panel = core.model().video_panel.unwrap();
         assert_eq!(panel.pick, "m4a");
-        assert_eq!(panel.folder, "/dl/Music");
+        assert_eq!(with_slashes(&panel.folder), "/dl/Music");
         core.invoke(Command::DownloadVideoStart { later: true }).unwrap();
         let row = core
             .model()
@@ -1178,7 +1179,7 @@ mod tests {
             .unwrap();
         assert_eq!(row.category.as_deref(), Some("music"));
         let job: VideoJob = serde_json::from_str(row.video_job.as_deref().unwrap()).unwrap();
-        assert_eq!(job.folder, "/dl/Music");
+        assert_eq!(with_slashes(&job.folder), "/dl/Music");
         assert_eq!(job.extract_audio.as_deref(), Some("m4a"));
 
         // A playlist: its own folder, numbered.
@@ -1213,7 +1214,7 @@ mod tests {
             .map(|d| serde_json::from_str(d.video_job.as_deref().unwrap()).unwrap())
             .collect();
         assert_eq!(jobs.len(), 12);
-        assert_eq!(jobs[0].folder, "/dl/Video/Talks- 2026-27");
+        assert_eq!(with_slashes(&jobs[0].folder), "/dl/Video/Talks- 2026-27");
         assert_eq!(
             jobs[0].options.filesystem.output.as_deref(),
             Some("01 - %(title)s.%(ext)s")
@@ -1332,7 +1333,10 @@ mod tests {
         assert_eq!(row.filename, "Category - Featured pictures of birds");
         let job: zendia_download_protocol::video::job::GalleryJob =
             serde_json::from_str(row.video_job.as_deref().unwrap()).unwrap();
-        assert_eq!((job.limit, job.folder.as_str()), (Some(25), "/dl/Galleries"));
+        assert_eq!(
+            (job.limit, with_slashes(&job.folder).as_str()),
+            (Some(25), "/dl/Galleries")
+        );
     }
 
     fn stream_hover(core: &StubBackend) -> crate::downloads::video::MediaHover {

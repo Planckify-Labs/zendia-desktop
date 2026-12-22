@@ -108,6 +108,10 @@ pub struct GlyphRunDraw<'a> {
     pub font_smoothing: u8,
     pub lcd_antialiased: bool,
     pub stroke_width: f32,
+    /// Zendia: the text of the run in UTF-8, and where in it the cluster of each glyph starts. Both are empty but in a
+    /// capture of the page as a document.
+    pub text: Span<'a, u8>,
+    pub text_clusters: Span<'a, u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

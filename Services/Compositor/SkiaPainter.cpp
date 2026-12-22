@@ -364,6 +364,9 @@ void SkiaPainter::with_image(RustFFI::FfiImageSource const& source, ImageUse ima
         break;
     case RustFFI::ImageSourceKind::Surface:
         image = static_cast<Gfx::PaintingSurface*>(source.surface)->sk_image_snapshot<sk_sp<SkImage>>();
+        // A painting in memory, such as one of a document, cannot draw what is on the GPU.
+        if (auto context = static_cast<Gfx::PaintingSurface*>(source.surface)->skia_backend_context(); context && image && !m_resources.skia_backend_context())
+            image = image->makeRasterImage(context->sk_context());
         break;
     }
     if (image)
@@ -787,6 +790,18 @@ void SkiaPainter::draw_glyph_run(RustFFI::GlyphRunDraw const& draw, RustFFI::Ffi
         if (!run.has_value())
             return;
         blur_glyphs(canvas, *paint, glyph_paint, [&] { return run->bounds().makeOffset(baseline_start); });
+        // Zendia: a document that is given the text of its glyphs says what they stand for, which their font does not
+        // for joined letters and ligatures.
+        if (!draw.text.is_empty() && draw.text_clusters.size() == run->glyph_ids.size()) {
+            SkTextBlobBuilder builder;
+            auto const& buffer = builder.allocRunTextPos(run->font, static_cast<int>(run->glyph_ids.size()), static_cast<int>(draw.text.size()));
+            memcpy(buffer.glyphs, run->glyph_ids.data(), run->glyph_ids.size() * sizeof(SkGlyphID));
+            memcpy(buffer.points(), run->positions.data(), run->positions.size() * sizeof(SkPoint));
+            memcpy(buffer.utf8text, draw.text.data(), draw.text.size());
+            memcpy(buffer.clusters, draw.text_clusters.data(), draw.text_clusters.size() * sizeof(u32));
+            canvas.drawTextBlob(builder.make(), baseline_start.x(), baseline_start.y(), *paint);
+            return;
+        }
         // NB: Not drawTextBlob(). Skia caches a drawn SkTextBlob once per subpixel origin, and finds a cached entry by
         //     scanning every entry of that blob. Canvas text is often redrawn at moving fractional positions, which
         //     piles up thousands of entries per blob and makes each draw scan all of them.

@@ -414,6 +414,13 @@ pub enum AutomationRequest {
         x: f32,
         y: f32,
     },
+    /// The box of the element that DevTools has selected, in device pixels of the whole document. `path` leads to it
+    /// from the document: the index of an element among its siblings, or [`INTO_FRAME`] or [`INTO_SHADOW_ROOT`].
+    ElementBoxOf {
+        path: Vec<i32>,
+        /// Its tag name, so that the box of another element is not taken where the page has changed since.
+        tag: String,
+    },
     /// The box of the focused field (the one a colour or date picker belongs to), in viewport CSS pixels, frames
     /// included; answered as `ElementBox`, `width` 0 for none.
     FocusedBox,
@@ -659,16 +666,25 @@ pub enum AutomationRequest {
         #[serde(default)]
         selection_only: bool,
     },
-    /// Printing a PDF tab: how many pages the PDF viewer (pdf.js) shows (0 when the tab is not the viewer); with
-    /// `render`, it also scrolls to each page, lets pdf.js draw it, and keeps its picture (done in a hidden copy
-    /// of the tab, so the user's view does not move).
+    /// Printing a PDF tab: has the PDF viewer (pdf.js) draw each page as it prints, as large as fits `width` by
+    /// `height` pixels, and keeps the pictures; with `wants_document`, it keeps the document as well. The user's view
+    /// does not move.
     PdfPrintCapture {
-        #[serde(default)]
-        render: bool,
+        width: u32,
+        height: u32,
+        wants_document: bool,
     },
-    /// Printing a PDF tab: page `index` (0-based) of the last capture, as a PNG data URL.
-    PdfPrintPage {
-        index: u32,
+    /// Printing a PDF tab: the pages of the last capture from `first` (0-based) on, as PNG data URLs: as many as
+    /// [`PDF_PRINT_BATCH`] characters hold, and one at least.
+    PdfPrintPages {
+        first: u32,
+        most_characters: u32,
+    },
+    /// Printing a PDF tab: the document of the last capture from character `first` on, in Base64: as much as
+    /// `most_characters`.
+    PdfPrintDocument {
+        first: u32,
+        most_characters: u32,
     },
     /// Printing, in the print view: waits for its images and fonts, drops backgrounds unless `backgrounds` (as
     /// paper does, but for `print-color-adjust: exact`), and measures the document and its forced page breaks.
@@ -1169,11 +1185,24 @@ pub enum AutomationResponse {
     },
     /// Answer to [`AutomationRequest::PdfPrintCapture`].
     PdfPrintCapture {
+        /// 0 when the tab is not the PDF viewer.
         pages: u32,
+        /// How long the document is in Base64; 0 when only the pictures say what the pages look like.
+        #[serde(default)]
+        document_characters: u32,
+        /// How far the user has turned the pages, clockwise in degrees.
+        #[serde(default)]
+        rotation: u32,
+        #[serde(default)]
+        layers: Vec<PdfLayer>,
     },
-    /// Answer to [`AutomationRequest::PdfPrintPage`].
-    PdfPrintPage {
-        png: String,
+    /// Answer to [`AutomationRequest::PdfPrintPages`].
+    PdfPrintPages {
+        pngs: Vec<String>,
+    },
+    /// Answer to [`AutomationRequest::PdfPrintDocument`].
+    PdfPrintDocument {
+        base64: String,
     },
     /// Answer to [`AutomationRequest::PrintLayout`], in CSS pixels.
     PrintLayout {
@@ -1187,6 +1216,9 @@ pub enum AutomationResponse {
         /// Visible text runs measured in CSS pixels on the print copy for embedding a searchable PDF text layer.
         #[serde(default)]
         text_runs: Vec<PrintTextRun>,
+        /// The boxes of the links on the print copy, which the PDF links too.
+        #[serde(default)]
+        links: Vec<PrintLink>,
     },
     /// Unsolicited Content -> Chrome WebChannel message (`WebChannelMessageToChrome`) from a verified FxA origin.
     WebChannelToChrome {
@@ -1215,6 +1247,32 @@ pub struct PrintTextRun {
     pub h: f64,
     pub font_size: f64,
     pub text: String,
+}
+
+/// A layer of a PDF, and whether it shows on paper.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfLayer {
+    pub name: String,
+    pub visible: bool,
+}
+
+/// How much of a PDF's pages one answer to [`AutomationRequest::PdfPrintPages`] holds. Each answer waits its turn
+/// between the frames of the window, so many small ones take long.
+pub const PDF_PRINT_BATCH: u32 = 8 * 1024 * 1024;
+
+/// The steps of [`AutomationRequest::ElementBoxOf`] that go from an element to the document in it, or to its shadow
+/// root.
+pub const INTO_FRAME: i32 = -1;
+pub const INTO_SHADOW_ROOT: i32 = -2;
+
+/// One box of a link on the print copy, in CSS pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintLink {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub url: String,
 }
 
 /// A form field as the page describes it, for autofill and form history.

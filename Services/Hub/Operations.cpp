@@ -1032,6 +1032,19 @@ void hub_zendia_take_screenshot(u64 view_id, u64 request_id, Arguments::ZendiaTa
         });
 }
 
+void hub_zendia_capture_page(u64 view_id, u64 request_id, Arguments::ZendiaCapturePage& arguments)
+{
+    auto answer = [view_id, request_id](WebView::ViewImplementation::PageCapture capture) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->send<Messages::HubClient::ZendiaPageCaptured>(view_id, request_id, move(capture.bitmap), move(capture.document));
+    };
+    auto* view = find_zendia_view(view_id);
+    if (!view)
+        return answer({});
+    auto& [format, from_the_viewport, area, sheets, grayscale, device_pixels_per_unit] = arguments;
+    view->capture_page({ format, move(sheets), grayscale, device_pixels_per_unit }, from_the_viewport, area, move(answer));
+}
+
 void hub_zendia_site_data_info(Arguments::ZendiaSiteDataInfo& arguments, void* reply)
 {
     auto& url = arguments.url;

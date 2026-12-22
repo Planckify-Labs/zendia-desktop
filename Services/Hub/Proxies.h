@@ -69,6 +69,8 @@ public:
 
 private:
     void zendia_view_changed(u64 view_id);
+    // Owns this. Application::the() is already gone when both are destroyed as the Hub exits.
+    WebView::MediaSessionCoordinator& m_zendia_coordinator;
     HashMap<u64, WebView::NowPlayingState> m_zendia_sent_view_states;
 };
 

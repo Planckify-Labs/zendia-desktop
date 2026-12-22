@@ -28,12 +28,15 @@ public:
     Function<void()> on_death;
     Function<void(Optional<Gfx::GpuDeviceIdentity>, Optional<Gfx::DrmRenderNode>)> on_gpu_device_reported;
     Function<void(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>)> on_screenshot_taken;
+    // Zendia: a screenshot that was asked for as a document.
+    Function<void(Compositing::ScreenshotRequestId, Optional<Core::AnonymousBuffer>)> on_vector_screenshot_taken;
 
 private:
     virtual void die() override;
 
     virtual void gpu_device_reported(Optional<Gfx::GpuDeviceIdentity>, Optional<Gfx::DrmRenderNode>) override;
     virtual void did_take_screenshot(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>) override;
+    virtual void zendia_did_take_vector_screenshot(Compositing::ScreenshotRequestId, Optional<Core::AnonymousBuffer>) override;
 };
 
 }

@@ -4801,7 +4801,7 @@ void LocalNavigable::record_rendering_invalidation()
         set_rendering_pending(*document, RenderingPendingReason::NeedsRenderingUpdate, 1);
 }
 
-void LocalNavigable::paint_next_frame()
+void LocalNavigable::paint_next_frame(bool records_text)
 {
     if (has_been_destroyed())
         return;
@@ -4810,7 +4810,7 @@ void LocalNavigable::paint_next_frame()
         return;
     }
 
-    PaintConfig paint_config { .paint_overlay = true, .should_show_caret_hit_test_debug_overlay = m_should_show_caret_hit_test_debug_overlay };
+    PaintConfig paint_config { .paint_overlay = true, .records_text = records_text, .should_show_caret_hit_test_debug_overlay = m_should_show_caret_hit_test_debug_overlay };
     if (!is_local_root()) {
         // Nested navigables paint transparent bitmaps for their parent compositor context.
         auto parent = this->parent();
@@ -4864,6 +4864,19 @@ bool LocalNavigable::paint_next_frame_if_needed(DOM::UpdateLayoutReason layout_r
     return true;
 }
 
+void LocalNavigable::paint_next_frame_for_screenshot(bool records_text)
+{
+    // Zendia: the frames that show in a document have their text recorded, whether or not they need a repaint.
+    if (records_text && !is_svg_page() && !has_inclusive_ancestor_with_visibility_hidden()) {
+        if (auto document = active_document()) {
+            document->update_layout(DOM::UpdateLayoutReason::ProcessScreenshot);
+            paint_next_frame(true);
+            return;
+        }
+    }
+    paint_next_frame_if_needed(DOM::UpdateLayoutReason::ProcessScreenshot);
+}
+
 void LocalNavigable::render_screenshot(Compositing::ScreenshotRequestId request_id, Gfx::IntSize size, PaintConfig paint_config, Function<void(Compositor::ScreenshotResult)>&& callback, Gfx::IntPoint origin)
 {
     paint_config.records_whole_document = true;
@@ -4890,7 +4903,7 @@ void LocalNavigable::render_screenshot_frame(ScreenshotFrame frame, Function<voi
         commit_screenshot_frame(frame, move(callback));
         return;
     }
-    compositor_context().prepare_remote_descendants_for_screenshot(frame.request_id, [weak_this = GC::Weak { *this }, weak_page = GC::Weak { page() }, frame, callback = move(callback)]() mutable {
+    compositor_context().prepare_remote_descendants_for_screenshot(frame.request_id, frame.paint_config.records_text, [weak_this = GC::Weak { *this }, weak_page = GC::Weak { page() }, frame, callback = move(callback)]() mutable {
         if (!weak_this) {
             if (weak_page)
                 fail_screenshot_frame(*weak_page, frame.request_id, move(callback));
@@ -4922,7 +4935,7 @@ void LocalNavigable::commit_screenshot_frame(ScreenshotFrame const& frame, Funct
     auto navigables = hosted_inclusive_descendant_navigables();
     for (auto& navigable : navigables.in_reverse()) {
         if (navigable.ptr() != this)
-            navigable->paint_next_frame_if_needed(DOM::UpdateLayoutReason::ProcessScreenshot);
+            navigable->paint_next_frame_for_screenshot(frame.paint_config.records_text);
     }
 
     // A transport that has closed leaves no connection behind, possibly before the page hears of the loss.

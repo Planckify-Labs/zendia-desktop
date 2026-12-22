@@ -24,5 +24,6 @@ class CompositorState;
 class DisplayListRasterCache;
 class OwnedCanvasSurfaces;
 class SkiaPainter;
+class VectorTarget;
 
 }

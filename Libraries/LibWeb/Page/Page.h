@@ -104,6 +104,7 @@
 #include <LibWebCommon/Page/PageId.h>
 #include <LibWebCommon/Page/PendingDialog.h>
 #include <LibWebCommon/Page/QueuedInputEvent.h>
+#include <LibWebCommon/Page/Screenshot.h>
 #include <LibWebCommon/Page/SpellingError.h>
 #include <LibWebCommon/Page/TextEditingCommand.h>
 #include <LibWebCommon/Page/TextReplacement.h>
@@ -236,6 +237,8 @@ public:
     void navigable_document_destroyed(Badge<DOM::Document>, HTML::LocalNavigable&);
 
     void queue_screenshot_task(Compositing::ScreenshotRequestId, Optional<UniqueNodeID> node_id, ScreenshotOrigin = ScreenshotOrigin::Document);
+    // Zendia: a screenshot of an area measured from the origin, or of all there is without one.
+    void queue_page_capture_task(Compositing::ScreenshotRequestId, ScreenshotOrigin, Optional<DevicePixelRect> area, int maximum_dimension);
     void process_screenshot_requests();
 
     CSSPixelPoint device_to_css_point(DevicePixelPoint) const;
@@ -761,6 +764,10 @@ private:
         Compositing::ScreenshotRequestId request_id;
         Optional<UniqueNodeID> node_id;
         ScreenshotOrigin origin { ScreenshotOrigin::Document };
+        // Zendia: set for a capture of an area of the page.
+        bool is_page_capture { false };
+        Optional<DevicePixelRect> area {};
+        int maximum_dimension { Web::maximum_screenshot_dimension };
     };
     Queue<ScreenshotTask> m_screenshot_tasks;
 

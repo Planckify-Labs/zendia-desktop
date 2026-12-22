@@ -14,7 +14,7 @@ use crate::layout::node_data::{NodeFlag, NodeSlotId};
 use crate::painting::display_list::builder::PendingInlineClip;
 use crate::painting::display_list::commands::{DisplayListGlyph, FontResourceId, PaintOuterBoxShadow, TextShadowLayer};
 use crate::painting::display_list::device_pixels::DevicePixelConverter;
-use crate::painting::display_list::recorder::{FillPathParams, GlyphRunForRecording, PaintStyleOrColor};
+use crate::painting::display_list::recorder::{DocumentText, FillPathParams, GlyphRunForRecording, PaintStyleOrColor};
 use crate::painting::force_dark::ForceDarkRole;
 use crate::painting::paintable_data::{FragmentRecord, SELECTION_STATE_START_AND_END};
 use crate::painting::record::PaintRecorder;
@@ -1255,6 +1255,37 @@ fn fragment_text(
     String::from_utf16_lossy(&rendered_text.text[start..end])
 }
 
+/// Zendia: the text of the whole fragment with the cluster of each glyph that is painted, for a capture of the page as a
+/// document. A soft hyphen is left out: where a line breaks at one, the hyphen is a glyph of its own.
+fn document_text_of(
+    source: &crate::painting::paint_read::PaintSource<'_>,
+    fragment: &FragmentRecord,
+    glyphs: impl Iterator<Item = libgfx_rust::text_layout::PlacedGlyph>,
+) -> Option<DocumentText> {
+    let rendered_text = source.rendered_text(fragment.layout_node)?;
+    let end = (fragment.start() + fragment.length_in_code_units()).min(rendered_text.text.len());
+    let code_units = &rendered_text.text[fragment.start().min(end)..end];
+    let mut text = String::with_capacity(code_units.len());
+    let mut offsets = Vec::with_capacity(code_units.len());
+    for character in char::decode_utf16(code_units.iter().copied()) {
+        let character = character.unwrap_or(char::REPLACEMENT_CHARACTER);
+        offsets.extend(std::iter::repeat_n(text.len() as u32, character.len_utf16()));
+        if character != '\u{AD}' {
+            text.push(character);
+        }
+    }
+    let last = text.char_indices().next_back()?.0 as u32;
+    let clusters = glyphs
+        .filter(|placed| placed.glyph.should_paint())
+        .map(|placed| {
+            offsets
+                .get(placed.cluster_start as usize)
+                .map_or(last, |offset| (*offset).min(last))
+        })
+        .collect();
+    Some(DocumentText { text, clusters })
+}
+
 fn paint_text_fragment<O: Observer>(
     recorder: &mut PaintRecorder<'_, O>,
     block: NodeSlotId,
@@ -1372,6 +1403,11 @@ fn paint_text_fragment<O: Observer>(
         TextDecorationSet::lines_under_text,
     );
     recorder.recorder.set_glyph_run_text(text);
+    // NB: Each span draws the whole run, clipped to what of it the span covers, so the first one has all of the text.
+    if recorder.inputs.records_text && span.start_code_unit == 0 {
+        let text = document_text_of(recorder.source, fragment, run.glyphs.placed());
+        recorder.recorder.set_document_text(text);
+    }
     // Paint text, clipped to span range if not full fragment.
     let is_full_fragment = span.start_code_unit == 0 && span.end_code_unit == fragment.length_in_code_units();
     if is_full_fragment {
@@ -1399,6 +1435,7 @@ fn paint_text_fragment<O: Observer>(
     }
 
     recorder.recorder.set_glyph_run_text(None);
+    recorder.recorder.set_document_text(None);
 
     paint_decorations(
         recorder,

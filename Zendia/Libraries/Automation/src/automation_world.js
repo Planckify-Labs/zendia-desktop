@@ -6564,6 +6564,9 @@
         case "reader_restore_scroll":
           response = readerRestoreScroll(request.x, request.y);
           break;
+        case "element_box_of":
+          response = elementBoxOf(request.path || [], request.tag || "");
+          break;
         case "element_box_at":
           response = elementBoxAt(request.x, request.y);
           break;
@@ -6752,10 +6755,17 @@
           response = await printLayout(!!request.backgrounds);
           break;
         case "pdf_print_capture":
-          response = await pdfPrintCapture(!!request.render);
+          response = await pdfPrintCapture(
+            Number(request.width || 0),
+            Number(request.height || 0),
+            !!request.wants_document
+          );
           break;
-        case "pdf_print_page":
-          response = pdfPrintPage(Number(request.index || 0));
+        case "pdf_print_pages":
+          response = pdfPrintPagesFrom(Number(request.first || 0), Number(request.most_characters || 0));
+          break;
+        case "pdf_print_document":
+          response = pdfPrintDocumentFrom(Number(request.first || 0), Number(request.most_characters || 0));
           break;
         case "can_horizontal_scroll":
           response = checkHorizontalScroll(
@@ -7093,61 +7103,72 @@
     };
   }
 
-  // Printing a PDF tab, as Firefox prints through pdf.js: each page as pdf.js draws it, at the width of the paper.
-  let pdfPrintPages = null;
+  // Printing a PDF tab. The viewer (pdfjs-zendia-print.mjs) draws the pages as they print and writes the document;
+  // both are kept here until they are fetched.
+  let pdfPrint = null;
   function isPdfViewer() {
     return !!(document.getElementById("viewerContainer") && document.getElementById("printButton"));
   }
-  const pause = ms => new Promise(done => setTimeout(done, ms));
-  async function pdfPrintCapture(render) {
+  async function pdfPrintCapture(width, height, wantsDocument) {
     if (!isPdfViewer()) return { kind: "pdf_print_capture", pages: 0 };
-    const deadline = Date.now() + 60000;
-    while (!document.querySelector("#viewer .page") && Date.now() < deadline) await pause(100);
-    const pageCount = document.querySelectorAll("#viewer .page").length;
-    if (!render) return { kind: "pdf_print_capture", pages: pageCount };
-    const container = document.getElementById("viewerContainer");
-    const select = document.getElementById("scaleSelect");
-    const before = { scale: select ? select.value : null, top: container.scrollTop, left: container.scrollLeft };
-    const setScale = async value => {
-      if (!select || select.value === value) return;
-      select.value = value;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-      await pause(800);
-    };
-    pdfPrintPages = [];
-    try {
-      await setScale("page-width");
-      for (const page of Array.from(document.querySelectorAll("#viewer .page"))) {
-        container.scrollTop = page.offsetTop;
-        const until = Date.now() + 30000;
-        let canvas = null;
-        while (Date.now() < until) {
-          canvas = page.querySelector("canvas");
-          // NB: pdf.js marks the page data-loaded when it starts drawing, and takes loadingIcon off it when done.
-          if (canvas && canvas.width > 0 && page.getAttribute("data-loaded") === "true" && !page.classList.contains("loadingIcon")) break;
-          await pause(100);
+    const capture = { pages: [], document: "" };
+    const finished = await new Promise((done, fail) => {
+      const stop = () => {
+        clearInterval(watch);
+        document.removeEventListener("zendiapdfprintpart", onPart);
+      };
+      let lastPart = Date.now();
+      // Each page has its own time, so a long document has as much as it needs.
+      const watch = setInterval(() => {
+        if (Date.now() - lastPart < 90000) return;
+        stop();
+        fail(new Error("A page of the PDF could not be drawn for printing"));
+      }, 1000);
+      const onPart = event => {
+        const colon = event.detail.indexOf(":");
+        const kind = event.detail.slice(0, colon);
+        const value = event.detail.slice(colon + 1);
+        lastPart = Date.now();
+        if (kind === "page") capture.pages.push(value);
+        if (kind === "document") capture.document = value;
+        if (kind === "error") {
+          stop();
+          fail(new Error(value));
         }
-        if (!canvas || !canvas.width) throw new Error("A page of the PDF could not be drawn for printing");
-        await pause(120);
-        const copy = document.createElement("canvas");
-        copy.width = canvas.width;
-        copy.height = canvas.height;
-        const context = copy.getContext("2d");
-        context.fillStyle = "#ffffff";
-        context.fillRect(0, 0, copy.width, copy.height);
-        context.drawImage(canvas, 0, 0, copy.width, copy.height);
-        pdfPrintPages.push(copy.toDataURL("image/png"));
-      }
-    } finally {
-      // The user's view of the PDF comes back as it was.
-      if (before.scale !== null) await setScale(before.scale);
-      container.scrollTop = before.top;
-      container.scrollLeft = before.left;
-    }
-    return { kind: "pdf_print_capture", pages: pdfPrintPages.length };
+        if (kind === "done") {
+          stop();
+          done(JSON.parse(value));
+        }
+      };
+      document.addEventListener("zendiapdfprintpart", onPart);
+      const detail = JSON.stringify({ width, height, wants_document: wantsDocument });
+      document.dispatchEvent(new CustomEvent("zendiapdfprint", { detail }));
+    });
+    pdfPrint = capture;
+    return {
+      kind: "pdf_print_capture",
+      pages: capture.pages.length,
+      document_characters: capture.document.length,
+      rotation: finished.rotation,
+      layers: finished.layers,
+    };
   }
-  function pdfPrintPage(index) {
-    return { kind: "pdf_print_page", png: (pdfPrintPages && pdfPrintPages[index]) || "" };
+  function pdfPrintPagesFrom(first, mostCharacters) {
+    const pngs = [];
+    let characters = 0;
+    for (const png of (pdfPrint?.pages || []).slice(first)) {
+      characters += png.length;
+      if (pngs.length > 0 && characters > mostCharacters) break;
+      pngs.push(png);
+    }
+    // What was handed over with the last page is not needed again.
+    if (pdfPrint && first + pngs.length >= pdfPrint.pages.length) pdfPrint.pages = [];
+    return { kind: "pdf_print_pages", pngs };
+  }
+  function pdfPrintDocumentFrom(first, mostCharacters) {
+    const written = pdfPrint?.document || "";
+    if (pdfPrint && first + mostCharacters >= written.length) pdfPrint.document = "";
+    return { kind: "pdf_print_document", base64: written.slice(first, first + mostCharacters) };
   }
 
   // Printing, in the print view: ready to be pictured, and where its pages must break.
@@ -7294,6 +7315,22 @@
       }
     };
     if (doc.body) collectTextRuns(doc.body);
+    const links = [];
+    const MAX_LINKS = 8000;
+    for (const link of doc.querySelectorAll("a[href], area[href]")) {
+      if (links.length >= MAX_LINKS) break;
+      const url = String(link.href || "");
+      if (!/^(https?|mailto|tel):/i.test(url) || url.length > 4096) continue;
+      if (getComputedStyle(link).visibility === "hidden") continue;
+      // A link around blocks has boxes without a size of its own; what is in it is what is clicked.
+      let boxes = Array.from(link.getClientRects()).filter(box => box.width > 1 && box.height > 1);
+      if (boxes.length === 0) {
+        boxes = Array.from(link.children, child => child.getBoundingClientRect()).filter(box => box.width > 1 && box.height > 1);
+      }
+      for (const box of boxes) {
+        links.push({ x: box.left + window.scrollX, y: box.top + window.scrollY, w: box.width, h: box.height, url });
+      }
+    }
     const root = doc.documentElement;
     return {
       kind: "print_layout",
@@ -7302,6 +7339,7 @@
       breaks: breaks.filter(y => y > 0),
       marker: (doc.querySelector('meta[name="zendia-print"]') || {}).content || "",
       text_runs: textRuns,
+      links,
     };
   }
 
@@ -11205,6 +11243,40 @@
     }
     const r = el.getBoundingClientRect();
     return { kind: "element_box", x: offsetX + r.left, y: offsetY + r.top, width: r.width, height: r.height };
+  }
+
+  function elementBoxOf(path, tag) {
+    const none = { kind: "element_box", x: 0, y: 0, width: 0, height: 0 };
+    let node = document;
+    let offsetX = window.scrollX;
+    let offsetY = window.scrollY;
+    for (const step of path) {
+      if (step === -1) {
+        const frame = node.getBoundingClientRect();
+        offsetX += frame.left + (node.clientLeft || 0);
+        offsetY += frame.top + (node.clientTop || 0);
+        try {
+          node = node.contentDocument;
+        } catch (_) {
+          node = null;
+        }
+      } else if (step === -2) {
+        node = shadowRootOf(node);
+      } else {
+        node = node.children[step];
+      }
+      if (!node) return none;
+    }
+    if (!node.getBoundingClientRect || String(node.tagName).toLowerCase() !== tag.toLowerCase()) return none;
+    const box = node.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
+    return {
+      kind: "element_box",
+      x: (offsetX + box.left) * scale,
+      y: (offsetY + box.top) * scale,
+      width: box.width * scale,
+      height: box.height * scale,
+    };
   }
 
   function elementBoxAt(x, y) {
