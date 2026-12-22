@@ -3705,6 +3705,8 @@ pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
     // Block until the UI process closes the IPC channel.
     let _ = disconnect_rx.recv();
 
+    crate::detect::stop_probes();
+
     // Stop any running agent subprocesses cleanly on shutdown.
     if let Some(svc) = service_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let runs: Vec<Arc<AgentRun>> = svc

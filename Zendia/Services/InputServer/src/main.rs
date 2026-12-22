@@ -8,6 +8,9 @@
 //!
 //! See `Zendia/Documentation/Architecture.md`, "Processes".
 
+#[macro_use]
+extern crate zendia_print;
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {

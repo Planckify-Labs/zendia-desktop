@@ -23,6 +23,9 @@
 //! The UI process holds the approved capabilities and checks them again. See `Zendia/Documentation/Architecture.md`,
 //! "Plugins".
 
+#[macro_use]
+extern crate zendia_print;
+
 use mlua::{Function, Lua, LuaSerdeExt, RegistryKey, Table, Value as LuaValue};
 use serde_json::{Value, json};
 use std::cell::RefCell;

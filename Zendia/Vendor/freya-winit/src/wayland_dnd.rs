@@ -7,6 +7,7 @@
 
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::HashMap,
     ffi::c_void,
     io::{
@@ -25,9 +26,14 @@ use std::{
     sync::mpsc::{
         self,
         Receiver,
+        RecvTimeoutError,
         Sender as MpscSender,
     },
     thread::JoinHandle,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use sctk::{
@@ -70,6 +76,7 @@ use sctk::{
             EventLoop,
             LoopHandle,
             PostAction,
+            RegistrationToken,
             channel::{
                 self,
                 Channel,
@@ -186,9 +193,16 @@ pub enum WaylandDndEvent {
     },
 }
 
+/// How long [`WaylandClipboardAndDnd::load`] waits for the app that owns the clipboard. That app writes the text into
+/// a pipe at its own pace, and one that is stuck never does, while the caller is the UI thread.
+const CLIPBOARD_ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The number of a [`Command::Load`], which tells its answer from one that came too late for an earlier load.
+type LoadId = u64;
+
 enum Command {
     Store(String),
-    Load,
+    Load(LoadId),
     StartDrag {
         window_id: WindowId,
         surface_ptr: usize,
@@ -226,7 +240,8 @@ impl WaylandDndHandle {
 
 pub(crate) struct WaylandClipboardAndDnd {
     request_sender: CalloopSender<Command>,
-    request_receiver: Receiver<Result<String>>,
+    request_receiver: Receiver<(LoadId, Result<String>)>,
+    last_load: Cell<LoadId>,
     worker_thread: Option<JoinHandle<()>>,
 }
 
@@ -250,6 +265,7 @@ impl WaylandClipboardAndDnd {
         Self {
             request_sender,
             request_receiver,
+            last_load: Cell::new(0),
             worker_thread,
         }
     }
@@ -261,14 +277,38 @@ impl WaylandClipboardAndDnd {
     }
 
     pub(crate) fn load(&self) -> Result<String> {
-        let _ = self.request_sender.send(Command::Load);
-        self.request_receiver
-            .recv()
-            .unwrap_or_else(|_| Err(Error::other("wayland clipboard worker stopped")))
+        let load = self.last_load.get().wrapping_add(1);
+        self.last_load.set(load);
+        let _ = self.request_sender.send(Command::Load(load));
+        receive_answer(&self.request_receiver, load, CLIPBOARD_ANSWER_TIMEOUT)
     }
 
     pub(crate) fn store(&self, text: String) {
         let _ = self.request_sender.send(Command::Store(text));
+    }
+}
+
+/// Waits up to `timeout` for the answer to `load`, and drops answers to loads that were given up on.
+fn receive_answer(
+    answers: &Receiver<(LoadId, Result<String>)>,
+    load: LoadId,
+    timeout: Duration,
+) -> Result<String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((answered, answer)) if answered == load => return answer,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(Error::new(
+                    ErrorKind::TimedOut,
+                    "the app that owns the clipboard does not answer",
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::other("wayland clipboard worker stopped"));
+            }
+        }
     }
 }
 
@@ -354,7 +394,7 @@ fn preferred_dnd_action(source_actions: DndAction) -> DndAction {
 fn worker_impl(
     connection: Connection,
     rx_chan: Channel<Command>,
-    reply_tx: MpscSender<Result<String>>,
+    reply_tx: MpscSender<(LoadId, Result<String>)>,
     event_proxy: EventLoopProxy<NativeEvent>,
 ) {
     let Ok((globals, event_queue)) = registry_queue_init(&connection) else {
@@ -383,15 +423,16 @@ fn worker_impl(
                     Command::Store(contents) => {
                         state.store_clipboard(contents);
                     }
-                    Command::Load if state.data_device_manager_state.is_some() => {
-                        if let Err(err) = state.load_clipboard() {
-                            let _ = state.reply_tx.send(Err(err));
+                    Command::Load(load) if state.data_device_manager_state.is_some() => {
+                        if let Err(err) = state.load_clipboard(load) {
+                            let _ = state.reply_tx.send((load, Err(err)));
                         }
                     }
-                    Command::Load => {
-                        let _ = state
-                            .reply_tx
-                            .send(Err(Error::other("wayland clipboard is not supported")));
+                    Command::Load(load) => {
+                        let _ = state.reply_tx.send((
+                            load,
+                            Err(Error::other("wayland clipboard is not supported")),
+                        ));
                     }
                     Command::StartDrag {
                         window_id,
@@ -478,12 +519,18 @@ impl Drop for SeatData {
     }
 }
 
+/// A read of the clipboard whose owner has not sent all of it yet.
+struct PendingClipboardRead {
+    offer: ObjectId,
+    source: RegistrationToken,
+}
+
 struct State {
     connection: Connection,
     primary_selection_manager_state: Option<PrimarySelectionManagerState>,
     data_device_manager_state: Option<DataDeviceManagerState>,
     pointer_gestures: Option<ZwpPointerGesturesV1>,
-    reply_tx: MpscSender<Result<String>>,
+    reply_tx: MpscSender<(LoadId, Result<String>)>,
     event_proxy: EventLoopProxy<NativeEvent>,
     exit: bool,
 
@@ -499,6 +546,9 @@ struct State {
     data_sources: Vec<CopyPasteSource>,
     outgoing_drags: Vec<ActiveOutgoingDrag>,
     data_selection_content: Rc<[u8]>,
+    pending_clipboard_read: Option<PendingClipboardRead>,
+    /// Text that came after its load was given up on. It answers the next load of the same offer.
+    late_clipboard_text: Option<(ObjectId, String)>,
 }
 
 impl State {
@@ -507,7 +557,7 @@ impl State {
         globals: &GlobalList,
         queue_handle: &QueueHandle<Self>,
         loop_handle: LoopHandle<'static, Self>,
-        reply_tx: MpscSender<Result<String>>,
+        reply_tx: MpscSender<(LoadId, Result<String>)>,
         event_proxy: EventLoopProxy<NativeEvent>,
     ) -> Option<Self> {
         #[allow(clippy::mutable_key_type)]
@@ -547,6 +597,8 @@ impl State {
             data_sources: Vec::new(),
             outgoing_drags: Vec::new(),
             data_selection_content: Rc::from([]),
+            pending_clipboard_read: None,
+            late_clipboard_text: None,
         })
     }
 
@@ -598,7 +650,7 @@ impl State {
         Some(())
     }
 
-    fn load_clipboard(&mut self) -> Result<()> {
+    fn load_clipboard(&mut self, load: LoadId) -> Result<()> {
         let latest = self
             .latest_seat
             .as_ref()
@@ -617,6 +669,28 @@ impl State {
             .and_then(|d| d.data().selection_offer())
             .ok_or_else(|| Error::other("selection is empty"))?;
 
+        let offer = selection.inner().id();
+        if let Some(pending) = &self.pending_clipboard_read
+            && pending.offer == offer
+        {
+            // One load at a time: the load that started this read was given up on. Waiting for the same app again
+            // would stop the UI thread at every paste.
+            return Err(Error::new(
+                ErrorKind::TimedOut,
+                "the app that owns the clipboard still does not answer",
+            ));
+        }
+        if let Some(pending) = self.pending_clipboard_read.take() {
+            self.loop_handle.remove(pending.source);
+        }
+        if let Some((late_offer, text)) = &self.late_clipboard_text
+            && *late_offer == offer
+        {
+            let _ = self.reply_tx.send((load, Ok(text.clone())));
+            return Ok(());
+        }
+        self.late_clipboard_text = None;
+
         let mime = selection
             .with_mime_types(ClipboardMime::find_allowed)
             .ok_or_else(|| Error::new(ErrorKind::NotFound, "supported mime-type is not found"))?;
@@ -633,7 +707,9 @@ impl State {
 
         let mut reader_buffer = [0u8; 4096];
         let mut content = Vec::new();
-        let _ = self
+        let started = Instant::now();
+        let read_offer = offer.clone();
+        let source = self
             .loop_handle
             .insert_source(read_pipe, move |_, file, state| {
                 let file = unsafe { file.get_mut() };
@@ -656,20 +732,29 @@ impl State {
                                 | ClipboardMime::UriList
                                 | ClipboardMime::GnomeCopiedFiles => normalize_to_lf(text),
                             };
-                            let _ = state.reply_tx.send(Ok(text));
+                            state.pending_clipboard_read = None;
+                            if started.elapsed() >= CLIPBOARD_ANSWER_TIMEOUT {
+                                state.late_clipboard_text =
+                                    Some((read_offer.clone(), text.clone()));
+                            }
+                            let _ = state.reply_tx.send((load, Ok(text)));
                             break PostAction::Remove;
                         }
                         Ok(n) => content.extend_from_slice(&reader_buffer[..n]),
+                        Err(err) if err.kind() == ErrorKind::Interrupted => {}
                         Err(err) if err.kind() == ErrorKind::WouldBlock => {
                             break PostAction::Continue;
                         }
                         Err(err) => {
-                            let _ = state.reply_tx.send(Err(err));
+                            state.pending_clipboard_read = None;
+                            let _ = state.reply_tx.send((load, Err(err)));
                             break PostAction::Remove;
                         }
                     }
                 }
-            });
+            })
+            .map_err(|_| Error::other("the clipboard pipe cannot be watched"))?;
+        self.pending_clipboard_read = Some(PendingClipboardRead { offer, source });
 
         Ok(())
     }
@@ -1447,7 +1532,15 @@ fn set_non_blocking(raw_fd: RawFd) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{
+        io::ErrorKind,
+        path::PathBuf,
+        sync::mpsc,
+        time::{
+            Duration,
+            Instant,
+        },
+    };
 
     use sctk::reexports::client::protocol::wl_data_device_manager::DndAction;
 
@@ -1456,6 +1549,7 @@ mod tests {
         lookup_outgoing_mime_bytes,
         map_outgoing_wayland_actions,
         preferred_dnd_action,
+        receive_answer,
     };
     use crate::dnd::{
         ExternalDndLink,
@@ -1464,6 +1558,24 @@ mod tests {
         parse_incoming_payload,
         parse_uri_list_bytes,
     };
+
+    #[test]
+    fn a_clipboard_that_is_not_answered_is_given_up_on() {
+        let (_sender, answers) = mpsc::channel();
+        let started = Instant::now();
+        let error = receive_answer(&answers, 1, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_late_clipboard_answer_is_not_taken_for_the_next_one() {
+        let (sender, answers) = mpsc::channel();
+        sender.send((1, Ok(String::from("late")))).unwrap();
+        sender.send((2, Ok(String::from("current")))).unwrap();
+        let text = receive_answer(&answers, 2, Duration::from_secs(5)).unwrap();
+        assert_eq!(text, "current");
+    }
 
     #[test]
     fn parses_wayland_uri_lists_and_gnome_copied_files() {

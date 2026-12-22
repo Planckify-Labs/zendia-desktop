@@ -5,7 +5,7 @@
  */
 
 //! About Zendia modal dialog matching the fork's layout (`zen-about.inc.xhtml` / `zen-about.css` / `zen-about.js`),
-//! with the Living Emblem mascot, timed version copy feedback, update status section, inline community attribution,
+//! with Zendia's logo, timed version copy feedback, update status section, inline community attribution,
 //! and keyboard-focusable links.
 
 use crate::ui::chrome::menus::state::use_menu_state;
@@ -17,54 +17,19 @@ use crate::ui::kit::{
     use_interactive_feedback,
 };
 use crate::ui::liquid_glass::Corners;
-use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
-use crate::ui::vim::mascot::compute_mascot_frame;
-use crate::ui::vim::mascot_data::{VIEWBOX_HEIGHT, VIEWBOX_WIDTH, VIEWBOX_X, VIEWBOX_Y};
-use freya::engine::prelude as sk;
+use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::menus::{
     ABOUT_LICENSES_ACTION_URL, AboutInfo, AboutLink, AboutUpdateStatus, THIRD_PARTY_LICENSES, about_info,
 };
-use zendia_browser_core::model::InputMode;
 
 /// Matches `--zen-about-width: 280px` (`zen-about.css:8`).
 const ABOUT_CARD_WIDTH: f32 = 280.0;
 /// Matches `#zen-about-logo` `80px × 80px` (`zen-about.css:40-42`).
 const ABOUT_LOGO_SIZE: f32 = 80.0;
+const ABOUT_LOGO: &[u8] = include_bytes!("../../../../../Base/res/brand/zendia-256.png");
 const MANUAL_DOWNLOAD_URL: &str = "https://github.com/Planckify-Labs/zendia/releases";
-
-fn sk_color(rgba: Rgba) -> sk::Color {
-    sk::Color::from_argb(rgba.a, rgba.r, rgba.g, rgba.b)
-}
-
-fn about_ring_colors(scheme: ResolvedScheme) -> [Rgba; 6] {
-    match scheme {
-        ResolvedScheme::Dark => [
-            Rgba::rgb(0xc3, 0xe8, 0x8d),
-            Rgba::rgb(0xfc, 0xa7, 0xea),
-            Rgba::rgb(0xc0, 0x99, 0xff),
-            Rgba::rgb(0xff, 0xc7, 0x77),
-            Rgba::rgb(0x82, 0xaa, 0xff),
-            Rgba::rgb(0x4f, 0xd6, 0xbe),
-        ],
-        ResolvedScheme::Light => [
-            Rgba::rgb(0x47, 0x66, 0x28),
-            Rgba::rgb(0xb0, 0x30, 0x7f),
-            Rgba::rgb(0x73, 0x40, 0xcc),
-            Rgba::rgb(0x7a, 0x5c, 0x14),
-            Rgba::rgb(0x21, 0x60, 0xc4),
-            Rgba::rgb(0x0b, 0x74, 0x61),
-        ],
-    }
-}
-
-fn about_card_bg(theme: &ResolvedTheme) -> Rgba {
-    match theme.scheme {
-        ResolvedScheme::Dark => Rgba::rgb(0x33, 0x33, 0x33),
-        ResolvedScheme::Light => Rgba::rgb(0xf5, 0xf6, 0xf5),
-    }
-}
 
 fn about_text_color(scheme: ResolvedScheme) -> Color {
     match scheme {
@@ -110,103 +75,13 @@ fn about_button_colors(scheme: ResolvedScheme, primary: bool) -> (Color, Color, 
     }
 }
 
-fn build_polygon_path(pts: &[[f32; 2]]) -> sk::Path {
-    let mut builder = sk::PathBuilder::new();
-    if let Some((first, rest)) = pts.split_first() {
-        builder.move_to(sk::Point::new(first[0], first[1]));
-        for &pt in rest {
-            builder.line_to(sk::Point::new(pt[0], pt[1]));
-        }
-        builder.close();
-    }
-    builder.detach()
-}
-
-/// Paints the Zendia Living Emblem mascot (`about-logo.svg` appearance) on Skia using our Voronoi mascot geometry
-/// with scheme-aware Tokyo Night colors and high-contrast eyes punched in the dialog surface color.
-fn paint_about_emblem(canvas: &sk::Canvas, width: f32, height: f32, scheme: ResolvedScheme, eye_cutout: Rgba) {
-    if width <= 0.0 || height <= 0.0 {
-        return;
-    }
-    let frame = compute_mascot_frame(InputMode::Normal, InputMode::Normal, 1.0, 0.0);
-    let colors = about_ring_colors(scheme);
-
-    let pad = 20.0;
-    let vb_x = VIEWBOX_X - pad;
-    let vb_y = VIEWBOX_Y - pad;
-    let vb_w = VIEWBOX_WIDTH + pad * 2.0;
-    let vb_h = VIEWBOX_HEIGHT + pad * 2.0;
-    let scale = (width / vb_w).min(height / vb_h);
-    let offset_x = (width - vb_w * scale) * 0.5;
-    let offset_y = (height - vb_h * scale) * 0.5;
-
-    let save = canvas.save();
-    canvas.translate((offset_x, offset_y));
-    canvas.scale((scale, scale));
-    canvas.translate((-vb_x, -vb_y));
-
-    // Draw background seam using the dialog surface color so Voronoi petals sit separated cleanly like `about-logo.svg`.
-    let mut seam = sk::Paint::default();
-    seam.set_anti_alias(true);
-    seam.set_style(sk::PaintStyle::Stroke);
-    seam.set_stroke_width(22.0);
-    seam.set_stroke_join(sk::PaintJoin::Round);
-    seam.set_stroke_cap(sk::PaintCap::Round);
-    seam.set_color(sk_color(eye_cutout));
-
-    let mut fill = sk::Paint::default();
-    fill.set_anti_alias(true);
-    fill.set_style(sk::PaintStyle::Fill);
-
-    for (i, pts) in frame.cells.iter().enumerate() {
-        let path = build_polygon_path(pts);
-        fill.set_color(sk_color(colors[i]));
-        canvas.draw_path(&path, &fill);
-        canvas.draw_path(&path, &seam);
-    }
-
-    // Center rabbit head & antenna in `.cn` pink/magenta with crisp seam and eyes cut out to dialog background.
-    let head_path = build_polygon_path(&frame.head);
-    canvas.draw_path(&head_path, &seam);
-    fill.set_color(sk_color(colors[0]));
-    canvas.draw_path(&head_path, &fill);
-
-    let mut eye_paint = sk::Paint::default();
-    eye_paint.set_anti_alias(true);
-    eye_paint.set_style(sk::PaintStyle::Stroke);
-    eye_paint.set_stroke_cap(sk::PaintCap::Round);
-    eye_paint.set_color(sk_color(eye_cutout));
-    for &(p0, p1, stroke_w) in &frame.eyes {
-        if stroke_w > 0.1 {
-            eye_paint.set_stroke_width(stroke_w);
-            canvas.draw_line(sk::Point::new(p0[0], p0[1]), sk::Point::new(p1[0], p1[1]), &eye_paint);
-        }
-    }
-
-    canvas.restore_to_count(save);
-}
-
-#[derive(Clone, PartialEq)]
-struct AboutEmblem {
-    scheme: ResolvedScheme,
-    cutout: Rgba,
-}
-
-impl Component for AboutEmblem {
-    fn render(&self) -> impl IntoElement {
-        let scheme = self.scheme;
-        let cutout = self.cutout;
-        let callback = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_about_emblem(canvas, ctx.size.width, ctx.size.height, scheme, cutout);
-            }
-        });
-        rect()
+/// Zendia's logo, as on its application icon (`Meta/packaging/brand.py`).
+fn about_logo() -> impl IntoElement {
+    rect().margin(Gaps::new(0.0, 0.0, 8.0, 0.0)).child(
+        ImageViewer::new(("zendia-logo", ABOUT_LOGO))
             .width(Size::px(ABOUT_LOGO_SIZE))
-            .height(Size::px(ABOUT_LOGO_SIZE))
-            .margin(Gaps::new(0.0, 0.0, 8.0, 0.0))
-            .background(Fill::Callback(callback))
-    }
+            .height(Size::px(ABOUT_LOGO_SIZE)),
+    )
 }
 
 /// Modal overlay presenting [`AboutDialogCard`] centered over a dimmed backdrop, closing on Escape or outside click.
@@ -339,7 +214,6 @@ impl Component for AboutDialogCard {
             }
         }
 
-        let card_bg = about_card_bg(&theme);
         let text_color = about_text_color(theme.scheme);
         let muted_color = about_muted_color(theme.scheme);
         let (btn_bg, btn_hover, _) = about_button_colors(theme.scheme, false);
@@ -668,10 +542,7 @@ impl Component for AboutDialogCard {
                     .on_global_key_down(move |e: Event<KeyboardEventData>| {
                         let _ = handle_modal_tab_key(&e, &focus_ring);
                     })
-                    .child(AboutEmblem {
-                        scheme: theme.scheme,
-                        cutout: card_bg,
-                    })
+                    .child(about_logo())
                     .child(
                         label()
                             .margin(Gaps::new(0.0, 0.0, 4.0, 0.0))

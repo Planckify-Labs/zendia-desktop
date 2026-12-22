@@ -8,6 +8,9 @@
 //! [`zendia_sandbox::SandboxProfile::SyncServer`], talks to Firefox Accounts and Sync 1.5 storage (or loopback test
 //! fakes when `ZENDIA_FXA_*`/`ZENDIA_SYNC_*` env vars are set), and brokers secrets via the UI process's keyring.
 
+#[macro_use]
+extern crate zendia_print;
+
 mod crypto;
 mod engine;
 mod engines;

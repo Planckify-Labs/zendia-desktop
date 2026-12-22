@@ -10,7 +10,7 @@ use crate::agent::{InstructionAttachment, InstructionId};
 use crate::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
 use crate::focus::{FocusDirection, PaneDirection};
 use crate::history::HistoryClearRange;
-use crate::input_state::StatuslineShow;
+use crate::input_state::{Mascot, StatuslineShow};
 use crate::library::LibrarySection;
 use crate::media::MediaControl;
 use crate::model::{
@@ -1221,6 +1221,10 @@ pub enum Command {
     /// Configures how the vim statusline rests after activity settles (`always`, `shrink`, `never`).
     StatuslineSetShow {
         show: StatuslineShow,
+    },
+    /// Chooses the character that shows the vim mode.
+    StatuslineSetMascot {
+        mascot: Mascot,
     },
     /// Enables or disables showing the vim mode indicator (`zendia.statusline.enabled`).
     StatuslineSetEnabled {
@@ -2901,6 +2905,7 @@ impl Command {
             Self::DebugSampleDownload => "debug.sample_download",
             Self::DebugSampleMedia => "debug.sample_media",
             Self::StatuslineSetShow { .. } => "statusline.set_show",
+            Self::StatuslineSetMascot { .. } => "statusline.set_mascot",
             Self::StatuslineSetEnabled { .. } => "statusline.set_enabled",
             Self::StatuslineAnnounce { .. } => "statusline.announce",
             Self::StatuslineClearAnnouncement => "statusline.clear_announcement",
@@ -4927,6 +4932,14 @@ impl Command {
                     message: format!("unknown statusline.show value `{raw}` (expected always, shrink, or never)"),
                 })?;
                 Ok(Self::StatuslineSetShow { show })
+            }
+            "statusline.set_mascot" => {
+                let raw = parse_required_string_arg(name, args, "mascot")?;
+                let mascot = Mascot::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown mascot `{raw}` (expected pip, duo, or drop)"),
+                })?;
+                Ok(Self::StatuslineSetMascot { mascot })
             }
             "statusline.set_enabled" => Ok(Self::StatuslineSetEnabled {
                 enabled: parse_bool_arg(name, args, "enabled", true)?,
@@ -8509,6 +8522,17 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentType::String,
                 true,
                 "always, shrink, or never",
+            )],
+        },
+        CommandDescriptor {
+            name: "statusline.set_mascot".to_string(),
+            title: "Choose Mascot".to_string(),
+            description: "Choose the character that shows the vim mode in the corner".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "mascot",
+                ArgumentType::String,
+                true,
+                "pip, duo, or drop",
             )],
         },
         CommandDescriptor {

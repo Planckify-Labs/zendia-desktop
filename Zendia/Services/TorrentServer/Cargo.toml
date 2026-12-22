@@ -25,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 zendia-download-protocol = { workspace = true }
+zendia-print = { workspace = true }
 zendia-sandbox = { workspace = true }
 zendia-service = { workspace = true }
 

@@ -6,7 +6,7 @@
 
 Reads upstream Ladybird build outputs (`Build/release`) strictly read-only, bundles only the runtime shared libraries
 required by Zendia and Ladybird's helper processes, installs Freedesktop `.desktop` + AppStream metainfo + hicolor
-icons from Zendia's Living Emblem, and validates every generated descriptor with `desktop-file-validate` and
+icons from Zendia's logo, and validates every generated descriptor with `desktop-file-validate` and
 `appstreamcli` when installed.
 """
 
@@ -123,7 +123,6 @@ class PackagePaths:
     zendia_root: Path
     engine_build_dir: Path
     zendia_bin_dir: Path
-    mascot_data_path: Path
     version: str
     arch: str
 
@@ -858,9 +857,9 @@ class LinuxPackager(PlatformPackager):
             bin_link.unlink()
         os.symlink(launcher, bin_link)
 
-        # Install hicolor icons generated from Zendia's Living Emblem.
+        # Install hicolor icons made from Zendia's logo.
         hicolor_root = xdg_data_home / "icons" / "hicolor"
-        generate_app_icons(self.paths.mascot_data_path, hicolor_root, icon_name="zendia")
+        generate_app_icons(hicolor_root, icon_name="zendia")
 
         # Install & validate `.desktop` entry.
         apps_dir = xdg_data_home / "applications"
@@ -924,7 +923,7 @@ class LinuxPackager(PlatformPackager):
 
         # Icons inside `usr/share/icons/hicolor` + top-level `zendia.png` and `.DirIcon`.
         hicolor_root = usr / "share" / "icons" / "hicolor"
-        icons = generate_app_icons(self.paths.mascot_data_path, hicolor_root, icon_name="zendia")
+        icons = generate_app_icons(hicolor_root, icon_name="zendia")
         top_icon = appdir / "zendia.png"
         shutil.copy2(icons["256"], top_icon)
         dir_icon = appdir / ".DirIcon"
@@ -1014,7 +1013,7 @@ class LinuxPackager(PlatformPackager):
         validate_metainfo_file(metainfo_path)
 
         hicolor_root = fp_dir / "icons" / "hicolor"
-        generate_app_icons(self.paths.mascot_data_path, hicolor_root, icon_name=APP_ID)
+        generate_app_icons(hicolor_root, icon_name=APP_ID)
 
         launch_script = fp_dir / "launch-zendia.sh"
         launch_script.write_text(

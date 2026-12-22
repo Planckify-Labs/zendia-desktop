@@ -545,6 +545,26 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// Starts `command` in a session of its own, and so without a terminal.
+///
+/// A process that uses the terminal while another job has it stops its whole process group, and an interactive shell
+/// does so on purpose. When the browser was started from a terminal, its helpers' children shared the browser's group,
+/// and looking up the login shell's PATH stopped the browser with all its processes.
+#[cfg(unix)]
+pub fn detach_from_terminal(command: &mut Command) {
+    // SAFETY: Between fork and exec, this only calls setsid() and signal(), which are async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            // NB: This fails only for a process that leads a group already, which a new one does not.
+            let _ = libc::setsid();
+            // The browser ignores these, which its children would inherit. Shells that they start expect the default.
+            libc::signal(libc::SIGTTIN, libc::SIG_DFL);
+            libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+}
+
 /// A newly spawned Zendia service process together with its UI stream and optional Hub embedder handle.
 pub struct SpawnedService {
     pub child: Child,
@@ -573,6 +593,7 @@ pub fn spawn_service(executable: &Path, args: &[String], with_embedder_channel: 
             command.env(ENV_EMBEDDER_SOCKET_FD, fd.to_string());
         }
 
+        detach_from_terminal(&mut command);
         // SAFETY: pre_exec only invokes async-signal-safe fcntl() to clear FD_CLOEXEC on inherited socket fds.
         unsafe {
             command.pre_exec(move || {
@@ -658,6 +679,23 @@ pub fn spawn_service(executable: &Path, args: &[String], with_embedder_channel: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process that uses the terminal while it is in the background stops everything in its group, so a helper that
+    /// shared the browser's group could stop the browser.
+    #[cfg(unix)]
+    #[test]
+    fn a_detached_process_has_a_session_of_its_own() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        detach_from_terminal(&mut command);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: Both calls only read what the kernel knows about a child that has not been reaped.
+        let (session, group) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((session, group), (pid, pid));
+    }
 
     #[test]
     fn frame_round_trip_with_json_and_binary() {

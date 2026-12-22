@@ -22,7 +22,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -1605,16 +1605,17 @@ fn claude_control_deny_line(request_id: &str) -> String {
     .to_string()
 }
 
-fn kill_child_process(child: &mut Child) {
+/// Ends a process that `detach_from_terminal` started, along with what it started itself.
+pub fn kill_process_tree(pid: u32) {
     #[cfg(unix)]
     {
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         const SIGKILL: i32 = 9;
-        let pid = child.id() as i32;
+        let pid = pid as i32;
         if pid > 0 {
-            // SAFETY: Killing the process group we placed this child into via `process_group(0)`.
+            // SAFETY: Killing the process group that this child leads, as `detach_from_terminal` started it.
             unsafe {
                 let _ = kill(-pid, SIGKILL);
             }
@@ -1624,7 +1625,6 @@ fn kill_child_process(child: &mut Child) {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let pid = child.id();
         if pid > 0 {
             let _ = std::process::Command::new("taskkill.exe")
                 .args(["/F", "/T", "/PID", &pid.to_string()])
@@ -1635,6 +1635,10 @@ fn kill_child_process(child: &mut Child) {
                 .status();
         }
     }
+}
+
+pub fn kill_child_process(child: &mut Child) {
+    kill_process_tree(child.id());
     let _ = child.kill();
 }
 
@@ -1767,7 +1771,7 @@ impl AgentRun {
             .collect();
         let mut cmd = crate::detect::prepare_command(executable, &spec.args, Some(path_env), &extra_env);
         #[cfg(unix)]
-        cmd.process_group(0);
+        zendia_service::detach_from_terminal(&mut cmd);
         cmd.current_dir(&turn.dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -39,7 +39,8 @@ pub fn set_relaunch_args(args: Vec<String>) {
     *RELAUNCH_ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args;
 }
 
-fn current_relaunch_args() -> Vec<String> {
+/// The arguments that open this browser again with the profile it has.
+pub fn current_relaunch_args() -> Vec<String> {
     RELAUNCH_ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

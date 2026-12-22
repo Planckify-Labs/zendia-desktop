@@ -20,10 +20,10 @@ use crate::ui::vim::mascot::{
 };
 use freya::animation::*;
 use freya::prelude::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::input_state::{StatuslineShow, mode_name};
-use zendia_browser_core::model::{InputMode, SidebarSide};
+use zendia_browser_core::model::{ConversationStatus, InputMode, SidebarSide};
 
 /// Margin from the page card's bottom and side edges in logical pixels.
 pub const STATUSLINE_CORNER_GAP: f32 = 12.0;
@@ -39,6 +39,8 @@ const POINTER_NEAR_PX: f32 = 64.0;
 const STEP_ASIDE_HYSTERESIS: f32 = 8.0;
 /// Stage width threshold below which the statusline auto-shrinks even under `show = "always"` (`VIM-SL-07`).
 pub const SMALL_WINDOW_WIDTH: f32 = 700.0;
+/// How long nothing must be touched before the mascot dozes off.
+const DOZE_AFTER: Duration = Duration::from_secs(90);
 /// Upward rise in pixels while a key sequence is being typed.
 const TYPING_RISE_PX: f32 = -4.0;
 
@@ -554,6 +556,13 @@ impl Component for VimStatusline {
         let mut pointer_dodged = use_state(|| false);
         let mut statusline_box = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         let mut home_box = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
+        let mut asleep = use_state(|| false);
+        let mut doze_seq = use_state(|| 0u64);
+        let mut last_input = use_state(Instant::now);
+        let mut taps = use_state(|| 0u64);
+        let mut last_typed = use_state(String::new);
+        let mut hops = use_state(|| 0u64);
+        let mut last_finished = use_state(|| None::<usize>);
 
         let library_inserting = current_library_inserting();
         let (
@@ -566,6 +575,8 @@ impl Component for VimStatusline {
             announcement,
             sidebar_side,
             active_tab,
+            agent_working,
+            agents_finished,
         ) = {
             let model = core.model().read();
             let eff_mode = effective_statusline_mode_with_library(
@@ -584,11 +595,35 @@ impl Component for VimStatusline {
                 model.statusline_announcement.clone(),
                 model.layout.sidebar_side,
                 model.active_tab,
+                model
+                    .conversations
+                    .iter()
+                    .any(|chat| chat.status == ConversationStatus::Working),
+                model
+                    .conversations
+                    .iter()
+                    .filter(|chat| chat.status == ConversationStatus::Finished)
+                    .count(),
             )
         };
 
         let typed = format_typed_keys_with_group(pending_count, &pending_keys, wk_group_title.as_deref());
         let has_typing = !typed.is_empty();
+        // The mascot bounces with each key of a chord, and hops when an agent finishes.
+        if *last_typed.peek() != typed {
+            if has_typing {
+                let next = *taps.peek() + 1;
+                taps.set(next);
+            }
+            last_typed.set(typed.clone());
+        }
+        if *last_finished.peek() != Some(agents_finished) {
+            if last_finished.peek().is_some_and(|before| before < agents_finished) {
+                let next = *hops.peek() + 1;
+                hops.set(next);
+            }
+            last_finished.set(Some(agents_finished));
+        }
         let wake_bump = vim_state.map(|s| *s.wake_bump.read()).unwrap_or(0);
 
         // Wake to full size for STATUSLINE_ACTIVE_MS on mode change, pending key completion, tab change, or vim toggle.
@@ -695,14 +730,42 @@ impl Component for VimStatusline {
             pop_anim.get().value().clamp(0.0, 1.0)
         };
 
-        // Smooth staggered shrink / grow spring between full mascot (1.0) and corner badge (0.4) (`VIM-SL-02`).
-        let is_resting = presence == StatuslinePresence::Resting;
-        let mut last_resting = use_state(|| is_resting);
-        let mut shrink_growing = use_state(|| false);
-        if *last_resting.peek() != is_resting {
-            shrink_growing.set(*last_resting.peek() && !is_resting);
-            last_resting.set(is_resting);
+        // Dozes off once nothing has been touched for a while, and wakes with the next key or pointer movement.
+        let quiet = popped_in && !self.static_preview && !*recently_active.read();
+        if *asleep.peek() && !quiet {
+            asleep.set(false);
         }
+        let doze_key = (quiet, *asleep.read());
+        let mut last_doze_key = use_state(|| (false, false));
+        if *last_doze_key.peek() != doze_key {
+            last_doze_key.set(doze_key);
+            let seq = *doze_seq.peek() + 1;
+            doze_seq.set(seq);
+            if doze_key == (true, false) {
+                last_input.set(Instant::now());
+                spawn(async move {
+                    loop {
+                        let left = DOZE_AFTER.saturating_sub(last_input.peek().elapsed());
+                        if left.is_zero() {
+                            break;
+                        }
+                        timer(left).await;
+                    }
+                    if *doze_seq.peek() == seq {
+                        asleep.set(true);
+                    }
+                });
+            }
+        }
+        let mut touched = move || {
+            last_input.set(Instant::now());
+            if *asleep.peek() {
+                asleep.set(false);
+            }
+        };
+
+        // Smooth shrink / grow spring between full mascot (1.0) and corner badge (0.4) (`VIM-SL-02`).
+        let is_resting = presence == StatuslinePresence::Resting;
         let shrink_anim = use_animation_with_dependencies(&is_resting, move |conf, resting| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
@@ -717,15 +780,12 @@ impl Component for VimStatusline {
         } else {
             shrink_anim.get().value().clamp(0.0, 1.0)
         };
-        // Hold whole scale for the first 160ms (~0.31 of 520ms) while individual cells stagger (`VIM-SL-02`, `SL-04`).
-        let held_scale_t = if is_resting {
-            let local = ((shrink_t - 0.31) / 0.69).clamp(0.0, 1.0);
-            spring_response(local, SPRING_WHOLE, 0.36)
+        let shrunk = if is_resting {
+            spring_response(shrink_t, SPRING_WHOLE, 0.52)
         } else {
-            let local = ((1.0 - shrink_t) / 0.69).clamp(0.0, 1.0);
-            1.0 - spring_response(local, SPRING_WHOLE, 0.36)
+            1.0 - spring_response(1.0 - shrink_t, SPRING_WHOLE, 0.52)
         };
-        let animated_scale = (1.0 + (MASCOT_REST_SCALE - 1.0) * held_scale_t).clamp(0.25, 1.15);
+        let animated_scale = (1.0 + (MASCOT_REST_SCALE - 1.0) * shrunk).clamp(0.25, 1.15);
 
         let mascot_size = (MASCOT_FULL_SIZE * animated_scale).round().max(32.0);
         let on_right = sidebar_side == SidebarSide::Left;
@@ -872,11 +932,16 @@ impl Component for VimStatusline {
             .a11y_alt(format!("{} mode", mode_name(mode)));
 
         let mascot_el = rect().offset_y(typing_rise).child(
-            VimMascot::new(mode)
+            VimMascot::new(statusline_settings.mascot, mode)
                 .size(mascot_size)
                 .pop(pop_t, *pop_entering.read())
-                .shrink(shrink_t.clamp(0.0, 1.0), *shrink_growing.read())
-                .disable_blink(self.static_preview),
+                .awake(presence == StatuslinePresence::Active)
+                .asleep(*asleep.read())
+                .working(agent_working && popped_in)
+                .hops(*hops.read())
+                .taps(*taps.read())
+                .follow_pointer(presence == StatuslinePresence::Active)
+                .still(self.static_preview),
         );
 
         let pills_group = keys_pill.map(|pill| {
@@ -892,6 +957,7 @@ impl Component for VimStatusline {
             if static_preview {
                 return;
             }
+            touched();
             let current_box = *statusline_box.peek();
             let hb = *home_box.peek();
             let active_zone = if hb.2 > 0.0 && hb.3 > 0.0 { hb } else { current_box };
@@ -943,6 +1009,7 @@ impl Component for VimStatusline {
                 }
             })
             .on_global_pointer_move(on_global_pointer_move)
+            .on_global_key_down(move |_: Event<KeyboardEventData>| touched())
             .child(sr_announcer);
 
         if on_right {

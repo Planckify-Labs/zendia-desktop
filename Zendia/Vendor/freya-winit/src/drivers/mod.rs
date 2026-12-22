@@ -618,6 +618,15 @@ impl GraphicsDriver {
         }
     }
 
+    /// Whether the last [`Self::present`] drew nothing because an earlier frame was still in the way.
+    pub fn take_skipped_frame(&mut self) -> bool {
+        #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+        if let Self::Vulkan(vk) = self {
+            return vk.take_skipped_frame();
+        }
+        false
+    }
+
     pub fn has_in_flight_resources(&self) -> bool {
         #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
         if let Self::Vulkan(vk) = self {

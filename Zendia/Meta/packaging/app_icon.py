@@ -2,149 +2,146 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause
 
-"""Generates Zendia's desktop application icons (scalable SVG + hicolor PNGs) from Zendia's own Voronoi Living
-Emblem geometry (`Zendia/UI/Freya/src/ui/vim/mascot_data.rs`)."""
+"""Zendia's logo, and the desktop application icons made from it (scalable SVG and hicolor PNGs).
+
+The logo is a warm disc settling into a leaning glass bowl. The bowl is Zendia's Liquid Glass. An SVG cannot bend
+what lies behind a shape, so the part of the disc seen through the glass is the disc drawn again inside it, blurred
+and saturated as `UI/Freya/src/ui/liquid_glass/optics.rs` does."""
 
 from __future__ import annotations
 
-import re
+import math
 import shutil
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 
 ICON_SIZES: tuple[int, ...] = (16, 32, 48, 64, 128, 256, 512)
+# Icons up to this size use the small drawing: a bigger mark in stronger colours, without the shadow.
+SMALL_ICON_SIZE = 32
 
-# Tokyo Night Moon palette matching `UI/Freya/src/ui/chrome/about.rs` (`about_ring_colors(ResolvedScheme::Dark)`).
-RING_COLORS: tuple[str, ...] = (
-    "#c3e88d",  # green
-    "#fca7ea",  # pink
-    "#c099ff",  # purple
-    "#ffc777",  # amber
-    "#82aaff",  # blue
-    "#4fd6be",  # teal
-)
+# Tokyo Night Moon's amber, pink and purple (`UI/Freya/src/ui/theme/data.rs`).
+AMBER = "#ffc777"
+PINK = "#fca7ea"
+PURPLE = "#c099ff"
+PLATE_TOP = "#ffffff"
+PLATE_BOTTOM = "#eef0f4"
 
-BACKDROP_TOP = "#262b42"
-BACKDROP_BOTTOM = "#161926"
-SEAM_COLOR = "#1b1f30"
+# The mark's geometry, around the middle of the plate. A center is both its x and its y.
+DISC_RADIUS = 162.0
+DISC_CENTER = -79.0
+BOWL_RADIUS = 276.0
+BOWL_CORNER = 42.0
+BOWL_CENTER = -35.0
+MARK_SIZE = 482.0
 
 
-def _parse_polygon(source: str, const_name: str) -> list[tuple[float, float]]:
-    pattern = re.compile(
-        rf"const\s+{re.escape(const_name)}\s*:\s*&\[\[f32;\s*2\]\]\s*=\s*&\[(.*?)\];",
-        re.DOTALL,
+def _number(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def _half_disc_path(radius: float, corner: float) -> str:
+    """A half disc left of `x = 0`, whose two corners on the cut are rounded."""
+    corner_y = math.sqrt((radius - corner) ** 2 - corner**2)
+    reach = radius / (radius - corner)
+    cut, arc_x, arc_y = _number(corner_y), _number(-corner * reach), _number(corner_y * reach)
+    corner_text, radius_text = _number(corner), _number(radius)
+    return (
+        f"M0 -{cut}A{corner_text} {corner_text} 0 0 0 {arc_x} -{arc_y}"
+        f"A{radius_text} {radius_text} 0 0 0 {arc_x} {arc_y}A{corner_text} {corner_text} 0 0 0 0 {cut}Z"
     )
-    match = pattern.search(source)
-    if not match:
-        raise ValueError(f"Could not locate `{const_name}` polygon in mascot_data.rs")
-    body = match.group(1)
-    pts = [
-        (float(x), float(y))
-        for x, y in re.findall(r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]", body)
+
+
+def _plate_path(half_size: float, radius: float) -> str:
+    """A square around the origin whose sides ease into its round corners."""
+    ease = radius * 1.28
+    inset = radius * (1 - math.sqrt(0.5))
+    lean = radius * 0.186
+    corner = [
+        (0.0, ease),
+        (0.0, ease * 0.55),
+        (inset - lean, inset + lean),
+        (inset, inset),
+        (inset + lean, inset - lean),
+        (ease * 0.55, 0.0),
+        (ease, 0.0),
     ]
-    if not pts:
-        raise ValueError(f"Polygon `{const_name}` in mascot_data.rs had no points")
-    return pts
+    path = ""
+    for index, (side_x, side_y) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        points = [
+            f"{_number(side_x * (x - half_size))} {_number(side_y * (y - half_size))}"
+            for x, y in (corner if index % 2 == 0 else reversed(corner))
+        ]
+        path += f"{'L' if path else 'M'}{points[0]}C{' '.join(points[1:4])}C{' '.join(points[4:])}"
+    return path + "Z"
 
 
-def _parse_normal_eyes(source: str) -> list[tuple[float, float, float, float, float]]:
-    pattern = re.compile(
-        r"pub\s+const\s+DRAWING_N\s*:\s*MascotDrawing\s*=\s*MascotDrawing\s*\{.*?eyes:\s*\[\s*(\[.*?\])\s*\]\s*,",
-        re.DOTALL,
-    )
-    match = pattern.search(source)
-    if not match:
-        raise ValueError("Could not locate `DRAWING_N` eyes in mascot_data.rs")
-    eyes = [
-        tuple(float(v) for v in grp)
-        for grp in re.findall(
-            r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]",
-            match.group(1),
-        )
+def render_mark(*, small: bool = False) -> list[str]:
+    """The disc and the bowl as SVG elements around the origin, drawn to sit on any background."""
+    disc = f'cx="{_number(DISC_CENTER)}" cy="{_number(DISC_CENTER)}" r="{_number(DISC_RADIUS)}"'
+    center = _number(BOWL_CENTER)
+    glass = f'd="{_half_disc_path(BOWL_RADIUS, BOWL_CORNER)}" transform="translate({center} {center}) rotate(-135)"'
+    everywhere = 'x="-512" y="-512" width="1024" height="1024"'
+    # NB: Qt, which draws KDE's icons, has no `clip-path`, and cuts a masked blur off at its shape's own bounds. So this
+    # uses masks only, and an invisible square widens the bounds of the ones around a blur.
+    bounds = f'<rect {everywhere} fill="#fff" fill-opacity="0"/>'
+    parts = [
+        "<defs>",
+        '  <linearGradient id="dawn" gradientUnits="userSpaceOnUse" x1="-279" y1="-319" x2="11" y2="11">',
+        f'    <stop offset="0" stop-color="{AMBER}"/>',
+        f'    <stop offset="0.5" stop-color="{PINK}"/>',
+        f'    <stop offset="1" stop-color="{PURPLE}"/>',
+        "  </linearGradient>",
+        f'  <mask id="inside" maskUnits="userSpaceOnUse" {everywhere}><path {glass} fill="#fff"/></mask>',
+        # The white edge lets the disc run a little under the glass, so no light seam shows between them.
+        f'  <mask id="behind" maskUnits="userSpaceOnUse" {everywhere}><rect {everywhere} fill="#fff"/>'
+        f'<path {glass} fill="#000" stroke="#fff" stroke-width="4"/></mask>',
+        f'  <mask id="outside" maskUnits="userSpaceOnUse" {everywhere}><rect {everywhere} fill="#fff"/>'
+        f'<path {glass} fill="#000"/></mask>',
+        f'  <filter id="frost" filterUnits="userSpaceOnUse" {everywhere} color-interpolation-filters="sRGB">'
+        '<feGaussianBlur stdDeviation="15"/><feColorMatrix type="saturate" values="1.5"/></filter>',
+        f'  <filter id="soft" filterUnits="userSpaceOnUse" {everywhere}><feGaussianBlur stdDeviation="22"/></filter>',
+        "</defs>",
+        f'<g mask="url(#behind)"><circle {disc} fill="url(#dawn)"/></g>',
     ]
-    if len(eyes) != 2:
-        raise ValueError(f"Expected 2 eyes in DRAWING_N, got {len(eyes)}")
-    return eyes  # type: ignore[return-value]
-
-
-def _points_attr(points: list[tuple[float, float]]) -> str:
-    return " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
-
-
-def render_emblem(mascot_data_path: Path, colors: tuple[str, ...] = RING_COLORS, seam: str = SEAM_COLOR) -> list[str]:
-    """The Living Emblem's SVG elements in `mascot_data.rs` coordinates: six cells, the head and its two eyes."""
-    source = mascot_data_path.read_text(encoding="utf-8")
-    cells = [_parse_polygon(source, f"N_CELL_{i}") for i in range(6)]
-    head = _parse_polygon(source, "N_HEAD")
-    eyes = _parse_normal_eyes(source)
-
-    parts: list[str] = []
-    for idx, poly in enumerate(cells):
-        color = colors[idx]
+    if not small:
         parts.append(
-            f'    <polygon points="{_points_attr(poly)}" fill="{color}" '
-            f'stroke="{seam}" stroke-width="24" stroke-linejoin="round"/>'
+            f'<g mask="url(#outside)">{bounds}<g transform="translate(0 18)" filter="url(#soft)" opacity="0.2">'
+            f"<path {glass}/></g></g>"
         )
-
-    parts.append(
-        f'    <polygon points="{_points_attr(head)}" fill="{colors[0]}" '
-        f'stroke="{seam}" stroke-width="24" stroke-linejoin="round"/>'
-    )
-
-    for x0, y0, x1, y1, sw in eyes:
-        parts.append(
-            f'    <line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" '
-            f'stroke="{seam}" stroke-width="{sw:.1f}" stroke-linecap="round"/>'
-        )
+    parts += [
+        f'<g mask="url(#inside)">{bounds}<circle {disc} fill="url(#dawn)" filter="url(#frost)"/></g>',
+        f'<path {glass} fill="{PURPLE}" fill-opacity="{0.8 if small else 0.5}"/>',
+    ]
     return parts
 
 
-def emblem_bounds(mascot_data_path: Path) -> tuple[float, float, float, float]:
-    """`(x, y, width, height)` of the emblem, including half of its seam stroke."""
-    source = mascot_data_path.read_text(encoding="utf-8")
-    names = [f"N_CELL_{i}" for i in range(6)] + ["N_HEAD"]
-    points = [point for name in names for point in _parse_polygon(source, name)]
-    left = min(x for x, _ in points) - 12
-    top = min(y for _, y in points) - 12
-    right = max(x for x, _ in points) + 12
-    bottom = max(y for _, y in points) + 12
-    return left, top, right - left, bottom - top
-
-
-def render_zendia_icon_svg(mascot_data_path: Path) -> str:
-    """Renders Zendia's 1024x1024 scalable application icon SVG from `mascot_data.rs`."""
-    parts: list[str] = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">',
-        "  <defs>",
-        '    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">',
-        f'      <stop offset="0%" stop-color="{BACKDROP_TOP}"/>',
-        f'      <stop offset="100%" stop-color="{BACKDROP_BOTTOM}"/>',
-        "    </linearGradient>",
-        '    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">',
-        '      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>',
-        '      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.04"/>',
-        '      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.10"/>',
-        "    </linearGradient>",
-        "  </defs>",
-        # App icon squircle plate with subtle Liquid Glass specular rim.
-        '  <rect x="44" y="44" width="936" height="936" rx="224" fill="url(#bg)"/>',
-        '  <rect x="52" y="52" width="920" height="920" rx="216" fill="none" stroke="url(#rim)" stroke-width="10"/>',
-        # Scale and center the Living Emblem inside the squircle plate.
-        '  <g transform="translate(102, 102) scale(0.80)">',
-    ]
-
-    parts.extend(render_emblem(mascot_data_path))
-
-    parts.extend(
+def render_zendia_icon_svg(*, small: bool = False) -> str:
+    """Zendia's 1024x1024 application icon: the mark on a light plate."""
+    plate = _plate_path(468, 211)
+    scale = 1.5 if small else 1.136
+    return "\n".join(
         [
-            "  </g>",
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">',
+            '<defs><linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{PLATE_TOP}"/><stop offset="1" stop-color="{PLATE_BOTTOM}"/>'
+            "</linearGradient></defs>",
+            '<g transform="translate(512 512)">',
+            f'<path d="{plate}" fill="url(#plate)"/>',
+            f'<g transform="scale({scale})">',
+            *render_mark(small=small),
+            "</g>",
+            "</g>",
             "</svg>",
             "",
         ]
     )
-    return "\n".join(parts)
+
+
+def icon_svg_for_size(size: int) -> str:
+    return render_zendia_icon_svg(small=size <= SMALL_ICON_SIZE)
 
 
 def rasterize_svg_to_png(svg_path: Path, png_path: Path, size: int) -> None:
@@ -168,18 +165,20 @@ def rasterize_svg_to_png(svg_path: Path, png_path: Path, size: int) -> None:
     raise RuntimeError("No SVG rasterizer found (need one of: resvg, rsvg-convert, magick)")
 
 
-def generate_app_icons(mascot_data_path: Path, hicolor_root: Path, icon_name: str = "zendia") -> dict[str, Path]:
+def generate_app_icons(hicolor_root: Path, icon_name: str = "zendia") -> dict[str, Path]:
     """Generates `scalable/apps/<icon_name>.svg` and `<size>x<size>/apps/<icon_name>.png` under `hicolor_root`."""
-    svg_text = render_zendia_icon_svg(mascot_data_path)
     svg_path = hicolor_root / "scalable" / "apps" / f"{icon_name}.svg"
     svg_path.parent.mkdir(parents=True, exist_ok=True)
-    svg_path.write_text(svg_text, encoding="utf-8")
+    svg_path.write_text(render_zendia_icon_svg(), encoding="utf-8")
 
     generated: dict[str, Path] = {"scalable": svg_path}
-    for size in ICON_SIZES:
-        png_path = hicolor_root / f"{size}x{size}" / "apps" / f"{icon_name}.png"
-        rasterize_svg_to_png(svg_path, png_path, size)
-        generated[str(size)] = png_path
+    with tempfile.TemporaryDirectory(prefix="zendia-icons-") as temporary:
+        for size in ICON_SIZES:
+            source = Path(temporary) / f"{size}.svg"
+            source.write_text(icon_svg_for_size(size), encoding="utf-8")
+            png_path = hicolor_root / f"{size}x{size}" / "apps" / f"{icon_name}.png"
+            rasterize_svg_to_png(source, png_path, size)
+            generated[str(size)] = png_path
     return generated
 
 

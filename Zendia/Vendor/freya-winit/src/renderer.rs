@@ -77,6 +77,9 @@ use crate::{
     },
 };
 
+/// How long a window whose frame was skipped waits before it tries again, so that other windows and events get a turn.
+const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(250);
+
 pub struct WinitRenderer {
     pub windows_configs: Vec<WindowConfig>,
     #[cfg(feature = "tray")]
@@ -1635,6 +1638,9 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 "Graphics driver lost ({error:?}), rebuilding on the same window"
                             );
                             needs_recovery = true;
+                        }
+                        if app.driver.take_skipped_frame() {
+                            app.deferred_redraw = Some(Instant::now() + SKIPPED_FRAME_RETRY);
                         }
 
                         self.plugins.send(

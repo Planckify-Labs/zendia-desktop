@@ -744,9 +744,9 @@ pub fn list_printers() -> Vec<String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::process::Command::new("lpstat")
-            .arg("-e")
-            .output()
+        // NB: The preview is drawn after this, and `lpstat` waits long for a print server that is away.
+        let mut lpstat = std::process::Command::new("lpstat");
+        zendia_browser_core::bounded::output_within(lpstat.arg("-e"), std::time::Duration::from_secs(3))
             .ok()
             .filter(|output| output.status.success())
             .map(|output| {

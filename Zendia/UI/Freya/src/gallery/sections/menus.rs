@@ -460,7 +460,7 @@ fn render_about_dialog_state(
 
     demo_card(
         "About Zendia Dialog",
-        "Matches Zen's compact About layout with Living Emblem mascot, timed version copy feedback, update status section, Ladybird attribution, and keyboard-focusable links.",
+        "Matches Zen's compact About layout with Zendia's logo, timed version copy feedback, update status section, Ladybird attribution, and keyboard-focusable links.",
         rect()
             .width(Size::fill())
             .spacing(12.0)

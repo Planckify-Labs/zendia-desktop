@@ -7,7 +7,7 @@
 and the Windows installer wizard's header and side panel.
 
 The files are committed so that neither `cargo build` nor packaging needs an SVG rasterizer or a particular font.
-Run this script again after changing the emblem. It needs `resvg` or `rsvg-convert`, ImageMagick, and JetBrains Mono
+Run this script again after changing the logo. It needs `resvg` or `rsvg-convert`, ImageMagick, and JetBrains Mono
 for the wordmark."""
 
 from __future__ import annotations
@@ -21,13 +21,14 @@ from pathlib import Path
 
 ZENDIA_ROOT = Path(__file__).resolve().parents[2]
 BRAND_DIR = ZENDIA_ROOT / "Base" / "res" / "brand"
-MASCOT_DATA = ZENDIA_ROOT / "UI" / "Freya" / "src" / "ui" / "vim" / "mascot_data.rs"
 
 ICON_SVG = BRAND_DIR / "zendia.svg"
 ICON_ICO = BRAND_DIR / "zendia.ico"
 ICON_ICNS = BRAND_DIR / "zendia.icns"
 # The window icon X11 shows (`_NET_WM_ICON`).
 ICON_PNG = BRAND_DIR / "zendia-128.png"
+# The logo in the About window, sharp up to 300% display scaling.
+ABOUT_PNG = BRAND_DIR / "zendia-256.png"
 INSTALLER_BANNER = BRAND_DIR / "installer-banner.bmp"
 INSTALLER_DIALOG = BRAND_DIR / "installer-dialog.bmp"
 
@@ -54,21 +55,20 @@ BANNER_SIZE = (493, 58)
 DIALOG_SIZE = (493, 312)
 DIALOG_PANEL_WIDTH = 164
 
-# `about_ring_colors(ResolvedScheme::Light)`, for the emblem on the header's white.
-LIGHT_RING_COLORS: tuple[str, ...] = ("#476628", "#b0307f", "#7340cc", "#7a5c14", "#2160c4", "#0b7461")
+# The dialog's side panel, Tokyo Night Moon's darkest blues.
+PANEL_TOP = "#262b42"
+PANEL_BOTTOM = "#161926"
 WORDMARK_COLOR = "#c8d3f5"
 WORDMARK_FONTS = "JetBrainsMono Nerd Font, JetBrains Mono, monospace"
 
 
-def _emblem(x: float, y: float, size: float, **paint) -> str:
-    from packaging.app_icon import emblem_bounds, render_emblem
+def _mark(center_x: float, center_y: float, size: float) -> str:
+    """The logo without its plate, `size` pixels tall."""
+    from packaging.app_icon import MARK_SIZE, render_mark
 
-    left, top, width, height = emblem_bounds(MASCOT_DATA)
-    elements = "\n".join(render_emblem(MASCOT_DATA, **paint))
-    return (
-        f'<svg x="{x}" y="{y}" width="{size}" height="{size}" '
-        f'viewBox="{left:.1f} {top:.1f} {width:.1f} {height:.1f}">\n{elements}\n</svg>'
-    )
+    scale = size / MARK_SIZE
+    elements = "\n".join(render_mark())
+    return f'<g transform="translate({center_x} {center_y}) scale({scale:.4f})">\n{elements}\n</g>'
 
 
 def _page(size: tuple[int, int], body: list[str]) -> str:
@@ -93,23 +93,20 @@ def write_icns(png_by_size: dict[int, Path], output: Path) -> None:
 
 
 def render_banner_svg() -> str:
-    return _page(BANNER_SIZE, [_emblem(435, 4, 50, colors=LIGHT_RING_COLORS, seam="#ffffff")])
+    return _page(BANNER_SIZE, [_mark(460, 28, 42)])
 
 
 def render_dialog_svg() -> str:
-    from packaging.app_icon import BACKDROP_BOTTOM, BACKDROP_TOP
-
     width, height = DIALOG_PANEL_WIDTH, DIALOG_SIZE[1]
     return _page(
         DIALOG_SIZE,
         [
             '<defs><linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">',
-            f'<stop offset="0%" stop-color="{BACKDROP_TOP}"/><stop offset="100%" stop-color="{BACKDROP_BOTTOM}"/>',
+            f'<stop offset="0%" stop-color="{PANEL_TOP}"/><stop offset="100%" stop-color="{PANEL_BOTTOM}"/>',
             "</linearGradient></defs>",
-            # The emblem runs off the panel's top left corner, as on the old installer.
             f'<svg x="0" y="0" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
             f'<rect width="{width}" height="{height}" fill="url(#panel)"/>',
-            _emblem(-34, -34, 176),
+            _mark(82, 128, 128),
             f'<text x="14" y="294" font-family="{WORDMARK_FONTS}" font-weight="700" font-size="22" '
             f'fill="{WORDMARK_COLOR}">zendia</text>',
             "</svg>",
@@ -130,14 +127,13 @@ def _rasterize(svg: str, size: tuple[int, int], output: Path) -> None:
 
 
 def main() -> int:
-    from packaging.app_icon import render_zendia_icon_svg
+    from packaging.app_icon import icon_svg_for_size, render_zendia_icon_svg
 
     magick = shutil.which("magick")
     if not magick:
         raise RuntimeError("Need ImageMagick (`magick`)")
     BRAND_DIR.mkdir(parents=True, exist_ok=True)
-    icon = render_zendia_icon_svg(MASCOT_DATA)
-    ICON_SVG.write_text(icon, encoding="utf-8")
+    ICON_SVG.write_text(render_zendia_icon_svg(), encoding="utf-8")
 
     # NB: `-strip` and the excluded chunks keep the output free of dates, so an unchanged drawing is an unchanged file.
     reproducible = ["-strip", "-define", "png:exclude-chunks=date,time"]
@@ -146,21 +142,22 @@ def main() -> int:
         frames = []
         for size in ICO_SIZES:
             frame = work / f"icon-{size}.png"
-            _rasterize(icon, (size, size), frame)
+            _rasterize(icon_svg_for_size(size), (size, size), frame)
             frames.append(str(frame))
         subprocess.run([magick, *frames, str(ICON_ICO)], check=True)
 
         mac_frames = {}
         for size in sorted({size for _, size in ICNS_ENTRIES}):
             frame = work / f"mac-{size}.png"
-            _rasterize(icon, (size, size), frame)
+            _rasterize(icon_svg_for_size(size), (size, size), frame)
             subprocess.run([magick, str(frame), *reproducible, f"PNG32:{frame}"], check=True)
             mac_frames[size] = frame
         write_icns(mac_frames, ICON_ICNS)
 
-        window = work / "window.png"
-        _rasterize(icon, (128, 128), window)
-        subprocess.run([magick, str(window), *reproducible, f"PNG32:{ICON_PNG}"], check=True)
+        for size, output in ((128, ICON_PNG), (256, ABOUT_PNG)):
+            drawing = work / output.name
+            _rasterize(icon_svg_for_size(size), (size, size), drawing)
+            subprocess.run([magick, str(drawing), *reproducible, f"PNG32:{output}"], check=True)
 
         for svg, size, output in (
             (render_banner_svg(), BANNER_SIZE, INSTALLER_BANNER),

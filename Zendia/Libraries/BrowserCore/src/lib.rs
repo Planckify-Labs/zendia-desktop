@@ -13,6 +13,9 @@
 //!
 //! See `Zendia/Documentation/Architecture.md`, "The command layer".
 
+#[macro_use]
+extern crate zendia_print;
+
 pub mod accessibility;
 pub mod address_bar;
 pub mod agent;
@@ -21,6 +24,7 @@ pub mod autofill;
 pub mod autopush;
 pub mod bookmark_store;
 pub mod bookmarks;
+pub mod bounded;
 pub mod captcha;
 pub mod chrome_actions;
 pub mod commands;

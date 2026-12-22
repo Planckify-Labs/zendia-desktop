@@ -1186,7 +1186,9 @@ impl BrowserRuntime {
         {
             let core = Arc::clone(&self.core);
             spawn_global(async move {
-                let mut last_clip = freya::clipboard::Clipboard::get().unwrap_or_default();
+                // What was on the clipboard before we watched it is not news.
+                let mut last_clip: Option<String> = None;
+                let mut skip_reads = 0u32;
                 let mut ticks = 0u32;
                 loop {
                     timer(std::time::Duration::from_secs(2)).await;
@@ -1195,12 +1197,28 @@ impl BrowserRuntime {
                         core.tick_downloads(zendia_browser_core::downloads::current_unix_seconds());
                     }
                     let watching = core.model().download_prefs.general.clipboard.enabled;
-                    if watching
-                        && let Ok(text) = freya::clipboard::Clipboard::get()
-                        && text != last_clip
+                    if !watching {
+                        last_clip = None;
+                        continue;
+                    }
+                    if skip_reads > 0 {
+                        skip_reads -= 1;
+                        continue;
+                    }
+                    let started = std::time::Instant::now();
+                    let text = freya::clipboard::Clipboard::get();
+                    // NB: Reading waits, on this thread, for the app that owns the clipboard. One that is stuck would
+                    //     keep every window waiting for most of the time.
+                    if started.elapsed() >= std::time::Duration::from_secs(1) {
+                        skip_reads = 30;
+                    }
+                    if let Ok(text) = text
+                        && last_clip.as_ref() != Some(&text)
                     {
-                        core.clipboard_changed(&text);
-                        last_clip = text;
+                        if last_clip.is_some() {
+                            core.clipboard_changed(&text);
+                        }
+                        last_clip = Some(text);
                     }
                 }
             });
@@ -2703,6 +2721,7 @@ impl BrowserRuntime {
                 let _ = core.open_window(kind, Some(url.as_str().to_string()), Some(&source));
             }
             HubMessage::AppOpenNewTab(client::AppOpenNewTab { urls }) => {
+                crate::single_instance::took_launch();
                 if urls.is_empty() {
                     let _ = adapter.open_url_tab(None, None, true);
                 }
@@ -2711,6 +2730,7 @@ impl BrowserRuntime {
                 }
             }
             HubMessage::AppOpenNewWindow(client::AppOpenNewWindow { urls, is_private }) => {
+                crate::single_instance::took_launch();
                 let first = urls.first().map(|u| u.as_str().to_string());
                 let source = Arc::clone(adapter) as Arc<dyn TabSource>;
                 let kind = if is_private == WebView_IsPrivate::Yes {

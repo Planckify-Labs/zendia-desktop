@@ -29,6 +29,7 @@ pub mod profiles;
 pub mod settings;
 pub mod share;
 pub mod spaces;
+pub mod startup_notice;
 pub mod sync;
 pub mod theme;
 pub mod vim;

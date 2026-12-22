@@ -6,6 +6,9 @@
 //! folders on `init`, locks itself into [`zendia_sandbox::SandboxProfile::TorrentServer`], and runs one `librqbit`
 //! session.
 
+#[macro_use]
+extern crate zendia_print;
+
 use std::process::ExitCode;
 use zendia_service::{ENV_UI_SOCKET_FD, take_inherited_stream};
 use zendia_torrent_server::service;

@@ -433,7 +433,7 @@ impl LinuxDefaultBrowserBackend {
             cmd.env_remove("KDE_FULL_SESSION");
             cmd.env_remove("GNOME_DESKTOP_SESSION_ID");
         }
-        let output = cmd.output().ok()?;
+        let output = crate::bounded::output_within(&mut cmd, std::time::Duration::from_secs(10)).ok()?;
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         Some((output.status.success(), stdout, stderr))

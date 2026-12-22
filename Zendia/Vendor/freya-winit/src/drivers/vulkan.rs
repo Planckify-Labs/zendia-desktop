@@ -19,6 +19,7 @@ use std::{
             Ordering,
         },
     },
+    time::Duration,
 };
 
 use ash::{
@@ -1052,6 +1053,12 @@ impl VulkanInner {
 
 const FRAMES_IN_FLIGHT: usize = 2;
 
+/// How long a frame waits for the GPU to finish an earlier one.
+const GPU_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long a frame waits for the compositor to give an image back. A compositor may keep them for as long as it does
+/// not show the window, and all windows and the browser's messages wait on this thread meanwhile.
+const IMAGE_WAIT_TIMEOUT: Duration = Duration::from_millis(200);
+
 struct FrameInFlight {
     image_available_semaphore: Semaphore,
     in_flight_fence: Fence,
@@ -1074,6 +1081,7 @@ pub struct VulkanDriver {
     current_frame: usize,
     cmd_pool: CommandPool,
     gpu_cache_purged: bool,
+    skipped_frame: bool,
 }
 
 impl Drop for VulkanDriver {
@@ -1158,6 +1166,7 @@ impl VulkanDriver {
             current_frame: 0,
             cmd_pool: CommandPool::null(),
             gpu_cache_purged: false,
+            skipped_frame: false,
         };
 
         let (swapchain, swapchain_images, swapchain_extent) = create_swapchain(
@@ -1220,6 +1229,12 @@ impl VulkanDriver {
                 frame.in_flight_resources.clear();
             }
         }
+    }
+
+    /// Whether [`Self::present`] drew nothing since the last call, as the GPU or the compositor was not done with the
+    /// frames before. The frame is still to be drawn.
+    pub fn take_skipped_frame(&mut self) -> bool {
+        std::mem::take(&mut self.skipped_frame)
     }
 
     pub fn has_in_flight_resources(&self) -> bool {
@@ -1299,23 +1314,34 @@ impl VulkanDriver {
         let image_available_semaphore = self.frames[frame_idx].image_available_semaphore;
         let cmd_buf = self.frames[frame_idx].cmd_buf;
 
-        unsafe {
+        let waited = unsafe {
             self.shared
                 .device
-                .wait_for_fences(&[in_flight_fence], true, u64::MAX)
-                .map_err(Self::vulkan_to_driver_error)?;
+                .wait_for_fences(&[in_flight_fence], true, GPU_WAIT_TIMEOUT.as_nanos() as u64)
+        };
+        match waited {
+            Ok(()) => {}
+            Err(ash::vk::Result::TIMEOUT) => {
+                self.skipped_frame = true;
+                return Ok(());
+            }
+            Err(error) => return Err(Self::vulkan_to_driver_error(error)),
         }
         self.frames[frame_idx].in_flight_resources.clear();
 
         let (image_index, suboptimal) = match unsafe {
             self.shared.swapchain_fns.acquire_next_image(
                 self.swapchain,
-                u64::MAX,
+                IMAGE_WAIT_TIMEOUT.as_nanos() as u64,
                 image_available_semaphore,
                 Fence::null(),
             )
         } {
             Ok(acquired) => acquired,
+            Err(ash::vk::Result::TIMEOUT | ash::vk::Result::NOT_READY) => {
+                self.skipped_frame = true;
+                return Ok(());
+            }
             Err(ash::vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                 self.recreate_swapchain(size)?;
                 window.request_redraw();

@@ -36,12 +36,11 @@ pub fn default_app_for_scheme(scheme: &str) -> Option<ExternalApp> {
         if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
             return None;
         }
-        let output = Command::new("xdg-mime")
-            .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
+        let output = crate::bounded::output_within(
+            Command::new("xdg-mime").args(["query", "default", &format!("x-scheme-handler/{scheme}")]),
+            std::time::Duration::from_secs(3),
+        )
+        .ok()?;
         let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if id.is_empty() {
             return None;
@@ -207,11 +206,14 @@ pub fn launch(app: &ExternalApp, url: &str) -> bool {
     #[cfg(target_os = "linux")]
     {
         let spawn = |program: &str, args: &[&str]| {
-            Command::new(program)
+            let mut command = Command::new(program);
+            command
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::null());
+            zendia_service::detach_from_terminal(&mut command);
+            command
                 .spawn()
                 .map(|mut child| {
                     // NB: Reap it from a thread so it never lingers as a zombie.

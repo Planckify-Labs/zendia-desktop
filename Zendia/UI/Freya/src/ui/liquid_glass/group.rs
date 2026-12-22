@@ -15,20 +15,17 @@
 //! Only the glass morphs: what's on it fades out early as it leaves and in late as it arrives, laid out at its own
 //! size all the while. With Reduce Motion nothing morphs; what arrives fades in where it lands.
 //!
-//! The whole group is one backdrop filter: a shader that takes the shapes' smooth union as a distance field, bends
-//! what's behind through its rim (each colour a little apart), frosts, saturates and tints it, lights the rim from the
-//! top left and darkens the edge just outside it.
+//! The whole group is one piece of [`super::field_glass`], whose shape is the shapes' smooth union.
 
 use std::cell::OnceCell;
 use std::time::Instant;
 
 use freya::prelude::*;
-use skia_safe::canvas::SaveLayerRec;
-use skia_safe::runtime_effect::RuntimeShaderBuilder;
-use skia_safe::{Canvas, RuntimeEffect, image_filters};
+use skia_safe::{Canvas, RuntimeEffect};
 
 use super::adapt::{Probe, SMALL_GLASS, use_adaptation};
 use super::appearance::use_glass_appearance;
+use super::field_glass::{FieldLook, field_glass_effect, paint_field_glass};
 use super::glass::{GlassMaterial, GlassVariant, Visual};
 use super::motion::{SpringSpec, smoothstep, time_scale, tokens as feel};
 use super::spring::{EASE, EASE_IN_OUT, SpringState, Transition, drive, use_spring_spec, use_transition};
@@ -37,23 +34,12 @@ use super::tokens::{GlassTokens, use_glass_tokens, use_provide_glass_tokens};
 /// The most shapes in one group.
 pub const MAX_SHAPES: usize = 8;
 
-const SKSL: &str = r#"
-uniform shader backdrop;
+const FIELD: &str = r#"
 uniform float4 b0; uniform float4 b1; uniform float4 b2; uniform float4 b3;
 uniform float4 b4; uniform float4 b5; uniform float4 b6; uniform float4 b7;
 uniform float4 r0; uniform float4 r1;
 uniform float count;
 uniform float k;
-uniform float depth;
-uniform float bend;
-uniform float split;
-uniform float4 tint;
-uniform float saturation;
-uniform float gain;
-uniform float rim;
-uniform float shade;
-uniform float3 light;
-uniform float reach;
 
 float box(float2 p, float2 c, float2 h, float r) {
   float2 q = abs(p - c) - h + r;
@@ -84,60 +70,14 @@ float field(float2 p) {
   d = joined(d, p, 7.0, b7, r1.w);
   return d;
 }
-
-half4 main(float2 p) {
-  float d = field(p);
-  float cover = clamp(0.5 - d, 0.0, 1.0);
-  // Just outside, the darkened edge.
-  float ring = shade * clamp(1.0 - abs(d - 1.0) / 1.5, 0.0, 1.0);
-  if (cover <= 0.0) {
-    return half4(0.0, 0.0, 0.0, ring);
-  }
-  float e = 0.75;
-  float2 n = float2(field(p + float2(e, 0.0)) - field(p - float2(e, 0.0)),
-                    field(p + float2(0.0, e)) - field(p - float2(0.0, e)));
-  n = n / max(length(n), 1e-4);
-  // As Apple's bevel: a point x of the way in from the rim shows what's bend * (1 - sqrt((2 - x) x)) further in.
-  float x = clamp(-d / max(depth, 0.001), 0.0, 1.0);
-  float pull = bend * (1.0 - sqrt((2.0 - x) * x));
-  float2 at = p - n * pull;
-  float2 apart = n * pull * split;
-  float3 c = float3(backdrop.eval(at + apart).r, backdrop.eval(at).g, backdrop.eval(at - apart).b);
-  c = min(c * gain, float3(1.0));
-  float grey = dot(c, float3(0.2126, 0.7152, 0.0722));
-  c = clamp(mix(float3(grey), c, saturation), 0.0, 1.0);
-  c = mix(c, tint.rgb, tint.a);
-  // The rim, lit from the top left (and a little from the bottom right).
-  float line = clamp(1.0 + d / 1.5, 0.0, 1.0);
-  float glow = clamp(1.0 + d / max(depth * 0.6, 1.5), 0.0, 1.0);
-  float key = clamp(dot(n, float2(-0.7071, -0.7071)), 0.0, 1.0);
-  float fill = clamp(dot(n, float2(0.7071, 0.7071)), 0.0, 1.0);
-  float lit = rim * (0.3 + 0.7 * max(key, 0.6 * fill)) * max(line * line, 0.45 * glow * glow);
-  c = mix(c, float3(1.0), clamp(lit, 0.0, 1.0));
-  // The press's light, spreading onto the glass near it.
-  float2 off = p - light.xy;
-  float l = light.z * exp(-dot(off, off) / max(reach * reach, 1.0));
-  c = mix(c, float3(1.0), clamp(0.2 * l, 0.0, 1.0));
-  return half4(half3(c * cover), cover) + half4(0.0, 0.0, 0.0, ring * (1.0 - cover));
-}
 "#;
 
 thread_local! {
     static EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
 }
 
-fn with_effect<T>(run: impl FnOnce(&RuntimeEffect) -> T) -> Option<T> {
-    EFFECT.with(|cell| {
-        cell.get_or_init(|| match RuntimeEffect::make_for_shader(SKSL, None) {
-            Ok(effect) => Some(effect),
-            Err(error) => {
-                eprintln!("liquid glass: group shader failed to compile: {error}");
-                None
-            }
-        })
-        .as_ref()
-        .map(run)
-    })
+fn with_effect(run: impl FnOnce(&RuntimeEffect)) {
+    EFFECT.with(|cell| cell.get_or_init(|| field_glass_effect(FIELD)).as_ref().map(run));
 }
 
 /// A shape in a group: its box (logical px from the group's top left), its corner radius (a capsule when `None`),
@@ -722,58 +662,39 @@ fn paint_group(canvas: &Canvas, scale_factor: f64, size: (f32, f32), frame: &Gro
         probe.measure(canvas, device);
     }
     let restore = visual.enter(canvas);
-    let material = &frame.material;
     let shorter = frame
         .boxes
         .iter()
         .map(|b| b[2].min(b[3]) * 2.0)
         .fold(f32::MAX, f32::min);
     let depth = (shorter * 0.3).clamp(4.0, 24.0);
-    let filtered = with_effect(|effect| {
-        let mut builder = RuntimeShaderBuilder::new(effect.clone());
-        let mut radii = [0f32; MAX_SHAPES];
-        for (index, radius) in radii.iter_mut().enumerate() {
-            let b = frame.boxes.get(index).copied().unwrap_or([0.0; 5]);
+    let look = FieldLook {
+        material: frame.material,
+        depth,
+        edge: frame.edge,
+        rim_line: 1.0,
+        light: (frame.light.0 + ROOM, frame.light.1 + ROOM, frame.light.2),
+        reach: frame.reach,
+    };
+    with_effect(|effect| {
+        paint_field_glass(canvas, visual.size(), effect, &look, |builder| {
+            let mut radii = [0f32; MAX_SHAPES];
+            for (index, radius) in radii.iter_mut().enumerate() {
+                let b = frame.boxes.get(index).copied().unwrap_or([0.0; 5]);
+                builder
+                    .set_uniform_float(format!("b{index}"), &[b[0] + ROOM, b[1] + ROOM, b[2], b[3]])
+                    .ok()?;
+                *radius = b[4];
+            }
+            builder.set_uniform_float("r0", &radii[0..4]).ok()?;
+            builder.set_uniform_float("r1", &radii[4..8]).ok()?;
             builder
-                .set_uniform_float(format!("b{index}"), &[b[0] + ROOM, b[1] + ROOM, b[2], b[3]])
+                .set_uniform_float("count", &[frame.boxes.len().min(MAX_SHAPES) as f32])
                 .ok()?;
-            *radius = b[4];
-        }
-        builder.set_uniform_float("r0", &radii[0..4]).ok()?;
-        builder.set_uniform_float("r1", &radii[4..8]).ok()?;
-        let tint = material.tint.unit();
-        builder
-            .set_uniform_float("count", &[frame.boxes.len().min(MAX_SHAPES) as f32])
-            .ok()?;
-        builder.set_uniform_float("k", &[frame.spacing]).ok()?;
-        builder.set_uniform_float("depth", &[depth]).ok()?;
-        builder.set_uniform_float("bend", &[depth * 0.6]).ok()?;
-        builder.set_uniform_float("split", &[0.12]).ok()?;
-        builder.set_uniform_float("tint", &tint).ok()?;
-        builder.set_uniform_float("saturation", &[material.saturate]).ok()?;
-        builder.set_uniform_float("gain", &[material.gain]).ok()?;
-        builder
-            .set_uniform_float("rim", &[(material.rim_shine * 1.6).min(1.0)])
-            .ok()?;
-        builder.set_uniform_float("shade", &[frame.edge]).ok()?;
-        builder
-            .set_uniform_float("light", &[frame.light.0 + ROOM, frame.light.1 + ROOM, frame.light.2])
-            .ok()?;
-        builder.set_uniform_float("reach", &[frame.reach]).ok()?;
-        let frost = if material.blur > 0.0 {
-            image_filters::blur((material.blur, material.blur), skia_safe::TileMode::Clamp, None, None)
-        } else {
-            None
-        };
-        let radius = depth + 4.0;
-        image_filters::runtime_shader_with_options(&builder, radius, "backdrop", frost, false)
-    })
-    .flatten();
-    if let Some(filter) = filtered {
-        let area = skia_safe::Rect::from_wh(visual.size().0, visual.size().1);
-        canvas.save_layer(&SaveLayerRec::default().bounds(&area).backdrop(&filter));
-        canvas.restore();
-    }
+            builder.set_uniform_float("k", &[frame.spacing]).ok()?;
+            Some(())
+        });
+    });
     canvas.restore_to_count(restore);
 }
 

@@ -9,6 +9,9 @@
 //!
 //! See `Zendia/Documentation/Architecture.md`, "Processes".
 
+#[macro_use]
+extern crate zendia_print;
+
 mod install;
 mod server;
 mod storage;

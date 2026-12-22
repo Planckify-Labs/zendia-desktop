@@ -14,3 +14,4 @@ name = "zendia-input-server"
 path = "src/main.rs"
 
 [dependencies]
+zendia-print = { workspace = true }

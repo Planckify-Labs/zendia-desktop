@@ -1,0 +1,10 @@
+# Copyright (c) 2026-present, the Zendia developers.
+#
+# SPDX-License-Identifier: BSD-2-Clause
+
+[package]
+name = "zendia-print"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "println! and eprintln! that do not panic when the output is gone"

@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const BEGIN_MARKER: &str = "__ZENDIA_SHELL_ENV_BEGIN__";
@@ -700,6 +700,19 @@ pub fn prepare_command(
     cmd
 }
 
+/// The commands that [`run_capture`] waits for. `None` once the server is ending, when no more may start.
+static RUNNING_PROBES: Mutex<Option<BTreeSet<u32>>> = Mutex::new(Some(BTreeSet::new()));
+
+/// Ends every command that [`run_capture`] waits for, and lets no other start. Nobody is left to wait for them once
+/// this process is gone.
+pub fn stop_probes() {
+    // NB: The lock is held to the end, so that no process here is reaped, and its PID given away, before we end it.
+    let mut running = RUNNING_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+    for pid in running.take().into_iter().flatten() {
+        crate::harness::kill_process_tree(pid);
+    }
+}
+
 /// Runs a command with an optional stdin payload and timeout, returning `(stdout, exit_code)`.
 pub fn run_capture(
     executable: &str,
@@ -714,8 +727,19 @@ pub fn run_capture(
         .stderr(Stdio::null())
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
 
-    let Ok(mut child) = cmd.spawn() else {
-        return (String::new(), None);
+    #[cfg(unix)]
+    zendia_service::detach_from_terminal(&mut cmd);
+
+    let mut child = {
+        let mut running = RUNNING_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(running) = running.as_mut() else {
+            return (String::new(), None);
+        };
+        let Ok(child) = cmd.spawn() else {
+            return (String::new(), None);
+        };
+        running.insert(child.id());
+        child
     };
 
     if let Some(payload) = input
@@ -737,25 +761,34 @@ pub fn run_capture(
     });
 
     let deadline = Instant::now() + timeout;
-    let mut exit_code = None;
-    let mut timed_out = false;
+    let exit_code;
+    let mut timed_out;
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_code = status.code();
+        {
+            // NB: Reaping it gives its PID away, so it leaves the list under the same lock.
+            let mut running = RUNNING_PROBES.lock().unwrap_or_else(|e| e.into_inner());
+            timed_out = Instant::now() >= deadline;
+            if timed_out {
+                crate::harness::kill_child_process(&mut child);
+            }
+            let status = if timed_out {
+                child.wait().map(Some)
+            } else {
+                child.try_wait()
+            };
+            if !matches!(status, Ok(None)) {
+                if let Some(running) = running.as_mut() {
+                    running.remove(&child.id());
+                }
+                exit_code = status
+                    .ok()
+                    .flatten()
+                    .filter(|_| !timed_out)
+                    .and_then(|status| status.code());
                 break;
             }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => break,
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
 
     let drain_wait = if timed_out {
@@ -1312,6 +1345,47 @@ pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probes_run_outside_our_session() {
+        let script = "read -r stat < /proc/$$/stat; set -- $stat; echo $$ $5 $6".to_string();
+        let (output, code) = run_capture(
+            "/bin/sh",
+            &["-c".to_string(), script],
+            None,
+            &[],
+            None,
+            Duration::from_secs(10),
+        );
+        assert_eq!(code, Some(0));
+        let ids: Vec<&str> = output.split_whitespace().collect();
+        // The process, its group and its session.
+        assert_eq!(ids.len(), 3, "{output}");
+        assert!(ids.iter().all(|id| *id == ids[0]), "{output}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_that_hangs_is_ended_with_its_children() {
+        let marker = format!("{}.25", 100_000 + std::process::id());
+        let started = Instant::now();
+        let (_, code) = run_capture(
+            "/bin/sh",
+            &["-c".to_string(), format!("sleep {marker} & sleep {marker}; true")],
+            None,
+            &[],
+            None,
+            Duration::from_millis(300),
+        );
+        assert_eq!(code, None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(200));
+        let left = Command::new("pgrep").args(["-f", &format!("^sleep {marker}")]).output();
+        if let Ok(left) = left {
+            assert_eq!(String::from_utf8_lossy(&left.stdout), "");
+        }
+    }
 
     #[test]
     fn expands_tilde_and_env_vars() {

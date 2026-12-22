@@ -72,13 +72,13 @@ impl StubBackend {
                     eprintln!("zendia: logins.json exists but its key is not in the keyring");
                     None
                 } else {
-                    let key = LoginsKey::generate().ok();
-                    if let Some(key) = &key
-                        && let Err(error) = secrets.set(passwords::LOGINS_KEY, "Zendia saved logins", &key.to_base64())
-                    {
-                        eprintln!("zendia: could not keep the logins' key: {error}");
-                    }
-                    key
+                    // NB: Logins saved under a key that is not kept could never be read again.
+                    LoginsKey::generate().ok().filter(|key| {
+                        secrets
+                            .set(passwords::LOGINS_KEY, "Zendia saved logins", &key.to_base64())
+                            .inspect_err(|error| eprintln!("zendia: could not keep the logins' key: {error}"))
+                            .is_ok()
+                    })
                 }
             }
         };
@@ -1341,6 +1341,35 @@ mod tests {
         fn location(&self) -> String {
             "memory".to_string()
         }
+    }
+
+    struct SilentSecrets;
+
+    impl SecretStore for SilentSecrets {
+        fn get(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Err("The keychain does not answer".to_string())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Err("The keychain does not answer".to_string())
+        }
+        fn location(&self) -> String {
+            "nowhere".to_string()
+        }
+    }
+
+    #[test]
+    fn no_logins_are_written_under_a_key_that_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("zendia-stub-logins-{}", passwords::new_guid()));
+        let path = dir.join(passwords::LOGINS_FILE);
+        let core = StubBackend::new();
+        core.attach_logins(Some(path.clone()), Arc::new(SilentSecrets));
+        let state = core.state.lock().unwrap_or_else(|error| error.into_inner());
+        assert!(state.logins_runtime.key.is_none());
+        assert!(state.logins_runtime.keyring_key.is_none());
+        assert!(!path.exists());
     }
 
     fn core_with_logins() -> (StubBackend, PathBuf, Arc<MemorySecrets>) {

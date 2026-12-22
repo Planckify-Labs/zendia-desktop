@@ -30,6 +30,7 @@
 //! - [`scroll_edge`]: the soft and hard scroll edge effects under floating bars.
 //! - [`group`]: shapes that merge as they approach and morph out of one another (a menu out of its button), and a
 //!   press light that spreads to its neighbours.
+//! - [`field_glass`]: glass in a shape that changes every frame, given as a distance function.
 //! - [`sheet`]: a sheet dragged between heights, its glass turning opaque as it rises.
 //! - [`field`]: glass in any shape, such as a glyph, its bevel following the outline ([`paint_shaped_glass`]).
 //! - [`window`]: glass as a window's own background, over the desktop the compositor frosts ([`WindowGlass`]).
@@ -47,6 +48,7 @@ pub mod appearance;
 pub mod content;
 pub mod corners;
 pub mod field;
+pub mod field_glass;
 pub mod filters;
 pub mod geometry;
 pub mod glass;
@@ -74,6 +76,7 @@ pub use appearance::{
 pub use content::{Emphasis, GlassIcon, GlassText, IconSize};
 pub use corners::{ContainerCorner, Corners, concentric, control_radius, use_provide_glass_corners};
 pub use field::ShapeField;
+pub use field_glass::{FieldLook, field_glass_effect, paint_field_glass};
 pub use glass::{
     Glass, GlassMaterial, GlassPresence, GlassTune, GlassVariant, InsideGlass, RimLit, paint_glass, paint_shaped_glass,
     use_inherited_presence, use_inside_glass, use_provide_glass_presence,

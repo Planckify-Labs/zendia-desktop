@@ -4,15 +4,16 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Onboarding Living Emblem mascot built on Phase 5's Voronoi mascot geometry (`ui/vim/mascot.rs`).
+//! Onboarding Living Emblem mascot built on Phase 5's Voronoi mascot geometry (`flower.rs`).
 //!
 //! Adds the onboarding-specific behaviors from `Mascot2D.jsx`: cell-by-cell jelly bloom entrance (`780 ms`), playful
 //! squash-and-stretch nudge hop when choices change (`380 ms`), periodic blinking, pointer gaze tracking, and
 //! interactive per-cell hit-testing so clicking or hovering any Voronoi petal morphs into that mode.
 
+use crate::ui::onboarding::flower::{MASCOT_MORPH_DURATION, compute_mascot_frame, pose_index};
 use crate::ui::onboarding::theme::{MODE_ORDER, clamp01, cos_f32, exp_f32, onboarding_spring, sin_f32, sk_color};
 use crate::ui::theme::Rgba;
-use crate::ui::vim::mascot::{MASCOT_MORPH_DURATION, compute_mascot_frame, mascot_mode_color, pose_index};
+use crate::ui::vim::mascot::mascot_mode_color;
 use crate::ui::vim::mascot_data::{DRAWINGS, LetterSpec, VIEWBOX_HEIGHT, VIEWBOX_WIDTH, VIEWBOX_X, VIEWBOX_Y};
 use freya::animation::*;
 use freya::engine::prelude as sk;

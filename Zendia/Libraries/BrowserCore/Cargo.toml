@@ -43,6 +43,8 @@ zendia-automation = { workspace = true }
 zendia-download-protocol = { workspace = true }
 zendia-keymap = { workspace = true }
 zendia-module-api = { workspace = true }
+zendia-print = { workspace = true }
+zendia-service = { workspace = true }
 zendia-sync-protocol = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

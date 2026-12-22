@@ -101,7 +101,7 @@ GlassGroup::new(340.0, 56.0).spacing(20.0).shape(GroupShape::new("home", x, 6.0,
 | Fixed, capsule and concentric corners nested from the window's; desktop control radii (rounded rectangles up to 36px, capsules from there or for the action that stands out) | `corners.rs` |
 | Text and icons on glass take the glass's colours and vibrancy levels (100/70/50%), semibold; icons are one-colour strokes a quarter px heavier on glass (`IconGuide.md`) | `content.rs` |
 | Materialize: bevel, bend, frost, tint and rim come in together (the bend a little stronger on the way), content after | `glass.rs` `presence` |
-| Merging shapes: one backdrop shader over the shapes' smooth union, bending, frosting and lighting it; a press lights the shape and spreads to its neighbours | `group.rs` |
+| Merging shapes: one backdrop shader over the shapes' smooth union, bending, frosting and lighting it; a press lights the shape and spreads to its neighbours | `group.rs`, `field_glass.rs` |
 | Glass in any shape (a glyph): the optics read the shape's signed distance field (exact distance transform of the shape drawn four times finer) instead of a rounded box, so the bevel and rim follow the outline; over anything but a picture the shape is only tinted | `field.rs`, `glass.rs` `paint_shaped_glass` |
 
 Reading pixels back costs nothing on the software renderer and a short stall on the GPU, hence the 80ms limit.

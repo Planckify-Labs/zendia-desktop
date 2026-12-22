@@ -16,16 +16,45 @@ use std::sync::Mutex;
 /// or `fallback_file` when there is none.
 pub fn open_secret_store(fallback_file: PathBuf) -> Box<dyn SecretStore> {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("ZENDIA_SECRETS_FILE_ONLY").is_none()
-        && let Some(store) = secret_service::SecretServiceStore::connect()
-    {
-        return Box::new(store);
+    if std::env::var_os("ZENDIA_SECRETS_FILE_ONLY").is_none() {
+        match secret_service::SecretServiceStore::connect() {
+            Ok(Some(store)) => return Box::new(store),
+            Err(error) if crate::bounded::bus_timed_out(&error) => {
+                eprintln!("zendia: the keychain does not answer; saved passwords are not available until a restart");
+                return Box::new(SilentSecretStore);
+            }
+            Ok(None) | Err(_) => {}
+        }
     }
     #[cfg(target_os = "windows")]
     if std::env::var_os("ZENDIA_SECRETS_FILE_ONLY").is_none() {
         return Box::new(windows_cred::WindowsCredentialStore);
     }
     Box::new(FileSecretStore::new(fallback_file))
+}
+
+/// Stands in for a keychain that is there but does not answer. The secrets are in that keychain, so keeping new ones in
+/// the private file instead would leave the browser with two sets of them.
+#[cfg(target_os = "linux")]
+struct SilentSecretStore;
+
+#[cfg(target_os = "linux")]
+impl SecretStore for SilentSecretStore {
+    fn get(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    fn set(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Err("The keychain does not answer".to_string())
+    }
+
+    fn delete(&self, _: &str) -> Result<(), String> {
+        Err("The keychain does not answer".to_string())
+    }
+
+    fn location(&self) -> String {
+        "the system keychain, which does not answer".to_string()
+    }
 }
 
 /// Secrets in a JSON file created with mode 0600. Used when no keychain is running (headless sessions, minimal
@@ -219,28 +248,27 @@ mod secret_service {
     impl SecretServiceStore {
         /// Connects when the session bus has a running, unlocked Secret Service. A locked keychain would need an
         /// unlock prompt; Zendia uses its private file then rather than prompting from a background thread.
-        pub fn connect() -> Option<Self> {
-            let conn = Connection::session().ok()?;
+        pub fn connect() -> zbus::Result<Option<Self>> {
+            let conn = crate::bounded::session_bus()?;
             let dbus = Proxy::new(
                 &conn,
                 "org.freedesktop.DBus",
                 "/org/freedesktop/DBus",
                 "org.freedesktop.DBus",
-            )
-            .ok()?;
-            let has_owner: bool = dbus.call("NameHasOwner", &(BUS,)).ok()?;
+            )?;
+            let has_owner: bool = dbus.call("NameHasOwner", &(BUS,))?;
             if !has_owner {
-                return None;
+                return Ok(None);
             }
-            let service = Proxy::new(&conn, BUS, SERVICE_PATH, "org.freedesktop.Secret.Service").ok()?;
+            let service = Proxy::new(&conn, BUS, SERVICE_PATH, "org.freedesktop.Secret.Service")?;
             let (_, session): (OwnedValue, OwnedObjectPath) =
-                service.call("OpenSession", &("plain", Value::from(""))).ok()?;
-            let collection = Proxy::new(&conn, BUS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection").ok()?;
-            let locked: bool = collection.get_property("Locked").ok()?;
+                service.call("OpenSession", &("plain", Value::from("")))?;
+            let collection = Proxy::new(&conn, BUS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection")?;
+            let locked: bool = collection.get_property("Locked")?;
             if locked {
-                return None;
+                return Ok(None);
             }
-            Some(Self { conn, session })
+            Ok(Some(Self { conn, session }))
         }
 
         fn attributes(key: &str) -> HashMap<String, String> {

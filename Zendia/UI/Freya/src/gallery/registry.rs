@@ -372,7 +372,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
             GalleryStateSpec {
                 id: "about-dialog",
                 label: "About Dialog",
-                description: "About Zendia dialog with emblem, version copy pill, Ladybird attribution, and links.",
+                description: "About Zendia dialog with the logo, version copy pill, Ladybird attribution, and links.",
             },
         ],
     },
@@ -627,42 +627,52 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         title: "Vim statusline & which-key",
         phase: 5,
         icon: "keyboard",
-        summary: "Animated six-cell mascot, per-mode window tint, typed keys and counts, announcements, shrunk badge, and which-key popups.",
+        summary: "Pip, Duo and Drop in every mode, per-mode window tint, typed keys and counts, announcements, shrunk badge, and which-key popups.",
         states: &[
             GalleryStateSpec {
                 id: "normal-pending",
                 label: "NORMAL 3g",
-                description: "NORMAL mode (pink) with count 3, pending key g, and the goto which-key popup.",
+                description: "NORMAL mode (green) with count 3, pending key g, and the goto which-key popup.",
             },
             GalleryStateSpec {
                 id: "insert",
                 label: "INSERT",
-                description: "INSERT mode (green) with tilted antenna, caret eye, and green window frame tint.",
+                description: "INSERT mode (pink), Pip standing up like a text cursor, and pink window frame tint.",
             },
             GalleryStateSpec {
                 id: "visual",
                 label: "VISUAL",
-                description: "VISUAL mode (purple) with split antenna, wide eyes, and purple window frame tint.",
+                description: "VISUAL mode (purple), Pip stretched out like a selection, and purple window frame tint.",
             },
             GalleryStateSpec {
                 id: "explorer",
                 label: "EXPLORER",
-                description: "EXPLORER mode (blue) with sidebar-turned eyes and blue window frame tint.",
+                description: "EXPLORER mode (amber), Pip peeking from behind the sidebar, and amber window frame tint.",
             },
             GalleryStateSpec {
                 id: "toolbar",
                 label: "TOOLBAR",
-                description: "TOOLBAR mode (yellow) with perked-up antenna and yellow window frame tint.",
+                description: "TOOLBAR mode (blue), Pip hanging under the toolbar, and blue window frame tint.",
             },
             GalleryStateSpec {
                 id: "window",
                 label: "WINDOW",
-                description: "WINDOW mode (orange) wearing NORMAL's pose in orange with orange window frame tint.",
+                description: "WINDOW mode (orange), Pip split into two panes, and orange window frame tint.",
             },
             GalleryStateSpec {
                 id: "library",
                 label: "LIBRARY",
-                description: "LIBRARY mode (teal) with lowered eyes and teal window frame tint.",
+                description: "LIBRARY mode (teal), Pip sitting on its shelf, and teal window frame tint.",
+            },
+            GalleryStateSpec {
+                id: "duo",
+                label: "Duo",
+                description: "Duo chosen as the mascot, in VISUAL mode.",
+            },
+            GalleryStateSpec {
+                id: "drop",
+                label: "Drop",
+                description: "Drop chosen as the mascot, in LIBRARY mode.",
             },
             GalleryStateSpec {
                 id: "shrunk",
@@ -1741,7 +1751,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
             GalleryStateSpec {
                 id: "vim",
                 label: "Vim",
-                description: "Opt-in Vim mode toggle, mode indicator resting style, and quick shortcut reference.",
+                description: "Opt-in Vim mode toggle, mascot picker, mode indicator resting style, and quick shortcut reference.",
             },
             GalleryStateSpec {
                 id: "agents",
@@ -2356,6 +2366,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "quit-shortcut-dialog",
                 label: "Quit Shortcut",
                 description: "Ctrl+Q 3-button Quit Zendia or close current tab? and single-window confirmation cards.",
+            },
+            GalleryStateSpec {
+                id: "startup-notice",
+                label: "Startup Notices",
+                description: "Zendia is running but stuck, could not start, or stopped on an error.",
             },
             GalleryStateSpec {
                 id: "closed-windows-menu",

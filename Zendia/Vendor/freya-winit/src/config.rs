@@ -386,7 +386,11 @@ pub struct LaunchConfig {
     pub(crate) exit_on_close: bool,
     pub(crate) event_loop: Option<winit::event_loop::EventLoop<crate::renderer::NativeEvent>>,
     pub(crate) gpu_resource_cache_limit: usize,
+    pub(crate) panic_handler: Option<PanicHandler>,
 }
+
+/// Told what went wrong when the app panics.
+pub(crate) type PanicHandler = Box<dyn FnOnce(String)>;
 
 impl Default for LaunchConfig {
     fn default() -> Self {
@@ -402,6 +406,7 @@ impl Default for LaunchConfig {
             exit_on_close: true,
             event_loop: None,
             gpu_resource_cache_limit: GpuResourceCacheLimit::default().bytes(),
+            panic_handler: None,
         }
     }
 }
@@ -842,6 +847,13 @@ impl LaunchConfig {
         self.globals.push(Box::new(move |global_contexts| {
             global_contexts.insert_context(value);
         }));
+        self
+    }
+
+    /// Handle a panic of the app in place of the default message box, which keeps the process, and all it holds on to,
+    /// for as long as the box is open. The process exits when the handler returns. Only release builds catch panics.
+    pub fn with_panic_handler(mut self, handler: impl FnOnce(String) + 'static) -> Self {
+        self.panic_handler = Some(Box::new(handler));
         self
     }
 

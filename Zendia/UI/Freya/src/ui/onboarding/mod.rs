@@ -9,6 +9,7 @@
 
 pub mod audio;
 pub mod browser_scene;
+pub mod flower;
 pub mod logos;
 pub mod mascot;
 pub mod scenes;

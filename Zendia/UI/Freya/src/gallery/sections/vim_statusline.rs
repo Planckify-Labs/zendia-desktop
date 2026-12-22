@@ -19,7 +19,7 @@ use freya::prelude::*;
 use std::sync::Arc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::input_state::{
-    StatuslineAnnouncement, StatuslineShow, mode_name, which_key_all_keymaps, which_key_for_prefix,
+    Mascot, StatuslineAnnouncement, StatuslineShow, mode_name, which_key_all_keymaps, which_key_for_prefix,
 };
 use zendia_browser_core::model::{InputMode, SpaceId, TabId};
 use zendia_module_api::ui::UiTone;
@@ -68,6 +68,7 @@ fn configure_fixture(
     model.vim_mode_enabled = true;
     model.statusline.enabled = true;
     model.statusline.show = StatuslineShow::Always;
+    model.statusline.mascot = Mascot::default();
     model.input_mode = InputMode::Normal;
     model.pending_count = None;
     model.pending_keys.clear();
@@ -99,6 +100,14 @@ fn configure_fixture(
         }
         "library" => {
             model.input_mode = InputMode::Library;
+        }
+        "duo" => {
+            model.input_mode = InputMode::Visual;
+            model.statusline.mascot = Mascot::Duo;
+        }
+        "drop" => {
+            model.input_mode = InputMode::Library;
+            model.statusline.mascot = Mascot::Drop;
         }
         "shrunk" => {
             model.input_mode = InputMode::Normal;

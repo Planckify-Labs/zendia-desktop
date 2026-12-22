@@ -10,7 +10,7 @@ use super::StubBackend;
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
 use crate::input_state::{
-    DEFAULT_ANNOUNCEMENT_TIMEOUT_MS, SAMPLE_INPUT_STEP_COUNT, StatuslineAnnouncement, StatuslineShow,
+    DEFAULT_ANNOUNCEMENT_TIMEOUT_MS, Mascot, SAMPLE_INPUT_STEP_COUNT, StatuslineAnnouncement, StatuslineShow,
     sample_input_state, which_key_for_prefix,
 };
 
@@ -29,6 +29,16 @@ impl StubBackend {
         let settings = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.statusline.show = show;
+            state.model.statusline.clone()
+        };
+        self.bus.publish(Event::StatuslineSettingsChanged { settings });
+    }
+
+    /// Chooses the character that shows the vim mode.
+    pub fn set_mascot(&self, mascot: Mascot) {
+        let settings = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.statusline.mascot = mascot;
             state.model.statusline.clone()
         };
         self.bus.publish(Event::StatuslineSettingsChanged { settings });
@@ -95,6 +105,10 @@ impl StubBackend {
         match command {
             Command::StatuslineSetShow { show } => {
                 self.set_statusline_show(show);
+                Ok(())
+            }
+            Command::StatuslineSetMascot { mascot } => {
+                self.set_mascot(mascot);
                 Ok(())
             }
             Command::StatuslineSetEnabled { enabled } => {
@@ -164,6 +178,8 @@ mod tests {
             show: StatuslineShow::Always,
         })
         .unwrap();
+        core.invoke(Command::StatuslineSetMascot { mascot: Mascot::Duo })
+            .unwrap();
         core.invoke(Command::StatuslineAnnounce {
             message: "Copied URL".to_string(),
             timeout_ms: Some(1500),
@@ -189,6 +205,7 @@ mod tests {
 
         assert!(saw_all_requested);
         assert_eq!(view.statusline.show, StatuslineShow::Always);
+        assert_eq!(view.statusline.mascot, Mascot::Duo);
         assert_eq!(
             view.statusline_announcement.as_ref().map(|a| a.message.as_str()),
             Some("Copied URL")

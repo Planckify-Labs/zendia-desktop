@@ -32,6 +32,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
+zendia-print = { workspace = true }
 zendia-sandbox = { workspace = true }
 zendia-service = { workspace = true }
 zendia-sync-protocol = { workspace = true }

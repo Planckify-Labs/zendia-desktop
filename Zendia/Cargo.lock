@@ -3652,6 +3652,7 @@ dependencies = [
  "url",
  "windows-sys 0.60.2",
  "zendia-automation",
+ "zendia-print",
  "zendia-service",
 ]
 
@@ -9707,6 +9708,7 @@ dependencies = [
  "zendia-download-protocol",
  "zendia-keymap",
  "zendia-module-api",
+ "zendia-print",
  "zendia-service",
  "zendia-site-security",
  "zendia-sync-protocol",
@@ -9723,6 +9725,7 @@ dependencies = [
  "serde_json",
  "url",
  "windows-sys 0.60.2",
+ "zendia-print",
  "zendia-service",
 ]
 
@@ -9779,6 +9782,8 @@ dependencies = [
  "zendia-download-protocol",
  "zendia-keymap",
  "zendia-module-api",
+ "zendia-print",
+ "zendia-service",
  "zendia-sync-protocol",
 ]
 
@@ -9892,6 +9897,7 @@ dependencies = [
  "zendia-download-helpers",
  "zendia-download-lab",
  "zendia-download-protocol",
+ "zendia-print",
  "zendia-sandbox",
  "zendia-service",
 ]
@@ -9907,6 +9913,7 @@ dependencies = [
  "sha1",
  "sha2",
  "webext",
+ "zendia-print",
  "zendia-sandbox",
  "zendia-service",
 ]
@@ -9918,6 +9925,9 @@ version = "0.1.1"
 [[package]]
 name = "zendia-input-server"
 version = "0.1.1"
+dependencies = [
+ "zendia-print",
+]
 
 [[package]]
 name = "zendia-keymap"
@@ -9941,8 +9951,13 @@ version = "0.1.1"
 dependencies = [
  "mlua",
  "serde_json",
+ "zendia-print",
  "zendia-service",
 ]
+
+[[package]]
+name = "zendia-print"
+version = "0.1.1"
 
 [[package]]
 name = "zendia-sandbox"
@@ -10002,6 +10017,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "zendia-print",
  "zendia-sandbox",
  "zendia-service",
  "zendia-sync-protocol",
@@ -10020,6 +10036,7 @@ dependencies = [
  "tokio",
  "zendia-download-lab",
  "zendia-download-protocol",
+ "zendia-print",
  "zendia-sandbox",
  "zendia-service",
 ]

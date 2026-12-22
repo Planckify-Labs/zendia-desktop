@@ -48,10 +48,61 @@ impl StatuslineShow {
     }
 }
 
+/// The character that shows the vim mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Mascot {
+    /// The logo with eyes: a disc in a glass bowl that takes each mode's shape (default).
+    #[default]
+    Pip,
+    /// Two halves, one of them glass, that move as a pair.
+    Duo,
+    /// A drop of glass with a warm heart inside.
+    Drop,
+}
+
+impl Mascot {
+    /// Every mascot, in the order a picker shows them.
+    pub const ALL: [Self; 3] = [Self::Pip, Self::Duo, Self::Drop];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pip => "pip",
+            Self::Duo => "duo",
+            Self::Drop => "drop",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        Self::ALL
+            .into_iter()
+            .find(|mascot| mascot.as_str().eq_ignore_ascii_case(value))
+    }
+
+    /// The name people see.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pip => "Pip",
+            Self::Duo => "Duo",
+            Self::Drop => "Drop",
+        }
+    }
+
+    /// One line about the character, for a picker.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Pip => "The logo, awake in its glass bowl",
+            Self::Duo => "Two halves that move as a pair",
+            Self::Drop => "A calm drop with a warm heart",
+        }
+    }
+}
+
 /// Profile settings for the vim mode statusline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatuslineSettings {
     pub show: StatuslineShow,
+    pub mascot: Mascot,
     pub enabled: bool,
 }
 
@@ -59,6 +110,7 @@ impl Default for StatuslineSettings {
     fn default() -> Self {
         Self {
             show: StatuslineShow::Shrink,
+            mascot: Mascot::default(),
             enabled: true,
         }
     }
@@ -525,6 +577,11 @@ mod tests {
         assert_eq!(StatuslineShow::parse("change"), Some(StatuslineShow::Never));
         assert_eq!(StatuslineShow::parse("bogus"), None);
         assert_eq!(StatuslineShow::Shrink.as_str(), "shrink");
+        for mascot in Mascot::ALL {
+            assert_eq!(Mascot::parse(mascot.as_str()), Some(mascot));
+            assert_eq!(Mascot::parse(mascot.name()), Some(mascot));
+        }
+        assert_eq!(Mascot::parse("flower"), None);
     }
 
     #[test]

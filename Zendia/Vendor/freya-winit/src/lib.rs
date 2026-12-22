@@ -87,9 +87,10 @@ pub mod tray {
 ///
 /// If a custom event loop was provided via [`LaunchConfig::with_event_loop`], it will be used.
 /// Otherwise a default one is created.
-pub fn launch(launch_config: LaunchConfig) {
+pub fn launch(#[allow(unused_mut)] mut launch_config: LaunchConfig) {
     #[cfg(all(not(debug_assertions), not(target_os = "android")))]
     {
+        let panic_handler = launch_config.panic_handler.take();
         let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             launch_inner(launch_config);
         }));
@@ -99,6 +100,10 @@ pub fn launch(launch_config: LaunchConfig) {
                 .map(|message| message.to_string())
                 .or_else(|| panic_payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "The application panicked.".to_string());
+            if let Some(panic_handler) = panic_handler {
+                panic_handler(description);
+                std::process::exit(1);
+            }
             rfd::MessageDialog::new()
                 .set_title("Fatal Error")
                 .set_description(&description)

@@ -12,6 +12,7 @@ use crate::gallery::sections::{demo_card, gallery_sample_model, glass_backdrop, 
 use crate::ui::chrome::menus::ContextMenuCard;
 use crate::ui::chrome::{CloseWarningCard, PrivateWindowBadge, PrivateWindowEmptySurface, WindowShell};
 use crate::ui::core_view::use_provide_core_for_window;
+use crate::ui::startup_notice::{StartupNotice, StartupNoticeCard};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use std::sync::Arc;
@@ -68,6 +69,7 @@ impl Component for WindowsPrivateSection {
             "private-window" => PrivateWindowPreview { scheme: theme.scheme }.into_element(),
             "close-tabs-dialog" => render_close_tabs_state(&theme, last_action),
             "quit-shortcut-dialog" => render_quit_shortcut_state(&theme, last_action),
+            "startup-notice" => render_startup_notice_state(&theme, last_action),
             "closed-windows-menu" => render_closed_windows_menu_state(&theme, &key_table),
             _ => PrivateWindowPreview { scheme: theme.scheme }.into_element(),
         };
@@ -264,6 +266,51 @@ fn render_close_tabs_state(theme: &crate::ui::theme::ResolvedTheme, mut last_act
                             ),
                     ),
             ))
+            .child(
+                label()
+                    .text(last_action.read().clone())
+                    .font_size(theme.font_sizes.sm)
+                    .color(theme.color(ThemeRole::TextMuted)),
+            ),
+    )
+}
+
+fn render_startup_notice_state(theme: &crate::ui::theme::ResolvedTheme, mut last_action: State<String>) -> Element {
+    let notices = [
+        ("ALREADY RUNNING, STUCK", StartupNotice::unresponsive()),
+        (
+            "COULD NOT START",
+            StartupNotice::failed_to_start("the Hub did not start: the Hub is gone (exit status: 1)"),
+        ),
+        (
+            "STOPPED ON AN ERROR",
+            StartupNotice::crashed("called `Option::unwrap()` on a `None` value"),
+        ),
+    ];
+    let cards = notices.into_iter().fold(
+        rect()
+            .width(Size::fill())
+            .cross_align(Alignment::center())
+            .spacing(20.0),
+        |cards, (caption, notice)| {
+            cards.child(
+                rect()
+                    .spacing(8.0)
+                    .cross_align(Alignment::center())
+                    .child(state_caption(caption))
+                    .child(StartupNoticeCard::new(notice).on_answer(move |confirmed: bool| {
+                        last_action.set(format!("{caption} -> confirmed={confirmed}"));
+                    })),
+            )
+        },
+    );
+    demo_card(
+        "Startup Notices",
+        "The one window of a launch that has no browser window: another Zendia is stuck, Zendia could not start, or it stopped on an error.",
+        rect()
+            .width(Size::fill())
+            .spacing(16.0)
+            .child(glass_backdrop(cards))
             .child(
                 label()
                     .text(last_action.read().clone())

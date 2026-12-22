@@ -138,6 +138,8 @@ pub fn run_program(program: &str, args: &[String]) -> Result<(), String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    zendia_service::detach_from_terminal(&mut cmd);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -373,28 +375,29 @@ pub fn schedule_wake(queue_id: &str, at_unix: Option<u64>) -> Result<String, Str
     #[cfg(not(target_os = "windows"))]
     {
         let unit = wake_unit(queue_id);
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "stop", &format!("{unit}.timer")])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        let limit = std::time::Duration::from_secs(5);
+        let _ = crate::bounded::output_within(
+            std::process::Command::new("systemctl").args(["--user", "stop", &format!("{unit}.timer")]),
+            limit,
+        );
         let Some(at) = at_unix else {
             return Ok("The wake timer was removed".to_string());
         };
         let when = on_calendar(at);
-        let output = std::process::Command::new("systemd-run")
-            .args([
+        let output = crate::bounded::output_within(
+            std::process::Command::new("systemd-run").args([
                 "--user",
                 &format!("--unit={unit}"),
                 &format!("--on-calendar={when}"),
                 "--timer-property=WakeSystem=yes",
                 "--timer-property=AccuracySec=1s",
                 "/bin/true",
-            ])
-            .output()
-            .map_err(|e| {
-                format!("systemd-run is not available ({e}). To wake the computer, run: sudo rtcwake -m no -t {at}")
-            })?;
+            ]),
+            limit,
+        )
+        .map_err(|e| {
+            format!("systemd-run is not available ({e}). To wake the computer, run: sudo rtcwake -m no -t {at}")
+        })?;
         if output.status.success() {
             Ok(format!("The computer wakes at {when}"))
         } else {

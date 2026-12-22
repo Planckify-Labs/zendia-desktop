@@ -16,6 +16,7 @@ use crate::ui::settings::controls::{
     settings_card, subsection_heading,
 };
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
+use crate::ui::vim::MascotPicker;
 use crate::ui::webchat::chat_site_logo;
 use freya::prelude::*;
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID};
@@ -62,6 +63,7 @@ impl Component for VimSettingsGroup {
         let core_vim = core.clone();
         let core_sl_enabled = core.clone();
         let core_show = core.clone();
+        let core_mascot = core.clone();
         let core_leader = core.clone();
         let core_timeout = core.clone();
         let core_restart = core.clone();
@@ -102,6 +104,34 @@ impl Component for VimSettingsGroup {
                 .description("Display Zendia's mode mascot and pending keys in the bottom corner when Vim mode is on.")
                 .key("vim-statusline-enabled")
                 .into_element(),
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(6.0, 4.0, 6.0, 4.0))
+                    .spacing(10.0)
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .spacing(2.0)
+                            .child(
+                                label()
+                                    .text("Mascot")
+                                    .font_size(13.0)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .color(theme.color(ThemeRole::Text)),
+                            )
+                            .child(
+                                label()
+                                    .text(
+                                        "The character that shows the mode. It changes shape and colour with each one.",
+                                    )
+                                    .font_size(11.5)
+                                    .color(theme.color(ThemeRole::TextMuted)),
+                            ),
+                    )
+                    .child(MascotPicker::new(statusline.mascot, move |mascot| {
+                        core_mascot.invoke_or_log(Command::StatuslineSetMascot { mascot });
+                    }))
+                    .into_element(),
                 SettingsChoiceRow::new(
                     "Mode indicator resting style",
                     statusline.show.as_str(),

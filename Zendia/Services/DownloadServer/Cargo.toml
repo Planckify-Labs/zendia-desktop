@@ -22,6 +22,7 @@ zendia-download-engine = { workspace = true }
 zendia-download-extract = { workspace = true }
 zendia-download-helpers = { workspace = true }
 zendia-download-protocol = { workspace = true }
+zendia-print = { workspace = true }
 zendia-sandbox = { workspace = true }
 zendia-service = { workspace = true }
 

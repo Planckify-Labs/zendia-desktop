@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .app_icon import render_zendia_icon_svg, write_ico_from_pngs
-from .brand import ICNS_ENTRIES, ICON_ICNS, ICON_ICO, ICON_SVG, INSTALLER_BANNER, INSTALLER_DIALOG, MASCOT_DATA
+from .brand import ICNS_ENTRIES, ICON_ICNS, ICON_ICO, ICON_SVG, INSTALLER_BANNER, INSTALLER_DIALOG
 from .linux import PackagePaths
 from .windows import WindowsPackager, read_pe_file_version, pe_has_icon
 
@@ -128,7 +128,6 @@ class WindowsPackagingTests(unittest.TestCase):
             zendia_root=root / "Zendia",
             engine_build_dir=engine,
             zendia_bin_dir=zendia_bins,
-            mascot_data_path=root / "missing-mascot.rs",
             version="0.1.0",
             arch="x86_64",
         )
@@ -211,9 +210,9 @@ class WindowsPackagingTests(unittest.TestCase):
             program.write_bytes(b"MZ-not-a-program")
             self.assertFalse(pe_has_icon(program))
 
-    def test_committed_brand_icon_matches_the_emblem(self) -> None:
-        # Run `packaging/brand.py` after changing the emblem.
-        self.assertEqual(ICON_SVG.read_text(encoding="utf-8"), render_zendia_icon_svg(MASCOT_DATA))
+    def test_committed_brand_icon_matches_the_logo(self) -> None:
+        # Run `packaging/brand.py` after changing the logo.
+        self.assertEqual(ICON_SVG.read_text(encoding="utf-8"), render_zendia_icon_svg())
         raw = ICON_ICO.read_bytes()
         _, ico_type, count = struct.unpack_from("<HHH", raw, 0)
         sizes = {struct.unpack_from("<B", raw, 6 + 16 * index)[0] or 256 for index in range(count)}

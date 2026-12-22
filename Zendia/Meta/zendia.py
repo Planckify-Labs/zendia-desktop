@@ -78,7 +78,6 @@ def command_check(args: argparse.Namespace) -> None:
 
 
 def _make_linux_packager(args: argparse.Namespace, *, need_binaries: bool = True) -> LinuxPackager:
-    mascot_data = ZENDIA_ROOT / "UI" / "Freya" / "src" / "ui" / "vim" / "mascot_data.rs"
     version = args.version or read_zendia_version(ZENDIA_ROOT)
     arch = normalize_arch()
     if need_binaries:
@@ -94,7 +93,6 @@ def _make_linux_packager(args: argparse.Namespace, *, need_binaries: bool = True
         zendia_root=ZENDIA_ROOT,
         engine_build_dir=engine_dir,
         zendia_bin_dir=bin_dir,
-        mascot_data_path=mascot_data,
         version=version,
         arch=arch,
     )
@@ -163,7 +161,6 @@ def command_package_flatpak(args: argparse.Namespace) -> None:
 
 
 def command_package_macos(args: argparse.Namespace) -> None:
-    mascot_data = ZENDIA_ROOT / "UI" / "Freya" / "src" / "ui" / "vim" / "mascot_data.rs"
     version = args.version or read_zendia_version(ZENDIA_ROOT)
     arch = args.arch or normalize_arch()
     paths = PackagePaths(
@@ -171,7 +168,6 @@ def command_package_macos(args: argparse.Namespace) -> None:
         zendia_root=ZENDIA_ROOT,
         engine_build_dir=Path(args.engine_build_dir) if args.engine_build_dir else SOURCE_ROOT / "Build" / "release",
         zendia_bin_dir=Path(args.zendia_bin_dir) if args.zendia_bin_dir else ZENDIA_ROOT / "target" / "release",
-        mascot_data_path=mascot_data,
         version=version,
         arch=arch,
     )
@@ -193,7 +189,6 @@ def command_package_macos(args: argparse.Namespace) -> None:
 
 
 def command_package_windows(args: argparse.Namespace) -> None:
-    mascot_data = ZENDIA_ROOT / "UI" / "Freya" / "src" / "ui" / "vim" / "mascot_data.rs"
     version = args.version or read_zendia_version(ZENDIA_ROOT)
     arch = args.arch or normalize_arch()
     paths = PackagePaths(
@@ -201,7 +196,6 @@ def command_package_windows(args: argparse.Namespace) -> None:
         zendia_root=ZENDIA_ROOT,
         engine_build_dir=Path(args.engine_build_dir) if args.engine_build_dir else SOURCE_ROOT / "Build" / "release",
         zendia_bin_dir=Path(args.zendia_bin_dir) if args.zendia_bin_dir else ZENDIA_ROOT / "target" / "release",
-        mascot_data_path=mascot_data,
         version=version,
         arch=arch,
     )

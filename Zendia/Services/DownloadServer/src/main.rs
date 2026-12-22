@@ -6,6 +6,9 @@
 //! download/state/helper directories on `init`, locks itself into [`zendia_sandbox::SandboxProfile::DownloadServer`],
 //! and drives HTTP(S) transfers on a Tokio runtime.
 
+#[macro_use]
+extern crate zendia_print;
+
 mod archive;
 mod debrid;
 mod gallery;

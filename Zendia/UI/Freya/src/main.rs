@@ -9,6 +9,9 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[macro_use]
+extern crate zendia_print;
+
 use freya::prelude::*;
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
@@ -16,7 +19,9 @@ use libipc_rust::wire::Utf8String;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use zendia::single_instance::{self, RunningUi};
 use zendia::ui::liquid_glass::appearance::GlassAppearance;
+use zendia::ui::startup_notice::{self, StartupNotice};
 use zendia::{browser, hub, settings};
 use zendia_browser_core::profiles::{
     ActiveProfile, CliProfileFlags, StartupProfileDecision, default_registry_roots, hub_profile_id,
@@ -355,7 +360,28 @@ fn build_relaunch_args(profile_args: &[String], cli: &ParsedCliArgs) -> Vec<Stri
     args
 }
 
+/// Carries what went wrong to the process that tells the user about it.
+const CRASH_NOTICE_ENV: &str = "ZENDIA_CRASH_NOTICE";
+
+/// What the Hub ends with when it found a browser on the profile whose Hub does not answer
+/// (`WebView::BrowserProcess::unresponsive_browser_exit_status`).
+const UNRESPONSIVE_BROWSER_EXIT_STATUS: i32 = 86;
+
+/// How long a Hub that did not answer gets to end. It may still be waiting for the browser that has the profile.
+const HUB_EXIT_TIMEOUT: Duration = Duration::from_secs(15);
+
 fn reexec_with_profile(profile_path: &std::path::Path, passthrough: &[String]) -> ! {
+    let mut arguments = vec![
+        std::ffi::OsString::from("--profile-path"),
+        profile_path.into(),
+        "--skip-profile-picker".into(),
+    ];
+    arguments.extend(passthrough.iter().map(Into::into));
+    reexec(arguments)
+}
+
+/// Starts this program anew in place of this process, which has used up the one event loop it can have.
+fn reexec(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> ! {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(err) => {
@@ -364,10 +390,7 @@ fn reexec_with_profile(profile_path: &std::path::Path, passthrough: &[String]) -
         }
     };
     let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("--profile-path")
-        .arg(profile_path)
-        .arg("--skip-profile-picker")
-        .args(passthrough);
+    cmd.args(arguments);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -387,7 +410,39 @@ fn reexec_with_profile(profile_path: &std::path::Path, passthrough: &[String]) -
     }
 }
 
-fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Box<dyn std::error::Error>> {
+/// What became of asking the Hub to open the browser.
+enum Launch {
+    /// This process is the browser of the profile, with this Hub.
+    Browser(std::process::Child),
+    /// There is nothing left to do, as when the browser that is running took what we were asked to open.
+    Done,
+    /// The browser that has the profile does not answer. We know its UI unless that is from an older version.
+    Unresponsive(Option<RunningUi>),
+}
+
+fn wait_for_exit(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let status = child.try_wait()?;
+        if status.is_some() || Instant::now() >= deadline {
+            return Ok(status);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether the Hub may end well without a word to the browser that is running, as it does after printing its usage.
+fn may_end_without_handover(hub_arguments: &[String]) -> bool {
+    hub_arguments
+        .iter()
+        .take_while(|argument| *argument != "--")
+        .any(|argument| matches!(argument.as_str(), "--help" | "--version") || argument.starts_with("--headless"))
+}
+
+fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Error>> {
     let env_profile_dir = std::env::var_os("ZENDIA_PROFILE_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -398,6 +453,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
     let mut hub_arguments = cli.hub_arguments.clone();
     let mut hub_extra_env: Vec<(&str, PathBuf)> = Vec::new();
     let mut temporary_zendia_override: Option<Option<PathBuf>> = None;
+    let mut instance_directory = None;
 
     match decision {
         StartupProfileDecision::ShowPicker => {
@@ -406,7 +462,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
             if let Some(chosen) = zendia::ui::profiles::run_startup_profile_picker(config_root, data_root) {
                 reexec_with_profile(&chosen.path, &cli.picker_passthrough_args);
             }
-            return Ok(None);
+            return Ok(Launch::Done);
         }
         StartupProfileDecision::LaunchProfile(active) => {
             let root_dir = active.root_dir.clone();
@@ -420,6 +476,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
             let _ = std::fs::create_dir_all(&engine_data);
             let _ = std::fs::create_dir_all(&engine_cache);
 
+            instance_directory = Some(active.zendia_dir.clone());
             set_active_profile(active);
             // Pass `--profile <short-id>` + per-profile XDG_{CONFIG,DATA,CACHE}_HOME to Hub so all engine state lives
             // under `<profile_root>/engine/` while Hub's Unix socket stays in short `$XDG_RUNTIME_DIR/Ladybird/Profiles/<id>`.
@@ -458,7 +515,12 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
     let locale = system_locale();
     // NB: The Hub takes the same arguments as the Qt UI does, such as the URLs to open and the profile to use.
     let (info, late_settings) = ui_info(&locale);
-    let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, info.clone(), &hub_extra_env)?;
+    let running_ui = instance_directory
+        .as_deref()
+        .filter(|_| !may_end_without_handover(&hub_arguments))
+        .and_then(RunningUi::find);
+    let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, info.clone(), &hub_extra_env)
+        .map_err(|error| format!("{} could not be started: {error}", hub_path.display()))?;
     zendia::perf::mark("hub_spawned");
 
     let (sender, receiver) = async_channel::unbounded();
@@ -471,13 +533,27 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
     let state = match connection.send_sync(server::Initialize) {
         Ok(response) => response.state,
         Err(error) => {
-            let status = child.wait()?;
+            let Some(status) = wait_for_exit(&mut child, HUB_EXIT_TIMEOUT)? else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("the Hub does not answer".into());
+            };
+            if status.code() == Some(UNRESPONSIVE_BROWSER_EXIT_STATUS) {
+                return Ok(Launch::Unresponsive(running_ui));
+            }
             if status.success() {
-                return Ok(None);
+                // NB: The Hub that is running takes a launch whether or not its UI is able to show it.
+                return Ok(match running_ui {
+                    Some(running_ui) if !running_ui.wait_for_answer() => Launch::Unresponsive(Some(running_ui)),
+                    _ => Launch::Done,
+                });
             }
             return Err(format!("the Hub did not start: {error} ({status})").into());
         }
     };
+    if let Some(directory) = &instance_directory {
+        single_instance::claim(directory, child.id());
+    }
 
     zendia::perf::mark("hub_ready");
 
@@ -531,11 +607,85 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Option<std::process::Child>, Bo
     if let Some(late_settings) = late_settings {
         send_late_settings(late_settings, info);
     }
-    Ok(Some(child))
+    Ok(Launch::Browser(child))
+}
+
+/// Asks whether to end the browser that has the profile and does not answer, and opens Zendia in its place if so.
+fn offer_to_replace(running_ui: Option<RunningUi>, launch_time: std::time::SystemTime) -> ! {
+    const MESSAGE: &str = "Zendia is already running with this profile, but it is not responding";
+    eprintln!("zendia: {MESSAGE}");
+    if !startup_notice::can_show() {
+        exit_now(1);
+    }
+    let running_ui = std::sync::Arc::new(running_ui);
+    let asked_about = std::sync::Arc::clone(&running_ui);
+    let confirmed = startup_notice::show(StartupNotice::unresponsive(), move || {
+        // NB: One that was only busy takes the launch after all, and then there is nothing to ask.
+        asked_about
+            .as_ref()
+            .as_ref()
+            .is_some_and(|running_ui| running_ui.has_answered() || !running_ui.is_running())
+    });
+    if !confirmed {
+        let was_taken = running_ui.as_ref().as_ref().is_some_and(RunningUi::has_answered);
+        exit_now(if was_taken { 0 } else { 1 });
+    }
+    if let Some(running_ui) = running_ui.as_ref()
+        && !running_ui.end()
+    {
+        eprintln!("zendia: the Zendia that is running could not be closed");
+        exit_now(1);
+    }
+    let mut arguments = Vec::new();
+    // FIXME: Pass this on Windows as well, once the Hub can end an unresponsive browser there.
+    if cfg!(not(windows)) {
+        let milliseconds = launch_time
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        arguments.push(format!("--replace-unresponsive-browser-from-before={milliseconds}").into());
+    }
+    let replace_option = "--replace-unresponsive-browser-from-before=";
+    arguments.extend(
+        std::env::args_os()
+            .skip(1)
+            .filter(|argument| !argument.to_string_lossy().starts_with(replace_option)),
+    );
+    reexec(arguments)
+}
+
+/// Lets go of the profile and has a new process tell the user about a panic. This one cannot open another window, and
+/// for as long as it lives, the Hub hands every launch to a UI that is no more.
+fn report_crash(error: String) {
+    eprintln!("zendia: stopped because of an error: {error}");
+    if startup_notice::can_show()
+        && let Ok(exe) = std::env::current_exe()
+        && let Err(error) = std::process::Command::new(exe)
+            .args(zendia::updater::current_relaunch_args())
+            .env(CRASH_NOTICE_ENV, error)
+            .spawn()
+    {
+        eprintln!("zendia: could not report the error: {error}");
+    }
+    exit_now(1)
+}
+
+/// Ends the process without running exit handlers. Graphics drivers register some and are then unloaded, and calling
+/// one crashes the browser on its way out.
+fn exit_now(status: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    #[cfg(unix)]
+    // SAFETY: Nothing is left to do for this process: the profile is saved and its helpers have ended.
+    unsafe {
+        libc::_exit(status)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(status)
 }
 
 #[cfg(windows)]
-fn report_windows_fatal_error(title: &str, detail: &str) {
+fn log_windows_fatal_error(title: &str, detail: &str) {
     if let Some(base) = std::env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -545,6 +695,11 @@ fn report_windows_fatal_error(title: &str, detail: &str) {
         let _ = std::fs::create_dir_all(&log_dir);
         let _ = std::fs::write(log_dir.join("startup-error.log"), format!("{title}\n\n{detail}\n"));
     }
+}
+
+#[cfg(windows)]
+fn report_windows_fatal_error(title: &str, detail: &str) {
+    log_windows_fatal_error(title, detail);
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
@@ -562,25 +717,56 @@ fn main() {
     #[cfg(windows)]
     {
         let prev = std::panic::take_hook();
+        let main_thread = std::thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
             prev(info);
-            report_windows_fatal_error("Zendia crashed", &info.to_string());
+            // NB: `report_crash` tells the user about a panic of the event loop. A message box on this thread would
+            //     keep the stopped browser on the profile for as long as it is open.
+            if cfg!(not(debug_assertions)) && std::thread::current().id() == main_thread {
+                log_windows_fatal_error("Zendia crashed", &info.to_string());
+            } else {
+                report_windows_fatal_error("Zendia crashed", &info.to_string());
+            }
         }));
     }
 
+    // NB: A program that shares our process group may use the terminal while another job has it, which stops the whole
+    //     group. We never read from the terminal, and what we print to it may be lost.
+    #[cfg(unix)]
+    // SAFETY: This is the only thread, and ignoring a signal runs no code of ours.
+    unsafe {
+        libc::signal(libc::SIGTTIN, libc::SIG_IGN);
+        libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+    }
+
     zendia::perf::mark("main");
+    if let Some(error) = std::env::var_os(CRASH_NOTICE_ENV) {
+        // SAFETY: This is the only thread.
+        unsafe { std::env::remove_var(CRASH_NOTICE_ENV) };
+        if startup_notice::show(StartupNotice::crashed(&error.to_string_lossy()), || false) {
+            reexec(std::env::args_os().skip(1));
+        }
+        exit_now(0);
+    }
+
+    let launch_time = std::time::SystemTime::now();
     let cli = parse_cli_args();
     let mut hub_process = match connect_to_hub(&cli) {
-        Ok(Some(process)) => process,
-        Ok(None) => return,
+        Ok(Launch::Browser(process)) => process,
+        Ok(Launch::Done) => exit_now(0),
+        Ok(Launch::Unresponsive(running_ui)) => offer_to_replace(running_ui, launch_time),
         Err(error) => {
             eprintln!("zendia: {error}");
+            #[cfg(not(windows))]
+            if startup_notice::can_show() {
+                startup_notice::show(StartupNotice::failed_to_start(&error.to_string()), || false);
+            }
             #[cfg(windows)]
             report_windows_fatal_error(
                 "Zendia failed to start",
                 &format!("Zendia could not start its browser engine:\n\n{error}\n\nDetails were saved to %LOCALAPPDATA%\\Zendia\\startup-error.log."),
             );
-            std::process::exit(1);
+            exit_now(1);
         }
     };
 
@@ -639,6 +825,7 @@ fn main() {
             .with_modifiers_handler(|window_id, modifiers| {
                 zendia::ui::page::surface_store::update_os_window_modifiers(window_id, modifiers);
             })
+            .with_panic_handler(report_crash)
             .with_window(browser::primary_window_config()),
     );
 
@@ -725,4 +912,5 @@ fn main() {
             std::process::exit(0);
         }
     }
+    exit_now(0)
 }

@@ -17,6 +17,7 @@ members = [
     "Libraries/HubProtocol",
     "Libraries/Keymap",
     "Libraries/ModuleApi",
+    "Libraries/Print",
     "Libraries/Sandbox",
     "Libraries/Service",
     "Libraries/SiteSecurity",
@@ -55,6 +56,7 @@ zendia-download-lab = { path = "Libraries/DownloadLab" }
 zendia-download-protocol = { path = "Libraries/DownloadProtocol" }
 zendia-keymap = { path = "Libraries/Keymap" }
 zendia-module-api = { path = "Libraries/ModuleApi" }
+zendia-print = { path = "Libraries/Print" }
 zendia-sandbox = { path = "Libraries/Sandbox" }
 zendia-service = { path = "Libraries/Service" }
 zendia-site-security = { path = "Libraries/SiteSecurity" }

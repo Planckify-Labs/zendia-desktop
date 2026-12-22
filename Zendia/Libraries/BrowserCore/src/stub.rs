@@ -795,6 +795,7 @@ impl StubBackend {
             }
             state.model.statusline.enabled = record.statusline_enabled;
             state.model.statusline.show = record.statusline_show;
+            state.model.statusline.mascot = record.mascot;
             state.model.settings.vim_leader = record.vim_leader;
             state.model.settings.vim_timeoutlen = record.vim_timeoutlen;
             state.model.settings.dictation_hold_key = record.dictation_hold_key;
@@ -829,6 +830,7 @@ impl StubBackend {
             vim_enabled: Some(state.model.vim_mode_enabled),
             statusline_enabled: state.model.statusline.enabled,
             statusline_show: state.model.statusline.show,
+            mascot: state.model.statusline.mascot,
             vim_leader: state.model.settings.vim_leader.clone(),
             vim_timeoutlen: state.model.settings.vim_timeoutlen,
             dictation_hold_key: state.model.settings.dictation_hold_key.clone(),
@@ -7708,6 +7710,7 @@ impl BrowserCore for StubBackend {
                 Ok(())
             }
             command @ (Command::StatuslineSetShow { .. }
+            | Command::StatuslineSetMascot { .. }
             | Command::StatuslineSetEnabled { .. }
             | Command::StatuslineAnnounce { .. }
             | Command::StatuslineClearAnnouncement

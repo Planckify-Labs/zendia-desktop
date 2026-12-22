@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::agent::{
@@ -47,6 +47,8 @@ use zendia_service::{
 const AGENT_SERVICE_NAME: &str = "agent_server";
 const AGENT_PROTOCOL_VERSION: u32 = 1;
 const AGENT_BIN_NAME: &str = "zendia-agent-server";
+/// How long AgentServer gets to end its agents when the browser quits.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const AUTOMATION_TIMEOUT: Duration = Duration::from_secs(20);
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SCREENSHOT_WIDTH: i32 = 1280;
@@ -243,8 +245,17 @@ impl AgentAdapter {
         if permanent {
             live.shutting_down = true;
         }
-        live.conn = None;
+        // NB: The server's reader thread has a handle on the socket too, so dropping ours does not close it.
+        if let Some(conn) = live.conn.take() {
+            conn.shutdown();
+        }
         if let Some(mut child) = live.child.take() {
+            // The server ends the agents it runs once we are gone. Killed outright, it would leave them behind, working
+            // on for a browser that has closed.
+            let deadline = Instant::now() + STOP_TIMEOUT;
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
             let _ = child.kill();
             let _ = child.wait();
         }

@@ -749,7 +749,7 @@ impl Component for SettingsView {
                                 .color(theme.color(ThemeRole::StatuslineText)),
                         )
                 }))
-                .child(VimMascot::new(settings_mode).size(sz))
+                .child(VimMascot::new(statusline_settings.mascot, settings_mode).size(sz))
         });
 
         // In its own window the Settings window is glass over the desktop, as the main window is

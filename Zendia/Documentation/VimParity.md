@@ -915,6 +915,9 @@ Its **descriptions** differ:
 
 ## Statusline, mascot and window tint
 
+The mascot itself is no longer the fork's: Zendia draws its own characters ([Mascots.md](Mascots.md)). Where it sits and
+when it shows still follow the fork.
+
 Fork (`fork: ui/ZendiaStatusline.sys.mjs`, `ZendiaMascot.sys.mjs`, `zendia.css:611-700`):
 
 - Mascot 132 px, 12 from the bottom corner away from the sidebar; typed count and keys beside it with `+group`; it rises

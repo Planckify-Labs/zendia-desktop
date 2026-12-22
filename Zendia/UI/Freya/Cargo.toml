@@ -49,6 +49,7 @@ url = "2.5"
 zendia-aria2-rpc.workspace = true
 zendia-automation = { workspace = true }
 zendia-browser-core = { workspace = true }
+zendia-print = { workspace = true }
 zendia-site-security = { workspace = true }
 zendia-download-protocol = { workspace = true }
 zendia-keymap = { workspace = true }

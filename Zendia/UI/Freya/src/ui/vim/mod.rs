@@ -10,6 +10,7 @@ pub mod explorer;
 pub mod hints;
 pub mod mascot;
 pub mod mascot_data;
+pub mod mascot_picker;
 pub mod page_hints;
 pub mod picker;
 pub mod region_picker;
@@ -27,7 +28,8 @@ pub use region_picker::{
     use_provide_region_picker_state, use_region_picker_state,
 };
 
-pub use mascot::{MASCOT_FULL_SIZE, MASCOT_MORPH_DURATION, MASCOT_REST_SCALE, VimMascot, mascot_mode_color};
+pub use mascot::{MASCOT_FULL_SIZE, MASCOT_REST_SCALE, VimMascot, mascot_mode_color};
+pub use mascot_picker::MascotPicker;
 pub use statusline::{
     STATUSLINE_CLEARANCE, STATUSLINE_CORNER_GAP, StatuslinePresence, VimStatusline, VimStatuslineState,
     try_use_vim_statusline_state, use_provide_vim_statusline_state, vim_mode_backdrop_endpoints,

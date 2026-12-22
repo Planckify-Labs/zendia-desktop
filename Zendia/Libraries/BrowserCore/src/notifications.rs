@@ -708,7 +708,7 @@ mod linux {
 
     impl FreedesktopNotificationBackend {
         pub fn connect(callback: NotificationBackendCallback) -> Option<Self> {
-            let conn = Connection::session().ok()?;
+            let conn = crate::bounded::session_bus().ok()?;
             let state = Arc::new(Mutex::new(DaemonState::default()));
 
             // Spawn one listener for ActionInvoked / NotificationClosed and one for NameOwnerChanged.

@@ -7,6 +7,9 @@
 //! The UI's end of its connection to the Hub, in Rust: the Hub's messages and the types they carry, starting the Hub,
 //! and the connection that sends to it and hands on what it tells the UI.
 
+#[macro_use]
+extern crate zendia_print;
+
 pub mod ipc_types;
 pub mod location;
 
@@ -360,6 +363,7 @@ pub fn spawn_hub_with_env(
             };
             command.env("LD_LIBRARY_PATH", next_ld);
         }
+        zendia_service::detach_from_terminal(&mut command);
         // SAFETY: Between fork and exec, this only calls fcntl(), which is async-signal-safe.
         unsafe {
             command.pre_exec(move || {
@@ -454,6 +458,7 @@ pub fn spawn_hub_with_env(
         for (key, value) in extra_env {
             command.env(key, value);
         }
+        zendia_service::detach_from_terminal(&mut command);
         let child = command.spawn()?;
         Ok((child, ours))
     }
