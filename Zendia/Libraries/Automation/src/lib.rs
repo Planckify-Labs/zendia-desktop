@@ -622,6 +622,11 @@ pub enum AutomationRequest {
         #[serde(default)]
         y: Option<f64>,
     },
+    /// The words of the page's link to `url`, for the link's context menu. Answered with
+    /// [`AutomationResponse::LinkText`].
+    LinkText {
+        url: String,
+    },
     /// The page's links for the link grabber: `page` (every link), `selection` (links in the selected text),
     /// `images` or `media` (their sources and links to such files). Answered with [`AutomationResponse::Links`].
     CollectLinks {
@@ -986,6 +991,10 @@ pub enum AutomationResponse {
     /// Structured JSON payload returned by a `WebChat*` automation request.
     WebChatResult {
         data: serde_json::Value,
+    },
+    /// The words of a link ([`AutomationRequest::LinkText`]); empty when it has none or is in another site's frame.
+    LinkText {
+        text: String,
     },
     /// The links [`AutomationRequest::CollectLinks`] found.
     Links {

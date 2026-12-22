@@ -190,6 +190,8 @@ and harmful to scanning, because text stopped lining up (Tonsky; TidBITS; Rogue 
 4 icons to 18. **macOS 27 removed most of them** and restored "a reduced set of menu item images, similar to the
 behavior prior to macOS 26.0" (Apple release notes, via MacRumors and Daring Fireball). The rules, from HIG Menus:
 
+Zendia's own rule replaced these: every row has an icon (section 11, "Menus"). They are kept as the background.
+
 - **Sparingly and with purpose.** Use icons for the most common actions and key features, for places and devices,
   for visual actions (rotate, flip), and for user content (folders, sites, spaces).
 - **A whole group or none of it.** Within a group separated by dividers, every item has an icon or no item does, so
@@ -441,14 +443,20 @@ panel across; `split` (pages side by side) is a different meaning and keeps its 
 
 ### Menus
 
-Every item at a menu's top level has an icon (user decision, 2026-12-10, over the macOS 27 advice in section 5): the
-app menu's new-window group (`new-tab`, `new-window`, `window`, `private-window`), its page commands (`print`,
-`save`, `find-in-page`) and Quit (`quit`) included, and in the page menu the edit commands (`undo`, `redo`, `cut`,
-`copy`, `paste`, `check` for Select All). Inside a submenu a group has an icon on every item or on none. A test holds
-every menu to it (`context_menu.rs`, `every_menu_item_has_an_icon`): the app, tab, folder, space and page menus (page,
-link, image, video, selection, editable) with their submenus. `report` (a flag), `new-window`, `quit` (the power
-symbol), `undo` and `redo` were drawn for it. Menu icons take the secondary text colour, and every menu keeps its icon
-column so labels line up. Submenus are marked with `chevron-right`.
+Every row of every menu has an icon, in submenus as well (user decisions, 2026-12-10 for the top level and 2026-12-22
+for submenus, over the macOS 27 advice in section 5). That includes the generic commands (`undo`, `cut`, `copy`,
+`print`, `quit`) and rows that only say something, such as "No recently closed windows" (`info`).
+
+- **One table.** `ui/chrome/menus/row_icon.rs` picks and draws the icon for the app menu and the context menus alike, so
+  a row looks the same in both.
+- **On/off rows** keep their icon and show their check at the end of the row, before the shortcut.
+- **Rows that name something** have that thing's icon: a space's or a folder's own, a chat site's logo, an extension's
+  icon, a device's kind. A language has its code (EN, ID) in the icon's place.
+- **Colour.** The secondary text colour, fainter on a row that is off limits. The labels line up behind the icon column.
+
+Two tests hold every menu to it (`context_menu.rs`, `every_menu_item_has_an_icon` and `every_menu_icon_is_drawn`), over
+every menu in every state that changes its rows (`BrowserCore/src/menu_samples.rs`): a menu that is added goes in there.
+Submenus are marked with `chevron-right`.
 
 ### Adding an icon
 

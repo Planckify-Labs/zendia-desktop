@@ -123,6 +123,12 @@ pub enum WindowInboxMsg {
         tab_id: TabId,
         enabled: bool,
     },
+    /// The words of the link whose context menu is open.
+    ContextMenuLinkText {
+        tab_id: TabId,
+        url: String,
+        text: String,
+    },
     ExtensionPopupSize {
         view_id: u64,
         width: f32,
@@ -1570,6 +1576,29 @@ impl BrowserRuntime {
                 *self.rich_clipboard.lock().unwrap_or_else(|error| error.into_inner()) = None;
                 let _ = freya::clipboard::Clipboard::set(text.clone());
             }
+            CoreEvent::ClipboardFilesCopyRequested { paths } => {
+                *self.rich_clipboard.lock().unwrap_or_else(|error| error.into_inner()) = None;
+                if !crate::clipboard_write::copy_files(paths) {
+                    eprintln!("zendia: the clipboard did not take the copied files");
+                }
+            }
+            CoreEvent::LibraryMediaScanRequested { folders } => {
+                let core = Arc::clone(&self.core);
+                let folders = folders.clone();
+                let _ = std::thread::Builder::new()
+                    .name("zendia-media-scan".into())
+                    .spawn(move || {
+                        use zendia_browser_core::library_media::{
+                            MAX_SCAN_DEPTH, MAX_SCAN_FOLDERS, MAX_SCAN_ITEMS, scan_media_folders,
+                        };
+                        core.feed_library_media(scan_media_folders(
+                            &folders,
+                            MAX_SCAN_DEPTH,
+                            MAX_SCAN_FOLDERS,
+                            MAX_SCAN_ITEMS,
+                        ));
+                    });
+            }
             CoreEvent::DownloadStarted { .. } => {
                 self.schedule_downloads_save(150);
             }
@@ -2799,6 +2828,13 @@ impl BrowserRuntime {
                 let cloned = item.clone_bytes_only();
                 if let Some(text) = cloned.plain_text_of() {
                     let _ = freya::clipboard::Clipboard::set(text);
+                } else if let Some(png) = cloned.png_of() {
+                    // Decoding it and handing it over takes a while for a large image.
+                    std::thread::spawn(move || {
+                        if !crate::clipboard_write::copy_png(&png) {
+                            eprintln!("zendia: the clipboard did not take the copied image");
+                        }
+                    });
                 }
                 *self.rich_clipboard.lock().unwrap_or_else(|error| error.into_inner()) = Some(cloned);
             }
@@ -2845,6 +2881,10 @@ impl BrowserRuntime {
                 let target_json = target.to_string();
                 let extension_items = core.extension_context_menu_items(&target_json);
                 if let Some(tx) = self.sender_for_view(view_id) {
+                    let link_url = request
+                        .link_navigation
+                        .as_ref()
+                        .map(|link| link.url.as_str().to_string());
                     let _ = tx.try_send(WindowInboxMsg::ContextMenu {
                         view_id,
                         request: Box::new(request),
@@ -2854,6 +2894,22 @@ impl BrowserRuntime {
                         extension_items,
                         target_json,
                     });
+                    if let Some(url) = link_url {
+                        let hub = Arc::clone(&self.hub_adapter);
+                        let tab_id = hub.tab_id_for_view(view_id);
+                        let _ = std::thread::Builder::new()
+                            .name("zendia-link-text".into())
+                            .spawn(move || {
+                                let request = zendia_automation::AutomationRequest::LinkText { url: url.clone() };
+                                let answer =
+                                    hub.eval_automation_sync(tab_id, request, std::time::Duration::from_secs(2));
+                                if let Ok(zendia_automation::AutomationResponse::LinkText { text }) = answer
+                                    && !text.is_empty()
+                                {
+                                    let _ = tx.send_blocking(WindowInboxMsg::ContextMenuLinkText { tab_id, url, text });
+                                }
+                            });
+                    }
                 }
             }
             HubMessage::ViewRequestSelectDropdown(client::ViewRequestSelectDropdown {

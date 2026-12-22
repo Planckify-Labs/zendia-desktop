@@ -66,6 +66,7 @@ mod managing;
 mod media;
 mod notifications;
 pub use media::MediaPlaybackUpdate;
+mod confirm;
 mod http_auth;
 mod onboarding;
 mod page_actions;
@@ -87,6 +88,7 @@ mod spellcheck;
 mod split_actions;
 mod sync;
 mod tab_actions;
+mod tab_selection;
 mod torrents;
 mod translation;
 mod web_share;
@@ -770,6 +772,7 @@ impl StubBackend {
                 "light" => ThemeScheme::Light,
                 _ => ThemeScheme::System,
             };
+            state.model.library_media_enabled = settings.library_media_enabled;
             state.model.settings = settings.clone();
         }
         self.sync_spellcheck_state_from_backend(true);
@@ -4713,6 +4716,9 @@ impl StubBackend {
     }
 
     fn handle_tab_close_multiple(&self, tab_ids: Vec<TabId>, tab_source: Option<&Arc<dyn TabSource>>) -> CommandResult {
+        if tab_ids.len() > 1 {
+            self.show_a_tab_that_stays(&tab_ids, tab_source);
+        }
         for tab_id in tab_ids {
             let tab_kind = {
                 let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -4879,40 +4885,6 @@ impl StubBackend {
         });
     }
 
-    fn handle_tab_detach_to_new_window(&self, tab_id: TabId) -> CommandResult {
-        let title = {
-            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(tab) = state.model.tab(tab_id) else {
-                return Err(CommandError::TargetNotFound {
-                    command: "tab.detach_to_new_window".to_string(),
-                    target: format!("tab {}", tab_id.0),
-                });
-            };
-            tab.display_title()
-        };
-        let (window, windows_event) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let id = WindowId(state.model.windows.iter().map(|w| w.id.0).max().unwrap_or(0) + 1);
-            let active_space = state.model.active_space;
-            let mut window = Window::new_normal(id, active_space, Some(tab_id));
-            window.title = title.clone();
-            state.model.tab_windows.insert(tab_id, id);
-            state.model.windows.push(window.clone());
-            state.model.focused_window = Some(id);
-            let windows_event = state.model.windows_changed_event();
-            (window, windows_event)
-        };
-        let next_window_id = window.id;
-        self.bus.publish(Event::WindowOpened { window });
-        self.bus.publish(windows_event);
-        self.show_toast(
-            format!("Detached \"{title}\" to window {}", next_window_id.0),
-            None,
-            None,
-        );
-        Ok(())
-    }
-
     fn handle_tab_start_rename(&self, tab_id: TabId) -> CommandResult {
         self.request_view(ViewRequest::TabRename { tab_id });
         Ok(())
@@ -4930,9 +4902,12 @@ impl StubBackend {
 
             let active_space = state.model.active_space.unwrap_or(SpaceId(1));
             let old_space = state.model.tabs[tab_pos].space_id;
+            let old_folder = state.model.tabs[tab_pos].folder_id;
+            let old_kind = state.model.tabs[tab_pos].kind;
 
-            // Validate destination space/folder before mutating state.
-            let leaves_normal_space = match target {
+            // Validate destination space/folder before mutating state. A split view stays whole while its tabs move
+            // within the section they are in.
+            let leaves_its_section = match target {
                 TabMoveTarget::Normal { space_id, .. } => {
                     let resolved = space_id.unwrap_or(active_space);
                     if state.model.space(resolved).is_none() {
@@ -4951,7 +4926,7 @@ impl StubBackend {
                             target: format!("space {}", resolved.0),
                         });
                     }
-                    true
+                    old_kind != TabKind::Pinned || old_space != Some(resolved)
                 }
                 TabMoveTarget::Folder { folder_id, .. } => {
                     if state.model.folder(folder_id).is_none() {
@@ -4960,7 +4935,7 @@ impl StubBackend {
                             target: format!("folder {}", folder_id.0),
                         });
                     }
-                    true
+                    old_folder != Some(folder_id)
                 }
                 TabMoveTarget::Essential { .. } => {
                     let already_essential = state.model.essentials.iter().any(|e| e.tab_id == tab_id);
@@ -4969,11 +4944,11 @@ impl StubBackend {
                             "essentials limit ({MAX_ESSENTIALS}) reached"
                         )));
                     }
-                    true
+                    !already_essential
                 }
             };
 
-            let split_events = if leaves_normal_space {
+            let split_events = if leaves_its_section {
                 page_layouts::detach_from_groups(&mut state, &[tab_id], None)
             } else {
                 Vec::new()
@@ -6939,22 +6914,10 @@ impl BrowserCore for StubBackend {
                 }
                 Ok(())
             }
-            Command::HistoryForgetSite { host } => {
-                let target = host.trim().to_ascii_lowercase();
-                let history = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    if let Some(store) = state.history_store.as_mut() {
-                        store.forget_site(&target);
-                        state.model.history = state.history_store.as_ref().map(|s| s.entries()).unwrap_or_default();
-                    } else {
-                        state
-                            .model
-                            .history
-                            .retain(|entry| crate::history::extract_host(&entry.url).is_none_or(|h| h != target));
-                    }
-                    state.model.history.clone()
-                };
-                self.bus.publish(Event::HistoryChanged { history });
+            Command::HistoryForgetSite { host } => self.handle_history_forget_site(&host),
+            Command::HistoryForgetSiteAsk { host } => self.ask_to_forget_site(&host),
+            Command::HistoryClearAsk { range } => {
+                self.ask_to_clear_history(range);
                 Ok(())
             }
             Command::HistoryClear { range } => {
@@ -7254,32 +7217,7 @@ impl BrowserCore for StubBackend {
             | Command::SharingFocusTab { .. }) => self.handle_permissions_command(command),
             Command::SiteTrackingProtectionToggle { origin } => self.handle_site_tracking_protection_toggle(origin),
             Command::SiteClearData { origin } => self.handle_site_clear_data(origin),
-            Command::SiteClearDataConfirm { base_domain } => {
-                if let Some(source) = self.current_tab_source() {
-                    source.clear_site_data(&base_domain)?;
-                }
-                let suffix = format!(".{base_domain}");
-                let cleared: Vec<SiteInfo> = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state
-                        .model
-                        .site_info
-                        .values_mut()
-                        .filter(|info| info.host == base_domain || info.host.ends_with(&suffix))
-                        .map(|info| {
-                            info.clear_data();
-                            info.clone()
-                        })
-                        .collect()
-                };
-                for info in cleared {
-                    self.bus.publish(Event::SiteDataCleared {
-                        origin: info.origin.clone(),
-                    });
-                    self.bus.publish(Event::SiteInfoUpdated { info });
-                }
-                Ok(())
-            }
+            Command::SiteClearDataConfirm { base_domain } => self.clear_data_of_site(&base_domain),
             Command::SiteBookmarkToggle { tab_id } => self.handle_site_bookmark_toggle(tab_id),
             Command::SiteScreenshot { tab_id } => {
                 let target = self.resolve_target_tab(tab_id, &name)?;
@@ -7532,7 +7470,9 @@ impl BrowserCore for StubBackend {
                 self.handle_tab_pinned_close_action(target, tab_source.as_ref())
             }
             Command::TabCloseMultiple { tab_ids } => self.handle_tab_close_multiple(tab_ids, tab_source.as_ref()),
-            Command::TabDetachToNewWindow { tab_id } => self.handle_tab_detach_to_new_window(tab_id),
+            Command::TabDetachToNewWindow { tab_id } => {
+                self.handle_tabs_move_to_new_window(&name, vec![tab_id], tab_source.as_ref())
+            }
             Command::TabAddToEssentials { tab_id } => {
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 self.handle_tab_add_to_essentials(target)
@@ -7804,6 +7744,13 @@ impl BrowserCore for StubBackend {
                 self.handle_page_open_link_in_window(url, true, tab_source.as_ref())
             }
             Command::PageInspectElement { tab_id } => self.handle_inspect_element(tab_id, true),
+            Command::PageCopyImage { tab_id } => {
+                let target = self.resolve_target_tab(tab_id, &name)?;
+                match self.current_tab_source() {
+                    Some(source) => source.copy_context_menu_image(target),
+                    None => Err(CommandError::BackendUnavailable(name)),
+                }
+            }
             Command::PageUndo { tab_id } => self.handle_page_undo(tab_id),
             Command::PageRedo { tab_id } => self.handle_page_redo(tab_id),
             Command::PageCopyLinkToHighlight { tab_id } => self.handle_copy_link_to_highlight(tab_id),

@@ -122,7 +122,8 @@ pub fn build_sidebar_context_menu(model: &BrowserModel, key_table: Option<&KeyTa
             "zendia.sidebar_ctx.compact_toggle",
             "Compact Mode",
             "layout.toggle_compact_mode",
-        );
+        )
+        .with_icon("sidebar");
         toggle.kind = MenuEntryKind::Toggle {
             checked: layout.compact_mode,
         };
@@ -173,8 +174,7 @@ pub fn build_sidebar_context_menu(model: &BrowserModel, key_table: Option<&KeyTa
         items.push(ResolvedMenuItem {
             id: ContributionId::new("zendia.sidebar_ctx.compact_menu"),
             label: "Compact Mode".to_string(),
-            // Its group (with "Move Tabs to …") has no icons: a group has icons for every item or none.
-            icon: None,
+            icon: Some("sidebar".to_string()),
             command: String::new(),
             command_args: Vec::new(),
             shortcut_hint: None,
@@ -201,7 +201,8 @@ pub fn build_sidebar_context_menu(model: &BrowserModel, key_table: Option<&KeyTa
             "Move Tabs to Right"
         },
         "sidebar.toggle_side",
-    );
+    )
+    .with_icon("swap-sides");
     items.push(right_side);
 
     items.push(ResolvedMenuItem::separator("zendia.sidebar_ctx.sep_actions"));

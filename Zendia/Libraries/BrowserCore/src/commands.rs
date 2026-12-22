@@ -1039,6 +1039,10 @@ pub enum Command {
     PageInspectElement {
         tab_id: Option<TabId>,
     },
+    /// Copies the right-clicked image's pixels to the clipboard.
+    PageCopyImage {
+        tab_id: Option<TabId>,
+    },
     PageUndo {
         tab_id: Option<TabId>,
     },
@@ -1321,8 +1325,16 @@ pub enum Command {
     HistoryForgetSite {
         host: String,
     },
+    /// Asks before `HistoryForgetSite`.
+    HistoryForgetSiteAsk {
+        host: String,
+    },
     /// Clears browsing history entries within `range` (defaults to all history).
     HistoryClear {
+        range: HistoryClearRange,
+    },
+    /// Asks before `HistoryClear`.
+    HistoryClearAsk {
         range: HistoryClearRange,
     },
     /// Clears browsing history entries recorded on a single UTC day index.
@@ -2838,6 +2850,7 @@ impl Command {
             Self::PageOpenLinkInNewWindow { .. } => "page.open_link_in_new_window",
             Self::PageOpenLinkInPrivateWindow { .. } => "page.open_link_in_private_window",
             Self::PageInspectElement { .. } => "page.inspect_element",
+            Self::PageCopyImage { .. } => "page.copy_image",
             Self::PageUndo { .. } => "page.undo",
             Self::PageRedo { .. } => "page.redo",
             Self::PageCopyLinkToHighlight { .. } => "page.copy_link_to_highlight",
@@ -2940,7 +2953,9 @@ impl Command {
             Self::HistoryOpen { .. } => "history.open",
             Self::HistoryDelete { .. } => "history.delete",
             Self::HistoryForgetSite { .. } => "history.forget_site",
+            Self::HistoryForgetSiteAsk { .. } => "history.forget_site.ask",
             Self::HistoryClear { .. } => "history.clear",
+            Self::HistoryClearAsk { .. } => "history.clear.ask",
             Self::HistoryClearDay { .. } => "history.clear_day",
             Self::HistoryCopyUrl { .. } => "history.copy_url",
             Self::SpaceCreate { .. } => "space.create",
@@ -4597,6 +4612,9 @@ impl Command {
             "page.inspect_element" => Ok(Self::PageInspectElement {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
+            "page.copy_image" => Ok(Self::PageCopyImage {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
             "page.undo" => Ok(Self::PageUndo {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
@@ -5033,7 +5051,10 @@ impl Command {
             "history.forget_site" => Ok(Self::HistoryForgetSite {
                 host: parse_required_string_arg(name, args, "host")?,
             }),
-            "history.clear" => {
+            "history.forget_site.ask" => Ok(Self::HistoryForgetSiteAsk {
+                host: parse_required_string_arg(name, args, "host")?,
+            }),
+            "history.clear" | "history.clear.ask" => {
                 let range = match find_arg(args, "range") {
                     None => HistoryClearRange::All,
                     Some(raw) => HistoryClearRange::parse(raw).ok_or_else(|| CommandError::InvalidArgument {
@@ -5041,7 +5062,11 @@ impl Command {
                         message: format!("unknown history clear range `{raw}`"),
                     })?,
                 };
-                Ok(Self::HistoryClear { range })
+                Ok(if name == "history.clear" {
+                    Self::HistoryClear { range }
+                } else {
+                    Self::HistoryClearAsk { range }
+                })
             }
             "history.clear_day" => {
                 let raw = parse_required_string_arg(name, args, "day_index")?;
@@ -7950,6 +7975,12 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
         },
         CommandDescriptor {
+            name: "page.copy_image".to_string(),
+            title: "Copy Image".to_string(),
+            description: "Copy the right-clicked image to the clipboard".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
             name: "page.cut".to_string(),
             title: "Cut".to_string(),
             description: "Cut the selected editable text".to_string(),
@@ -8624,6 +8655,28 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentType::String,
                 true,
                 "Hostname to forget",
+            )],
+        },
+        CommandDescriptor {
+            name: "history.forget_site.ask".to_string(),
+            title: "Forget About This Site\u{2026}".to_string(),
+            description: "Ask before removing history entries and site data for a host".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "host",
+                ArgumentType::String,
+                true,
+                "Hostname to forget",
+            )],
+        },
+        CommandDescriptor {
+            name: "history.clear.ask".to_string(),
+            title: "Clear History\u{2026}".to_string(),
+            description: "Ask before clearing browsing history for a time range or everything".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "range",
+                ArgumentType::String,
+                false,
+                "Time range (last_hour, last_12_hours, today, last_week, last_month, all)",
             )],
         },
         CommandDescriptor {

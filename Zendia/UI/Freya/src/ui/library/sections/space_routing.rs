@@ -8,6 +8,7 @@
 //! validation, destination space picker, reorder/delete actions, empty state, and external-links default footer.
 
 use crate::ui::chrome::layout::ChromePalette;
+use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::surface_glass;
@@ -22,7 +23,7 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::library::LibrarySection;
 use zendia_browser_core::model::{Space, SpaceId};
 use zendia_browser_core::space_routing::{
-    RouteMatchType, RouteTarget, SpaceRouteId, SpaceRouteRule, filter_rules, validate_pattern,
+    RouteMatchType, RouteTarget, SpaceRouteId, SpaceRouteRule, build_route_context_menu, filter_rules, validate_pattern,
 };
 
 /// Width of this section's body next to the rail (Zen's `418px - 110px`).
@@ -592,6 +593,27 @@ impl Component for SpaceRouteRow {
         let on_row_press = move |_| {
             routing_state.start_edit(&edit_rule);
         };
+        let menu_state = try_use_menu_state();
+        let library = try_use_library_state();
+        let menu_core = core.clone();
+        let on_row_mouse_down = move |e: Event<MouseEventData>| {
+            if e.button != Some(MouseButton::Right) {
+                return;
+            }
+            e.stop_propagation();
+            if let Some(library) = library {
+                let mut cursor = library.nav.cursor;
+                cursor.set_if_modified(Some(format!("rule:{}", rule_id.0)));
+            }
+            if let Some(menus) = menu_state {
+                menus.open_context_menu(OpenContextMenu {
+                    position: (e.global_location.x as f32, e.global_location.y as f32),
+                    items: build_route_context_menu(&menu_core.model().peek().space_routing.rules, rule_id),
+                    tab_id: None,
+                    open_submenu: None,
+                });
+            }
+        };
 
         let up_core = core.clone();
         let up_button = (hovered() && self.can_reorder && idx > 0).then(|| {
@@ -724,6 +746,7 @@ impl Component for SpaceRouteRow {
                         .cursor(CursorIcon::Pointer)
                         .on_pointer_over(move |_| hovered.set_if_modified(true))
                         .on_pointer_out(move |_| hovered.set_if_modified(false))
+                        .on_mouse_down(on_row_mouse_down)
                         .on_press(on_row_press)
                         .child(
                             rect()
@@ -952,7 +975,7 @@ impl Component for SpaceRouteForm {
                                 .width(Size::fill())
                                 .height(Size::px(36.0))
                                 .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-                                .cross_align(Alignment::Center)
+                                .main_align(Alignment::Center)
                                 .corner_radius(CornerRadius::new_all(PILL_RADIUS))
                                 .background(palette.surface_pill)
                                 .border(input_border)
@@ -1092,6 +1115,7 @@ impl Component for SpaceRouteForm {
                                     ),
                             )
                             .corner_radius(PILL_RADIUS)
+                            .hug(true)
                             .row_key("route-form:cancel"),
                         ),
                     )
@@ -1136,6 +1160,7 @@ impl Component for SpaceRouteForm {
                                     ),
                             )
                             .corner_radius(PILL_RADIUS)
+                            .hug(true)
                             .row_key("route-form:save"),
                         ),
                     ),

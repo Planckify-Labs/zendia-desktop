@@ -170,6 +170,18 @@ impl HistoryClearRange {
             Self::All => "Everything",
         }
     }
+
+    /// What clearing this range forgets, for the question asked first.
+    pub fn forgets(self) -> &'static str {
+        match self {
+            Self::LastHour => "The pages you visited in the last hour",
+            Self::Last12Hours => "The pages you visited in the last 12 hours",
+            Self::Today => "The pages you visited today",
+            Self::LastWeek => "The pages you visited in the last week",
+            Self::LastMonth => "The pages you visited in the last month",
+            Self::All => "All the pages you visited",
+        }
+    }
 }
 
 /// Parameters controlling how browsing history is filtered, sorted, and grouped.
@@ -560,20 +572,20 @@ pub fn sample_closed_tabs(now_unix: u64) -> Vec<HistoryEntry> {
 }
 
 /// Builds the context menu for a single history row, matching Zen's history menu plus open-in-tab and copy actions.
-/// No item has an icon (IconGuide.md, section 5): the three ways to open don't have three clear metaphors, Copy URL is
-/// a generic command, and a group either has icons for every item or for none.
 pub fn build_history_row_context_menu(entry: &HistoryEntry) -> Vec<ResolvedMenuItem> {
     let id_str = entry.id.0.to_string();
     let host = extract_host(&entry.url);
 
     let open_current = ResolvedMenuItem::action("library.history.open_current", "Reopen Page", "history.open")
         .with_arg("entry_id", id_str.clone())
-        .with_arg("new_tab", "false");
+        .with_arg("new_tab", "false")
+        .with_icon("go");
 
     let open_new_tab = ResolvedMenuItem::action("library.history.open_new_tab", "Open in New Tab", "history.open")
         .with_arg("entry_id", id_str.clone())
         .with_arg("new_tab", "true")
-        .with_arg("in_background", "false");
+        .with_arg("in_background", "false")
+        .with_icon("new-tab");
 
     let open_background = ResolvedMenuItem::action(
         "library.history.open_background",
@@ -582,19 +594,23 @@ pub fn build_history_row_context_menu(entry: &HistoryEntry) -> Vec<ResolvedMenuI
     )
     .with_arg("entry_id", id_str.clone())
     .with_arg("new_tab", "true")
-    .with_arg("in_background", "true");
+    .with_arg("in_background", "true")
+    .with_icon("background-tab");
 
     let copy_url = ResolvedMenuItem::action("library.history.copy_url", "Copy URL", "history.copy_url")
-        .with_arg("entry_id", id_str.clone());
+        .with_arg("entry_id", id_str.clone())
+        .with_icon("copy");
 
     let forget_page = ResolvedMenuItem::action("library.history.forget", "Forget This Page", "history.delete")
-        .with_arg("entry_id", id_str);
+        .with_arg("entry_id", id_str)
+        .with_icon("delete");
 
     let mut forget_site = ResolvedMenuItem::action(
         "library.history.forget_site",
-        "Forget About This Site",
-        "history.forget_site",
+        "Forget About This Site\u{2026}",
+        "history.forget_site.ask",
     )
+    .with_icon("forget-site")
     .with_enabled(host.is_some());
     if let Some(h) = host {
         forget_site = forget_site.with_arg("host", h);
@@ -612,6 +628,26 @@ pub fn build_history_row_context_menu(entry: &HistoryEntry) -> Vec<ResolvedMenuI
     ]
 }
 
+/// Builds the menu of the Back and Forward buttons: the tab's pages in that direction, as `(step, url)`.
+pub fn build_history_steps_menu(entries: &[(i32, String)]) -> Vec<ResolvedMenuItem> {
+    if entries.is_empty() {
+        return vec![
+            ResolvedMenuItem::action("history.empty", "No history entries", "")
+                .with_icon("history")
+                .with_enabled(false),
+        ];
+    }
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, (step, url))| {
+            ResolvedMenuItem::action(format!("history.step.{index}"), url, "navigation.history_step")
+                .with_arg("step", step.to_string())
+                .with_icon("globe")
+        })
+        .collect()
+}
+
 /// Builds the context menu opened by right-clicking the History section tab in the rail (Zen's `tabMenu`).
 pub fn build_history_tab_context_menu() -> Vec<ResolvedMenuItem> {
     let mut clear_children = Vec::new();
@@ -626,7 +662,7 @@ pub fn build_history_tab_context_menu() -> Vec<ResolvedMenuItem> {
             ResolvedMenuItem::action(
                 format!("library.history.clear.{}", range.as_str()),
                 range.label(),
-                "history.clear",
+                "history.clear.ask",
             )
             .with_arg("range", range.as_str()),
         );
@@ -636,7 +672,7 @@ pub fn build_history_tab_context_menu() -> Vec<ResolvedMenuItem> {
         ResolvedMenuItem::action(
             "library.history.clear.all",
             HistoryClearRange::All.label(),
-            "history.clear",
+            "history.clear.ask",
         )
         .with_arg("range", "all"),
     );
@@ -762,7 +798,7 @@ mod tests {
         assert!(
             row_menu
                 .iter()
-                .any(|item| item.command == "history.forget_site" && item.enabled)
+                .any(|item| item.command == "history.forget_site.ask" && item.enabled)
         );
 
         let internal = entry(9, "Bookmarks", "about:bookmarks", SAMPLE_NOW_UNIX, 1);
@@ -770,7 +806,7 @@ mod tests {
         assert!(
             internal_menu
                 .iter()
-                .any(|item| item.command == "history.forget_site" && !item.enabled)
+                .any(|item| item.command == "history.forget_site.ask" && !item.enabled)
         );
 
         let tab_menu = build_history_tab_context_menu();

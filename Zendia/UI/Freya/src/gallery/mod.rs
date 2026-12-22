@@ -365,7 +365,8 @@ impl App for GalleryApp {
                     | ViewRequest::FolderMenu { .. }
                     | ViewRequest::CreateNewMenu
                     | ViewRequest::ToolbarItemMenu { .. }
-                    | ViewRequest::SpaceDeleteConfirm { .. }
+                    | ViewRequest::Confirm { .. }
+                    | ViewRequest::TabSelect { .. }
                     | ViewRequest::UrlPaste { .. }
                     | ViewRequest::PageFind
                     | ViewRequest::WindowMinimize

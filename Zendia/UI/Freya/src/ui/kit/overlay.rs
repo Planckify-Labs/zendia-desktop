@@ -350,6 +350,7 @@ pub struct ConfirmationCard {
     confirm_label: String,
     cancel_label: String,
     danger: bool,
+    icon: Option<&'static str>,
     on_confirm: Option<EventHandler<Event<PressEventData>>>,
     on_cancel: Option<EventHandler<Event<PressEventData>>>,
     key: DiffKey,
@@ -369,6 +370,7 @@ impl ConfirmationCard {
             confirm_label: "Confirm".to_string(),
             cancel_label: "Cancel".to_string(),
             danger: false,
+            icon: None,
             on_confirm: None,
             on_cancel: None,
             key: DiffKey::None,
@@ -387,6 +389,12 @@ impl ConfirmationCard {
 
     pub fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
+        self
+    }
+
+    /// The icon beside the title, in place of the warning.
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -460,9 +468,12 @@ impl Component for ConfirmationCard {
                     .cross_align(Alignment::center())
                     .spacing(theme.spacing.md)
                     .child(
-                        Icon::new(if self.danger { "lock-warning" } else { "warning" })
-                            .size(IconSize::Regular)
-                            .role(accent_role),
+                        Icon::new(
+                            self.icon
+                                .unwrap_or(if self.danger { "lock-warning" } else { "warning" }),
+                        )
+                        .size(IconSize::Regular)
+                        .role(accent_role),
                     )
                     .child(
                         label()

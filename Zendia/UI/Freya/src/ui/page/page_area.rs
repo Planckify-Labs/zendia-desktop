@@ -1890,7 +1890,8 @@ impl Component for SplitHandleView {
     }
 
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&self.slot)
+        // The panes are its siblings and have their tab's number as key, so the key says which this is.
+        DiffKey::from(&("split-handle", self.slot))
     }
 }
 

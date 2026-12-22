@@ -3828,6 +3828,13 @@ impl TabSource for HubTabAdapter {
         Ok(())
     }
 
+    fn copy_context_menu_image(&self, tab_id: TabId) -> CommandResult {
+        let view_id = self.view_id_for_tab(tab_id, "page.copy_image")?;
+        // The page answers with the image as `AppInsertClipboardItem`.
+        hub::connection().post_or_log(server::ViewCopyContextMenuImage { view_id });
+        Ok(())
+    }
+
     fn cut_selection(&self, tab_id: TabId) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "page.cut")?;
         // Trigger the page's own cut action through the Automation World so `YNK-02` records the cut text into the yank ring.

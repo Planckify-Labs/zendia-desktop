@@ -230,6 +230,15 @@ pub enum Event {
         items: Vec<LibraryMediaItem>,
         folders: Vec<String>,
     },
+    /// The Media section wants `folders` looked through. Done off this thread by whoever hosts the core, which answers
+    /// with `StubBackend::feed_library_media`.
+    LibraryMediaScanRequested {
+        folders: Vec<std::path::PathBuf>,
+    },
+    /// These files were copied, as a file manager copies them.
+    ClipboardFilesCopyRequested {
+        paths: Vec<std::path::PathBuf>,
+    },
     /// Profile settings for a side panel changed (layout, side, width, or fallback).
     PanelPrefsChanged {
         panel_id: SidePanelId,
@@ -786,6 +795,16 @@ pub enum Event {
     },
 }
 
+/// A question to put to the user before `command` runs, for what cannot be undone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfirmPrompt {
+    pub title: String,
+    pub body: String,
+    /// The label of the button that runs `command`.
+    pub accept: String,
+    pub command: crate::commands::Command,
+}
+
 /// A request from a command to one window's view. It changes only that view's state, never the model.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewRequest {
@@ -950,6 +969,8 @@ pub enum ViewRequest {
     SettingsClose,
     /// Open the context menu for `tab_id` (`tab.menu`).
     TabMenu { tab_id: TabId },
+    /// Select these tabs in the sidebar (`tab.select_all`).
+    TabSelect { tab_ids: Vec<TabId> },
     /// Open the context menu for `folder_id` (`explorer.menu`).
     FolderMenu { folder_id: FolderId },
     /// Open the `+` create-new menu anchored to the sidebar footer (`explorer.create`).
@@ -958,12 +979,9 @@ pub enum ViewRequest {
     ToolbarItemMenu {
         item_id: crate::contributions::ContributionId,
     },
-    /// Prompt before closing/deleting a non-empty space (`<leader><Tab>d`, `NAV-13`).
-    SpaceDeleteConfirm {
-        space_id: SpaceId,
-        space_name: String,
-        tab_count: usize,
-    },
+    /// Ask before running a command that cannot be undone: deleting a space with tabs (`<leader><Tab>d`, `NAV-13`),
+    /// clearing history, forgetting a site.
+    Confirm { prompt: Box<ConfirmPrompt> },
     /// Read the clipboard and open its URL or search in the current tab (`p`) or a new tab (`P`).
     UrlPaste { new_tab: bool },
     /// Open find in page (`/`).

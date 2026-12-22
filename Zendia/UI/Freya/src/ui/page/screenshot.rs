@@ -13,6 +13,7 @@
 //! Captures come from the Hub (`zendia_capture_page`), as bitmaps. Copy and Download give a PNG, or with SVG chosen
 //! beside them, the same part of the page as a drawing with its text and shapes.
 
+use crate::clipboard_write::{copy_image, with_clipboard};
 use crate::hub_adapter::{HubTabAdapter, ScreenshotPixels, device_rect};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::focus_trap::focus_ring_border;
@@ -24,9 +25,9 @@ use crate::ui::page::surface_store::use_page_surfaces;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::TryRecvError;
-use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
@@ -290,24 +291,6 @@ fn crop(capture: &(u32, u32, Vec<u8>), rect: ShotRect, css_width: f32) -> (u32, 
         out.extend_from_slice(&rgba[start..start + (w * 4) as usize]);
     }
     (w, h, out)
-}
-
-/// Runs `copy` with the clipboard. The clipboard object stays alive so X11 keeps serving what was put on it.
-fn with_clipboard(copy: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>) -> bool {
-    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
-    let slot = CLIPBOARD.get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()));
-    let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
-    guard.as_mut().is_some_and(|clipboard| copy(clipboard).is_ok())
-}
-
-fn copy_image(width: u32, height: u32, rgba: &[u8]) -> bool {
-    with_clipboard(|clipboard| {
-        clipboard.set_image(arboard::ImageData {
-            width: width as usize,
-            height: height as usize,
-            bytes: std::borrow::Cow::Borrowed(rgba),
-        })
-    })
 }
 
 fn copy_text(text: String) -> Result<(), String> {

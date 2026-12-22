@@ -348,6 +348,11 @@ impl ResolvedMenuItem {
         self
     }
 
+    pub fn with_icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -1182,21 +1187,6 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
     }
 
     // Developer -> Spoof User Agent children
-    entries.push(MenuEntry {
-        command_args: vec![("preset".to_string(), "Disabled".to_string())],
-        kind: MenuEntryKind::Checkable { checked: true },
-        keeps_menu_open: true,
-        ..child_entry(
-            "zendia.app.developer.user_agent.disabled",
-            "zendia.app.developer.user_agent",
-            loc,
-            "Disabled",
-            None,
-            "devtools.set_user_agent",
-            "ua",
-            10,
-        )
-    });
     for (idx, &(preset_name, _)) in crate::devtools::USER_AGENT_PRESETS.iter().enumerate() {
         entries.push(MenuEntry {
             command_args: vec![("preset".to_string(), preset_name.to_string())],
@@ -1210,7 +1200,7 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
                 None,
                 "devtools.set_user_agent",
                 "ua",
-                (idx as i32 + 2) * 10,
+                (idx as i32 + 1) * 10,
             )
         });
     }
@@ -1766,7 +1756,7 @@ pub fn retarget_ask_menu_all(items: &mut [ResolvedMenuItem]) {
             continue;
         }
         item.label = "Ask Every Chat Site".to_string();
-        item.icon = None;
+        item.icon = Some("web-chat".to_string());
         for child in &mut item.children {
             if let Some(picked) = ask_site_pick(child) {
                 child.kind = MenuEntryKind::Checkable {
@@ -2084,43 +2074,14 @@ pub fn builtin_tab_context_entries_for_site(
         ),
         // Group: close
         menu_entry("zendia.tab.close", loc, "Close Tab", None, "tab.close", "close", 10),
-        submenu_entry(
-            "zendia.tab.close_multiple",
-            loc,
-            "Close Multiple Tabs",
-            None,
-            "close",
-            20,
-        ),
-        child_entry(
-            "zendia.tab.close_multiple.start",
-            "zendia.tab.close_multiple",
-            loc,
-            "Close Tabs to Start",
-            None,
-            "tab.close_to_start",
-            "close",
-            10,
-        ),
-        child_entry(
-            "zendia.tab.close_multiple.end",
-            "zendia.tab.close_multiple",
-            loc,
-            "Close Tabs to End",
-            None,
-            "tab.close_to_end",
-            "close",
-            20,
-        ),
-        child_entry(
-            "zendia.tab.close_multiple.others",
-            "zendia.tab.close_multiple",
+        menu_entry(
+            "zendia.tab.close_others",
             loc,
             "Close Other Tabs",
             None,
             "tab.close_others",
             "close",
-            30,
+            20,
         ),
         menu_entry(
             "zendia.tab.reopen_closed",
@@ -2271,7 +2232,15 @@ pub fn builtin_folder_context_entries() -> Vec<MenuEntry> {
             "edit",
             20,
         ),
-        menu_entry("zendia.folder.new_tab", loc, "New Tab", None, "tab.new", "organize", 10),
+        menu_entry(
+            "zendia.folder.new_tab",
+            loc,
+            "New Tab",
+            Some("new-tab"),
+            "tab.new_at",
+            "organize",
+            10,
+        ),
         menu_entry(
             "zendia.folder.new_subfolder",
             loc,
@@ -2285,7 +2254,7 @@ pub fn builtin_folder_context_entries() -> Vec<MenuEntry> {
             "zendia.folder.move_out",
             loc,
             "Move Out of Folder",
-            None,
+            Some("move-out"),
             "folder.reorder",
             "organize",
             18,
@@ -2686,7 +2655,11 @@ pub fn build_tab_context_menu_for_tabs(
                                 .with_arg("tab_id", tab_id.0.to_string())
                                 .with_arg("folder_id", folder.id.0.to_string())
                             };
-                            children.push(move_action.with_enabled(!all_already_in));
+                            children.push(
+                                move_action
+                                    .with_icon(folder_row_icon(&folder.icon))
+                                    .with_enabled(!all_already_in),
+                            );
                         }
                     }
                 }
@@ -2723,6 +2696,11 @@ pub fn build_tab_context_menu_for_tabs(
                         )
                         .with_arg("tab_id", tab_id.0.to_string())
                         .with_arg("space_id", space.id.0.to_string())
+                        .with_icon(if space.icon.is_empty() {
+                            "spaces".to_string()
+                        } else {
+                            format!("space-icon:{}", space.icon)
+                        })
                         .with_enabled(!is_current),
                     );
                 }
@@ -2737,40 +2715,206 @@ pub fn build_tab_context_menu_for_tabs(
                     item.enabled = false;
                     item.children.clear();
                 } else {
-                    item.children = build_send_to_device_children(
-                        "zendia.tab.send",
-                        url,
-                        &title,
-                        model.sync.status == crate::sync::SyncAccountStatus::SignedIn,
-                        &model
-                            .sync
-                            .send_tab_targets()
-                            .into_iter()
-                            .map(|d| {
-                                (
-                                    d.id.clone(),
-                                    d.name.clone(),
-                                    device_icon_name(d.device_type).to_string(),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    );
+                    item.children = send_to_device_children_for(model, url, &title);
                 }
             }
             _ => {}
         }
     }
-    items.retain(|item| {
-        if item.id.as_str() == "zendia.tab.send_to_device" {
-            let url = tab.map(|t| t.url.as_str()).unwrap_or_default();
-            !model.private_tabs.contains(&tab_id) && is_sendable_sync_url(url)
-        } else {
-            true
-        }
-    });
+    adapt_tab_menu_to_selection(&mut items, model, tab_ids);
+    items.retain(|item| item.id.as_str() != "zendia.tab.send_to_device" || item.enabled);
 
     inject_arg_recursive(&mut items, "tab_id", &tab_id.0.to_string());
     items
+}
+
+/// Points the tab menu's rows at every tab of `tab_ids`, says how many they are, and turns off the rows that would
+/// change nothing.
+fn adapt_tab_menu_to_selection(items: &mut Vec<ResolvedMenuItem>, model: &BrowserModel, tab_ids: &[TabId]) {
+    let tabs: Vec<&crate::model::Tab> = tab_ids.iter().filter_map(|id| model.tab(*id)).collect();
+    if tabs.is_empty() {
+        return;
+    }
+    let count = tabs.len();
+    let several = count > 1;
+    let ids: Vec<TabId> = tabs.iter().map(|tab| tab.id).collect();
+    let list = |ids: &[TabId]| ids.iter().map(|id| id.0.to_string()).collect::<Vec<_>>().join(",");
+    let ids_where = |wanted: &dyn Fn(&crate::model::Tab) -> bool| -> Vec<TabId> {
+        tabs.iter().filter(|tab| wanted(tab)).map(|tab| tab.id).collect()
+    };
+    let run_on_each = |item: &mut ResolvedMenuItem, command: &str, ids: &[TabId]| {
+        item.enabled = !ids.is_empty();
+        item.command = "tabs.each".to_string();
+        item.command_args.retain(|(key, _)| key != "tab_id");
+        item.command_args.push(("command".to_string(), command.to_string()));
+        item.command_args.push(("tab_ids".to_string(), list(ids)));
+    };
+    let window_id = model
+        .current_window
+        .or_else(|| model.focused_window())
+        .unwrap_or(crate::model::WindowId(1));
+    let section = model.tab_section(ids[0]);
+    let one_section = ids.iter().all(|id| section.contains(id));
+    let window_keeps_a_tab = model.tabs.iter().any(|tab| {
+        !ids.contains(&tab.id) && !model.is_glance_tab(tab.id) && model.is_tab_visible_in_window(tab, window_id)
+    });
+
+    if several {
+        items.retain(|item| {
+            // A name and a route are given to one tab at a time.
+            !matches!(item.id.as_str(), "zendia.tab.rename" | "zendia.tab.route_domain")
+        });
+    }
+    for item in items.iter_mut() {
+        match item.id.as_str() {
+            "zendia.tab.close" if several => {
+                item.label = format!("Close {count} Tabs");
+                item.command = "tab.close_multiple".to_string();
+                item.command_args = vec![("tab_ids".to_string(), list(&ids))];
+            }
+            "zendia.tab.close_others" => {
+                item.command_args = vec![("tab_ids".to_string(), list(&ids))];
+                item.enabled = !model.other_closable_tabs(&ids, window_id).is_empty();
+            }
+            "zendia.tab.move" => {
+                if several {
+                    item.label = format!("Move {count} Tabs");
+                }
+                for child in &mut item.children {
+                    child.command_args = vec![("tab_ids".to_string(), list(&ids))];
+                    child.enabled = match child.id.as_str() {
+                        "zendia.tab.move.start" => !(one_section && section.starts_with(&ids)),
+                        "zendia.tab.move.end" => !(one_section && section.ends_with(&ids)),
+                        _ => window_keeps_a_tab,
+                    };
+                }
+            }
+            "zendia.tab.move_to_space" if several => {
+                item.label = format!("Move {count} Tabs to Space");
+                for child in &mut item.children {
+                    let space = child
+                        .command_args
+                        .iter()
+                        .find(|(key, _)| key == "space_id")
+                        .and_then(|(_, value)| value.parse().ok())
+                        .map(SpaceId);
+                    let elsewhere = ids_where(&|tab| {
+                        tab.kind == TabKind::Essential || tab.space_id.is_none() || tab.space_id != space
+                    });
+                    run_on_each(child, "tab.move_to_space", &elsewhere);
+                }
+            }
+            "zendia.tab.add_split" if several => {
+                let together = model
+                    .split_group_for_tab(ids[0])
+                    .is_some_and(|group| ids.iter().all(|id| group.tab_ids.contains(id)));
+                if !together {
+                    item.label = format!("Split {count} Tabs");
+                    item.command = "split.tabs".to_string();
+                    item.command_args = vec![
+                        ("tab_ids".to_string(), list(&ids)),
+                        ("direction".to_string(), "grid".to_string()),
+                    ];
+                    item.enabled = count <= crate::split::MAX_SPLIT_PANES;
+                }
+            }
+            "zendia.tab.reload" if several => {
+                item.label = format!("Reload {count} Tabs");
+                run_on_each(item, "navigation.reload", &ids);
+            }
+            "zendia.tab.mute" if several => {
+                let loud = ids_where(&|tab| !tab.is_muted);
+                let (label, change) = if loud.is_empty() {
+                    ("Unmute", &ids)
+                } else {
+                    ("Mute", &loud)
+                };
+                item.label = format!("{label} {count} Tabs");
+                run_on_each(item, "tab.toggle_mute", change);
+            }
+            "zendia.tab.pin" if several => {
+                if tabs.iter().all(|tab| tab.kind == TabKind::Pinned) {
+                    item.label = format!("Unpin {count} Tabs");
+                    run_on_each(item, "tab.unpin", &ids);
+                } else {
+                    item.label = format!("Pin {count} Tabs");
+                    run_on_each(item, "tab.pin", &ids_where(&|tab| tab.kind == TabKind::Normal));
+                }
+            }
+            "zendia.tab.essentials" if several => {
+                let others = ids_where(&|tab| tab.kind != TabKind::Essential);
+                if others.is_empty() {
+                    item.label = format!("Remove {count} Tabs from Essentials");
+                    run_on_each(item, "tab.remove_from_essentials", &ids);
+                } else {
+                    item.label = format!("Add {count} Tabs to Essentials");
+                    run_on_each(item, "tab.add_to_essentials", &others);
+                    item.enabled = model.essential_tabs().len() + others.len() <= 12;
+                }
+            }
+            "zendia.tab.duplicate" if several => {
+                item.label = format!("Duplicate {count} Tabs");
+                run_on_each(item, "tab.duplicate", &ids);
+            }
+            "zendia.tab.unload" if several => {
+                item.label = format!("Unload {count} Tabs");
+                run_on_each(item, "tab.unload", &ids_where(&|tab| !model.is_tab_unloaded(tab.id)));
+            }
+            "zendia.tab.bookmark" if several => {
+                item.label = format!("Bookmark {count} Tabs");
+                let new = ids_where(&|tab| !model.is_url_bookmarked(&tab.url));
+                item.enabled = !new.is_empty();
+                item.command = "tab.bookmark".to_string();
+                item.command_args = vec![("tab_ids".to_string(), list(&new))];
+            }
+            "zendia.tab.send_to_device" if several => {
+                let sendable =
+                    ids_where(&|tab| !model.private_tabs.contains(&tab.id) && is_sendable_sync_url(&tab.url));
+                item.enabled = !sendable.is_empty();
+                // Only web pages can go to a device: a blank tab or a local file is left out, and the row says so.
+                item.label = if sendable.len() == count {
+                    format!("Send {count} Tabs to Device")
+                } else {
+                    format!("Send {} of {count} Tabs to Device", sendable.len())
+                };
+                item.children = send_to_device_children_for(model, "", "");
+                for child in &mut item.children {
+                    if child.command == "tab.send_to_device" {
+                        child.command_args.retain(|(key, _)| key == "device_id");
+                        run_on_each(child, "tab.send_to_device", &sendable);
+                    }
+                }
+            }
+            _ => {}
+        }
+        // The keys act on the active tab, which may not be one of these.
+        if several && item.command_args.iter().any(|(key, _)| key == "tab_ids") {
+            item.shortcut_hint = None;
+        }
+    }
+}
+
+/// The rows of "Send Tab to Device" for a page, one for each signed-in device that takes tabs.
+fn send_to_device_children_for(model: &BrowserModel, url: &str, title: &str) -> Vec<ResolvedMenuItem> {
+    let devices: Vec<(String, String, String)> = model
+        .sync
+        .send_tab_targets()
+        .into_iter()
+        .map(|device| {
+            (
+                device.id.clone(),
+                device.name.clone(),
+                device_icon_name(device.device_type).to_string(),
+            )
+        })
+        .collect();
+    build_send_to_device_children(
+        "zendia.tab.send",
+        url,
+        title,
+        model.sync.status == crate::sync::SyncAccountStatus::SignedIn,
+        &devices,
+    )
 }
 
 /// Resolves the folder context menu for `folder_id` from the core's `MenuLocation::FolderContext` contributions.
@@ -2801,6 +2945,14 @@ pub fn build_folder_context_menu(
                 } else {
                     "Collapse Folder".to_string()
                 };
+            }
+            "zendia.folder.new_tab" => {
+                // After the folder's other tabs.
+                let index = model.tabs.iter().filter(|tab| tab.folder_id == Some(folder_id)).count();
+                item.command_args.push(("section".to_string(), "folder".to_string()));
+                item.command_args.push(("index".to_string(), index.to_string()));
+                item.command_args
+                    .push(("folder_id".to_string(), folder_id.0.to_string()));
             }
             "zendia.folder.new_subfolder" => {
                 item.command_args
@@ -2985,6 +3137,15 @@ fn is_sendable_sync_url(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// The icon of a row that names a folder: the folder's own, which may be an emoji.
+fn folder_row_icon(icon: &str) -> String {
+    match icon.trim() {
+        "" | "folder" | "folder-open" => "folder".to_string(),
+        emoji if !emoji.is_ascii() => format!("text:{emoji}"),
+        name => name.to_string(),
+    }
+}
+
 fn device_icon_name(kind: crate::sync::SyncDeviceType) -> &'static str {
     match kind {
         crate::sync::SyncDeviceType::Mobile => "device-phone",
@@ -3160,13 +3321,6 @@ fn add_link_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenu
         ResolvedMenuItem::action("ctx.link.copy", copy_link_label_for_url(url), "page.copy_link")
             .with_arg("url", url_text_to_copy(url)),
     );
-    if is_engine_downloadable_url(url) {
-        items.push(with_optional_tab(
-            ResolvedMenuItem::action("ctx.link.download_engine", "Download Link", "download.add_from_page")
-                .with_arg("url", url),
-            request.tab_id,
-        ));
-    }
     items.push(with_optional_tab(
         ResolvedMenuItem::action("ctx.link.download", "Download Linked File", "page.download_link")
             .with_arg("url", url),
@@ -3189,6 +3343,25 @@ fn add_link_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContextMenu
             &request.sync_devices,
         );
         items.push(send_sub);
+    }
+}
+
+/// Gives the rows about the link to `url` its words, which the page tells after the menu is open: they name the tab sent
+/// to a device and the link asked about, where the address stood in.
+pub fn set_link_text(items: &mut [ResolvedMenuItem], url: &str, text: &str) {
+    for item in items {
+        let has = |key: &str| item.command_args.iter().any(|(k, v)| k == key && v == url);
+        if has("link_url") {
+            item.command_args.retain(|(key, _)| key != "link_text");
+            item.command_args.push(("link_text".to_string(), text.to_string()));
+        } else if has("url") && has("title") {
+            for (key, value) in &mut item.command_args {
+                if key == "title" {
+                    *value = text.to_string();
+                }
+            }
+        }
+        set_link_text(&mut item.children, url, text);
     }
 }
 
@@ -3347,7 +3520,8 @@ fn add_spelling_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContext
     };
     if request.spelling_guesses.is_empty() {
         items.push(
-            ResolvedMenuItem::action("ctx.spelling.none", "No Guesses Found", "page.no_spelling_guesses")
+            ResolvedMenuItem::action("ctx.spelling.none", "No Guesses Found", "")
+                .with_icon("info")
                 .with_enabled(false),
         );
     } else {
@@ -3358,7 +3532,8 @@ fn add_spelling_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContext
                     guess.clone(),
                     "page.replace_misspelling",
                 )
-                .with_arg("replacement", guess),
+                .with_arg("replacement", guess)
+                .with_icon("spelling"),
                 request.tab_id,
             ));
         }
@@ -3366,12 +3541,14 @@ fn add_spelling_actions(items: &mut Vec<ResolvedMenuItem>, request: &PageContext
     items.push(ResolvedMenuItem::separator("ctx.spelling.sep"));
     items.push(with_optional_tab(
         ResolvedMenuItem::action("ctx.spelling.ignore", "Ignore Spelling", "page.ignore_misspelling")
-            .with_arg("word", word),
+            .with_arg("word", word)
+            .with_icon("close"),
         request.tab_id,
     ));
     items.push(with_optional_tab(
         ResolvedMenuItem::action("ctx.spelling.learn", "Add to Dictionary", "page.learn_misspelling")
-            .with_arg("word", word),
+            .with_arg("word", word)
+            .with_icon("add"),
         request.tab_id,
     ));
 }
@@ -3385,6 +3562,7 @@ fn add_spell_check_toggle_and_languages(items: &mut Vec<ResolvedMenuItem>, reque
     items.push(
         ResolvedMenuItem::action("ctx.spellcheck.toggle", "Check Spelling", "spellcheck.set_enabled")
             .with_arg("enabled", toggle_next)
+            .with_icon("spelling")
             .with_kind(MenuEntryKind::Checkable {
                 checked: request.spell_check_enabled,
             }),
@@ -3407,8 +3585,9 @@ fn add_spell_check_toggle_and_languages(items: &mut Vec<ResolvedMenuItem>, reque
                 .with_kind(MenuEntryKind::Checkable { checked })
             })
             .collect();
-        let mut submenu =
-            ResolvedMenuItem::action("ctx.spellcheck.languages", "Languages", "").with_kind(MenuEntryKind::Submenu);
+        let mut submenu = ResolvedMenuItem::action("ctx.spellcheck.languages", "Languages", "")
+            .with_icon("languages")
+            .with_kind(MenuEntryKind::Submenu);
         submenu.children = children;
         items.push(submenu);
     }
@@ -3422,6 +3601,7 @@ fn add_copy_link_to_highlight_action(items: &mut Vec<ResolvedMenuItem>, request:
                 "Copy Link to Highlight",
                 "page.copy_link_to_highlight",
             )
+            .with_icon("link")
             .with_enabled(request.has_link_to_highlight),
             request.tab_id,
         ));
@@ -4084,11 +4264,11 @@ pub fn build_page_context_menu(
                     request.tab_id,
                 ));
                 items.push(with_optional_tab(
-                    ResolvedMenuItem::action("ctx.media.loop", "Loop", "media.toggle_loop").with_kind(
-                        MenuEntryKind::Checkable {
+                    ResolvedMenuItem::action("ctx.media.loop", "Loop", "media.toggle_loop")
+                        .with_icon("loop")
+                        .with_kind(MenuEntryKind::Checkable {
                             checked: media.is_looping,
-                        },
-                    ),
+                        }),
                     request.tab_id,
                 ));
                 items.push(ResolvedMenuItem::separator("ctx.media.sep1"));
@@ -4407,6 +4587,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_links_words_reach_the_rows_about_it() {
+        let request = PageContextMenuRequest {
+            kind: PageContextMenuKind::Link,
+            link_url: Some("https://example.org/a".into()),
+            has_link_navigation: true,
+            page_url: Some("https://example.org/".into()),
+            sync_signed_in: true,
+            sync_devices: vec![("d1".into(), "Phone".into(), "device-phone".into())],
+            ..Default::default()
+        };
+        fn args<'a>(items: &'a [ResolvedMenuItem], key: &str, out: &mut Vec<&'a str>) {
+            for item in items {
+                out.extend(
+                    item.command_args
+                        .iter()
+                        .filter(|(k, _)| k == key)
+                        .map(|(_, v)| v.as_str()),
+                );
+                args(&item.children, key, out);
+            }
+        }
+        let values = |items: &[ResolvedMenuItem], key: &str| {
+            let mut out = Vec::new();
+            args(items, key, &mut out);
+            out.into_iter().map(str::to_string).collect::<Vec<_>>()
+        };
+        let model = crate::stub::sample_model(true);
+        let contribs = &model.contributions.menu_entries;
+        let mut items = build_page_context_menu(&request, &contribs, None);
+        let untouched = items.clone();
+        set_link_text(&mut items, "https://example.org/other", "Another link");
+        assert_eq!(items, untouched);
+
+        set_link_text(&mut items, "https://example.org/a", "Read the guide");
+        let titles = values(&items, "title");
+        assert!(titles.iter().any(|title| title == "Read the guide"), "{titles:?}");
+        let texts = values(&items, "link_text");
+        assert!(
+            !texts.is_empty() && texts.iter().all(|text| text == "Read the guide"),
+            "{texts:?}"
+        );
     }
 
     #[test]

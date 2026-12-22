@@ -1394,6 +1394,7 @@ impl Component for WebChatAccountsMenu {
                             .corner_radius(CornerRadius::new_all(8.0))
                             .background(if cur == idx { active_bg } else { Color::TRANSPARENT })
                             .direction(Direction::Horizontal)
+                            .content(Content::Flex)
                             .cross_align(Alignment::center())
                             .spacing(8.0)
                             .cursor(CursorIcon::Pointer)
@@ -1405,19 +1406,13 @@ impl Component for WebChatAccountsMenu {
                                 });
                                 close_acc.call(());
                             })
-                            .child(
-                                rect()
-                                    .width(Size::px(14.0))
-                                    .height(Size::px(14.0))
-                                    .center()
-                                    .maybe_child(
-                                        is_checked
-                                            .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)),
-                                    ),
-                            )
+                            .child(Icon::new("account").size(IconSize::Regular).role(ThemeRole::TextMuted))
                             .child(
                                 label()
                                     .text(name_str)
+                                    .width(Size::flex(1.0))
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
                                     .font_size(12.0)
                                     .font_weight(if is_checked {
                                         FontWeight::SEMI_BOLD
@@ -1425,6 +1420,9 @@ impl Component for WebChatAccountsMenu {
                                         FontWeight::NORMAL
                                     })
                                     .color(text_col),
+                            )
+                            .maybe_child(
+                                is_checked.then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)),
                             ),
                     )
                     .into_element(),
@@ -1435,204 +1433,206 @@ impl Component for WebChatAccountsMenu {
         let same_row_idx = acc_count + 1;
         let refresh_row_idx = acc_count + 2;
 
-        let menu_card =
-            surface_glass(14.0).child(
-                rect()
-                    .a11y_id(a11y_id)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::Menu)
-                    .min_width(Size::px(220.0))
-                    .width(Size::px(228.0))
-                    .padding(Gaps::new_all(5.0))
-                    .spacing(1.0)
-                    .corner_radius(CornerRadius::new_all(12.0))
-                    .overflow(Overflow::Clip)
-                    .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                    .on_key_down(move |e: Event<KeyboardEventData>| {
-                        if matches!(e.key, Key::Named(NamedKey::Tab)) {
-                            on_close_key.call(());
-                            e.stop_propagation();
-                            e.prevent_default();
-                            return;
+        let menu_card = surface_glass(14.0).child(
+            rect()
+                .a11y_id(a11y_id)
+                .a11y_focusable(true)
+                .a11y_role(AccessibilityRole::Menu)
+                .min_width(Size::px(220.0))
+                .width(Size::px(228.0))
+                .padding(Gaps::new_all(5.0))
+                .spacing(1.0)
+                .corner_radius(CornerRadius::new_all(12.0))
+                .overflow(Overflow::Clip)
+                .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                .on_key_down(move |e: Event<KeyboardEventData>| {
+                    if matches!(e.key, Key::Named(NamedKey::Tab)) {
+                        on_close_key.call(());
+                        e.stop_propagation();
+                        e.prevent_default();
+                        return;
+                    }
+                    if matches!(e.key, Key::Named(NamedKey::Delete | NamedKey::Backspace)) {
+                        let c = *active_idx.peek();
+                        if c < acc_list_keys.len() && acc_list_keys.len() > 1 {
+                            let remove_id = acc_list_keys[c].id.clone();
+                            core_keys.invoke_or_log(Command::WebChatAccountRemove { account_id: remove_id });
+                            let new_len = acc_list_keys.len() - 1;
+                            active_idx.set(c.min(new_len - 1));
                         }
-                        if matches!(e.key, Key::Named(NamedKey::Delete | NamedKey::Backspace)) {
-                            let c = *active_idx.peek();
-                            if c < acc_list_keys.len() && acc_list_keys.len() > 1 {
-                                let remove_id = acc_list_keys[c].id.clone();
-                                core_keys.invoke_or_log(Command::WebChatAccountRemove { account_id: remove_id });
-                                let new_len = acc_list_keys.len() - 1;
-                                active_idx.set(c.min(new_len - 1));
+                        e.stop_propagation();
+                        e.prevent_default();
+                        return;
+                    }
+                    let vim_enabled = core_keys.model().peek().vim_mode_enabled;
+                    if let Some(action) = classify_list_key(&e, ListNavConfig::menu().with_vim_keys(vim_enabled)) {
+                        let n_acc = acc_list_keys.len();
+                        let n_rows = n_acc + 3;
+                        match action {
+                            ListNavAction::MoveNext => {
+                                let next = (*active_idx.peek() + 1) % n_rows;
+                                active_idx.set(next);
+                                e.stop_propagation();
                             }
-                            e.stop_propagation();
-                            e.prevent_default();
-                            return;
-                        }
-                        let vim_enabled = core_keys.model().peek().vim_mode_enabled;
-                        if let Some(action) = classify_list_key(&e, ListNavConfig::menu().with_vim_keys(vim_enabled)) {
-                            let n_acc = acc_list_keys.len();
-                            let n_rows = n_acc + 3;
-                            match action {
-                                ListNavAction::MoveNext => {
-                                    let next = (*active_idx.peek() + 1) % n_rows;
-                                    active_idx.set(next);
-                                    e.stop_propagation();
-                                }
-                                ListNavAction::MovePrev => {
-                                    let c = *active_idx.peek();
-                                    active_idx.set(if c == 0 { n_rows - 1 } else { c - 1 });
-                                    e.stop_propagation();
-                                }
-                                ListNavAction::First => {
-                                    active_idx.set(0);
-                                    e.stop_propagation();
-                                }
-                                ListNavAction::Last => {
-                                    active_idx.set(n_rows - 1);
-                                    e.stop_propagation();
-                                }
-                                ListNavAction::Activate => {
-                                    let c = *active_idx.peek();
-                                    if c < n_acc {
-                                        core_keys.invoke_or_log(Command::WebChatAccountSelect {
-                                            account_id: acc_list_keys[c].id.clone(),
-                                        });
-                                        on_close_key.call(());
-                                    } else if c == n_acc {
-                                        core_keys.invoke_or_log(Command::WebChatAccountAdd { name: None });
-                                        active_idx.set(n_acc);
-                                    } else if c == n_acc + 1 {
-                                        on_toggle_key.call(());
-                                    } else if c == n_acc + 2 {
-                                        on_refresh_key.call(());
-                                    }
-                                    e.stop_propagation();
-                                }
-                                ListNavAction::Dismiss => {
+                            ListNavAction::MovePrev => {
+                                let c = *active_idx.peek();
+                                active_idx.set(if c == 0 { n_rows - 1 } else { c - 1 });
+                                e.stop_propagation();
+                            }
+                            ListNavAction::First => {
+                                active_idx.set(0);
+                                e.stop_propagation();
+                            }
+                            ListNavAction::Last => {
+                                active_idx.set(n_rows - 1);
+                                e.stop_propagation();
+                            }
+                            ListNavAction::Activate => {
+                                let c = *active_idx.peek();
+                                if c < n_acc {
+                                    core_keys.invoke_or_log(Command::WebChatAccountSelect {
+                                        account_id: acc_list_keys[c].id.clone(),
+                                    });
                                     on_close_key.call(());
-                                    e.stop_propagation();
+                                } else if c == n_acc {
+                                    core_keys.invoke_or_log(Command::WebChatAccountAdd { name: None });
+                                    active_idx.set(n_acc);
+                                } else if c == n_acc + 1 {
+                                    on_toggle_key.call(());
+                                } else if c == n_acc + 2 {
+                                    on_refresh_key.call(());
                                 }
-                                _ => {
-                                    e.stop_propagation();
-                                }
+                                e.stop_propagation();
                             }
-                        } else {
-                            e.stop_propagation();
+                            ListNavAction::Dismiss => {
+                                on_close_key.call(());
+                                e.stop_propagation();
+                            }
+                            _ => {
+                                e.stop_propagation();
+                            }
                         }
-                    })
-                    .children(account_rows)
-                    .child(
-                        // 0.5px separator under accounts (`P3-04`)
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(0.5))
-                            .margin(Gaps::new(4.0, 6.0, 4.0, 6.0))
-                            .background(sep_col),
-                    )
-                    .child(
-                        // + Add new account (full primary Text color, `P3-04`, `AGK-05`)
-                        crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
-                            .width(Size::fill())
-                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
-                            .child(
-                                rect()
-                                    .a11y_role(AccessibilityRole::MenuItem)
-                                    .a11y_alt("Add new account")
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
-                                    .corner_radius(CornerRadius::new_all(8.0))
-                                    .background(if cur == add_row_idx {
-                                        active_bg
-                                    } else {
-                                        Color::TRANSPARENT
-                                    })
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(8.0)
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(move |_| active_idx.set_if_modified(add_row_idx))
-                                    .on_press(move |e: Event<PressEventData>| {
-                                        e.stop_propagation();
-                                        core_add.invoke_or_log(Command::WebChatAccountAdd { name: None });
-                                        active_idx.set(acc_count);
-                                    })
-                                    .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
-                                    .child(label().text("Add new account").font_size(12.0).color(text_col)),
-                            ),
-                    )
-                    .child(
-                        // Same as regular browsing (primary Text color)
-                        crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
-                            .width(Size::fill())
-                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
-                            .child(
-                                rect()
-                                    .a11y_role(AccessibilityRole::MenuItemCheckBox)
-                                    .a11y_alt("Same as regular browsing")
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
-                                    .corner_radius(CornerRadius::new_all(8.0))
-                                    .background(if cur == same_row_idx {
-                                        active_bg
-                                    } else {
-                                        Color::TRANSPARENT
-                                    })
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(8.0)
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(move |_| active_idx.set_if_modified(same_row_idx))
-                                    .on_press(move |e: Event<PressEventData>| {
-                                        e.stop_propagation();
-                                        on_toggle_same.call(());
-                                    })
-                                    .child(
-                                        rect()
-                                            .width(Size::px(14.0))
-                                            .height(Size::px(14.0))
-                                            .center()
-                                            .maybe_child(self.same_as_browser.then(|| {
-                                                Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)
-                                            })),
-                                    )
-                                    .child(label().text("Same as regular browsing").font_size(12.0).color(text_col)),
-                            ),
-                    )
-                    .child(
-                        // Refresh logins from browser
-                        crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
-                            .width(Size::fill())
-                            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
-                            .child(
-                                rect()
-                                    .a11y_role(AccessibilityRole::MenuItem)
-                                    .a11y_alt("Refresh logins from browser")
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
-                                    .corner_radius(CornerRadius::new_all(8.0))
-                                    .background(if cur == refresh_row_idx {
-                                        active_bg
-                                    } else {
-                                        Color::TRANSPARENT
-                                    })
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(8.0)
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(move |_| active_idx.set_if_modified(refresh_row_idx))
-                                    .on_press(move |e: Event<PressEventData>| {
-                                        e.stop_propagation();
-                                        on_refresh.call(());
-                                    })
-                                    .child(Icon::new("update").size(IconSize::Regular).color(text_col))
-                                    .child(
-                                        label()
-                                            .text("Refresh logins from browser")
-                                            .font_size(12.0)
-                                            .color(text_col),
-                                    ),
-                            ),
-                    ),
-            );
+                    } else {
+                        e.stop_propagation();
+                    }
+                })
+                .children(account_rows)
+                .child(
+                    // 0.5px separator under accounts (`P3-04`)
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(0.5))
+                        .margin(Gaps::new(4.0, 6.0, 4.0, 6.0))
+                        .background(sep_col),
+                )
+                .child(
+                    // + Add new account (full primary Text color, `P3-04`, `AGK-05`)
+                    crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
+                        .width(Size::fill())
+                        // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+                        .child(
+                            rect()
+                                .a11y_role(AccessibilityRole::MenuItem)
+                                .a11y_alt("Add new account")
+                                .width(Size::fill())
+                                .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .background(if cur == add_row_idx {
+                                    active_bg
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(8.0)
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(move |_| active_idx.set_if_modified(add_row_idx))
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    core_add.invoke_or_log(Command::WebChatAccountAdd { name: None });
+                                    active_idx.set(acc_count);
+                                })
+                                .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text))
+                                .child(label().text("Add new account").font_size(12.0).color(text_col)),
+                        ),
+                )
+                .child(
+                    // Same as regular browsing (primary Text color)
+                    crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
+                        .width(Size::fill())
+                        // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+                        .child(
+                            rect()
+                                .a11y_role(AccessibilityRole::MenuItemCheckBox)
+                                .a11y_alt("Same as regular browsing")
+                                .width(Size::fill())
+                                .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .background(if cur == same_row_idx {
+                                    active_bg
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .cross_align(Alignment::center())
+                                .spacing(8.0)
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(move |_| active_idx.set_if_modified(same_row_idx))
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    on_toggle_same.call(());
+                                })
+                                .child(Icon::new("window").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                .child(
+                                    label()
+                                        .text("Same as regular browsing")
+                                        .width(Size::flex(1.0))
+                                        .font_size(12.0)
+                                        .color(text_col),
+                                )
+                                .maybe_child(
+                                    self.same_as_browser
+                                        .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)),
+                                ),
+                        ),
+                )
+                .child(
+                    // Refresh logins from browser
+                    crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
+                        .width(Size::fill())
+                        // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+                        .child(
+                            rect()
+                                .a11y_role(AccessibilityRole::MenuItem)
+                                .a11y_alt("Refresh logins from browser")
+                                .width(Size::fill())
+                                .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .background(if cur == refresh_row_idx {
+                                    active_bg
+                                } else {
+                                    Color::TRANSPARENT
+                                })
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(8.0)
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(move |_| active_idx.set_if_modified(refresh_row_idx))
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    on_refresh.call(());
+                                })
+                                .child(Icon::new("update").size(IconSize::Regular).color(text_col))
+                                .child(
+                                    label()
+                                        .text("Refresh logins from browser")
+                                        .font_size(12.0)
+                                        .color(text_col),
+                                ),
+                        ),
+                ),
+        );
 
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))

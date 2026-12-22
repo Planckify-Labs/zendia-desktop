@@ -90,6 +90,33 @@
   // The DOM, across open shadow roots
   // ---------------------------------------------------------------------------------------------------------------
 
+  // The words of the link to `url`, in one line: of the link under the pointer, else of the first on screen.
+  function linkText(url) {
+    const links = [];
+    const roots = [document];
+    while (roots.length) {
+      const root = roots.pop();
+      for (const element of root.querySelectorAll("*")) {
+        const shadow = shadowRootOf(element);
+        if (shadow) roots.push(shadow);
+        if ((element.localName === "a" || element.localName === "area") && element.href === url) links.push(element);
+      }
+    }
+    const wordsOf = link => {
+      const image = link.querySelector("img[alt]");
+      const words = [link.innerText, link.getAttribute("aria-label"), image && image.alt, link.getAttribute("title")];
+      const found = words.map(each => String(each || "").replace(/\s+/g, " ").trim()).find(each => each);
+      return (found || "").slice(0, 200);
+    };
+    const onScreen = link => {
+      const box = link.getBoundingClientRect();
+      return box.bottom > 0 && box.right > 0 && box.top < window.innerHeight && box.left < window.innerWidth;
+    };
+    const said = links.filter(wordsOf);
+    const link = said.find(each => each.matches(":hover")) || said.find(onScreen) || said[0];
+    return link ? wordsOf(link) : "";
+  }
+
   const NOT_TEXT_TAGS = new Set([
     "script",
     "style",
@@ -6721,6 +6748,9 @@
               typeof request.y === "number" ? request.y : null
             ),
           };
+          break;
+        case "link_text":
+          response = { kind: "link_text", text: linkText(String(request.url || "")) };
           break;
         case "collect_links":
           response = collectLinks(String(request.scope || "page"));

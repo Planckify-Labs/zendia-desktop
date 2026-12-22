@@ -128,7 +128,10 @@ pub enum ChromeAction {
     ExplorerMenu,
     ExplorerCreate,
     ToolbarJump,
-    ToolbarMenu,
+    /// The menu of the toolbar item with this id, or of the focused one.
+    ToolbarMenu {
+        item_id: Option<crate::contributions::ContributionId>,
+    },
     ToolbarUrlbar,
     LibraryQuit,
     LibraryGoto(LibrarySection),
@@ -174,7 +177,7 @@ impl ChromeAction {
             Self::ExplorerMenu => "explorer.menu",
             Self::ExplorerCreate => "explorer.create",
             Self::ToolbarJump => "toolbar.jump",
-            Self::ToolbarMenu => "toolbar.menu",
+            Self::ToolbarMenu { .. } => "toolbar.menu",
             Self::ToolbarUrlbar => "toolbar.urlbar",
             Self::LibraryQuit => "library.quit",
             Self::LibraryGoto(section) => match section {
@@ -283,7 +286,12 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
         "explorer.menu" => ChromeAction::ExplorerMenu,
         "explorer.create" => ChromeAction::ExplorerCreate,
         "toolbar.jump" => ChromeAction::ToolbarJump,
-        "toolbar.menu" => ChromeAction::ToolbarMenu,
+        "toolbar.menu" => ChromeAction::ToolbarMenu {
+            item_id: args
+                .iter()
+                .find(|(key, _)| key == "item_id")
+                .map(|(_, id)| crate::contributions::ContributionId::new(id.clone())),
+        },
         "toolbar.urlbar" => ChromeAction::ToolbarUrlbar,
         "library.quit" => ChromeAction::LibraryQuit,
         "library.goto_history" => ChromeAction::LibraryGoto(LibrarySection::History),

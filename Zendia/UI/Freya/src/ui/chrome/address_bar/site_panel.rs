@@ -42,9 +42,10 @@ const EXT_TILE_WIDTH: f32 = 44.0;
 const EXT_TILE_HEIGHT: f32 = 34.0;
 const EXT_TILE_GAP: f32 = 8.0;
 const SECTION_LINK_FADE: Duration = Duration::from_millis(150);
-/// The fork's menus measure 203 px wide in its build (`#zenSiteDataActions`); the extension menu takes the same.
-const EXT_MENU_WIDTH: f32 = 203.0;
-const MORE_MENU_WIDTH: f32 = 203.0;
+/// The fork's menus measure 203 px wide in its build (`#zenSiteDataActions`); the extension menu takes the same, and the
+/// `...` menu the width of its icons more.
+const EXT_MENU_WIDTH: f32 = 284.0;
+const MORE_MENU_WIDTH: f32 = 224.0;
 
 /// Computes the global `(x, y)` origin for the Site Data Panel anchored to `anchor`, clamped inside `window_size`.
 pub fn compute_site_panel_origin(anchor: AnchorRect, panel_size: (f32, f32), window_size: (f32, f32)) -> (f32, f32) {
@@ -1499,17 +1500,22 @@ enum SiteMenuAction {
     InvokeAndClose(Command),
     /// Asks "Remove <name>?" first.
     ConfirmRemove { extension_id: ExtensionId, name: String },
-    /// Closes the menu only.
-    Nothing,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum SiteMenuEntry {
     Item {
         label: String,
+        /// Its icon, in the place of a mark. An extension's own rows have none.
+        icon: Option<&'static str>,
         enabled: bool,
         mark: MenuMark,
         action: SiteMenuAction,
+    },
+    /// How something is and stays: a marked label with nothing to choose.
+    State {
+        label: String,
+        mark: MenuMark,
     },
     /// A disabled label heading a group (origin controls).
     Header(String),
@@ -1517,9 +1523,10 @@ enum SiteMenuEntry {
 }
 
 impl SiteMenuEntry {
-    fn item(label: impl Into<String>, action: SiteMenuAction) -> Self {
+    fn item(icon: &'static str, label: impl Into<String>, action: SiteMenuAction) -> Self {
         Self::Item {
             label: label.into(),
+            icon: Some(icon),
             enabled: true,
             mark: MenuMark::None,
             action,
@@ -1531,10 +1538,11 @@ impl SiteMenuEntry {
     }
 }
 
-/// `#zenSiteDataActions` (`popups.inc:65-72`): no icons, Firefox's wording.
+/// `#zenSiteDataActions` (`popups.inc:65-72`), in Firefox's wording.
 fn actions_menu_entries(origin: &str) -> Vec<SiteMenuEntry> {
     vec![
         SiteMenuEntry::item(
+            "cookies",
             "Clear cookies and site data\u{2026}",
             SiteMenuAction::Invoke(Command::SiteClearData {
                 origin: Some(origin.to_string()),
@@ -1542,12 +1550,14 @@ fn actions_menu_entries(origin: &str) -> Vec<SiteMenuEntry> {
         ),
         SiteMenuEntry::Separator,
         SiteMenuEntry::item(
+            "extension",
             "Manage Extensions",
             SiteMenuAction::InvokeAndClose(Command::SettingsOpen {
                 group: Some(SettingsGroupId::Extensions),
             }),
         ),
         SiteMenuEntry::item(
+            "add",
             "Add Extensions",
             SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions {
                 store: ExtensionStore::Firefox,
@@ -1555,6 +1565,7 @@ fn actions_menu_entries(origin: &str) -> Vec<SiteMenuEntry> {
         ),
         SiteMenuEntry::Separator,
         SiteMenuEntry::item(
+            "settings",
             "All Site Settings",
             SiteMenuAction::Invoke(Command::PageInfoOpen {
                 tab_id: None,
@@ -1571,12 +1582,14 @@ const ADD_TILE_MENU_KEY: &str = "\u{0}add-extensions";
 fn store_menu_entries() -> Vec<SiteMenuEntry> {
     vec![
         SiteMenuEntry::item(
+            "extension",
             "Firefox Add-ons",
             SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions {
                 store: ExtensionStore::Firefox,
             }),
         ),
         SiteMenuEntry::item(
+            "globe",
             "Chrome Web Store",
             SiteMenuAction::InvokeAndClose(Command::SiteGetExtensions {
                 store: ExtensionStore::Chrome,
@@ -1604,6 +1617,7 @@ fn extension_menu_entries(
         }
         entries.push(SiteMenuEntry::Item {
             label: item.title.clone(),
+            icon: Some("extension"),
             enabled: item.enabled,
             mark: match item.kind.as_str() {
                 "checkbox" => MenuMark::Check(item.checked),
@@ -1628,16 +1642,16 @@ fn extension_menu_entries(
         }));
         if !controls.no_access {
             if controls.all_domains {
-                entries.push(SiteMenuEntry::Item {
+                // Granted when it was installed, so there is nothing to choose here.
+                entries.push(SiteMenuEntry::State {
                     label: "On All Sites".to_string(),
-                    enabled: true,
                     mark: MenuMark::Radio(controls.has_access),
-                    action: SiteMenuAction::Nothing,
                 });
             }
             if controls.when_clicked {
                 entries.push(SiteMenuEntry::Item {
                     label: "Only When Clicked".to_string(),
+                    icon: Some("pointer"),
                     enabled: true,
                     mark: MenuMark::Radio(!controls.has_access),
                     action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetSiteAccess {
@@ -1649,6 +1663,7 @@ fn extension_menu_entries(
             if controls.always_on {
                 entries.push(SiteMenuEntry::Item {
                     label: format!("Always Allow on {}", controls.host),
+                    icon: Some("permissions"),
                     enabled: true,
                     mark: MenuMark::Radio(controls.has_access),
                     action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetSiteAccess {
@@ -1660,17 +1675,18 @@ fn extension_menu_entries(
         }
         entries.push(SiteMenuEntry::Separator);
     }
-    entries.push(SiteMenuEntry::Item {
-        label: "Pin to Toolbar".to_string(),
-        enabled: true,
-        mark: MenuMark::Check(false),
-        action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetToolbarPinned {
+    // Only the extensions that are not pinned have a tile here.
+    entries.push(SiteMenuEntry::item(
+        "pin",
+        "Pin to Toolbar",
+        SiteMenuAction::InvokeAndClose(Command::ExtensionSetToolbarPinned {
             extension_id: ext_id.clone(),
             pinned: true,
         }),
-    });
+    ));
     if index > 0 {
         entries.push(SiteMenuEntry::item(
+            "arrow-up",
             "Move Up",
             SiteMenuAction::Invoke(Command::ExtensionMove {
                 extension_id: ext_id.clone(),
@@ -1680,6 +1696,7 @@ fn extension_menu_entries(
     }
     if index + 1 < count {
         entries.push(SiteMenuEntry::item(
+            "arrow-down",
             "Move Down",
             SiteMenuAction::Invoke(Command::ExtensionMove {
                 extension_id: ext_id.clone(),
@@ -1689,6 +1706,7 @@ fn extension_menu_entries(
     }
     entries.push(SiteMenuEntry::Separator);
     entries.push(SiteMenuEntry::item(
+        "sliders",
         "Manage Extension",
         SiteMenuAction::InvokeAndClose(Command::SettingsOpen {
             group: Some(SettingsGroupId::Extensions),
@@ -1696,6 +1714,7 @@ fn extension_menu_entries(
     ));
     entries.push(SiteMenuEntry::Item {
         label: "Remove Extension".to_string(),
+        icon: Some("delete"),
         enabled: removable,
         mark: MenuMark::None,
         action: SiteMenuAction::ConfirmRemove {
@@ -1704,6 +1723,7 @@ fn extension_menu_entries(
         },
     });
     entries.push(SiteMenuEntry::item(
+        "report",
         "Report Extension",
         SiteMenuAction::InvokeAndClose(Command::ExtensionReport {
             extension_id: ext_id.clone(),
@@ -1734,7 +1754,6 @@ fn run_site_menu_action(
             remove_report.set(false);
             remove_dialog.set(Some((extension_id, name)));
         }
-        SiteMenuAction::Nothing => {}
     }
 }
 
@@ -1929,25 +1948,83 @@ impl Component for SiteMenuCard {
                 Rgba::from_rgb_alpha(0, 0, 0, 0.08).to_color(),
             ),
         };
-        let has_marks = self.entries.iter().any(|entry| {
-            matches!(
-                entry,
-                SiteMenuEntry::Item {
-                    mark: MenuMark::Check(_) | MenuMark::Radio(_),
-                    ..
-                }
-            )
+        let has_marks = self.entries.iter().any(|entry| match entry {
+            SiteMenuEntry::Item { icon, mark, .. } => icon.is_some() || *mark != MenuMark::None,
+            SiteMenuEntry::State { mark, .. } => *mark != MenuMark::None,
+            SiteMenuEntry::Header(_) | SiteMenuEntry::Separator => false,
         });
         let text_left = if has_marks { 32.0 } else { 12.0 };
-        // Absolute children are placed from the row's content box, which starts after its left padding.
-        let mark_left = 10.0 - text_left;
+        // Absolute children are placed from the row's content box, which is inside its padding.
+        let draw_icon = |icon: &'static str, enabled: bool| {
+            rect()
+                .position(Position::new_absolute().left(8.0 - text_left).top(4.5))
+                .width(Size::px(16.0))
+                .height(Size::px(16.0))
+                .child(Icon::new(icon).size(IconSize::Regular).role(ThemeRole::TextMuted))
+                .opacity(if enabled { 1.0 } else { 0.5 })
+        };
         let hovered_row = *hovered.read();
         let cursor = self.cursor;
+        let draw_mark = |mark: MenuMark| -> Option<Element> {
+            match mark {
+                MenuMark::None => None,
+                MenuMark::Check(checked) => Some(
+                    rect()
+                        .position(Position::new_absolute().right(0.0).top(6.0))
+                        .width(Size::px(13.0))
+                        .height(Size::px(13.0))
+                        .corner_radius(CornerRadius::new_all(2.0))
+                        .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                        .background(if checked {
+                            theme.color(ThemeRole::Accent)
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .into_element(),
+                ),
+                MenuMark::Radio(checked) => Some(
+                    rect()
+                        .position(Position::new_absolute().right(0.0).top(6.0))
+                        .width(Size::px(13.0))
+                        .height(Size::px(13.0))
+                        .corner_radius(CornerRadius::new_all(999.0))
+                        .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                        .center()
+                        .maybe_child(checked.then(|| {
+                            rect()
+                                .width(Size::px(7.0))
+                                .height(Size::px(7.0))
+                                .corner_radius(CornerRadius::new_all(999.0))
+                                .background(text)
+                        }))
+                        .into_element(),
+                ),
+            }
+        };
         let rows: Vec<Element> = self
             .entries
             .iter()
             .enumerate()
             .map(|(index, entry)| match entry {
+                SiteMenuEntry::State {
+                    label: label_text,
+                    mark,
+                } => rect()
+                    .key(index)
+                    .width(Size::fill())
+                    .height(Size::px(MENU_ROW_HEIGHT))
+                    .padding(Gaps::new(0.0, 12.0, 0.0, text_left))
+                    .main_align(Alignment::center())
+                    .child(
+                        label()
+                            .text(label_text.clone())
+                            .font_size(13.333)
+                            .color(text)
+                            .max_lines(1),
+                    )
+                    .child(draw_icon("globe", true))
+                    .maybe_child(draw_mark(*mark))
+                    .into_element(),
                 SiteMenuEntry::Separator => rect()
                     .key(index)
                     .width(Size::fill())
@@ -1972,46 +2049,13 @@ impl Component for SiteMenuCard {
                     .into_element(),
                 SiteMenuEntry::Item {
                     label: label_text,
+                    icon,
                     enabled,
                     mark,
                     ..
                 } => {
                     let enabled = *enabled;
                     let on_activate = self.on_activate.clone();
-                    let mark_el: Option<Element> = match mark {
-                        MenuMark::None => None,
-                        MenuMark::Check(checked) => Some(
-                            rect()
-                                .position(Position::new_absolute().left(mark_left).top(6.0))
-                                .width(Size::px(13.0))
-                                .height(Size::px(13.0))
-                                .corner_radius(CornerRadius::new_all(2.0))
-                                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                                .background(if *checked {
-                                    theme.color(ThemeRole::Accent)
-                                } else {
-                                    Color::TRANSPARENT
-                                })
-                                .into_element(),
-                        ),
-                        MenuMark::Radio(checked) => Some(
-                            rect()
-                                .position(Position::new_absolute().left(mark_left).top(6.0))
-                                .width(Size::px(13.0))
-                                .height(Size::px(13.0))
-                                .corner_radius(CornerRadius::new_all(999.0))
-                                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                                .center()
-                                .maybe_child(checked.then(|| {
-                                    rect()
-                                        .width(Size::px(7.0))
-                                        .height(Size::px(7.0))
-                                        .corner_radius(CornerRadius::new_all(999.0))
-                                        .background(text)
-                                }))
-                                .into_element(),
-                        ),
-                    };
                     rect()
                         .key(index)
                         .a11y_role(AccessibilityRole::MenuItem)
@@ -2040,7 +2084,8 @@ impl Component for SiteMenuCard {
                                 .color(if enabled { text } else { disabled_text })
                                 .max_lines(1),
                         )
-                        .maybe_child(mark_el)
+                        .maybe_child(icon.map(|icon| draw_icon(icon, enabled)))
+                        .maybe_child(draw_mark(*mark))
                         .into_element()
                 }
             })

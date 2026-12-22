@@ -12,7 +12,9 @@ use crate::download_source::build_download_spec_with_mtime;
 use crate::downloads::{self, current_unix_seconds};
 use crate::downloads_store::default_user_downloads_dir;
 use crate::events::{Event, ViewRequest};
-use crate::library_media::{self, LibraryMediaKind, materialize_sample_media, media_from_downloads, merge_media_items};
+use crate::library_media::{
+    self, materialize_sample_media, media_folder_label, media_from_downloads, merge_media_items,
+};
 use crate::model::{
     ChecksumAlgorithm, Download, DownloadChecksum, DownloadError, DownloadErrorKind, DownloadId, DownloadKind,
     DownloadLogEntry, DownloadLogLevel, DownloadOwner, DownloadSegment, DownloadStatus, LibraryMediaId,
@@ -1338,30 +1340,23 @@ impl StubBackend {
                 Ok(())
             }
             Command::LibraryMediaSetEnabled { enabled } => {
-                if enabled {
-                    let now = current_unix_seconds();
-                    let (items, folders) = {
-                        let mut state = self.lock_state();
-                        state.model.library_media_enabled = true;
-                        let (base_items, folders) = materialize_sample_media(now);
-                        let dl_items = media_from_downloads(&state.model.downloads);
-                        let merged = merge_media_items(base_items, dl_items);
-                        state.model.library_media = merged.clone();
-                        state.model.library_media_folders = folders.clone();
-                        (merged, folders)
-                    };
-                    self.bus.publish(Event::LibraryMediaChanged {
-                        enabled: true,
-                        items,
-                        folders,
-                    });
-                } else {
-                    {
-                        let mut state = self.lock_state();
-                        state.model.library_media_enabled = false;
+                let (changed, settings) = {
+                    let mut state = self.lock_state();
+                    let changed = state.model.settings.library_media_enabled != enabled;
+                    state.model.library_media_enabled = enabled;
+                    state.model.settings.library_media_enabled = enabled;
+                    if !enabled {
                         state.model.library_media.clear();
                         state.model.library_media_folders.clear();
                     }
+                    (changed, state.model.settings.clone())
+                };
+                if changed {
+                    self.bus.publish(Event::BrowserSettingsChanged { settings });
+                }
+                if enabled {
+                    self.refresh_library_media();
+                } else {
                     self.request_view(ViewRequest::LibraryMediaPreviewClose);
                     self.bus.publish(Event::LibraryMediaChanged {
                         enabled: false,
@@ -1390,28 +1385,26 @@ impl StubBackend {
             }
             Command::LibraryMediaOpen { media_id } => {
                 let item = self.find_media(&name, media_id)?;
+                if let Some(source) = self.current_download_source() {
+                    return source.open_file(&self.media_file(&item)?);
+                }
                 let opener = library_media::default_opener_name(item.kind);
-                let kind_word = match item.kind {
-                    LibraryMediaKind::Image => "image",
-                    LibraryMediaKind::Video => "video",
-                    LibraryMediaKind::File => "file",
-                };
-                self.show_toast(format!("Opening {kind_word} {} in {opener}", item.name), None, None);
+                self.show_toast(format!("Opening {} in {opener}", item.name), None, None);
                 Ok(())
             }
             Command::LibraryMediaShowInFolder { media_id } => {
                 let item = self.find_media(&name, media_id)?;
+                if let Some(source) = self.current_download_source() {
+                    return source.reveal_in_folder(&self.media_file(&item)?);
+                }
                 self.show_toast(format!("Showing {} in {}", item.name, item.folder), None, None);
                 Ok(())
             }
             Command::LibraryMediaCopy { media_id } => {
                 let item = self.find_media(&name, media_id)?;
-                let copied = if item.path.is_empty() {
-                    item.name.clone()
-                } else {
-                    item.path.clone()
-                };
-                self.bus.publish(Event::ClipboardCopyRequested { text: copied });
+                let path = self.media_file(&item)?;
+                self.bus
+                    .publish(Event::ClipboardFilesCopyRequested { paths: vec![path] });
                 self.show_toast(format!("Copied {}", item.name), None, None);
                 Ok(())
             }
@@ -1603,25 +1596,66 @@ impl StubBackend {
         }
     }
 
+    /// Brings the Media section up to date. What was downloaded is there at once; what is in the user's folders follows
+    /// when they have been looked through (`feed_library_media`). Without a download server, as in the gallery and in
+    /// tests, samples stand in for the user's files.
     fn refresh_library_media(&self) {
-        let now = current_unix_seconds();
-        let (enabled, items, folders) = {
-            let mut state = self.lock_state();
+        if !self.lock_state().model.library_media_enabled {
+            return;
+        }
+        if self.current_download_source().is_none() {
+            let (samples, folders) = materialize_sample_media(current_unix_seconds());
+            self.set_library_media(samples, folders);
+            return;
+        }
+        let (known, setting) = {
+            let state = self.lock_state();
+            (
+                state.model.library_media.clone(),
+                state.model.settings.library_media_folders.clone(),
+            )
+        };
+        let folders = library_media::media_folders_from_setting(&setting);
+        self.set_library_media(known, folders.iter().map(|folder| media_folder_label(folder)).collect());
+        self.bus.publish(Event::LibraryMediaScanRequested { folders });
+    }
+
+    /// The media files found in the user's folders, in answer to `Event::LibraryMediaScanRequested`.
+    pub fn feed_library_media(&self, scanned: Vec<library_media::LibraryMediaItem>) {
+        let folders = {
+            let state = self.lock_state();
             if !state.model.library_media_enabled {
                 return;
             }
-            let (base_items, folders) = materialize_sample_media(now);
-            let dl_items = media_from_downloads(&state.model.downloads);
-            let merged = merge_media_items(base_items, dl_items);
-            state.model.library_media = merged.clone();
+            state.model.library_media_folders.clone()
+        };
+        self.set_library_media(scanned, folders);
+    }
+
+    fn set_library_media(&self, found: Vec<library_media::LibraryMediaItem>, folders: Vec<String>) {
+        let items = {
+            let mut state = self.lock_state();
+            let items = merge_media_items(found, media_from_downloads(&state.model.downloads));
+            state.model.library_media = items.clone();
             state.model.library_media_folders = folders.clone();
-            (true, merged, folders)
+            items
         };
         self.bus.publish(Event::LibraryMediaChanged {
-            enabled,
+            enabled: true,
             items,
             folders,
         });
+    }
+
+    /// Where `item` is on disk. A file that was moved or deleted since it was found is said so.
+    fn media_file(&self, item: &library_media::LibraryMediaItem) -> Result<std::path::PathBuf, CommandError> {
+        let path = Path::new(&item.path);
+        if path.is_file() {
+            return Ok(path.to_path_buf());
+        }
+        self.show_toast(format!("{} is no longer in {}", item.name, item.folder), None, None);
+        self.refresh_library_media();
+        Err(not_found("library.media", "file"))
     }
 
     pub(super) fn lock_state(&self) -> std::sync::MutexGuard<'_, StubState> {
@@ -2037,6 +2071,7 @@ mod tests {
             .unwrap();
         core.invoke(Command::LibraryMediaPreviewStep { delta: 1 }).unwrap();
         core.invoke(Command::LibraryMediaCopy { media_id: first_id }).unwrap();
+        assert!(core.model().settings.library_media_enabled);
         core.invoke(Command::LibraryMediaOpen { media_id: first_id }).unwrap();
         core.invoke(Command::LibraryMediaShowInFolder { media_id: first_id })
             .unwrap();
@@ -2060,7 +2095,7 @@ mod tests {
                     request: ViewRequest::LibraryMediaPreviewClose,
                     ..
                 } => saw_close = true,
-                Event::ClipboardCopyRequested { .. } => saw_copy = true,
+                Event::ClipboardFilesCopyRequested { .. } => saw_copy = true,
                 _ => {}
             }
         }

@@ -1703,8 +1703,16 @@ impl BrowserModel {
                 out.push(tab.id);
             }
         }
-        for tab in self.normal_tabs_in_space(space_id) {
-            out.push(tab.id);
+        // A split view is drawn as one row, where its first tab is.
+        let normal: Vec<TabId> = self.normal_tabs_in_space(space_id).iter().map(|tab| tab.id).collect();
+        for id in &normal {
+            if out.contains(id) {
+                continue;
+            }
+            match self.split_group_for_tab(*id) {
+                Some(group) => out.extend(group.tab_ids.iter().filter(|id| normal.contains(id))),
+                None => out.push(*id),
+            }
         }
         out
     }
@@ -1952,6 +1960,40 @@ impl BrowserModel {
             .iter()
             .filter(|tab| tab.kind == TabKind::Normal && tab.space_id == Some(space_id) && tab.folder_id.is_none())
             .filter(|tab| !self.is_glance_tab(tab.id))
+            .collect()
+    }
+
+    /// The tabs of the section `tab_id` is in, in the sidebar's order: the Essentials, its space's pinned tabs, its
+    /// folder, or its space's other tabs.
+    pub fn tab_section(&self, tab_id: TabId) -> Vec<TabId> {
+        let Some(tab) = self.tab(tab_id) else {
+            return Vec::new();
+        };
+        let ids = |tabs: Vec<&Tab>| tabs.into_iter().map(|tab| tab.id).collect();
+        match (tab.kind, tab.folder_id, tab.space_id.or(self.active_space)) {
+            (TabKind::Essential, _, _) => ids(self.essential_tabs()),
+            (_, Some(folder_id), _) => self.folder(folder_id).map(|f| f.tab_ids.clone()).unwrap_or_default(),
+            (TabKind::Pinned, None, Some(space_id)) => ids(self.pinned_tabs_in_space(space_id)),
+            (TabKind::Normal, None, Some(space_id)) => ids(self.normal_tabs_in_space(space_id)),
+            (_, None, None) => Vec::new(),
+        }
+    }
+
+    /// The tabs "Close Other Tabs" closes in `window_id`: the loose tabs of the space the first of `keep` is in, but
+    /// not `keep`, pinned tabs, Essentials or tabs in folders.
+    pub fn other_closable_tabs(&self, keep: &[TabId], window_id: WindowId) -> Vec<TabId> {
+        let space_id = keep
+            .first()
+            .and_then(|id| self.tab(*id))
+            .and_then(|tab| tab.space_id)
+            .or(self.active_space);
+        let Some(space_id) = space_id else {
+            return Vec::new();
+        };
+        self.normal_tabs_in_space(space_id)
+            .into_iter()
+            .filter(|tab| !keep.contains(&tab.id) && self.is_tab_visible_in_window(tab, window_id))
+            .map(|tab| tab.id)
             .collect()
     }
 
@@ -3726,6 +3768,8 @@ impl BrowserModel {
             | Event::AgentRosterChanged
             | Event::QuitRequested
             | Event::ClipboardCopyRequested { .. }
+            | Event::ClipboardFilesCopyRequested { .. }
+            | Event::LibraryMediaScanRequested { .. }
             | Event::PickerChosen { .. }
             | Event::RegionCaptured { .. }
             | Event::PageMoved { .. }

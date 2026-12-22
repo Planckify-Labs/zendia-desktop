@@ -54,6 +54,83 @@ impl StubBackend {
         state.model.project_for_window(window_id)
     }
 
+    /// Adds an empty window of `kind` to the model and gives it the focus. A Blank, private or popup window gets a space
+    /// of its own.
+    pub(super) fn add_window_locked(model: &mut crate::model::BrowserModel, kind: WindowKind) -> Window {
+        let new_id = WindowId(model.windows.iter().map(|w| w.id.0).max().unwrap_or(0) + 1);
+        let invoking_id = Self::resolve_window_locked(model);
+
+        let active_space = match kind {
+            WindowKind::Normal => {
+                // Inherit the invoking normal window's active synced space, or fall back to the first synced space.
+                model
+                    .window(invoking_id)
+                    .filter(|w| w.kind.is_synced())
+                    .and_then(|w| w.active_space)
+                    .filter(|sid| !model.space_owners.contains_key(sid))
+                    .or_else(|| {
+                        model
+                            .spaces
+                            .iter()
+                            .find(|s| !model.space_owners.contains_key(&s.id))
+                            .map(|s| s.id)
+                    })
+            }
+            WindowKind::Blank | WindowKind::Popup => {
+                let space_id = SpaceId(model.spaces.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
+                model.spaces.push(Space {
+                    id: space_id,
+                    name: "Default".to_string(),
+                    icon: "window".to_string(),
+                    gradient: SpaceGradient {
+                        stops: vec![(34, 36, 54)],
+                        angle_deg: 135.0,
+                        opacity: 0.0,
+                    },
+                    last_active_tab: None,
+                });
+                model.space_owners.insert(space_id, new_id);
+                Some(space_id)
+            }
+            WindowKind::Private => {
+                let space_id = SpaceId(model.spaces.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
+                model.spaces.push(Space {
+                    id: space_id,
+                    name: "Incognito".to_string(),
+                    icon: "private-window".to_string(),
+                    gradient: SpaceGradient {
+                        stops: vec![(22, 26, 40), (34, 42, 62)],
+                        angle_deg: 135.0,
+                        opacity: 0.42,
+                    },
+                    last_active_tab: None,
+                });
+                model.space_owners.insert(space_id, new_id);
+                Some(space_id)
+            }
+        };
+
+        let window = match kind {
+            WindowKind::Normal => Window::new_normal(new_id, active_space, None),
+            WindowKind::Blank => Window::new_blank(new_id, active_space, None),
+            WindowKind::Private => Window::new_private(new_id, active_space, None),
+            WindowKind::Popup => Window::new_popup(
+                new_id,
+                active_space,
+                false,
+                crate::windows::PopupWindow {
+                    placement: crate::windows::PopupPlacement::default(),
+                    opener_window: Some(invoking_id),
+                },
+            ),
+        };
+        model.windows.push(window.clone());
+        model.focused_window = Some(new_id);
+        model.active_space = active_space;
+        model.active_tab = None;
+        window
+    }
+
     /// Opens a new browser window of `kind` (`Normal`, `Blank`, or `Private`), optionally loading `initial_url`.
     pub fn open_window(
         &self,
@@ -63,80 +140,7 @@ impl StubBackend {
     ) -> Result<WindowId, CommandError> {
         let (window, spaces_snapshot, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let new_id = WindowId(state.model.windows.iter().map(|w| w.id.0).max().unwrap_or(0) + 1);
-            let invoking_id = Self::resolve_window_locked(&state.model);
-
-            let active_space = match kind {
-                WindowKind::Normal => {
-                    // Inherit the invoking normal window's active synced space, or fall back to the first synced space.
-                    state
-                        .model
-                        .window(invoking_id)
-                        .filter(|w| w.kind.is_synced())
-                        .and_then(|w| w.active_space)
-                        .filter(|sid| !state.model.space_owners.contains_key(sid))
-                        .or_else(|| {
-                            state
-                                .model
-                                .spaces
-                                .iter()
-                                .find(|s| !state.model.space_owners.contains_key(&s.id))
-                                .map(|s| s.id)
-                        })
-                }
-                WindowKind::Blank | WindowKind::Popup => {
-                    let space_id = SpaceId(state.model.spaces.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
-                    state.model.spaces.push(Space {
-                        id: space_id,
-                        name: "Default".to_string(),
-                        icon: "window".to_string(),
-                        gradient: SpaceGradient {
-                            stops: vec![(34, 36, 54)],
-                            angle_deg: 135.0,
-                            opacity: 0.0,
-                        },
-                        last_active_tab: None,
-                    });
-                    state.model.space_owners.insert(space_id, new_id);
-                    Some(space_id)
-                }
-                WindowKind::Private => {
-                    let space_id = SpaceId(state.model.spaces.iter().map(|s| s.id.0).max().unwrap_or(0) + 1);
-                    state.model.spaces.push(Space {
-                        id: space_id,
-                        name: "Incognito".to_string(),
-                        icon: "private-window".to_string(),
-                        gradient: SpaceGradient {
-                            stops: vec![(22, 26, 40), (34, 42, 62)],
-                            angle_deg: 135.0,
-                            opacity: 0.42,
-                        },
-                        last_active_tab: None,
-                    });
-                    state.model.space_owners.insert(space_id, new_id);
-                    Some(space_id)
-                }
-            };
-
-            let window = match kind {
-                WindowKind::Normal => Window::new_normal(new_id, active_space, None),
-                WindowKind::Blank => Window::new_blank(new_id, active_space, None),
-                WindowKind::Private => Window::new_private(new_id, active_space, None),
-                WindowKind::Popup => Window::new_popup(
-                    new_id,
-                    active_space,
-                    false,
-                    crate::windows::PopupWindow {
-                        placement: crate::windows::PopupPlacement::default(),
-                        opener_window: Some(invoking_id),
-                    },
-                ),
-            };
-            state.model.windows.push(window.clone());
-            state.model.focused_window = Some(new_id);
-            state.model.active_space = active_space;
-            state.model.active_tab = None;
-
+            let window = Self::add_window_locked(&mut state.model, kind);
             (
                 window,
                 (!kind.is_synced()).then(|| state.model.spaces.clone()),

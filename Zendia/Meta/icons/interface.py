@@ -369,6 +369,24 @@ def duplicate_tab(g):
     ]
 
 
+@icon("background-tab", "Open in a tab behind this one")
+def background_tab(g):
+    return [
+        P(_tab_shape(g, 2.5, 7.5, 13.5, 9.0)),
+        L(_strip(g)),
+        L(g.line((18.4, 2.6), (18.4, 9.4)) + g.line((15.0, 6.0), (21.8, 6.0)), "front"),
+    ]
+
+
+@icon("close-others", "Close the other tabs")
+def close_others(g):
+    return [
+        P(_tab_shape(g, 2.5, 7.5, 13.5, 9.0)),
+        L(_strip(g)),
+        L(g.line((15.6, 3.2), (21.2, 8.8)) + g.line((21.2, 3.2), (15.6, 8.8)), "front"),
+    ]
+
+
 @icon("pin", "Pin", motion="StateChange")
 def pin(g):
     body = g.path(
@@ -549,6 +567,11 @@ def globe(g):
     ]
 
 
+@icon("forget-site", "Forget everything about a site")
+def forget_site(g):
+    return [*globe(g), slash(g)]
+
+
 @icon("bookmark", "Bookmark this page", motion="StateChange")
 def bookmark(g):
     return [P(_ribbon(g))]
@@ -619,6 +642,11 @@ def media(g):
     ]
 
 
+@icon("media-off", "Turn Media off")
+def media_off(g):
+    return [*media(g), slash(g)]
+
+
 def _band(g, y):
     # A chevron-shaped band under the top layer of a stack.
     return g.poly(
@@ -658,6 +686,14 @@ def folder(g):
 def new_folder(g):
     return [*folder(g)[:1], F(g.path("M2.5 10.4c0-.9.7-1.6 1.6-1.6h15.8c.9 0 1.6.7 1.6 1.6v7a2.6 2.6 0 0 1-2.6 2.6H5.1a2.6 2.6 0 0 1-2.6-2.6z")),
             L(g.line((12, 11.4), (12, 17.4)) + g.line((9, 14.4), (15, 14.4)), "hole")]
+
+
+@icon("move-out", "Move out of a folder")
+def move_out(g):
+    return [
+        P(g.path("M2 6.6A2.6 2.6 0 0 1 4.6 4h3.8c.7 0 1.4.3 1.9.8L11.5 6h4.4a2.6 2.6 0 0 1 2.6 2.6v8.8a2.6 2.6 0 0 1-2.6 2.6H4.6A2.6 2.6 0 0 1 2 17.4z")),
+        L(arrow(g, (9.5, 13), (22, 13), 4.6), "front"),
+    ]
 
 
 @icon("image", "A picture", duotone=True)
@@ -1544,6 +1580,13 @@ def playback_speed(g):
     ]
 
 
+@icon("loop", "Play again from the start when it ends")
+def loop(g):
+    top = g.line((4, 11), (4, 9.6), (5.6, 7.5), (19, 7.5)) + head(g, (20, 7.5), 90, 4.4)
+    bottom = g.line((20, 13), (20, 14.4), (18.4, 16.5), (5, 16.5)) + head(g, (4, 16.5), 270, 4.4)
+    return [L(top + bottom)]
+
+
 @icon("now-playing", "Music or media playing", motion="Activity")
 def now_playing(g):
     return [
@@ -1673,6 +1716,323 @@ def languages(g):
     meridian = g.path("M12 2.5C9.2 5.4 9.2 18.6 12 21.5M12 2.5C14.8 5.4 14.8 18.6 12 21.5")
     equator = g.line((3.0, 12.0), (21.0, 12.0))
     return [S(g.circle(12, 12, 9.5)), L(meridian + equator, "cut")]
+
+
+# =====================================================================================================================
+# What a submenu's rows do (every menu row has an icon: Documentation/IconGuide.md, section 5)
+
+
+def _hidden_bars(g, tab_bar, top_bar):
+    """The page, with a dotted line where the tab bar, the top bar or both are hidden."""
+    r = 1.35 if not g.small else 1.5
+    left, top = (7.5 if tab_bar else 2.5), (7.5 if top_bar else 2.5)
+    dots = ""
+    if tab_bar:
+        dots += "".join(g.circle(3.6, y, r) for y in ((9.2, 14.5, 19.8) if top_bar else (4.2, 9.4, 14.6, 19.8)))
+    if top_bar:
+        dots += "".join(g.circle(x, 3.6, r) for x in ((9.2, 14.5, 19.8) if tab_bar else (4.2, 9.4, 14.6, 19.8)))
+    return [P(g.rect(left, top, 21.5 - left, 21.5 - top, 3.2)), P(dots)]
+
+
+@icon("compact-mode", "Compact mode: the bars tuck away and the page has the window")
+def compact_mode(g):
+    return [
+        P(g.rect(2.5, 4, 19, 16, 3.5)),
+        L(g.line((8.2, 4), (8.2, 20)) + g.line((16.4, 8.8), (13.2, 12), (16.4, 15.2)), "hole"),
+    ]
+
+
+@icon("hide-tab-bar", "Hide the tab bar in compact mode")
+def hide_tab_bar(g):
+    return _hidden_bars(g, True, False)
+
+
+@icon("hide-top-bar", "Hide the top bar in compact mode")
+def hide_top_bar(g):
+    return _hidden_bars(g, False, True)
+
+
+@icon("hide-both", "Hide the tab bar and the top bar in compact mode")
+def hide_both(g):
+    return _hidden_bars(g, True, True)
+
+
+@icon("summarize", "Summarise: long text made into a few points")
+def summarize(g):
+    star = g.path(
+        "M16.6 10.6c.2 0 .4.1.5.4l.8 2.3a4 4 0 0 0 2.4 2.4l2.3.8c.5.2.5.8 0 1l-2.3.8a4 4 0 0 0-2.4 2.4l-.8 2.3"
+        "c-.2.5-.8.5-1 0l-.8-2.3a4 4 0 0 0-2.4-2.4l-2.3-.8c-.5-.2-.5-.8 0-1l2.3-.8a4 4 0 0 0 2.4-2.4l.8-2.3"
+        "c.1-.3.3-.4.5-.4z"
+    )
+    lines = g.line((3.5, 4.5), (20.5, 4.5)) + g.line((3.5, 9.5), (12, 9.5)) + g.line((3.5, 14.5), (8, 14.5))
+    return [L(lines), P(star)]
+
+
+def _text_beside(g):
+    return g.line((3.5, 5), (12.5, 5)) + g.line((3.5, 12), (12.5, 12)) + g.line((3.5, 19), (12.5, 19))
+
+
+@icon("make-longer", "Make the text longer")
+def make_longer(g):
+    ends = head(g, (18.5, 3.6), 0, 4.6) + head(g, (18.5, 20.4), 180, 4.6)
+    return [L(_text_beside(g) + g.line((18.5, 4.4), (18.5, 19.6)) + ends)]
+
+
+@icon("make-shorter", "Make the text shorter")
+def make_shorter(g):
+    down = g.line((18.5, 2.8), (18.5, 9)) + head(g, (18.5, 9.8), 180, 4.4)
+    up = g.line((18.5, 21.2), (18.5, 15)) + head(g, (18.5, 14.2), 0, 4.4)
+    return [L(_text_beside(g) + down + up)]
+
+
+@icon("reply", "Write a reply")
+def reply(g):
+    return [
+        P(bubble(g)),
+        L(g.line((8, 10.5), (16.2, 10.5)) + head(g, (7.6, 10.5), 270, 4.6), "hole"),
+    ]
+
+
+@icon("fact-check", "Check whether something is true")
+def fact_check(g):
+    return [
+        P(g.circle(10.5, 10.5, 8)),
+        L(g.line((6.9, 10.7), (9.5, 13.3), (14.2, 7.9)), "hole"),
+        L(g.line((17.2, 17.2), (20.8, 20.8))),
+    ]
+
+
+@icon("extract-text", "Copy the text out of a picture")
+def extract_text(g):
+    corners = (
+        g.line((3.5, 7.5), (3.5, 3.5), (7.5, 3.5))
+        + g.line((16.5, 3.5), (20.5, 3.5), (20.5, 7.5))
+        + g.line((20.5, 16.5), (20.5, 20.5), (16.5, 20.5))
+        + g.line((7.5, 20.5), (3.5, 20.5), (3.5, 16.5))
+    )
+    return [L(corners + g.line((8, 9.6), (16, 9.6)) + g.line((8, 14.4), (13, 14.4)))]
+
+
+@icon("compare", "Compare one with another")
+def compare(g):
+    # A pair of scales.
+    pans = g.path("M1.8 13.2h8.4a4.2 4.2 0 0 1-8.4 0z") + g.path("M13.8 13.2h8.4a4.2 4.2 0 0 1-8.4 0z")
+    return [
+        P(pans),
+        L(g.line((12, 3.4), (12, 20.6)) + g.line((8, 20.6), (16, 20.6)) + g.line((6, 13), (6, 6), (18, 6), (18, 13))),
+    ]
+
+
+@icon("tone", "The tone of a piece of writing")
+def tone(g):
+    return [
+        P(g.circle(12, 12, 9.4)),
+        H(g.circle(8.6, 9.8, 1.4) + g.circle(15.4, 9.8, 1.4)),
+        L(g.path("M7.8 14.4c1 1.7 2.5 2.6 4.2 2.6s3.2-.9 4.2-2.6"), "hole"),
+    ]
+
+
+@icon("last-hour", "The last hour")
+def last_hour(g):
+    return [P(g.circle(12, 12, 9.4)), H(g.sector(12, 12, 6.8, 0, 60))]
+
+
+@icon("last-12-hours", "The last twelve hours")
+def last_12_hours(g):
+    return [P(g.circle(12, 12, 9.4)), H(g.sector(12, 12, 6.8, 0, 180))]
+
+
+def _calendar(g, days):
+    return [
+        P(g.rect(3, 4.5, 18, 17, 3.5)),
+        L(g.line((7.8, 2.6), (7.8, 6)) + g.line((16.2, 2.6), (16.2, 6))),
+        L(g.line((3, 9.4), (21, 9.4)), "hole"),
+        H(days),
+    ]
+
+
+@icon("today", "Today")
+def today(g):
+    return _calendar(g, g.circle(12, 15.6, 2.4))
+
+
+@icon("last-week", "The last week")
+def last_week(g):
+    return _calendar(g, g.rect(6, 14, 12, 3.2, 1.6, snap=False))
+
+
+@icon("last-month", "The last month")
+def last_month(g):
+    days = "".join(g.circle(x, y, 1.25) for y in (13.7, 17.7) for x in (7.6, 12, 16.4))
+    return _calendar(g, days)
+
+
+@icon("clean", "Clear out what has piled up: old history, unused memory")
+def clean(g):
+    # A broom.
+    bristles = g.path("M8.4 9.6l6 6c-.4 2.9-2.3 5-5.2 6.1-.6.2-1.2.1-1.7-.3L2.6 16.500c-.4-.5-.5-1.1-.3-1.700C3.4 11.9 5.5 10 8.4 9.600z")
+    return [
+        L(g.line((20.6, 3.4), (13.2, 10.8))),
+        P(bristles),
+        L(g.line((9.6, 7.4), (16.6, 14.4)), "front"),
+    ]
+
+
+@icon("tree", "A tree of nested parts, such as a page's elements")
+def tree(g):
+    return [
+        L(g.line((6, 6), (6, 18.5), (13, 18.5)) + g.line((6, 11.5), (13, 11.5))),
+        P(g.rect(2.5, 2.5, 9, 5, 1.8) + g.rect(12.5, 9, 9, 5, 1.8) + g.rect(12.5, 16, 9, 5, 1.8)),
+    ]
+
+
+@icon("graph", "Things and the links between them")
+def graph(g):
+    return [
+        L(g.line((12, 5.5), (5.5, 18), (18.5, 18), (12, 5.5))),
+        P(g.circle(12, 5.5, 3.3) + g.circle(5.5, 18, 3.3) + g.circle(18.5, 18, 3.3)),
+    ]
+
+
+@icon("page-layout", "How a page's boxes are laid out")
+def page_layout(g):
+    return [
+        P(g.rect(2.5, 3.5, 19, 5, 1.8) + g.rect(2.5, 10.5, 6, 10, 1.8) + g.rect(10.5, 10.5, 11, 10, 1.8)),
+    ]
+
+
+@icon("text-cursor", "The text cursor")
+def text_cursor(g):
+    stem = g.line((12, 5.6), (12, 18.4))
+    ends = g.path("M8 3.500c2 0 4 .6 4 2.4 0-1.8 2-2.4 4-2.400M8 20.500c2 0 4-.6 4-2.4 0 1.8 2 2.4 4 2.4")
+    return [L(stem + ends)]
+
+
+@icon("devices", "Another browser or device")
+def devices(g):
+    return [
+        P(g.rect(2, 3.5, 17.5, 12.5, 3)),
+        L(g.line((6.5, 20), (11, 20))),
+        F(g.rect(14, 9, 8, 12.5, 2.4)),
+    ]
+
+
+def _contrast_disc(g):
+    return [L(g.circle(12, 12, 8.6)), P(g.path("M12 6.4a5.6 5.6 0 0 1 0 11.200z"))]
+
+
+@icon("contrast", "Contrast")
+def contrast(g):
+    return _contrast_disc(g)
+
+
+@icon("contrast-less", "Less contrast")
+def contrast_less(g):
+    return [*_contrast_disc(g), *badge(g, "minus")]
+
+
+@icon("contrast-more", "More contrast")
+def contrast_more(g):
+    return [*_contrast_disc(g), *badge(g, "plus")]
+
+
+@icon("motion", "Movement and animations")
+def motion(g):
+    return [
+        P(g.circle(15, 12, 6.5)),
+        L(g.line((2.5, 7.5), (6.5, 7.5)) + g.line((2.5, 12), (5, 12)) + g.line((2.5, 16.5), (6.5, 16.5))),
+    ]
+
+
+@icon("motion-off", "Less movement")
+def motion_off(g):
+    return [*motion(g), slash(g)]
+
+
+@icon("no-preference", "Nothing chosen")
+def no_preference(g):
+    return [L("".join(g.arc(12, 12, 8.6, a, a + 36) for a in range(12, 372, 60)))]
+
+
+@icon("explain", "Explain something in plain words")
+def explain(g):
+    # A lamp that has just come on.
+    bulb = g.path("M12 6.200a5.8 5.8 0 0 1 3.5 10.400c-.5.4-.8.9-.8 1.500v.100H9.300v-.100c0-.6-.3-1.1-.8-1.500A5.8 5.8 0 0 1 12 6.200z")
+    rays = g.line((12, 1.8), (12, 3)) + g.line((3.6, 5), (4.7, 6)) + g.line((20.4, 5), (19.3, 6))
+    return [P(bulb), L(g.line((10, 21.2), (14, 21.2)) + rays)]
+
+
+@icon("define", "What a word means")
+def define(g):
+    # A dictionary: closed, a word on its cover.
+    return [
+        P(g.rect(4, 2.5, 16, 19, 3)),
+        L(g.line((4, 17), (20, 17)), "hole"),
+        L(g.line((8.5, 7.5), (15.5, 7.5)) + g.line((8.5, 11.5), (12.5, 11.5)), "hole"),
+    ]
+
+
+@icon("tone-formal", "A formal tone")
+def tone_formal(g):
+    # A necktie.
+    knot = g.poly([(8.8, 2.5), (15.2, 2.5), (13.8, 7), (10.2, 7)], [1, 1, 0.6, 0.6])
+    tie = g.poly([(10.2, 8.9), (13.8, 8.9), (16.2, 17.8), (12, 21.8), (7.8, 17.8)], [0.6, 0.6, 1, 1, 1])
+    return [P(knot + tie)]
+
+
+@icon("tone-friendly", "A friendly tone")
+def tone_friendly(g):
+    return [P(g.path("M12 20.600c-.4 0-.8-.1-1.1-.4C6 16.3 2.6 13 2.6 9.1 2.6 6.2 4.8 4 7.6 4c1.7 0 3.3.8 4.4 2.200C13.1 4.8 14.7 4 16.4 4c2.8 0 5 2.2 5 5.1 0 3.9-3.4 7.2-8.3 11.1-.3.3-.7.4-1.1.4z"))]
+
+
+@icon("tone-confident", "A confident tone")
+def tone_confident(g):
+    # A flag on a summit.
+    return [
+        P(g.poly([(2, 21), (12, 10.5), (22, 21)], [1.6, 1.4, 1.6])),
+        L(g.line((12, 11), (12, 3))),
+        P(g.poly([(12, 2.4), (18.5, 4.9), (12, 7.4)], [0.4, 0.8, 0.4])),
+    ]
+
+
+@icon("tone-casual", "A casual tone")
+def tone_casual(g):
+    # A mug.
+    return [
+        P(g.rect(3.5, 8, 12.5, 12.5, (1.6, 1.6, 4.4, 4.4))),
+        L(g.path("M16 10.800h1.600a2.9 2.9 0 0 1 0 5.800H16") + g.line((7.2, 2.8), (7.2, 5)) + g.line((12.2, 2.8), (12.2, 5))),
+    ]
+
+
+@icon("display-list", "What a page paints, in order")
+def display_list(g):
+    top = g.poly([(12, 2.5), (21.5, 7.5), (12, 12.5), (2.5, 7.5)], [1.4, 1, 1.4, 1])
+    return [P(top), L(g.line((3.4, 12.2), (12, 16.7), (20.6, 12.2)) + g.line((3.4, 16.7), (12, 21.2), (20.6, 16.7)))]
+
+
+@icon("developer", "Tools for people who make browsers and pages")
+def developer(g):
+    left = g.path("M8.5 3.500H8a2.5 2.5 0 0 0-2.5 2.500v3A2.5 2.5 0 0 1 3 12a2.5 2.5 0 0 1 2.5 3v3A2.5 2.5 0 0 0 8 20.500h.5")
+    right = g.path("M15.5 3.500h.5a2.5 2.5 0 0 1 2.5 2.500v3A2.5 2.5 0 0 0 21 12a2.5 2.5 0 0 0-2.5 3v3a2.5 2.5 0 0 1-2.5 2.500h-.5")
+    return [L(left + right), P(g.circle(12, 12, 1.9))]
+
+
+@icon("engine-chrome", "Pages see Chrome's engine")
+def engine_chrome(g):
+    spokes = "".join(g.line(polar(12, 12, 4.4, a), polar(12, 12, 9.2, a + 38)) for a in (0, 120, 240))
+    return [P(g.circle(12, 12, 9.4)), L(g.circle(12, 12, 4.6) + spokes, "hole")]
+
+
+@icon("engine-gecko", "Pages see Firefox's engine")
+def engine_gecko(g):
+    flame = g.path("M12.8 2.200c.3-.2.7 0 .7.4.3 2.7 1.7 4.2 3.1 5.9 1.5 1.7 3 3.7 3 6.500a7.6 7.6 0 0 1-15.2 0c0-2.6 1.2-4.9 2.7-6.3.3-.3.8-.1.8.3.1 1.2.5 2 1.3 2.6.2-3.9 1.2-7.2 3.6-9.400z")
+    return [P(flame), H(g.path("M12.2 13.200c1.8 1.3 2.8 2.5 2.8 4a3 3 0 0 1-6 0c0-1.5 1.4-2.7 3.2-4z"))]
+
+
+@icon("engine-webkit", "Pages see Safari's engine")
+def engine_webkit(g):
+    needle = g.poly([(16.8, 7.2), (13.7, 13.7), (7.2, 16.8), (10.3, 10.3)], [0.5, 0.8, 0.5, 0.8])
+    return [P(g.circle(12, 12, 9.4)), H(needle)]
 
 
 # =====================================================================================================================

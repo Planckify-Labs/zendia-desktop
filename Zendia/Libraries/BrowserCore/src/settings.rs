@@ -452,6 +452,11 @@ pub struct BrowserSettings {
     pub delete_cookies_on_close: bool,
     /// Sites allowed (exempt from clear on close) or blocked for cookies and site data.
     pub cookie_exceptions: Vec<crate::privacy::CookieException>,
+    /// Whether the library's Media section shows what is in `library_media_folders` (`zen.library.media.enabled`).
+    pub library_media_enabled: bool,
+    /// The folders the Media section looks through (`zen.library.media.folders`): names such as `downloads` and
+    /// `pictures`, or absolute paths, separated by commas.
+    pub library_media_folders: String,
     /// Remember history / Never remember history / Use custom settings for history.
     pub history_mode: crate::privacy::HistoryMode,
     /// Remember browsing and download history (used in `HistoryMode::Custom`).
@@ -650,6 +655,8 @@ impl Default for BrowserSettings {
             global_privacy_control: true,
             delete_cookies_on_close: false,
             cookie_exceptions: Vec::new(),
+            library_media_enabled: false,
+            library_media_folders: "downloads,documents,pictures,videos".to_string(),
             history_mode: crate::privacy::HistoryMode::Remember,
             remember_browsing_history: true,
             clear_history_on_close: false,

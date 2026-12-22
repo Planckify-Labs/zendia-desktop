@@ -31,9 +31,7 @@ use crate::ui::page::gestures::{
 use crate::ui::page::{PageArea, PageStage, PaneMode, VimOverlayLayer, use_provide_keymap, use_provide_page_surfaces};
 use crate::ui::panels::use_provide_dock_state;
 use crate::ui::share::{ShareConfirmOverlay, use_provide_share_state};
-use crate::ui::spaces::{
-    GradientGeneratorOverlay, SpaceDeleteConfirmOverlay, SpaceIconPickerOverlay, use_provide_space_editing_state,
-};
+use crate::ui::spaces::{GradientGeneratorOverlay, SpaceIconPickerOverlay, use_provide_space_editing_state};
 use crate::ui::theme::{ThemeRole, use_provide_theme, use_theme};
 use crate::ui::vim::use_provide_vim_statusline_state;
 use crate::ui::vim::{VimPickerOverlay, use_provide_region_picker_state, use_provide_vim_picker_state};
@@ -180,6 +178,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let archive_password_state = crate::ui::downloads::archive_password::use_provide_archive_password_state();
     let grabber_open = crate::ui::library::sections::downloads::use_provide_grabber_open();
     let space_editing_state = use_provide_space_editing_state();
+    let confirm_state = crate::ui::confirm::use_provide_confirm_state();
     let share_state = use_provide_share_state();
     let mut sync_ui_state = crate::ui::sync::use_provide_sync_ui_state();
     let extension_popup_state = use_provide_extension_popup_state();
@@ -592,6 +591,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                         WindowInboxMsg::LinkToHighlight { tab_id, enabled } => {
                             menu_state.set_link_to_highlight_enabled(tab_id, enabled);
                         }
+                        WindowInboxMsg::ContextMenuLinkText { tab_id, url, text } => {
+                            menu_state.set_link_text(tab_id, &url, &text);
+                        }
                         WindowInboxMsg::ExtensionPopupSize { view_id, width, height } => {
                             extension_popup_state.resize_popup(view_id, width, height);
                         }
@@ -945,15 +947,11 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                         space_editing_state.open_live_icon_picker(*space_id, Some((sidebar_w + 10.0, 86.0)));
                     }
                 }
-                ViewRequest::SpaceDeleteConfirm {
-                    space_id,
-                    space_name,
-                    tab_count,
-                } => {
+                ViewRequest::Confirm { prompt } => {
                     menu_state.close_all();
                     address_bar_state.close();
                     address_bar_state.close_site_panel();
-                    space_editing_state.open_delete_confirm(*space_id, space_name.clone(), *tab_count);
+                    confirm_state.ask((**prompt).clone());
                 }
                 ViewRequest::SpaceRoutingEdit { rule_id } => {
                     if let Some(rule) = stub_core.model().space_routing.rules.iter().find(|r| r.id == *rule_id) {
@@ -1310,6 +1308,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                         pos,
                     );
                 }
+                ViewRequest::TabSelect { tab_ids } => sidebar_state.select_tabs(tab_ids.clone()),
                 ViewRequest::FolderMenu { folder_id } => {
                     address_bar_state.close();
                     address_bar_state.close_site_panel();
@@ -1362,31 +1361,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                 .active_tab
                                 .map(|tid| hub_adapter.session_history_items(tid, direction))
                                 .unwrap_or_default();
-                            let items: Vec<zendia_browser_core::menus::ResolvedMenuItem> = if history_entries.is_empty()
-                            {
-                                vec![
-                                    zendia_browser_core::menus::ResolvedMenuItem::action(
-                                        "history.empty",
-                                        "No history entries",
-                                        "",
-                                    )
-                                    .with_enabled(false),
-                                ]
-                            } else {
-                                history_entries
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(idx, (step, url))| {
-                                        let mut entry = zendia_browser_core::menus::ResolvedMenuItem::action(
-                                            format!("history.step.{idx}"),
-                                            url,
-                                            "navigation.history_step",
-                                        );
-                                        entry.command_args = vec![("step".to_string(), step.to_string())];
-                                        entry
-                                    })
-                                    .collect()
-                            };
+                            let items = zendia_browser_core::history::build_history_steps_menu(&history_entries);
                             menu_state.open_context_menu(crate::ui::chrome::menus::OpenContextMenu {
                                 position: pos,
                                 items,
@@ -1572,7 +1547,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                 if let Some(dl) = model.downloads.iter().find(|d| d.id == DownloadId(id)) {
                                     menu_state.open_context_menu(crate::ui::chrome::menus::OpenContextMenu {
                                         position: pos,
-                                        items: zendia_browser_core::downloads::build_download_context_menu(dl),
+                                        items: zendia_browser_core::downloads::build_download_context_menu_with_queues(
+                                            dl,
+                                            &model.download_queues.names(),
+                                        ),
                                         tab_id: None,
                                         open_submenu: None,
                                     });
@@ -1618,50 +1596,19 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                     FolderId(id),
                                     pos,
                                 );
-                            } else if let Some(id) = key.strip_prefix("rule:").and_then(|s| s.parse::<u64>().ok())
-                                && let Some((idx, rule)) = model
-                                    .space_routing
-                                    .rules
-                                    .iter()
-                                    .enumerate()
-                                    .find(|(_, r)| r.id == SpaceRouteId(id))
-                            {
-                                use zendia_browser_core::menus::ResolvedMenuItem;
-                                let mut edit =
-                                    ResolvedMenuItem::action("route.edit", "Edit Route", "space_routing.start_edit");
-                                edit.command_args = vec![("rule_id".to_string(), rule.id.0.to_string())];
-                                let mut copy = ResolvedMenuItem::action("route.copy", "Copy Link", "page.copy_link");
-                                copy.command_args = vec![("url".to_string(), rule.pattern.clone())];
-                                let mut items = vec![edit, copy];
-                                if idx > 0 {
-                                    let mut up =
-                                        ResolvedMenuItem::action("route.up", "Move Up", "space_routing.reorder");
-                                    up.command_args = vec![
-                                        ("rule_id".to_string(), rule.id.0.to_string()),
-                                        ("index".to_string(), (idx - 1).to_string()),
-                                    ];
-                                    items.push(up);
+                            } else if let Some(id) = key.strip_prefix("rule:").and_then(|s| s.parse::<u64>().ok()) {
+                                let items = zendia_browser_core::space_routing::build_route_context_menu(
+                                    &model.space_routing.rules,
+                                    SpaceRouteId(id),
+                                );
+                                if !items.is_empty() {
+                                    menu_state.open_context_menu(crate::ui::chrome::menus::OpenContextMenu {
+                                        position: pos,
+                                        items,
+                                        tab_id: None,
+                                        open_submenu: None,
+                                    });
                                 }
-                                if idx + 1 < model.space_routing.rules.len() {
-                                    let mut down =
-                                        ResolvedMenuItem::action("route.down", "Move Down", "space_routing.reorder");
-                                    down.command_args = vec![
-                                        ("rule_id".to_string(), rule.id.0.to_string()),
-                                        ("index".to_string(), (idx + 1).to_string()),
-                                    ];
-                                    items.push(down);
-                                }
-                                items.push(ResolvedMenuItem::separator("route.sep"));
-                                let mut del =
-                                    ResolvedMenuItem::action("route.delete", "Delete Route", "space_routing.delete");
-                                del.command_args = vec![("rule_id".to_string(), rule.id.0.to_string())];
-                                items.push(del);
-                                menu_state.open_context_menu(crate::ui::chrome::menus::OpenContextMenu {
-                                    position: pos,
-                                    items,
-                                    tab_id: None,
-                                    open_submenu: None,
-                                });
                             }
                         }
                         LibraryVimAction::Delete => {
@@ -2405,6 +2352,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 || share_state.is_open()
                 || sync_ui_state.has_open_overlay()
                 || space_editing_state.has_modal_open()
+                || confirm_state.is_open()
                 || core.model().peek().pending_extension_prompt.is_some()
             {
                 return;
@@ -2690,7 +2638,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         .child(crate::ui::downloads::video_panel::VideoPanelLayer)
         .child(GradientGeneratorOverlay)
         .child(SpaceIconPickerOverlay)
-        .child(SpaceDeleteConfirmOverlay)
+        .child(crate::ui::confirm::ConfirmOverlay)
         .child(ShareConfirmOverlay)
         .child(crate::ui::sync::SyncOverlayLayer)
         .child(crate::ui::import::ImportDialogOverlay)

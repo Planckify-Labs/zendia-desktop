@@ -7,10 +7,11 @@
 //! A split group in the sidebar: one row holding a chip per pane, as Zen draws it.
 
 use crate::ui::chrome::layout::ChromePalette;
-use crate::ui::chrome::menus::{open_tab_context_menu, try_use_menu_state};
+use crate::ui::chrome::menus::{open_tab_context_menu, open_tab_context_menu_for_tabs, try_use_menu_state};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::chrome::sidebar::row_places::try_use_row_places;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
+use crate::ui::chrome::sidebar::tab_row::{selected_tab_background, selected_tab_border};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{Icon, IconSize, use_interactive_feedback};
 use crate::ui::theme::{ThemeRole, use_theme};
@@ -23,6 +24,23 @@ use zendia_browser_core::model::{SplitGroup, Tab, TabId};
 
 const ROW_HEIGHT: f32 = 36.0;
 const DRAG_THRESHOLD_PX: f32 = 6.0;
+/// The space between the row's edge and its chips.
+const ROW_PADDING: f32 = 3.0;
+const CHIP_RADIUS: f32 = 6.0;
+
+/// The corners of chip `index` of `count` in a row whose own corners are `row_radius`: the first and the last chip follow
+/// the row's corners, and corners that face another chip stay small.
+fn chip_corners(index: usize, count: usize, row_radius: f32, stacked: bool) -> CornerRadius {
+    let outer = (row_radius - ROW_PADDING).max(0.0);
+    let inner = CHIP_RADIUS.min(outer);
+    let start = if index == 0 { outer } else { inner };
+    let end = if index + 1 == count { outer } else { inner };
+    if stacked {
+        CornerRadius::new(start, start, end, end)
+    } else {
+        CornerRadius::new(start, end, end, start)
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub struct SplitGroupRow {
@@ -46,6 +64,7 @@ impl Component for SplitGroupRow {
         } else {
             Color::from_argb(26, 0, 0, 0)
         };
+        let row_radius = if self.collapsed && self.floating { 18.0 } else { 8.0 };
         let mut chips: Vec<Element> = Vec::with_capacity(self.tabs.len() * 2);
         for (idx, tab) in self.tabs.iter().enumerate() {
             let this_active = Some(tab.id) == self.active_tab;
@@ -75,6 +94,7 @@ impl Component for SplitGroupRow {
                     group_active,
                     collapsed: self.collapsed,
                     allow_close_btn: self.tabs.len() <= 2,
+                    corners: chip_corners(idx, self.tabs.len(), row_radius, self.collapsed),
                 }
                 .into_element(),
             );
@@ -97,13 +117,9 @@ impl Component for SplitGroupRow {
         };
 
         let row = rect()
-            .padding(Gaps::new_all(3.0))
+            .padding(Gaps::new_all(ROW_PADDING))
             .spacing(3.0)
-            .corner_radius(CornerRadius::new_all(if self.collapsed && self.floating {
-                18.0
-            } else {
-                8.0
-            }))
+            .corner_radius(CornerRadius::new_all(row_radius))
             .background(bg)
             .border(border)
             .a11y_role(AccessibilityRole::Group)
@@ -145,6 +161,7 @@ struct SplitGroupChip {
     group_active: bool,
     collapsed: bool,
     allow_close_btn: bool,
+    corners: CornerRadius,
 }
 
 impl Component for SplitGroupChip {
@@ -157,6 +174,7 @@ impl Component for SplitGroupChip {
         let mut close_hovered = use_state(|| false);
         let mut press_origin = use_state(|| None::<(f32, f32)>);
         let tab_id = self.tab.id;
+        let is_selected = sidebar_state.is_some_and(|state| state.is_tab_selected(tab_id));
         let drag_title = self.tab.display_title();
         let drag_favicon = self.tab.favicon.clone();
         let drag_favicon_image = self.tab.favicon_image.clone();
@@ -250,6 +268,9 @@ impl Component for SplitGroupChip {
                     Color::from_argb(26, 0, 0, 0),
                 )
             }
+        } else if is_selected {
+            let fill = selected_tab_background(&theme);
+            (fill, fill, Color::TRANSPARENT)
         } else if self.group_active {
             (
                 theme.rgba(ThemeRole::Text).with_alpha(0.04).to_color(),
@@ -265,6 +286,15 @@ impl Component for SplitGroupChip {
         };
         let press_bg = theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color();
         let bg = feedback.background(rest_bg, hover_bg, press_bg);
+
+        let border = if is_selected {
+            selected_tab_border(&theme, self.active)
+        } else {
+            Border::new()
+                .width(if self.active { 1.0 } else { 0.0 })
+                .alignment(BorderAlignment::Inner)
+                .fill(chip_border)
+        };
 
         let menu_core = core.clone();
         let close_core = core.clone();
@@ -289,6 +319,9 @@ impl Component for SplitGroupChip {
                 .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                 .on_press(move |e: Event<PressEventData>| {
                     e.stop_propagation();
+                    if sidebar_state.is_some_and(|state| state.close_selection_with(tab_id, &close_core)) {
+                        return;
+                    }
                     close_core.invoke_or_log(Command::TabClose {
                         tab_id: Some(tab_id),
                         force: false,
@@ -300,14 +333,9 @@ impl Component for SplitGroupChip {
         let chip = rect()
             .height(Size::fill())
             .padding(Gaps::new(0.0, 6.0, 0.0, 6.0))
-            .corner_radius(CornerRadius::new_all(6.0))
+            .corner_radius(self.corners)
             .background(bg)
-            .border(
-                Border::new()
-                    .width(if self.active { 1.0 } else { 0.0 })
-                    .alignment(BorderAlignment::Inner)
-                    .fill(chip_border),
-            )
+            .border(border)
             .scale(feedback.scale())
             .cursor(CursorIcon::Pointer)
             .direction(Direction::Horizontal)
@@ -329,6 +357,12 @@ impl Component for SplitGroupChip {
             .on_global_pointer_move(on_global_pointer_move)
             .on_global_pointer_up(on_global_pointer_up)
             .on_press(move |_| {
+                let handled = sidebar_state.is_some_and(|state| {
+                    state.suppress_context_menu_after_drag_abort() || state.select_on_click(tab_id, &core)
+                });
+                if handled {
+                    return;
+                }
                 core.invoke_or_log(Command::TabActivate { tab_id });
             })
             .on_mouse_down(move |e: Event<MouseEventData>| {
@@ -345,7 +379,10 @@ impl Component for SplitGroupChip {
                     if let Some(menu_state) = &menu_state {
                         let model = menu_core.model().peek().clone();
                         let position = (e.global_location.x as f32, e.global_location.y as f32);
-                        open_tab_context_menu(menu_state, &model, tab_id, position);
+                        match sidebar_state.and_then(|state| state.selection_with(tab_id, &model)) {
+                            Some(tabs) => open_tab_context_menu_for_tabs(menu_state, &model, &tabs, position),
+                            None => open_tab_context_menu(menu_state, &model, tab_id, position),
+                        }
                     }
                 } else if e.button == Some(MouseButton::Middle) {
                     e.stop_propagation();
@@ -385,5 +422,24 @@ impl Component for SplitGroupChip {
 
     fn render_key(&self) -> DiffKey {
         DiffKey::from(&self.tab.id.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_and_last_chip_follow_the_rows_corners() {
+        // Narrow floating sidebar: three chips one above the other in a very round row.
+        let stacked = |index| chip_corners(index, 3, 18.0, true);
+        assert_eq!(stacked(0), CornerRadius::new(15.0, 15.0, 6.0, 6.0));
+        assert_eq!(stacked(1), CornerRadius::new_all(6.0));
+        assert_eq!(stacked(2), CornerRadius::new(6.0, 6.0, 15.0, 15.0));
+        // Side by side, the ends are left and right.
+        assert_eq!(chip_corners(0, 2, 18.0, false), CornerRadius::new(15.0, 6.0, 6.0, 15.0));
+        assert_eq!(chip_corners(1, 2, 18.0, false), CornerRadius::new(6.0, 15.0, 15.0, 6.0));
+        // A row with small corners: no corner of a chip is rounder than the row allows.
+        assert_eq!(chip_corners(0, 2, 8.0, false), CornerRadius::new_all(5.0));
     }
 }

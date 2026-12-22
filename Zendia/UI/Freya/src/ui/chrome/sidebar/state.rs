@@ -10,12 +10,14 @@
 //! [`zendia_browser_core`].
 
 use crate::ui::chrome::menus::AnchorRect;
+use crate::ui::core_view::CoreView;
 use crate::ui::kit::TooltipKeepClear;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, motion};
 use freya::prelude::*;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use zendia_browser_core::model::{FolderId, SpaceId, TabId, TabMoveTarget};
+use zendia_browser_core::commands::Command;
+use zendia_browser_core::model::{BrowserModel, FolderId, SpaceId, TabId, TabMoveTarget};
 use zendia_browser_core::split::DropZone;
 
 /// Where a dragged tab lands when it is released over the page: beside `target_tab`'s pane, on side `zone`.
@@ -303,23 +305,12 @@ impl SidebarViewState {
         self.selected_tabs.read().contains(&tab_id)
     }
 
-    /// Toggles `tab_id` in the multi-selection set (`Ctrl+Click`), seeding with `active_tab` if starting fresh.
-    pub fn toggle_tab_selection(&self, tab_id: TabId, active_tab: Option<TabId>) {
+    /// Adds `tab_id` to the multi-selection set, or takes it out (`Ctrl+Click`). The active tab is in the set only when
+    /// it was clicked too.
+    pub fn toggle_tab_selection(&self, tab_id: TabId) {
         let mut selected = self.selected_tabs;
         let mut anchor = self.selection_anchor;
-        let mut list = selected.peek().clone();
-        if list.is_empty()
-            && let Some(active) = active_tab
-            && active != tab_id
-        {
-            list.push(active);
-        }
-        if let Some(pos) = list.iter().position(|id| *id == tab_id) {
-            list.remove(pos);
-        } else {
-            list.push(tab_id);
-        }
-        selected.set(list);
+        toggle_in_selection(&mut selected.write(), tab_id);
         anchor.set(Some(tab_id));
     }
 
@@ -333,6 +324,56 @@ impl SidebarViewState {
         if anchor_state.peek().is_none() {
             anchor_state.set(Some(anchor));
         }
+    }
+
+    /// A left click on `tab_id` in the tab list. With Ctrl or Shift held it changes the selection and returns true;
+    /// otherwise it clears the selection, and the click is the row's own.
+    pub fn select_on_click(&self, tab_id: TabId, core: &CoreView) -> bool {
+        let (ctrl, shift) = match crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id()) {
+            Some(mods) => (mods.contains(Modifiers::CONTROL), mods.contains(Modifiers::SHIFT)),
+            None => (*self.ctrl_held.peek(), *self.shift_held.peek()),
+        };
+        if ctrl {
+            self.toggle_tab_selection(tab_id);
+        } else if shift {
+            let (active_tab, ordered) = {
+                let model = core.model().peek();
+                let ordered = model
+                    .active_space
+                    .map(|space| model.ordered_vertical_tab_ids_in_space(space))
+                    .unwrap_or_default();
+                (model.active_tab, ordered)
+            };
+            self.select_tab_range(tab_id, active_tab, &ordered);
+        } else {
+            self.clear_tab_selection();
+        }
+        ctrl || shift
+    }
+
+    /// The selected tabs a right click on `tab_id` is for, in the sidebar's order, or `None` when it is for that tab
+    /// alone: it is not selected, or nothing else is.
+    pub fn selection_with(&self, tab_id: TabId, model: &BrowserModel) -> Option<Vec<TabId>> {
+        selected_tabs_for_menu(self.selected_tabs.peek().clone(), tab_id, model)
+    }
+
+    /// The close button of `tab_id`: closes every selected tab when it is one of several, and returns whether it did.
+    pub fn close_selection_with(&self, tab_id: TabId, core: &CoreView) -> bool {
+        let selected = self.selected_tabs.peek().clone();
+        if selected.len() < 2 || !selected.contains(&tab_id) {
+            return false;
+        }
+        self.clear_tab_selection();
+        core.invoke_or_log(Command::TabCloseMultiple { tab_ids: selected });
+        true
+    }
+
+    /// Selects exactly `tab_ids` (Select All Tabs).
+    pub fn select_tabs(&self, tab_ids: Vec<TabId>) {
+        let mut selected = self.selected_tabs;
+        let mut anchor = self.selection_anchor;
+        anchor.set_if_modified(tab_ids.first().copied());
+        selected.set(tab_ids);
     }
 
     /// Clears the multi-tab selection set.
@@ -715,6 +756,45 @@ pub fn alt_scroll_space_step(delta: f64, source: WheelSource, acc: &mut f64) -> 
     }
 }
 
+fn toggle_in_selection(selected: &mut Vec<TabId>, tab_id: TabId) {
+    match selected.iter().position(|id| *id == tab_id) {
+        Some(index) => {
+            selected.remove(index);
+        }
+        None => selected.push(tab_id),
+    }
+}
+
+/// See [`SidebarViewState::selection_with`].
+fn selected_tabs_for_menu(mut selected: Vec<TabId>, tab_id: TabId, model: &BrowserModel) -> Option<Vec<TabId>> {
+    // Tabs closed since they were selected don't count.
+    selected.retain(|id| model.tab(*id).is_some());
+    if selected.len() < 2 || !selected.contains(&tab_id) {
+        return None;
+    }
+    let ordered = model
+        .active_space
+        .map(|space| model.ordered_vertical_tab_ids_in_space(space))
+        .unwrap_or_default();
+    let mut tabs: Vec<TabId> = ordered.into_iter().filter(|id| selected.contains(id)).collect();
+    for id in selected {
+        if !tabs.contains(&id) {
+            tabs.push(id);
+        }
+    }
+    // The menu takes its folder from the first tab, so with tabs of several places that is the clicked one.
+    let folder_of = |id: TabId| model.tab(id).and_then(|tab| tab.folder_id);
+    let same_folder = folder_of(tabs[0]).is_some_and(|folder| tabs.iter().all(|id| folder_of(*id) == Some(folder)));
+    if !same_folder
+        && folder_of(tab_id).is_some()
+        && let Some(index) = tabs.iter().position(|id| *id == tab_id)
+    {
+        tabs.remove(index);
+        tabs.insert(0, tab_id);
+    }
+    Some(tabs)
+}
+
 /// Computes the inclusive slice of tab IDs between `anchor` and `target` in sidebar display order.
 pub fn compute_tab_selection_range(ordered: &[TabId], anchor: TabId, target: TabId) -> Vec<TabId> {
     let Some(a) = ordered.iter().position(|id| *id == anchor) else {
@@ -845,6 +925,16 @@ pub fn favicon_badge_colors(favicon: Option<&str>, theme: &ResolvedTheme) -> (Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_click_selects_only_the_clicked_tabs() {
+        let mut selected = Vec::new();
+        toggle_in_selection(&mut selected, TabId(3));
+        toggle_in_selection(&mut selected, TabId(5));
+        assert_eq!(selected, vec![TabId(3), TabId(5)]);
+        toggle_in_selection(&mut selected, TabId(3));
+        assert_eq!(selected, vec![TabId(5)]);
+    }
 
     #[test]
     fn compute_tab_selection_range_handles_forward_and_backward() {

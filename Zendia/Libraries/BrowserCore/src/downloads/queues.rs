@@ -143,6 +143,11 @@ fn is_running(d: &Download) -> bool {
 }
 
 impl QueueState {
+    /// The queues' ids and names, in order, for menus.
+    pub fn names(&self) -> Vec<(String, String)> {
+        self.queues.iter().map(|q| (q.id.clone(), q.name.clone())).collect()
+    }
+
     pub fn queue(&self, id: &str) -> Option<&Queue> {
         self.queues.iter().find(|q| q.id == id)
     }

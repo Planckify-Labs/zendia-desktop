@@ -63,6 +63,7 @@ view_traverse_the_history_by_delta
 view_toggle_page_mute_state
 view_request_close
 view_inspect_context_menu_element
+view_copy_context_menu_image
 view_do_context_menu_media_action
 view_download_url
 view_select_dropdown_closed

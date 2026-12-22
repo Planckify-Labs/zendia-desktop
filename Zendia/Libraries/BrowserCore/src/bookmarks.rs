@@ -165,7 +165,8 @@ pub fn build_bookmark_context_menu(bookmark: &Bookmark) -> Vec<ResolvedMenuItem>
     vec![
         ResolvedMenuItem::action("library.bookmark.open_new_tab", "Open in New Tab", "bookmark.open")
             .with_arg("bookmark_id", id.clone())
-            .with_arg("new_tab", "true"),
+            .with_arg("new_tab", "true")
+            .with_icon("new-tab"),
         ResolvedMenuItem::action(
             "library.bookmark.open_background",
             "Open in Background Tab",
@@ -173,17 +174,21 @@ pub fn build_bookmark_context_menu(bookmark: &Bookmark) -> Vec<ResolvedMenuItem>
         )
         .with_arg("bookmark_id", id.clone())
         .with_arg("new_tab", "true")
-        .with_arg("in_background", "true"),
+        .with_arg("in_background", "true")
+        .with_icon("background-tab"),
         ResolvedMenuItem::action("library.bookmark.open_here", "Open in This Tab", "bookmark.open")
             .with_arg("bookmark_id", id.clone())
-            .with_arg("new_tab", "false"),
+            .with_arg("new_tab", "false")
+            .with_icon("go"),
         ResolvedMenuItem::separator("library.bookmark.sep.1"),
         ResolvedMenuItem::action("library.bookmark.copy", "Copy Link", "page.copy_link")
-            .with_arg("url", bookmark.url.clone()),
+            .with_arg("url", bookmark.url.clone())
+            .with_icon("link"),
         ResolvedMenuItem::separator("library.bookmark.sep.2"),
         ResolvedMenuItem::action("library.bookmark.remove", "Remove Bookmark", "bookmark.remove")
             .with_arg("bookmark_id", id)
-            .with_arg("undoable", "true"),
+            .with_arg("undoable", "true")
+            .with_icon("delete"),
     ]
 }
 
@@ -196,7 +201,8 @@ pub fn build_bookmark_folder_context_menu(folder: &BookmarkFolderRow) -> Vec<Res
             "bookmark.folder.create",
         )
         .with_arg("parent", folder.id.to_string())
-        .with_arg("title", "New Folder"),
+        .with_arg("title", "New Folder")
+        .with_icon("new-folder"),
     ];
     if !folder.is_root {
         items.push(ResolvedMenuItem::separator("library.bookmark_folder.sep"));
@@ -206,7 +212,8 @@ pub fn build_bookmark_folder_context_menu(folder: &BookmarkFolderRow) -> Vec<Res
                 "Remove Folder",
                 "bookmark.folder.remove",
             )
-            .with_arg("folder_id", folder.id.to_string()),
+            .with_arg("folder_id", folder.id.to_string())
+            .with_icon("delete"),
         );
     }
     items

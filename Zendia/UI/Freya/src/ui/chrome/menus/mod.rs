@@ -9,6 +9,7 @@
 pub mod app_menu;
 pub mod context_menu;
 pub mod extensions_menu;
+pub(crate) mod row_icon;
 pub mod select_dropdown;
 pub mod state;
 
@@ -251,6 +252,7 @@ pub fn open_hub_context_menu(
         })),
         webchat_ask_menu_hidden: !model.settings.webchat_ask_menu,
         webchat_active_language: model.webchat_recent_languages.first().cloned(),
+        // The page tells it once the menu is open (`WindowInboxMsg::ContextMenuLinkText`).
         link_text: None,
         sync_signed_in: model.sync.status == zendia_browser_core::sync::SyncAccountStatus::SignedIn,
         sync_devices: model

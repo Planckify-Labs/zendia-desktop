@@ -25,7 +25,18 @@ impl StubBackend {
     ) -> CommandResult {
         let name = command.name().to_string();
         match command {
-            Command::SplitTabs { tab_ids, direction } => self.split_tabs(&name, tab_ids, direction, None),
+            Command::SplitTabs { tab_ids, direction } => {
+                let first = tab_ids.first().copied();
+                self.split_tabs(&name, tab_ids.clone(), direction, None)?;
+                // Shown at once, as every split is: tabs split from the sidebar may not include the current one.
+                let current = self.lock().model.active_tab;
+                match first {
+                    Some(first) if !current.is_some_and(|tab| tab_ids.contains(&tab)) => {
+                        self.activate(first, tab_source.as_ref())
+                    }
+                    _ => Ok(()),
+                }
+            }
             Command::SplitNewEmpty => {
                 let anchor = self.resolve_target_tab(None, &name)?;
                 let new_tab = self.open_tab_for(&name, None, anchor, tab_source.as_ref())?;
@@ -752,6 +763,23 @@ mod tests {
             Some(vec![ids[0], ids[1]])
         );
         assert!(model.tab(ids[0]).unwrap().split_group_id.is_some());
+    }
+
+    #[test]
+    fn splitting_other_tabs_shows_them_and_keeps_the_current_one_when_it_is_split() {
+        let (core, ids) = core_with_tabs(4);
+        let split = |a: usize, b: usize| {
+            core.invoke(Command::SplitTabs {
+                tab_ids: vec![ids[a], ids[b]],
+                direction: SplitDirection::Horizontal,
+            })
+            .unwrap();
+        };
+        core.invoke(Command::TabActivate { tab_id: ids[1] }).unwrap();
+        split(0, 1);
+        assert_eq!(core.model().active_tab, Some(ids[1]));
+        split(2, 3);
+        assert_eq!(core.model().active_tab, Some(ids[2]));
     }
 
     #[test]

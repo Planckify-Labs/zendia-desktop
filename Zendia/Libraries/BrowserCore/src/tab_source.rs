@@ -188,6 +188,10 @@ pub trait TabSource: Send + Sync {
     fn inspect_element(&self, _tab_id: TabId) -> CommandResult {
         Err(CommandError::BackendUnavailable("inspect_element".to_string()))
     }
+    /// Copies the image the page's context menu was opened on: the page puts its pixels on the clipboard.
+    fn copy_context_menu_image(&self, _tab_id: TabId) -> CommandResult {
+        Err(CommandError::BackendUnavailable("copy_context_menu_image".to_string()))
+    }
     fn cut_selection(&self, _tab_id: TabId) -> CommandResult {
         Err(CommandError::BackendUnavailable("cut_selection".to_string()))
     }

@@ -7,14 +7,16 @@
 //! Tab, space, URL, find, layout, theme, notification, extension, session, and window actions of the vim profile.
 
 use crate::commands::{Command, CommandDescriptor, CommandError};
+use crate::model::{SpaceId, TabId};
 
 /// Tab, space, page, and window-level actions invoked by vim keymaps (and available to the palette/agents).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabAction {
     /// Switch to the most recently used other tab in the active space (`<leader>bb`, `<leader>\``).
     TabAlternate,
-    /// Close all other unpinned tabs in the active space (`<leader>bo`).
-    TabCloseOthers,
+    /// Close all other unpinned tabs in the space of the tabs in `keep` (`<leader>bo`, the tab menu). An empty `keep`
+    /// keeps the active tab.
+    TabCloseOthers { keep: Vec<TabId> },
     /// Close all unpinned tabs after the active tab in the active space (`<leader>br`).
     TabCloseRight,
     /// Close all unpinned tabs before the active tab in the active space (`<leader>bl`).
@@ -25,6 +27,22 @@ pub enum TabAction {
     TabMoveNext,
     /// Move the active tab one step backward within its section (`[B`).
     TabMovePrev,
+    /// Move tabs to the start of the section each is in: Essentials, pinned tabs, a folder, or the space's tabs. No
+    /// tabs means the active tab, as for the three actions below.
+    TabMoveToStart { tab_ids: Vec<TabId> },
+    /// Move tabs to the end of the section each is in.
+    TabMoveToEnd { tab_ids: Vec<TabId> },
+    /// Move tabs to one new window.
+    TabMoveToNewWindow { tab_ids: Vec<TabId> },
+    /// Bookmark the pages of `tab_ids` that have no bookmark yet.
+    TabBookmark { tab_ids: Vec<TabId> },
+    /// Select every tab the sidebar lists in the active space.
+    TabSelectAll,
+    /// Run one single-tab command on each of `tab_ids`: the tab menu's rows when several tabs are selected.
+    TabEach {
+        tab_ids: Vec<TabId>,
+        commands: Vec<Command>,
+    },
     /// Reopen the most recently closed tab (`u`).
     TabReopenClosed,
     /// Open the tab picker (`<leader>bj`).
@@ -37,8 +55,8 @@ pub enum TabAction {
     SpaceFirst,
     /// Switch to the last space (`<leader><Tab>l`).
     SpaceLast,
-    /// Close/delete the active space (`<leader><Tab>d` without `space_id`).
-    SpaceCloseActive,
+    /// Delete a space, asking first when it has tabs: the active one (`<leader><Tab>d`) without `space_id`.
+    SpaceClose { space_id: Option<SpaceId> },
     /// Start renaming the active space (`<leader><Tab>r` without `space_id`).
     SpaceRenameActive,
     /// Open the icon picker for the active space (`<leader><Tab>i` without `space_id`).
@@ -109,19 +127,25 @@ impl TabAction {
     pub fn name(&self) -> &'static str {
         match self {
             Self::TabAlternate => "tab.alternate",
-            Self::TabCloseOthers => "tab.close_others",
+            Self::TabCloseOthers { .. } => "tab.close_others",
             Self::TabCloseRight => "tab.close_right",
             Self::TabCloseLeft => "tab.close_left",
             Self::TabCloseUnpinned => "tab.close_unpinned",
             Self::TabMoveNext => "tab.move_next",
             Self::TabMovePrev => "tab.move_prev",
+            Self::TabMoveToStart { .. } => "tab.move_to_start",
+            Self::TabMoveToEnd { .. } => "tab.move_to_end",
+            Self::TabMoveToNewWindow { .. } => "tab.move_to_new_window",
+            Self::TabBookmark { .. } => "tab.bookmark",
+            Self::TabSelectAll => "tab.select_all",
+            Self::TabEach { .. } => "tabs.each",
             Self::TabReopenClosed => "tab.reopen_closed",
             Self::TabPick => "tab.pick",
             Self::TabMoveToFolderPick => "tab.move_to_folder_pick",
             Self::TabMenu => "tab.menu",
             Self::SpaceFirst => "space.first",
             Self::SpaceLast => "space.last",
-            Self::SpaceCloseActive => "space.close",
+            Self::SpaceClose { .. } => "space.close",
             Self::SpaceRenameActive => "space.rename",
             Self::SpaceIconActive => "space.icon",
             Self::SpaceThemeActive => "space.theme",
@@ -184,16 +208,90 @@ pub fn parent_url(raw: &str) -> Option<String> {
     Some(format!("{origin}{}", &stripped[..=last_slash]))
 }
 
+/// The tabs named by a `tab_ids` list or a `tab_id`, or none when a command names neither.
+fn parse_tab_ids(name: &str, args: &[(String, String)]) -> Result<Vec<TabId>, CommandError> {
+    let Some((key, raw)) = args
+        .iter()
+        .find(|(key, _)| key == "tab_ids")
+        .or_else(|| args.iter().find(|(key, _)| key == "tab_id"))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut tab_ids = Vec::new();
+    for part in raw.split(',') {
+        let id = part
+            .trim()
+            .parse()
+            .map(TabId)
+            .map_err(|_| CommandError::InvalidArgument {
+                command: name.to_string(),
+                message: format!("argument `{key}` has a bad entry: `{part}`"),
+            })?;
+        if !tab_ids.contains(&id) {
+            tab_ids.push(id);
+        }
+    }
+    Ok(tab_ids)
+}
+
+/// Parses `tabs.each`: `command` runs once for each of `tab_ids`, with that `tab_id` and the other arguments.
+fn parse_tab_each(name: &str, args: &[(String, String)]) -> Result<TabAction, CommandError> {
+    let missing = |argument: &str| CommandError::InvalidArgument {
+        command: name.to_string(),
+        message: format!("missing argument `{argument}`"),
+    };
+    let (_, command) = args
+        .iter()
+        .find(|(key, _)| key == "command")
+        .ok_or_else(|| missing("command"))?;
+    let tab_ids = parse_tab_ids(name, args)?;
+    if tab_ids.is_empty() {
+        return Err(missing("tab_ids"));
+    }
+    let shared: Vec<(String, String)> = args
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "command" | "tab_ids" | "tab_id"))
+        .cloned()
+        .collect();
+    let mut commands = Vec::with_capacity(tab_ids.len());
+    for tab_id in &tab_ids {
+        let mut each = shared.clone();
+        each.push(("tab_id".to_string(), tab_id.0.to_string()));
+        let parsed = Command::from_name_and_args(command, &each)?;
+        if matches!(parsed, Command::Custom { .. }) {
+            return Err(CommandError::UnknownCommand(command.clone()));
+        }
+        commands.push(parsed);
+    }
+    Ok(TabAction::TabEach { tab_ids, commands })
+}
+
 /// Parses the commands of this module, or returns `None` for a name it does not own.
 pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Command>, CommandError> {
     let action = match name {
         "tab.alternate" => TabAction::TabAlternate,
-        "tab.close_others" => TabAction::TabCloseOthers,
+        "tab.close_others" => TabAction::TabCloseOthers {
+            keep: parse_tab_ids(name, args)?,
+        },
         "tab.close_right" => TabAction::TabCloseRight,
         "tab.close_left" => TabAction::TabCloseLeft,
         "tab.close_unpinned" => TabAction::TabCloseUnpinned,
         "tab.move_next" => TabAction::TabMoveNext,
         "tab.move_prev" => TabAction::TabMovePrev,
+        "tab.move_to_start" => TabAction::TabMoveToStart {
+            tab_ids: parse_tab_ids(name, args)?,
+        },
+        "tab.move_to_end" => TabAction::TabMoveToEnd {
+            tab_ids: parse_tab_ids(name, args)?,
+        },
+        "tab.move_to_new_window" => TabAction::TabMoveToNewWindow {
+            tab_ids: parse_tab_ids(name, args)?,
+        },
+        "tab.bookmark" => TabAction::TabBookmark {
+            tab_ids: parse_tab_ids(name, args)?,
+        },
+        "tab.select_all" => TabAction::TabSelectAll,
+        "tabs.each" => parse_tab_each(name, args)?,
         "tab.reopen_closed" => TabAction::TabReopenClosed,
         "tab.pick" => TabAction::TabPick,
         "tab.move_to_folder_pick" => TabAction::TabMoveToFolderPick,
@@ -304,6 +402,26 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
             "tab.move_prev",
             "Move Tab Prev",
             "Move the active tab one position backward",
+        ),
+        (
+            "tab.move_to_start",
+            "Move Tab to Start",
+            "Move the active tab to the start of its section",
+        ),
+        (
+            "tab.move_to_end",
+            "Move Tab to End",
+            "Move the active tab to the end of its section",
+        ),
+        (
+            "tab.move_to_new_window",
+            "Move Tab to New Window",
+            "Move the active tab to a new window",
+        ),
+        (
+            "tab.select_all",
+            "Select All Tabs",
+            "Select every tab the sidebar lists in the active space",
         ),
         (
             "tab.reopen_closed",

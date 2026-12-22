@@ -1043,6 +1043,18 @@ impl Web_Clipboard_SystemClipboardItem {
         })
     }
 
+    /// The item's image, as the bytes of a PNG file.
+    pub fn png_of(&self) -> Option<Vec<u8>> {
+        self.system_clipboard_representations
+            .iter()
+            .find_map(|each| match &each.data {
+                Web_Clipboard_SystemClipboardData::Bytes(bytes) if each.name.as_bytes() == b"image/png" => {
+                    Some(bytes.0.clone())
+                }
+                _ => None,
+            })
+    }
+
     /// Clones all byte-backed MIME representations (`text/html`, `text/plain`, etc.) so rich copies survive round-trips.
     pub fn clone_bytes_only(&self) -> Self {
         Self {

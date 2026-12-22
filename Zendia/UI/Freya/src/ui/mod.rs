@@ -8,6 +8,7 @@
 
 pub mod agent;
 pub mod chrome;
+pub mod confirm;
 pub mod core_view;
 pub mod devtools;
 pub mod dnd;

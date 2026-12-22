@@ -923,11 +923,26 @@ pub fn build_download_context_menu_with_queues(
     items
 }
 
+/// Builds the menu of queues to move `downloads` to, from the bar shown while several are selected.
+pub fn build_queue_picker_menu(downloads: &[DownloadId], queues: &[(String, String)]) -> Vec<ResolvedMenuItem> {
+    let ids: Vec<String> = downloads.iter().map(|id| id.0.to_string()).collect();
+    let ids = format!("[{}]", ids.join(","));
+    queues
+        .iter()
+        .map(|(id, name)| {
+            ResolvedMenuItem::action(format!("bulk.queue.{id}"), name, "download.queue.assign")
+                .with_arg("download_ids", ids.clone())
+                .with_arg("queue_id", id)
+                .with_icon("queue")
+        })
+        .collect()
+}
+
 /// Builds the context menu opened by right-clicking the Downloads tab in the library rail.
 pub fn build_downloads_tab_context_menu() -> Vec<ResolvedMenuItem> {
     let mut clear_all = ResolvedMenuItem::action(
         "library.downloads.clear_all",
-        "Clear All Downloads",
+        "Clear Finished Downloads",
         "download.clear_finished",
     );
     clear_all.icon = Some("delete".to_string());

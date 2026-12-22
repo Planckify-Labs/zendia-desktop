@@ -923,6 +923,7 @@ impl StubBackend {
             | AutomationResponse::DictationResult { .. }
             | AutomationResponse::WebChatResult { .. }
             | AutomationResponse::Links { .. }
+            | AutomationResponse::LinkText { .. }
             | AutomationResponse::DictationText { .. }
             | AutomationResponse::WebChannelToChrome { .. } => {}
             AutomationResponse::Message { text } => eprintln!("zendia: automation: {text}"),

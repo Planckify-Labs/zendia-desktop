@@ -249,6 +249,17 @@ impl MenuViewState {
         }
     }
 
+    /// Gives the open context menu of `tab_id` the words of the link it is about.
+    pub fn set_link_text(&self, tab_id: TabId, url: &str, text: &str) {
+        let mut state = self.context_menu;
+        if !state.peek().as_ref().is_some_and(|m| m.tab_id == Some(tab_id)) {
+            return;
+        }
+        if let Some(menu) = state.write().as_mut() {
+            zendia_browser_core::menus::set_link_text(&mut menu.items, url, text);
+        }
+    }
+
     /// Opens a `<select>` dropdown popup, closing any other open menu.
     pub fn open_select_dropdown(&self, dropdown: OpenSelectDropdown) {
         self.close_app_menu();

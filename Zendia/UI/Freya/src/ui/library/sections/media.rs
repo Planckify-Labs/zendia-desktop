@@ -42,6 +42,15 @@ impl Component for MediaSection {
         let core = use_core();
         let theme = use_theme();
         let library = crate::ui::library::try_use_library_state();
+        // The folders are looked through each time the section is shown: files come and go outside Zendia.
+        use_hook({
+            let core = core.clone();
+            move || {
+                if core.model().peek().library_media_enabled {
+                    core.invoke_or_log(Command::LibraryMediaRefresh);
+                }
+            }
+        });
         let mut query = use_state(String::new);
         let filters_open = use_state(|| false);
         let mut active_folders = use_state(Vec::<String>::new);

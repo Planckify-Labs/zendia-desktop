@@ -67,13 +67,7 @@ pub struct DownloadsSelectionHint(pub State<Vec<DownloadId>>);
 
 /// The queues of the model as (id, name), for menus.
 fn queue_names(core: &crate::ui::core_view::CoreView) -> Vec<(String, String)> {
-    core.model()
-        .peek()
-        .download_queues
-        .queues
-        .iter()
-        .map(|q| (q.id.clone(), q.name.clone()))
-        .collect()
+    core.model().peek().download_queues.names()
 }
 
 /// Width of this section's body next to the rail (Zen's `418px - 110px`).
@@ -773,29 +767,14 @@ impl Component for BulkBar {
         let queues = queue_names(&core);
         // A button that opens a menu of the queues to move the selection to.
         let menu_state = try_use_menu_state();
-        let assign_ids: Vec<u64> = ids.iter().map(|d| d.0).collect();
+        let assign_ids = ids.clone();
         let queue_picker = rect()
             .on_mouse_down(move |e: Event<MouseEventData>| {
                 e.stop_propagation();
                 let Some(ms) = menu_state else {
                     return;
                 };
-                let list = format!(
-                    "[{}]",
-                    assign_ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
-                );
-                let items = queues
-                    .iter()
-                    .map(|(qid, qname)| {
-                        zendia_browser_core::menus::ResolvedMenuItem::action(
-                            format!("bulk.queue.{qid}"),
-                            qname.clone(),
-                            "download.queue.assign",
-                        )
-                        .with_arg("download_ids", list.clone())
-                        .with_arg("queue_id", qid.clone())
-                    })
-                    .collect();
+                let items = zendia_browser_core::downloads::build_queue_picker_menu(&assign_ids, &queues);
                 ms.open_context_menu(OpenContextMenu {
                     position: (e.global_location.x as f32, e.global_location.y as f32),
                     items,

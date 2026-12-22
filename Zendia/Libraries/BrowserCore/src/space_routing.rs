@@ -442,15 +442,9 @@ pub fn delete_space(model: &mut BrowserModel, space_id: SpaceId) -> Result<Space
             target: format!("space {}", space_id.0),
         });
     };
+    let fallback = space_taking_tabs_of(model, space_id);
     model.spaces.remove(pos);
-    let fallback = model
-        .spaces
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| !model.space_owners.contains_key(&s.id))
-        .min_by_key(|(idx, _)| idx.abs_diff(pos))
-        .map(|(_, s)| s.id)
-        .unwrap_or(model.spaces[0].id);
+    let fallback = fallback.unwrap_or(model.spaces[0].id);
 
     for tab in &mut model.tabs {
         if tab.space_id == Some(space_id) {
@@ -486,6 +480,56 @@ pub fn delete_space(model: &mut BrowserModel, space_id: SpaceId) -> Result<Space
     Ok(model.active_space.unwrap_or(fallback))
 }
 
+/// Builds the menu of a routing rule in the library. Empty when there is no such rule.
+pub fn build_route_context_menu(rules: &[SpaceRouteRule], rule_id: SpaceRouteId) -> Vec<ResolvedMenuItem> {
+    let Some((index, rule)) = rules.iter().enumerate().find(|(_, rule)| rule.id == rule_id) else {
+        return Vec::new();
+    };
+    let row = |id: &str, label: &str, command: &str, icon: &str| {
+        ResolvedMenuItem::action(id, label, command)
+            .with_arg("rule_id", rule_id.0.to_string())
+            .with_icon(icon)
+    };
+    let mut items = vec![
+        row("route.edit", "Edit Route", "space_routing.start_edit", "edit"),
+        // What the rule matches, which is often not a whole address.
+        ResolvedMenuItem::action("route.copy", "Copy Address to Match", "page.copy_link")
+            .with_arg("url", rule.pattern.clone())
+            .with_icon("copy"),
+    ];
+    if index > 0 {
+        items.push(
+            row("route.up", "Move Up", "space_routing.reorder", "arrow-up").with_arg("index", (index - 1).to_string()),
+        );
+    }
+    if index + 1 < rules.len() {
+        items.push(
+            row("route.down", "Move Down", "space_routing.reorder", "arrow-down")
+                .with_arg("index", (index + 1).to_string()),
+        );
+    }
+    items.push(ResolvedMenuItem::separator("route.sep"));
+    items.push(row("route.delete", "Delete Route", "space_routing.delete", "delete"));
+    items
+}
+
+/// The space that takes over the tabs of `space_id` when it is deleted: the nearest one that every window shows.
+pub fn space_taking_tabs_of(model: &BrowserModel, space_id: SpaceId) -> Option<SpaceId> {
+    let pos = model.spaces.iter().position(|s| s.id == space_id)?;
+    // The places as they are once the space is gone, so the one after it is as near as itself.
+    let distance = |index: usize| {
+        let index = if index > pos { index - 1 } else { index };
+        index.abs_diff(pos)
+    };
+    model
+        .spaces
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.id != space_id && !model.space_owners.contains_key(&s.id))
+        .min_by_key(|(index, _)| distance(*index))
+        .map(|(_, s)| s.id)
+}
+
 /// Builds the `...` actions menu for a Space card in the library, matching Zen's `zenWorkspaceMoreActions`.
 pub fn build_library_space_menu(
     model: &BrowserModel,
@@ -494,7 +538,7 @@ pub fn build_library_space_menu(
 ) -> Vec<ResolvedMenuItem> {
     let sid = space_id.0.to_string();
     let is_active = model.active_space == Some(space_id);
-    let can_delete = model.spaces.len() > 1;
+    let can_delete = !model.space_owners.contains_key(&space_id) && space_taking_tabs_of(model, space_id).is_some();
     let has_other_spaces = model.spaces.len() > 1;
     let has_normal_tabs = !model.normal_tabs_in_space(space_id).is_empty();
 
@@ -502,27 +546,33 @@ pub fn build_library_space_menu(
     if !is_active {
         items.push(
             ResolvedMenuItem::action("zendia.library.space.switch", "Switch to Space", "space.switch")
-                .with_arg("space_id", sid.clone()),
+                .with_arg("space_id", sid.clone())
+                .with_icon("spaces"),
         );
         items.push(ResolvedMenuItem::separator("zendia.library.space.sep.switch"));
     }
 
     items.extend([
         ResolvedMenuItem::action("zendia.library.space.rename", "Change Name…", "space.start_rename")
-            .with_arg("space_id", sid.clone()),
+            .with_arg("space_id", sid.clone())
+            .with_icon("edit"),
         ResolvedMenuItem::action("zendia.library.space.icon", "Change Icon…", "space.start_icon_picker")
-            .with_arg("space_id", sid.clone()),
+            .with_arg("space_id", sid.clone())
+            .with_icon("image"),
         ResolvedMenuItem::action("zendia.library.space.theme", "Theme…", "space.open_theme_picker")
-            .with_arg("space_id", sid.clone()),
+            .with_arg("space_id", sid.clone())
+            .with_icon("palette"),
         ResolvedMenuItem::separator("zendia.library.space.sep.edit"),
         ResolvedMenuItem::action("zendia.library.space.unload", "Unload Space", "space.unload")
-            .with_arg("space_id", sid.clone()),
+            .with_arg("space_id", sid.clone())
+            .with_icon("moon"),
         ResolvedMenuItem::action(
             "zendia.library.space.unload_others",
             "Unload All Other Spaces",
             "space.unload_others",
         )
         .with_arg("space_id", sid.clone())
+        .with_icon("moon")
         .with_enabled(has_other_spaces),
         ResolvedMenuItem::action(
             "zendia.library.space.clear_tabs",
@@ -530,15 +580,25 @@ pub fn build_library_space_menu(
             "space.clear_tabs",
         )
         .with_arg("space_id", sid.clone())
+        .with_icon("close")
         .with_enabled(has_normal_tabs),
         ResolvedMenuItem::separator("zendia.library.space.sep.manage"),
-        ResolvedMenuItem::action("zendia.library.space.create", "Create Space", "space.create"),
-        ResolvedMenuItem::action("zendia.library.space.delete", "Delete Space", "space.delete")
+        // The form, as every other "New Space…" opens: `space.create` alone makes an unnamed space at once.
+        ResolvedMenuItem::action(
+            "zendia.library.space.create",
+            "New Space\u{2026}",
+            "space.create_form.open",
+        )
+        .with_icon("new-space"),
+        // Closing asks first when the space has tabs; `space.delete` would not.
+        ResolvedMenuItem::action("zendia.library.space.delete", "Delete Space\u{2026}", "space.close")
             .with_arg("space_id", sid)
+            .with_icon("delete")
             .with_enabled(can_delete),
         ResolvedMenuItem::separator("zendia.library.space.sep.routing"),
         ResolvedMenuItem::action("zendia.library.space.routing", "Space Routing Settings", "library.open")
-            .with_arg("section", "space-routing"),
+            .with_arg("section", "space-routing")
+            .with_icon("space-routing"),
     ]);
 
     items
@@ -629,8 +689,13 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
             space_id: SpaceId(parse_required_u64(name, args, "space_id")?),
             index: parse_required_u64(name, args, "index")? as usize,
         },
-        "space.delete" | "space.close" => match find_arg(args, "space_id") {
-            None => Command::Tabs(crate::tab_actions::TabAction::SpaceCloseActive),
+        "space.close" => Command::Tabs(crate::tab_actions::TabAction::SpaceClose {
+            space_id: find_arg(args, "space_id")
+                .map(|_| parse_required_u64(name, args, "space_id").map(SpaceId))
+                .transpose()?,
+        }),
+        "space.delete" => match find_arg(args, "space_id") {
+            None => Command::Tabs(crate::tab_actions::TabAction::SpaceClose { space_id: None }),
             Some(_) => Command::SpaceDelete {
                 space_id: SpaceId(parse_required_u64(name, args, "space_id")?),
             },

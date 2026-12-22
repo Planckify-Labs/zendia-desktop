@@ -18,7 +18,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, Spinner, TextField, use_interactive_feedback};
 use crate::ui::liquid_glass::GlassVariant;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ResolvedTheme, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{apply_explorer_background, apply_explorer_border, is_explorer_cursor};
 use crate::ui::vim::hints::hint_badge_for_row;
 use freya::animation::*;
@@ -32,6 +32,26 @@ use zendia_browser_core::settings::PinnedTabCloseBehavior;
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 const DRAG_THRESHOLD_PX: f32 = 6.0;
+
+/// The fill of a tab in the multi-selection.
+pub(super) fn selected_tab_background(theme: &ResolvedTheme) -> Color {
+    let alpha = if theme.scheme == ResolvedScheme::Dark {
+        0.22
+    } else {
+        0.16
+    };
+    theme.rgba(ThemeRole::Accent).with_alpha(alpha).to_color()
+}
+
+/// The ring of a tab in the multi-selection.
+pub(super) fn selected_tab_border(theme: &ResolvedTheme, active: bool) -> Border {
+    // The active tab's own look is light, so its mark is stronger.
+    let (width, alpha) = if active { (2.0, 1.0) } else { (1.0, 0.45) };
+    Border::new()
+        .width(width)
+        .alignment(BorderAlignment::Inner)
+        .fill(theme.rgba(ThemeRole::Accent).with_alpha(alpha).to_color())
+}
 
 fn extract_host_label(url: &str) -> String {
     let trimmed = url.trim();
@@ -172,16 +192,7 @@ impl Component for VerticalTabRow {
 
         let new_tab_urlbar_open = address_bar_state.is_some_and(|s| s.is_new_tab_open());
         let visually_active = self.active && !new_tab_urlbar_open;
-        let multi_select_bg = {
-            let accent = theme.rgba(ThemeRole::Accent);
-            accent
-                .with_alpha(if theme.scheme == ResolvedScheme::Dark {
-                    0.22
-                } else {
-                    0.16
-                })
-                .to_color()
-        };
+        let multi_select_bg = selected_tab_background(&theme);
         // The active tab stands on a piece of liquid glass that materializes when it becomes active and dissolves when
         // it stops (LiquidGlassEverywhere.md); the row itself draws no fill under it.
         let mut plate_mounted = use_state(|| visually_active);
@@ -268,11 +279,8 @@ impl Component for VerticalTabRow {
                     .width(1.5)
                     .alignment(BorderAlignment::Inner)
                     .fill(theme.color(ThemeRole::FocusRing))
-            } else if is_multi_selected && !self.active {
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.rgba(ThemeRole::Accent).with_alpha(0.45).to_color())
+            } else if is_multi_selected {
+                selected_tab_border(&theme, self.active)
             } else {
                 Border::new().width(0.0).fill(Color::TRANSPARENT)
             };
@@ -323,29 +331,8 @@ impl Component for VerticalTabRow {
             if is_renaming || sidebar_state.is_some_and(|s| s.suppress_context_menu_after_drag_abort()) {
                 return;
             }
-            if let Some(state) = sidebar_state {
-                let (ctrl, shift) =
-                    match crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id()) {
-                        Some(mods) => (mods.contains(Modifiers::CONTROL), mods.contains(Modifiers::SHIFT)),
-                        None => (*state.ctrl_held.peek(), *state.shift_held.peek()),
-                    };
-                if ctrl {
-                    let active_tab = activate_core.model().peek().active_tab;
-                    state.toggle_tab_selection(tab_id, active_tab);
-                    return;
-                }
-                if shift {
-                    let model = activate_core.model().peek();
-                    let active_tab = model.active_tab;
-                    let ordered = model
-                        .active_space
-                        .map(|sp| model.ordered_vertical_tab_ids_in_space(sp))
-                        .unwrap_or_default();
-                    drop(model);
-                    state.select_tab_range(tab_id, active_tab, &ordered);
-                    return;
-                }
-                state.clear_tab_selection();
+            if sidebar_state.is_some_and(|state| state.select_on_click(tab_id, &activate_core)) {
+                return;
             }
             let now = Instant::now();
             let is_double = last_click
@@ -375,40 +362,9 @@ impl Component for VerticalTabRow {
                 if let Some(menu_state) = &menu_state {
                     let model = menu_core.model().peek().clone();
                     let position = (e.global_location.x as f32, e.global_location.y as f32);
-                    let selected = sidebar_state
-                        .map(|s| s.selected_tabs.peek().clone())
-                        .unwrap_or_default();
-                    if selected.len() > 1 && selected.contains(&tab_id) {
-                        // Preserve sidebar order while ensuring the clicked tab anchors folder context when mixed.
-                        let ordered_all = model
-                            .active_space
-                            .map(|sp| model.ordered_vertical_tab_ids_in_space(sp))
-                            .unwrap_or_default();
-                        let mut tabs: Vec<TabId> = ordered_all.into_iter().filter(|id| selected.contains(id)).collect();
-                        for id in selected {
-                            if !tabs.contains(&id) {
-                                tabs.push(id);
-                            }
-                        }
-                        let clicked_in_folder = model.tab(tab_id).and_then(|t| t.folder_id);
-                        let all_same_folder = tabs
-                            .first()
-                            .and_then(|id| model.tab(*id))
-                            .and_then(|t| t.folder_id)
-                            .is_some_and(|fid| {
-                                tabs.iter()
-                                    .all(|id| model.tab(*id).and_then(|t| t.folder_id) == Some(fid))
-                            });
-                        if !all_same_folder
-                            && clicked_in_folder.is_some()
-                            && let Some(pos) = tabs.iter().position(|id| *id == tab_id)
-                        {
-                            tabs.remove(pos);
-                            tabs.insert(0, tab_id);
-                        }
-                        open_tab_context_menu_for_tabs(menu_state, &model, &tabs, position);
-                    } else {
-                        open_tab_context_menu(menu_state, &model, tab_id, position);
+                    match sidebar_state.and_then(|state| state.selection_with(tab_id, &model)) {
+                        Some(tabs) => open_tab_context_menu_for_tabs(menu_state, &model, &tabs, position),
+                        None => open_tab_context_menu(menu_state, &model, tab_id, position),
                     }
                 }
             } else if e.button == Some(MouseButton::Middle) {
@@ -873,13 +829,8 @@ impl Component for VerticalTabRow {
                     .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
-                        if let Some(state) = sidebar_state {
-                            let sel = state.selected_tabs.peek().clone();
-                            if sel.len() > 1 && sel.contains(&tab_id) {
-                                state.clear_tab_selection();
-                                close_core.invoke_or_log(Command::TabCloseMultiple { tab_ids: sel });
-                                return;
-                            }
+                        if sidebar_state.is_some_and(|state| state.close_selection_with(tab_id, &close_core)) {
+                            return;
                         }
                         let force = close_core.model().peek().tab(tab_id).is_some_and(|t| t.closing);
                         close_core.invoke_or_log(Command::TabClose {
@@ -1006,6 +957,13 @@ impl Component for VerticalTabRow {
                     .layer(crate::ui::kit::liquid::UNDER_CONTENT)
                     .maybe_child(active_plate_glass),
             )
+            // On the level of the title: the glass would cover a border of the row itself.
+            .child(
+                crate::ui::kit::full_box(row_padding)
+                    .interactive(Interactive::No)
+                    .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
+                    .border(focus_border),
+            )
             .a11y_id(a11y_id)
             .a11y_focusable(!is_renaming)
             .a11y_role(AccessibilityRole::Tab)
@@ -1024,7 +982,6 @@ impl Component for VerticalTabRow {
             .cross_align(Alignment::center())
             .corner_radius(CornerRadius::new_all(TAB_ROW_RADIUS))
             .background(bg)
-            .border(focus_border)
             .opacity(row_opacity)
             .scale(row_scale)
             .cursor(if is_renaming {

@@ -8,6 +8,7 @@
 //! and the Vim mode switch backed by [`BrowserCore`](zendia_browser_core::BrowserCore).
 
 use crate::ui::chrome::menus::context_menu::native_menu_hover_bg;
+use crate::ui::chrome::menus::row_icon::menu_row_icon;
 use crate::ui::chrome::menus::state::{AnchorRect, compute_app_menu_origin, invoke_menu_command, use_menu_state};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::Pressable;
@@ -1052,24 +1053,7 @@ fn app_menu_row(
         })
         .on_pointer_over(on_hover)
         .on_press(on_press)
-        .child(
-            rect()
-                .width(Size::px(16.0))
-                .height(Size::px(16.0))
-                .center()
-                .maybe_child(
-                    item.icon
-                        .as_ref()
-                        // Icons in menus take the secondary text colour: the label is the main thing (IconGuide.md).
-                        .map(|icon| {
-                            Icon::new(icon.clone()).size(IconSize::Regular).role(if item.enabled {
-                                ThemeRole::TextMuted
-                            } else {
-                                text_role
-                            })
-                        }),
-                ),
-        )
+        .child(menu_row_icon(theme, &[], item))
         .child(
             label()
                 .text(item.label.clone())

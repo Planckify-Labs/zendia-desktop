@@ -14,6 +14,7 @@ pub mod agents;
 pub mod aria2;
 pub mod browser;
 pub mod clipboard_read;
+pub mod clipboard_write;
 pub mod devtools_client;
 pub mod devtools_network;
 pub mod dictation;

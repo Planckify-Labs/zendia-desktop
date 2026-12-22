@@ -77,7 +77,7 @@ impl StubBackend {
             ChromeAction::ExplorerMenu => self.handle_explorer_menu(),
             ChromeAction::ExplorerCreate => self.handle_explorer_create(),
             ChromeAction::ToolbarJump => self.handle_toolbar_jump(),
-            ChromeAction::ToolbarMenu => self.handle_toolbar_menu(),
+            ChromeAction::ToolbarMenu { item_id } => self.handle_toolbar_menu(item_id),
             ChromeAction::ToolbarUrlbar => {
                 self.handle_focus_close(FocusSurface::Toolbar)?;
                 self.invoke(Command::LocationFocus)
@@ -862,15 +862,16 @@ impl StubBackend {
         Ok(())
     }
 
-    /// `m` in Toolbar mode: opens the focused button's menu (history menu on Back/Forward, extension menu, or toolbar context menu, `TB-03`).
-    fn handle_toolbar_menu(&self) -> CommandResult {
-        let item_id = {
+    /// `m` in Toolbar mode, or a right click on Back or Forward: opens the button's menu (history menu on Back/Forward,
+    /// extension menu, or toolbar context menu, `TB-03`).
+    fn handle_toolbar_menu(&self, item_id: Option<crate::contributions::ContributionId>) -> CommandResult {
+        let item_id = item_id.or_else(|| {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             match &state.model.focus.cursor {
                 Some(FocusTarget::ToolbarItem(id)) => Some(id.clone()),
                 _ => None,
             }
-        };
+        });
         if let Some(item_id) = item_id {
             self.request_view(ViewRequest::ToolbarItemMenu { item_id });
         }

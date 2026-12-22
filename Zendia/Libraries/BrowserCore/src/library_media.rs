@@ -175,11 +175,7 @@ pub fn scan_media_folders(
         if !root.is_dir() {
             continue;
         }
-        let folder_label = root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| root.display().to_string());
+        let folder_label = media_folder_label(root);
         walk_folder(root, &folder_label, 0, max_depth, &mut folders_left, &mut found);
     }
 
@@ -189,10 +185,103 @@ pub fn scan_media_folders(
             .then_with(|| a.name.cmp(&b.name))
     });
     found.truncate(max_items);
-    for (idx, item) in found.iter_mut().enumerate() {
-        item.id = LibraryMediaId((idx + 1) as u64);
+    for item in &mut found {
+        item.id = media_id_of_path(&item.path);
     }
     found
+}
+
+/// A file's id: the same after every look through the folders, so an open preview stays on its file. The high bit keeps
+/// it apart from the ids of media that comes from the download list.
+fn media_id_of_path(path: &str) -> LibraryMediaId {
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    LibraryMediaId(hash | 1 << 63)
+}
+
+/// The existing folders `setting` names, in its order and without repeats: `downloads`, `documents`, `desktop`,
+/// `pictures`, `music` and `videos` stand for the user's own, and an absolute path for itself.
+pub fn media_folders_from_setting(setting: &str) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for entry in setting.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+        let path = PathBuf::from(entry);
+        let Some(path) = path.is_absolute().then_some(path).or_else(|| user_folder(entry)) else {
+            continue;
+        };
+        if path.is_dir() && !folders.contains(&path) {
+            folders.push(path);
+        }
+    }
+    folders
+}
+
+fn user_folder(name: &str) -> Option<PathBuf> {
+    let name = name.to_ascii_lowercase();
+    if name == "downloads" {
+        return Some(crate::downloads_store::default_user_downloads_dir());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+        };
+        let id = match name.as_str() {
+            "documents" => FOLDERID_Documents,
+            "desktop" => FOLDERID_Desktop,
+            "pictures" => FOLDERID_Pictures,
+            "music" => FOLDERID_Music,
+            "videos" => FOLDERID_Videos,
+            _ => return None,
+        };
+        crate::downloads_store::known_folder(&id)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let (key, default) = match name.as_str() {
+            "documents" => ("XDG_DOCUMENTS_DIR", "Documents"),
+            "desktop" => ("XDG_DESKTOP_DIR", "Desktop"),
+            "pictures" => ("XDG_PICTURES_DIR", "Pictures"),
+            "music" => ("XDG_MUSIC_DIR", "Music"),
+            "videos" if cfg!(target_os = "macos") => ("XDG_VIDEOS_DIR", "Movies"),
+            "videos" => ("XDG_VIDEOS_DIR", "Videos"),
+            _ => return None,
+        };
+        let home = std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)?;
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| home.join(".config"), PathBuf::from);
+        let named = fs::read_to_string(config.join("user-dirs.dirs"))
+            .ok()
+            .and_then(|text| xdg_user_dir(&text, key, &home));
+        Some(named.unwrap_or_else(|| home.join(default)))
+    }
+}
+
+/// The folder `key` names in the text of `user-dirs.dirs` (`XDG_PICTURES_DIR="$HOME/Pictures"`). A folder set to the
+/// home folder itself is one the user turned off.
+#[cfg(not(target_os = "windows"))]
+fn xdg_user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    let value = text.lines().find_map(|line| {
+        let (name, value) = line.trim().split_once('=')?;
+        (name.trim() == key).then(|| value.trim().trim_matches('"'))
+    })?;
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(value),
+    };
+    (path.is_absolute() && path != home).then_some(path)
+}
+
+/// The name a folder has in the Media section's filter.
+pub fn media_folder_label(folder: &Path) -> String {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| folder.display().to_string())
 }
 
 fn walk_folder(
@@ -406,9 +495,9 @@ pub fn default_opener_name(kind: LibraryMediaKind) -> &'static str {
 pub fn build_media_context_menu(item: &LibraryMediaItem) -> Vec<ResolvedMenuItem> {
     let id = item.id.0.to_string();
     let entry = |entry_id: &str, label: &str, cmd: &str, icon: &str| {
-        let mut item = ResolvedMenuItem::action(entry_id, label, cmd).with_arg("media_id", id.clone());
-        item.icon = Some(icon.to_string());
-        item
+        ResolvedMenuItem::action(entry_id, label, cmd)
+            .with_arg("media_id", id.clone())
+            .with_icon(icon)
     };
     vec![
         entry("media.ctx.open", "Open", "library.media.open", "open-app"),
@@ -419,8 +508,7 @@ pub fn build_media_context_menu(item: &LibraryMediaItem) -> Vec<ResolvedMenuItem
             "folder",
         ),
         ResolvedMenuItem::separator("media.ctx.sep.1"),
-        // Copy is a generic command: no icon (IconGuide.md, section 5).
-        ResolvedMenuItem::action("media.ctx.copy", "Copy", "library.media.copy").with_arg("media_id", id.clone()),
+        entry("media.ctx.copy", "Copy", "library.media.copy", "copy"),
     ]
 }
 
@@ -431,7 +519,8 @@ pub fn build_media_tab_context_menu(enabled: bool) -> Vec<ResolvedMenuItem> {
         return Vec::new();
     }
     let turn_off = ResolvedMenuItem::action("library.media.turn_off", "Turn Off Media", "library.media.set_enabled")
-        .with_arg("enabled", "false");
+        .with_arg("enabled", "false")
+        .with_icon("media-off");
     vec![turn_off]
 }
 
@@ -784,7 +873,36 @@ mod tests {
         let vid = items.iter().find(|i| i.name == "clip.mp4").unwrap();
         assert_eq!(vid.kind, LibraryMediaKind::Video);
 
+        // A newer file does not change the ids of the others.
+        fs::write(dir.join("later.png"), &png).unwrap();
+        let again = scan_media_folders(
+            std::slice::from_ref(&dir),
+            MAX_SCAN_DEPTH,
+            MAX_SCAN_FOLDERS,
+            MAX_SCAN_ITEMS,
+        );
+        assert_eq!(again.iter().find(|i| i.name == "shot.png").unwrap().id, img.id);
+
+        // The setting takes paths, and passes over what is not there and what it has already.
+        let setting = format!("{0}, /no/such/folder,nonsense,{0}", dir.display());
+        assert_eq!(media_folders_from_setting(&setting), vec![dir.clone()]);
+
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn reads_the_users_folders_from_user_dirs() {
+        let home = Path::new("/home/someone");
+        let text =
+            "# comment\nXDG_PICTURES_DIR=\"$HOME/Bilder\"\nXDG_VIDEOS_DIR=\"/data/film\"\nXDG_MUSIC_DIR=\"$HOME/\"\n";
+        assert_eq!(xdg_user_dir(text, "XDG_PICTURES_DIR", home), Some(home.join("Bilder")));
+        assert_eq!(
+            xdg_user_dir(text, "XDG_VIDEOS_DIR", home),
+            Some(PathBuf::from("/data/film"))
+        );
+        assert_eq!(xdg_user_dir(text, "XDG_MUSIC_DIR", home), None);
+        assert_eq!(xdg_user_dir(text, "XDG_DOCUMENTS_DIR", home), None);
     }
 
     #[test]

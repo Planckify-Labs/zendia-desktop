@@ -21,12 +21,20 @@ impl StubBackend {
         let tab_source = self.current_tab_source();
         match action {
             TabAction::TabAlternate => self.handle_tab_alternate(tab_source.as_ref()),
-            TabAction::TabCloseOthers => self.handle_tab_close_relative(RelativeClose::Others, tab_source.as_ref()),
+            TabAction::TabCloseOthers { keep } => self.handle_tab_close_others(keep, tab_source.as_ref()),
             TabAction::TabCloseRight => self.handle_tab_close_relative(RelativeClose::Right, tab_source.as_ref()),
             TabAction::TabCloseLeft => self.handle_tab_close_relative(RelativeClose::Left, tab_source.as_ref()),
             TabAction::TabCloseUnpinned => self.handle_space_clear_tabs(None),
             TabAction::TabMoveNext => self.handle_tab_move_relative(1),
             TabAction::TabMovePrev => self.handle_tab_move_relative(-1),
+            TabAction::TabMoveToStart { tab_ids } => self.handle_tabs_move_to_edge("tab.move_to_start", tab_ids, true),
+            TabAction::TabMoveToEnd { tab_ids } => self.handle_tabs_move_to_edge("tab.move_to_end", tab_ids, false),
+            TabAction::TabMoveToNewWindow { tab_ids } => {
+                self.handle_tabs_move_to_new_window("tab.move_to_new_window", tab_ids, tab_source.as_ref())
+            }
+            TabAction::TabBookmark { tab_ids } => self.handle_tabs_bookmark(tab_ids),
+            TabAction::TabSelectAll => self.handle_tab_select_all(),
+            TabAction::TabEach { tab_ids, commands } => self.handle_tabs_each(tab_ids, commands, tab_source.as_ref()),
             TabAction::TabReopenClosed => self.handle_tab_reopen_closed(tab_source.as_ref()),
             TabAction::TabPick => self.handle_tab_pick_hints(),
             TabAction::TabMoveToFolderPick => self.handle_move_to_folder_pick(false),
@@ -37,7 +45,7 @@ impl StubBackend {
             }
             TabAction::SpaceFirst => self.handle_space_edge(false),
             TabAction::SpaceLast => self.handle_space_edge(true),
-            TabAction::SpaceCloseActive => self.handle_space_close_active(),
+            TabAction::SpaceClose { space_id } => self.handle_space_close(space_id),
             TabAction::SpaceRenameActive => {
                 let space_id = self.active_space_or_err("space.rename")?;
                 self.handle_space_or_routing_command(Command::SpaceStartRename { space_id })
@@ -210,41 +218,6 @@ impl StubBackend {
         }
     }
 
-    fn handle_space_close_active(&self) -> CommandResult {
-        let (space_id, space_name, space_count, tab_count) = {
-            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let space_id = state.model.active_space.ok_or_else(|| CommandError::TargetNotFound {
-                command: "space.close".to_string(),
-                target: "active space".to_string(),
-            })?;
-            let space_name = state
-                .model
-                .space(space_id)
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| "Space".to_string());
-            let tab_count = state
-                .model
-                .tabs
-                .iter()
-                .filter(|t| t.space_id == Some(space_id) && !state.model.is_glance_tab(t.id))
-                .count();
-            (space_id, space_name, state.model.spaces.len(), tab_count)
-        };
-        if space_count <= 1 {
-            self.show_toast("Cannot close the last space".to_string(), None, None);
-            return Ok(());
-        }
-        if tab_count > 0 {
-            self.request_view(ViewRequest::SpaceDeleteConfirm {
-                space_id,
-                space_name,
-                tab_count,
-            });
-            return Ok(());
-        }
-        self.handle_space_or_routing_command(Command::SpaceDelete { space_id })
-    }
-
     fn handle_page_find_query(
         &self,
         query: String,
@@ -411,15 +384,16 @@ impl StubBackend {
             let Some(space_id) = state.model.active_space else {
                 return Ok(());
             };
+            let window_id = Self::resolve_window_locked(&state.model);
             let normal: Vec<TabId> = state
                 .model
                 .normal_tabs_in_space(space_id)
                 .into_iter()
+                .filter(|tab| state.model.is_tab_visible_in_window(tab, window_id))
                 .map(|tab| tab.id)
                 .collect();
             let active_pos = normal.iter().position(|id| *id == active_id);
             match which {
-                RelativeClose::Others => normal.into_iter().filter(|id| *id != active_id).collect(),
                 RelativeClose::Right => match active_pos {
                     Some(pos) => normal.into_iter().skip(pos + 1).collect(),
                     None => Vec::new(),
@@ -887,7 +861,6 @@ impl StubBackend {
 
 #[derive(Clone, Copy)]
 enum RelativeClose {
-    Others,
     Right,
     Left,
 }
@@ -1010,7 +983,7 @@ mod tests {
     fn space_close_requests_confirmation_when_non_empty_and_deletes_when_empty() {
         let core = StubBackend::new();
         let sub = core.subscribe();
-        // Sample active space has tabs -> `space.close` emits `ViewRequest::SpaceDeleteConfirm` instead of deleting (`NAV-13`).
+        // Sample active space has tabs -> `space.close` emits `ViewRequest::Confirm` instead of deleting (`NAV-13`).
         let count_before = core.model().spaces.len();
         core.invoke(Command::from_name_and_args("space.close", &[]).unwrap())
             .unwrap();
@@ -1020,7 +993,7 @@ mod tests {
             if matches!(
                 ev,
                 Event::ViewRequested {
-                    request: ViewRequest::SpaceDeleteConfirm { .. },
+                    request: ViewRequest::Confirm { .. },
                     ..
                 }
             ) {

@@ -224,7 +224,7 @@ def check_uses() -> list[str]:
                 strict = [name for match in INTERFACE_USE.finditer(line) for name in match.groups() if name]
                 loose = FIELD_USE.findall(line)
                 if "icon" in current.lower():
-                    strict += re.findall(r'=> "([a-z0-9/-]+)"', line)
+                    strict += re.findall(r'=> (?:Some\()?"([a-z0-9/-]+)"', line)
                 for name in strict:
                     if name in names or name in BRANDS:
                         continue

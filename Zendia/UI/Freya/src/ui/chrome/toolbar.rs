@@ -34,6 +34,7 @@ use freya::animation::*;
 use freya::prelude::*;
 use std::time::Duration;
 use zendia_browser_core::address_bar::display_url_for_sidebar;
+use zendia_browser_core::chrome_actions::ChromeAction;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{BadgeTone, ContributionSource, ToolbarBadge, ToolbarItem, ToolbarItemKind};
 use zendia_browser_core::focus::FocusTarget;
@@ -790,6 +791,9 @@ impl Component for ToolbarItemView {
             _ => None,
         };
         let ext_ctx_core = core.clone();
+        let history_item_id = self.item.id.clone();
+        let has_history_menu =
+            effective_enabled && matches!(history_item_id.as_str(), "builtin.back" | "builtin.forward");
         let on_mouse_down_ext = move |e: Event<MouseEventData>| {
             if e.button == Some(MouseButton::Right)
                 && let Some(ext_id) = &ext_ctx_id
@@ -799,6 +803,11 @@ impl Component for ToolbarItemView {
                 let model = ext_ctx_core.model().peek().clone();
                 let pos = (e.global_location.x as f32, e.global_location.y as f32);
                 open_extension_context_menu(ms, &model, ext_id, pos);
+            } else if e.button == Some(MouseButton::Right) && has_history_menu {
+                e.stop_propagation();
+                ext_ctx_core.invoke_or_log(Command::Chrome(ChromeAction::ToolbarMenu {
+                    item_id: Some(history_item_id.clone()),
+                }));
             }
         };
 

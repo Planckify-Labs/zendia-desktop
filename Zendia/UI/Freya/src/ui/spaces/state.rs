@@ -92,9 +92,6 @@ pub struct SpaceEditingState {
     pub live_icon_picker_space: State<Option<SpaceId>>,
     pub live_icon_picker_anchor: State<(f32, f32)>,
 
-    // Non-empty space delete confirmation dialog (`<leader><Tab>d`, `NAV-13`)
-    pub delete_confirm_space: State<Option<(SpaceId, String, usize)>>,
-
     // Sidebar swipe gesture state
     pub swipe: State<SpaceSwipeViewState>,
     pub swipe_gesture: State<SpaceSwipeGesture>,
@@ -190,19 +187,8 @@ impl SpaceEditingState {
         space.set_if_modified(None);
     }
 
-    /// Opens the confirmation dialog before deleting a non-empty space (`NAV-13`).
-    pub fn open_delete_confirm(&self, space_id: SpaceId, space_name: String, tab_count: usize) {
-        let mut confirm = self.delete_confirm_space;
-        confirm.set(Some((space_id, space_name, tab_count)));
-    }
-
-    pub fn close_delete_confirm(&self) {
-        let mut confirm = self.delete_confirm_space;
-        confirm.set_if_modified(None);
-    }
-
     pub fn has_modal_open(&self) -> bool {
-        self.live_icon_picker_space.peek().is_some() || self.delete_confirm_space.peek().is_some()
+        self.live_icon_picker_space.peek().is_some()
     }
 
     /// Whether the space creation form is open and capturing plain text input.
@@ -226,7 +212,6 @@ impl SpaceEditingState {
         self.close_create_form();
         self.close_theme_picker();
         self.close_live_icon_picker();
-        self.close_delete_confirm();
         let mut page = self.preset_page;
         page.set_if_modified(0);
         let mut swipe = self.swipe;
@@ -253,7 +238,6 @@ pub fn use_provide_space_editing_state() -> SpaceEditingState {
 
     let live_icon_picker_space = use_state(|| None::<SpaceId>);
     let live_icon_picker_anchor = use_state(|| (194.0f32, 86.0f32));
-    let delete_confirm_space = use_state(|| None::<(SpaceId, String, usize)>);
 
     let swipe = use_state(SpaceSwipeViewState::default);
     let swipe_gesture = use_state(SpaceSwipeGesture::default);
@@ -274,7 +258,6 @@ pub fn use_provide_space_editing_state() -> SpaceEditingState {
         preset_page,
         live_icon_picker_space,
         live_icon_picker_anchor,
-        delete_confirm_space,
         swipe,
         swipe_gesture,
     })

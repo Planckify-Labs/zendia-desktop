@@ -1522,10 +1522,9 @@ impl StubBackend {
 mod tests {
     use super::*;
     use crate::address_bar::{MAX_RICH_RESULTS, parse_opensearch_suggestions, query_address_bar_filtered};
+    use crate::contributions::MenuEntryKind;
     use crate::devtools::{DebugDumpKind, PreferredContrast, PreferredMotion};
-    use crate::menus::{
-        PageContextMenuKind, PageContextMenuRequest, ResolvedMenuItem, build_app_menu, build_page_context_menu,
-    };
+    use crate::menus::{ResolvedMenuItem, ask_language_pick, ask_site_pick};
     use crate::site_info::{BlockedResource, ContentBlockingStatus};
     use crate::tab_source::TabSource;
     use std::sync::{Arc, Mutex};
@@ -1786,57 +1785,61 @@ mod tests {
     }
 
     #[test]
-    fn every_in_scope_menu_item_parses_to_a_typed_command() {
-        const OUT_OF_SCOPE: &[&str] = &[];
-
-        fn collect_commands(items: &[ResolvedMenuItem], out: &mut Vec<(String, Vec<(String, String)>)>) {
-            for item in items {
-                if !item.command.is_empty() {
-                    out.push((item.command.clone(), item.command_args.clone()));
+    fn no_menu_has_the_same_row_twice() {
+        fn check(menu: &str, items: &[ResolvedMenuItem], problems: &mut Vec<String>) {
+            for (index, item) in items.iter().enumerate() {
+                let same = |other: &ResolvedMenuItem| {
+                    other.label == item.label
+                        && other.command == item.command
+                        && other.command_args == item.command_args
+                };
+                if !item.is_separator() && items[..index].iter().any(same) {
+                    problems.push(format!("{menu}: {}", item.label));
                 }
-                collect_commands(&item.children, out);
+                check(&format!("{menu} > {}", item.label), &item.children, problems);
             }
         }
+        let mut problems = Vec::new();
+        for (name, items) in crate::menu_samples::every_menu() {
+            check(&name, &items, &mut problems);
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
 
-        let core = StubBackend::new();
-        let model = core.model();
-        let app_items = build_app_menu(&model, None);
-        let page_req = PageContextMenuRequest {
-            tab_id: model.active_tab,
-            kind: PageContextMenuKind::Page,
-            is_editable: true,
-            can_undo: true,
-            can_redo: true,
-            selected_text: Some("hello".to_string()),
-            search_engine_name: Some("Google".to_string()),
-            makes_link_to_highlight: true,
-            has_link_to_highlight: true,
-            can_report_website_issue: true,
-            can_view_source: true,
-            can_inspect_element: true,
-            ..PageContextMenuRequest::default()
-        };
-        let page_items = build_page_context_menu(&page_req, &model.contributions.menu_entries, None);
-
-        let mut all = Vec::new();
-        collect_commands(&app_items, &mut all);
-        collect_commands(&page_items, &mut all);
-
-        let mut untyped = Vec::new();
-        for (cmd, args) in all {
-            if OUT_OF_SCOPE.contains(&cmd.as_str()) {
-                continue;
-            }
-            match Command::from_name_and_args(&cmd, &args) {
-                Ok(Command::Custom { name, .. }) => untyped.push(name),
-                Ok(_) => {}
-                Err(err) => panic!("menu command `{cmd}` with args `{args:?}` failed to parse: {err}"),
+    /// A command by a name nobody knows still parses, as `Command::Custom`, and fails only once it runs.
+    #[test]
+    fn every_menu_row_runs_a_known_command() {
+        fn check(menu: &str, items: &[ResolvedMenuItem], problems: &mut Vec<String>) {
+            for item in items {
+                let opens_a_submenu = item.is_submenu() || !item.children.is_empty();
+                if item.command.is_empty() {
+                    // The Ask rows' sites and languages change the menu they are in, and a widget has its own buttons.
+                    let changes_the_menu = ask_site_pick(item).is_some() || ask_language_pick(item).is_some();
+                    let is_widget = matches!(item.kind, MenuEntryKind::Widget { .. });
+                    if item.enabled && !item.is_separator() && !opens_a_submenu && !changes_the_menu && !is_widget {
+                        problems.push(format!("{menu}: {} does nothing", item.label));
+                    }
+                } else {
+                    match Command::from_name_and_args(&item.command, &item.command_args) {
+                        Ok(Command::Custom { name, .. }) => {
+                            problems.push(format!("{menu}: {} runs `{name}`, which is unknown", item.label));
+                        }
+                        Ok(_) => {}
+                        Err(error) if item.enabled => problems.push(format!("{menu}: {}: {error}", item.label)),
+                        Err(_) => {}
+                    }
+                }
+                check(menu, &item.children, problems);
             }
         }
-        assert!(
-            untyped.is_empty(),
-            "menu commands fell through to Command::Custom: {untyped:?}"
-        );
+        let mut problems = Vec::new();
+        let menus = crate::menu_samples::every_menu();
+        assert!(menus.len() > 100, "only {} menus", menus.len());
+        for (name, items) in &menus {
+            assert!(!items.is_empty(), "{name} is empty");
+            check(name, items, &mut problems);
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
     #[test]
