@@ -15,6 +15,7 @@ use crate::model::{
     BrowserModel, Essential, FaviconImage, Folder, FolderId, HistoryEntry, HistoryEntryId, PinnedTab, Space,
     SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId, Tab, TabId, TabKind, Window, WindowId,
 };
+use crate::space_appearance::SpaceAppearance;
 use crate::windows::{ClosedWindowEntry, WindowKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -62,6 +63,20 @@ pub struct SpaceRecord {
     /// The container ("Profile") whose browsing session the space's tabs open in; none for the ordinary session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
+    /// What its colours were chosen as, and whether it's light or dark by itself. `stops` is only what they mixed to
+    /// when the session was saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<SpaceAppearance>,
+}
+
+/// What was chosen for how a space looks: none if nothing was.
+fn space_look(model: &BrowserModel, space_id: SpaceId) -> Option<SpaceAppearance> {
+    let appearance = SpaceAppearance {
+        // Kept as the space's container.
+        profile: SpaceAppearance::default().profile,
+        ..model.space_appearances.get(&space_id)?.clone()
+    };
+    (appearance != SpaceAppearance::default()).then_some(appearance)
 }
 
 /// A space's container, as the session keeps it: none for the ordinary session ("Default").
@@ -71,9 +86,12 @@ fn space_container(model: &BrowserModel, space_id: SpaceId) -> Option<String> {
     (!profile.is_empty() && !profile.eq_ignore_ascii_case("default")).then(|| profile.to_string())
 }
 
-/// Gives a restored space its container back.
-fn restore_space_container(model: &mut BrowserModel, space_id: SpaceId, container: &Option<String>) {
-    if let Some(container) = container {
+/// Gives a restored space its look and its container back.
+fn restore_space_appearance(model: &mut BrowserModel, space_id: SpaceId, record: &SpaceRecord) {
+    if let Some(look) = &record.appearance {
+        model.space_appearances.insert(space_id, look.clone());
+    }
+    if let Some(container) = &record.container {
         let mut appearance = model.space_appearance(space_id);
         appearance.profile = container.clone();
         model.space_appearances.insert(space_id, appearance);
@@ -444,6 +462,7 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                                 .or(space.last_active_tab)
                                 .and_then(tab_index),
                             container: space_container(model, space.id),
+                            appearance: space_look(model, space.id),
                         })
                         .collect(),
                     active_space: active_space.and_then(synced_space_index),
@@ -554,6 +573,7 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                         opacity: space.gradient.opacity,
                         last_active_tab: space.last_active_tab.and_then(tab_index),
                         container: space_container(model, space.id),
+                        appearance: space_look(model, space.id),
                     })
                     .collect(),
                 active_space: window.active_space.and_then(local_space_index),
@@ -593,6 +613,7 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                     opacity: space.gradient.opacity,
                     last_active_tab: space.last_active_tab.and_then(tab_index),
                     container: space_container(model, space.id),
+                    appearance: space_look(model, space.id),
                 })
                 .collect(),
             active_space: model.active_space.and_then(synced_space_index),
@@ -731,7 +752,7 @@ pub fn restore(
         })
         .collect();
     for (record, id) in first_window.spaces.iter().zip(&synced_space_ids) {
-        restore_space_container(model, *id, &record.container);
+        restore_space_appearance(model, *id, record);
     }
     model.space_owners.clear();
     model.tab_windows.clear();
@@ -763,7 +784,7 @@ pub fn restore(
                 title: record.title.clone(),
                 custom_title: record.custom_title.clone(),
                 url: record.url.clone(),
-                favicon: None,
+                favicon: crate::onboarding::mark_of_site(&record.url),
                 favicon_image: record.favicon.as_deref().and_then(decode_favicon),
                 is_loading: false,
                 can_navigate_back: false,
@@ -922,7 +943,7 @@ pub fn restore(
                             },
                             last_active_tab: None,
                         });
-                        restore_space_container(model, id, &record.container);
+                        restore_space_appearance(model, id, record);
                         model.space_owners.insert(id, win_id);
                         id
                     })
@@ -1272,6 +1293,24 @@ mod tests {
             restored.unloaded_tabs.len(),
             restored.tabs.len() - usize::from(active.is_some())
         );
+    }
+
+    #[test]
+    fn a_space_looks_the_same_after_a_restart() {
+        let mut model = crate::stub::sample_model(true);
+        let mut look = SpaceAppearance::from_preset(0, 1).unwrap();
+        look.scheme = crate::space_appearance::SpaceColorScheme::Dark;
+        look.profile = "Work".to_string();
+        model.space_appearances.clear();
+        model.space_appearances.insert(model.spaces[0].id, look.clone());
+
+        let text = serde_json::to_string(&snapshot(&model, 42)).unwrap();
+        let back: SessionFile = serde_json::from_str(&text).unwrap();
+        let mut restored = crate::stub::sample_model(false);
+        restored.space_appearances.clear();
+        restore(&mut restored, &back, 1000, 500, 300);
+        assert_eq!(restored.space_appearance(restored.spaces[0].id), look);
+        assert_eq!(restored.space_appearances.len(), 1);
     }
 
     #[test]

@@ -825,8 +825,8 @@ fn paint_rail_progress_ring(canvas: &Canvas, width: f32, height: f32, fraction: 
     let mut pb = PathBuilder::new();
     for step in 0..=steps {
         let ang = start + sweep * (step as f32 / steps as f32);
-        let sin_a = crate::ui::onboarding::theme::sin_f32(ang);
-        let cos_a = crate::ui::onboarding::theme::sin_f32(ang + PI * 0.5);
+        let sin_a = ang.sin();
+        let cos_a = ang.cos();
         let pt = SkPoint::new(cx + radius * cos_a, cy + radius * sin_a);
         if step == 0 {
             pb.move_to(pt);

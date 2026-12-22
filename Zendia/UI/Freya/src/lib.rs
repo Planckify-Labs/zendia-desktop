@@ -34,6 +34,7 @@ pub mod print;
 pub mod runtime;
 pub mod save_page;
 pub mod settings;
+pub mod setup_handoff;
 pub mod single_instance;
 pub mod sync_adapter;
 pub mod torrents;

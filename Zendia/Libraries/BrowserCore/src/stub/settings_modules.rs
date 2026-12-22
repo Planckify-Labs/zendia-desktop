@@ -1387,7 +1387,6 @@ impl StubBackend {
                             .is_some_and(crate::sync::is_amo_syncable_extension);
                         if was_ublock {
                             state.model.shield_enabled = false;
-                            state.model.onboarding.choices.shield_enabled = false;
                         }
                         if was_amo {
                             state.sync_ids.mark_extension_deleted(&extension_id.0);
@@ -1425,7 +1424,6 @@ impl StubBackend {
                     }
                     if was_ublock {
                         state.model.shield_enabled = false;
-                        state.model.onboarding.choices.shield_enabled = false;
                     }
                     if was_amo {
                         state.sync_ids.mark_extension_deleted(&extension_id.0);

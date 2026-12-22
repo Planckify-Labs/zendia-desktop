@@ -51,13 +51,19 @@ picture; it comes back whole when you point at it.
 Opens from the button's **All qualities and subtitles…**, from **Download Video…** in the right-click menu of any web
 page (or of a link to a page), and from the add dialog when the address is a web page.
 
-1. **Asking**: a shimmer while yt-dlp looks the page up.
-2. **The video**: title, channel, length, highest quality; quality choices with their sizes (Best, 4K, 1440p, 1080p,
-   720p, 480p, Audio, MP3, M4A, Opus, only those the video has); **Every format…** (each format with its codec and
-   size); subtitle languages; **A part only** (from–to, and the number of chapters); embed chapters, embed the
-   thumbnail as cover, skip sponsor segments (SponsorBlock); the folder; and the name the file will get.
-3. **A playlist**: its entries with ticks; each ticked one becomes a download.
+1. **Asking**: the panel in outline, with the site's name, while yt-dlp looks the page up.
+2. **The video**: its picture, title, channel and length. **Video** or **Sound**, then the qualities as tiles with their
+   sizes (Best, 4K, 1440p, 1080p, 720p, 480p; Audio, MP3, M4A, Opus; only those the video has). Three tiles open a
+   drawer: **Subtitles** (languages, those made by a machine marked Auto), **Trim** (drag both ends, or type the times;
+   the marks are the chapters) and **Format** (each format with its codec and size). Three switch on and off:
+   **Chapters**, **Cover art** and **Skip sponsors** (SponsorBlock). Then the folder and the name the file will get.
+   The Download button says about how much comes down.
+3. **A playlist**: a quality for all of it, and its entries with ticks; each ticked one becomes a download. A video
+   opened from a playlist has **This video** and **Playlist** to switch between the two.
 4. **Download** starts it, **Later** puts it in Download later.
+
+The picture comes from the address yt-dlp gives. It isn't fetched while a proxy is set by hand or by a script, as that
+request would go around it.
 
 How the video comes down: Zendia's own engine fetches the streams (several connections, HLS and DASH pieces) and
 ffmpeg puts picture and sound together. yt-dlp downloads by itself what needs it (converting the sound, embedding,

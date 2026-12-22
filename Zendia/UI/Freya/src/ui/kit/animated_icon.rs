@@ -43,6 +43,27 @@ pub enum IconEvent {
     Drop,
     /// Something finished: one bounce.
     Bounce,
+    /// A bell rings: it swings from its top and settles.
+    Swing,
+    /// What the icon stands for comes on: its named layers play what it does (a record slides out of its sleeve, a
+    /// timeline's parts fill in turn).
+    Enable,
+}
+
+impl IconEvent {
+    fn duration(self) -> std::time::Duration {
+        match self {
+            Self::Drop | Self::Bounce => motion::FLOAT_IN,
+            Self::Swing => motion::ICON_SWING,
+            Self::Enable => motion::ICON_ENABLE,
+        }
+    }
+}
+
+/// How far a step has got at `t`, for a step that runs from `from` to `to` of the whole, easing out.
+fn step(t: f32, from: f32, to: f32) -> f32 {
+    let x = ((t - from) / (to - from)).clamp(0.0, 1.0);
+    1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x)
 }
 
 /// Besides a state change (which plays whenever the name changes), what the icon does.
@@ -229,7 +250,7 @@ impl Component for AnimatedIcon {
                 conf.on_change(OnChange::Rerun);
             }
             AnimNum::new(0.0, 1.0)
-                .duration(motion::FLOAT_IN)
+                .duration(event_kind.map_or(motion::FLOAT_IN, IconEvent::duration))
                 .function(Function::Linear)
         });
 
@@ -382,6 +403,18 @@ impl Ongoing {
                     Some("eyes") => fx.offset.0 = 0.05 * (t * std::f32::consts::TAU).sin(),
                     // Sync arrows turn smoothly while a sync cycle is running.
                     Some("sync_arrows") => fx.rotate = 360.0 * t,
+                    // A lens travels round what it is looking at.
+                    Some("lens") => {
+                        let turn = t * std::f32::consts::TAU;
+                        fx.offset = (0.07 * (turn.cos() - 1.0), 0.06 * turn.sin());
+                    }
+                    // A magnet draws pieces in, one after another.
+                    Some(bit) if bit.starts_with("bit") => {
+                        let index = bit[3..].parse::<f32>().unwrap_or(0.0);
+                        let along = (t + index / 3.0).fract();
+                        fx.offset.0 = 0.06 - 0.26 * along * along;
+                        fx.alpha = step(along, 0.0, 0.2) * (1.0 - step(along, 0.75, 1.0));
+                    }
                     _ => {}
                 }
             }
@@ -393,6 +426,59 @@ impl Ongoing {
                         fx.alpha = (t * 3.0).min(1.0);
                     }
                     IconEvent::Bounce => fx.scale = 1.0 + 0.16 * (t * std::f32::consts::PI).sin(),
+                    IconEvent::Swing => {
+                        // Turning about its top: about its centre, moved along with the turn.
+                        let angle = 17.0 * (1.0 - t) * (1.0 - t) * (t * std::f32::consts::TAU * 2.0).sin();
+                        fx.rotate = angle;
+                        fx.offset.0 = -0.4 * angle.to_radians().sin();
+                    }
+                    IconEvent::Enable => match name {
+                        Some("waves") => fx.drawn = step(t, 0.05, 0.85),
+                        // Grips close in on what is kept.
+                        Some("grip0") => fx.offset.0 = -0.14 * (t * std::f32::consts::PI).sin(),
+                        Some("grip1") => fx.offset.0 = 0.14 * (t * std::f32::consts::PI).sin(),
+                        // A record slides out of its sleeve.
+                        Some("disc") => fx.offset.0 = -0.2 * (1.0 - step(t, 0.1, 0.9)),
+                        Some("marker") => {
+                            fx.offset.1 = -0.22 * (1.0 - step(t, 0.0, 0.45));
+                            fx.alpha = (t * 5.0).min(1.0);
+                        }
+                        // A timeline's parts, or a log's steps, one after another.
+                        Some(part) if part.starts_with("part") || part.starts_with("step") => {
+                            let index = part[4..].parse::<f32>().unwrap_or(0.0);
+                            fx.alpha = step(t, 0.15 + index * 0.2, 0.5 + index * 0.2);
+                        }
+                        // Streams run in one after another.
+                        Some(flow) if flow.starts_with("flow") => {
+                            let index = flow[4..].parse::<f32>().unwrap_or(0.0);
+                            fx.drawn = step(t, index * 0.15, index * 0.15 + 0.7);
+                        }
+                        // The hop is drawn, and its head lands.
+                        Some("hop") => fx.drawn = step(t, 0.0, 0.75),
+                        Some("hop_head") => fx.alpha = step(t, 0.45, 0.7),
+                        Some("tick") => fx.drawn = step(t, 0.15, 0.85),
+                        // A mast calls out, near and then far.
+                        Some("call0") => fx.alpha = step(t, 0.05, 0.4),
+                        Some("call1") => fx.alpha = step(t, 0.4, 0.8),
+                        // Pieces arrive corner first.
+                        Some(piece) if piece.starts_with("piece") => {
+                            let index = piece[5..].parse::<f32>().unwrap_or(0.0);
+                            fx.alpha = step(t, index * 0.25, index * 0.25 + 0.4);
+                        }
+                        // Playing starts at the beginning.
+                        // The arrow leaves its tray.
+                        Some("rise") => {
+                            fx.offset.1 = 0.3 * (1.0 - step(t, 0.05, 0.75));
+                            fx.alpha = step(t, 0.0, 0.35);
+                        }
+                        Some("played") => fx.offset.0 = -0.24 * (1.0 - step(t, 0.05, 0.95)),
+                        // An arrow leaves the page.
+                        Some("out") => {
+                            let back = 1.0 - step(t, 0.0, 0.8);
+                            fx.offset = (-0.16 * back, 0.16 * back);
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
             }

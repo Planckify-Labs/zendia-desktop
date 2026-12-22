@@ -390,8 +390,20 @@ impl StubBackend {
                 password,
                 remember,
             } => {
-                if remember {
-                    self.save_archive_passwords(&archives::with_first(&self.archive_passwords(), &password))?;
+                // Without a place to keep it, the password still opens this archive.
+                if remember
+                    && let Err(error) =
+                        self.save_archive_passwords(&archives::with_first(&self.archive_passwords(), &password))
+                {
+                    self.show_toast_with_description(
+                        "The password can't be remembered".into(),
+                        Some(match error {
+                            CommandError::Failed(reason) => reason,
+                            other => other.to_string(),
+                        }),
+                        None,
+                        None,
+                    );
                 }
                 let extract = self.row_archive(download_id).is_some_and(|a| a.then_extract);
                 self.set_archive(download_id, |a| {
@@ -589,6 +601,29 @@ mod tests {
         assert_eq!(phase(&core, 2), Some(ArchivePhase::Damaged { entries: damaged }));
         assert_eq!(fake.repairs.lock().unwrap().len(), 1, "one repair per file");
         let _ = std::fs::remove_file(secrets);
+    }
+
+    #[test]
+    fn a_password_that_cannot_be_kept_still_opens_the_archive() {
+        let core = StubBackend::new();
+        let fake = Arc::new(Fake::default());
+        core.attach_download_source(fake.clone() as Arc<dyn DownloadSource>);
+        core.lock_state().model.downloads.push(Download {
+            id: DownloadId(4),
+            filename: "locked.7z".into(),
+            target_path: Some("/dl/locked.7z".into()),
+            status: DownloadStatus::Completed,
+            file_exists: true,
+            ..Download::default()
+        });
+        assert!(core.secrets().is_none());
+        core.invoke(Command::DownloadArchivePassword {
+            download_id: DownloadId(4),
+            password: "s3cret".into(),
+            remember: true,
+        })
+        .unwrap();
+        assert_eq!(fake.jobs.lock().unwrap()[0].1.passwords, ["s3cret"]);
     }
 
     #[test]

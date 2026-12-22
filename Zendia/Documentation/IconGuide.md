@@ -221,7 +221,7 @@ Role of Animation and Motion in UX"). Roughly 15 to 20 of the ~130 meanings need
 | **Confirmation** | "That worked" | Once, then back after about 1.5s | Copy → check (copy link, copy address), saved, sent to a space |
 | **Progress** | "This far" | Follows the real value, never on a timer (Apple's *variable draw*) | Download progress on the downloads button, page loading, archive extraction, installs and updates (yt-dlp, ffmpeg) |
 | **Activity** | "Still happening" | Loops only while it's true, stops the moment it isn't, slow (a second or more per cycle) | Audio playing in a tab, the spinner, an agent working |
-| **Event** | "Something arrived or finished" | Once, under 500ms | A download added (the arrow drops into the tray), a download finished (a single bounce), a notification badge appearing |
+| **Event** | "Something arrived or finished" | Once, under 500ms | A download added (the arrow drops into the tray), a download finished (a single bounce), a notification badge appearing, a control tile coming on (its icon plays once: the bell swings, the tick is drawn) |
 | **Signature hover** | Character | Forward on hover, back on leave, never loops | Only the library button (its sprite already does this). At most one or two such places in the app |
 
 ### Where icons never move
@@ -440,6 +440,17 @@ window with a bubble in front. The helmet's parts are in `shapes.py` (`helmet`, 
 eyes are the named layer that moves while an agent works. The panel layout pictures come in both sides
 (`float` / `float-left`, `panel-right` / `panel-left`, `panel-beside` / `panel-beside-left`) and `swap-sides` moves a
 panel across; `split` (pages side by side) is a different meaning and keeps its drawing.
+
+Download panel icons (2026-12-22): `connections`, `file-check`, `activity-log`, `command-line`, `open-file`, `choose`,
+`by-type`, `playlist`, `look-up-video`, `trim`, `chapters`, `cover-art` and `skip-sponsors`. Two events were added for
+them, for icons on a control tile: `IconEvent::Swing` (`ICON_SWING`, the bell) and `IconEvent::Enable` (`ICON_ENABLE`,
+the drawing puts itself together: chapters in a row, the record out of its sleeve, the hop over the sponsor). They play
+when a control comes on, never on hover or at rest. `look-up-video`'s lens moves only while a video is looked up.
+
+The add, torrent and archive panels (2026-12-22) added `numbered-links`, `link-list`, `upload`, `peers`, `tracker`,
+`pieces`, `in-order`, `find-peers`, `archive-locked`, `show-text` and `hide-text`. `find-peers` draws pieces to its
+magnet while a file list is asked for. `tracker` (it calls), `pieces` (they land), `in-order` and `upload` play
+`IconEvent::Enable`; a `RoundAction` plays its icon once a press with `.plays()`.
 
 ### Menus
 

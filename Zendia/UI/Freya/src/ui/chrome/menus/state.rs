@@ -82,6 +82,8 @@ pub struct MenuViewState {
     pub context_menu: State<Option<OpenContextMenu>>,
     pub select_dropdown: State<Option<OpenSelectDropdown>>,
     pub select_seq: State<u64>,
+    /// How many panels are open that take the keyboard, such as those of downloads.
+    pub panels: State<usize>,
     pub toolbar_item_anchors: State<std::collections::HashMap<String, AnchorRect>>,
     /// Suppresses context menu opening until this instant (e.g. right-click used to abort an active drag).
     pub suppress_context_menu_until: State<Option<Instant>>,
@@ -293,7 +295,7 @@ impl MenuViewState {
         self.close_about();
     }
 
-    /// Returns true if any menu or the About dialog is currently open.
+    /// Returns true if any menu, the About dialog or a panel is currently open.
     #[allow(dead_code)]
     pub fn has_open_overlay(&self) -> bool {
         *self.app_menu_open.read()
@@ -302,6 +304,7 @@ impl MenuViewState {
             || *self.about_open.read()
             || self.context_menu.read().is_some()
             || self.select_dropdown.read().is_some()
+            || *self.panels.read() > 0
     }
 
     /// Non-subscribing version of [`has_open_overlay`](Self::has_open_overlay) for event handlers.
@@ -312,6 +315,7 @@ impl MenuViewState {
             || *self.about_open.peek()
             || self.context_menu.peek().is_some()
             || self.select_dropdown.peek().is_some()
+            || *self.panels.peek() > 0
     }
 }
 
@@ -327,6 +331,7 @@ pub fn use_provide_menu_state() -> MenuViewState {
     let context_menu = use_state(|| None::<OpenContextMenu>);
     let select_dropdown = use_state(|| None::<OpenSelectDropdown>);
     let select_seq = use_state(|| 0u64);
+    let panels = use_state(|| 0usize);
     let toolbar_item_anchors = use_state(std::collections::HashMap::<String, AnchorRect>::new);
     let suppress_context_menu_until = use_state(|| None::<Instant>);
 
@@ -341,6 +346,7 @@ pub fn use_provide_menu_state() -> MenuViewState {
         context_menu,
         select_dropdown,
         select_seq,
+        panels,
         toolbar_item_anchors,
         suppress_context_menu_until,
     })

@@ -2,89 +2,136 @@
 //
 // SPDX-License-Identifier: BSD-2-Clause
 
-//! The add download dialog: an address, a batch pattern, or text full of links. A single address is checked with the
-//! server first; its answer (name, size, type, server and its country) rises into place under the address. The core
-//! owns the dialog; this view keeps only what is being typed.
+//! The add download panel: an address, a batch pattern, or text full of links. A single address is checked with the
+//! server first, and what it answers opens under the address. The panel's main button is always the next step: it
+//! looks at what is typed, then adds it. The core owns the dialog; this view keeps only what is being typed.
 
-use crate::ui::core_view::use_core;
-use crate::ui::kit::{
-    Flag, GlassPanel, IconButton, IconSize, KitChip, Pill, PopupPresence, Spinner, StaggeredRow, TextField,
-    use_last_some,
+use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::downloads::details_card::fact;
+use crate::ui::downloads::fields::{CategoryChoices, FieldRow, FolderField, WellField, category_face};
+use crate::ui::downloads::icons::download_file_icon;
+use crate::ui::downloads::sheet::{
+    AddressList, Ghosts, Notice, SHEET_PADDING, Sheet, SheetHead, counted, drawer_tile, gap, sheet_foot, sheet_inside,
+    tile_row, use_openings,
 };
-use crate::ui::settings::controls::{SettingsButton, SettingsDropdownRow};
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
-use freya::animation::*;
+use crate::ui::kit::reveal::Reveal;
+use crate::ui::kit::{
+    CapsuleButton, ControlTile, DiscTone, Flag, RoundAction, Segment, Segmented, Tile, use_last_some,
+};
+use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
+use std::path::{Path, PathBuf};
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::downloads::add::{AddMode, AddPhase, StartWhen};
-use zendia_browser_core::downloads::format_bytes;
+use zendia_browser_core::downloads::add::{AddDialogState, AddMode, AddPhase, ProbeInfo, StartWhen};
+use zendia_browser_core::downloads::categories::{Category, category_dir};
 use zendia_browser_core::downloads::geo::country_name;
 use zendia_browser_core::downloads::queues::{LATER_QUEUE, MAIN_QUEUE};
-use zendia_module_api::ui::UiTone;
+use zendia_browser_core::downloads::{display_host, format_bytes, format_display_url};
+use zendia_browser_core::model::DownloadKind;
 
-const MODES: [(AddMode, &str, &str); 3] = [
-    (AddMode::Single, "single", "Address"),
-    (AddMode::Batch, "batch", "Batch"),
-    (AddMode::List, "list", "Links"),
+const WIDTH: f32 = 484.0;
+const INNER_WIDTH: f32 = WIDTH - 2.0 * SHEET_PADDING;
+
+const MODES: [(AddMode, &str); 3] = [
+    (AddMode::Single, "single"),
+    (AddMode::Batch, "batch"),
+    (AddMode::List, "list"),
 ];
 
-fn field(theme: &crate::ui::theme::ResolvedTheme, draft: State<String>, placeholder: &str, multiline: bool) -> Element {
-    field_with(theme, draft, placeholder, multiline, None)
+/// What the panel's main button does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// Asks the server about the address, or works out the addresses; nothing to look at while nothing is typed.
+    Look {
+        ready: bool,
+    },
+    /// The server is being asked.
+    Wait,
+    /// The address is already in the list.
+    Choose,
+    Add,
 }
 
-/// A field; with `submit`, it takes focus when shown and Enter runs `submit`.
-fn field_with(
-    theme: &crate::ui::theme::ResolvedTheme,
-    draft: State<String>,
-    placeholder: &str,
-    multiline: bool,
-    submit: Option<EventHandler<String>>,
-) -> Element {
-    let mut text_field = TextField::new(draft)
-        .placeholder(placeholder.to_string())
-        .multiline(multiline)
-        .width(Size::fill())
-        .background(Color::TRANSPARENT)
-        .focus_background(Color::TRANSPARENT)
-        .color(theme.color(ThemeRole::Text))
-        .placeholder_color(theme.color(ThemeRole::TextMuted));
-    if let Some(submit) = submit {
-        text_field = text_field.auto_focus(true);
-        if !multiline {
-            text_field = text_field.on_submit(submit);
-        }
+fn next_step(dialog: &AddDialogState, typed: &str) -> Step {
+    let typed = typed.trim();
+    let look = Step::Look {
+        ready: !typed.is_empty(),
+    };
+    // What was found is about what was typed then.
+    if typed.is_empty() || typed != dialog.input.trim() {
+        return look;
     }
-    rect()
-        .width(Size::fill())
-        .height(Size::px(if multiline { 110.0 } else { 34.0 }))
-        .padding(Gaps::new(if multiline { 8.0 } else { 0.0 }, 10.0, 0.0, 10.0))
-        .corner_radius(CornerRadius::new_all(8.0))
-        .background(theme.color(ThemeRole::Hover))
-        .main_align(if multiline {
-            Alignment::Start
-        } else {
-            Alignment::center()
-        })
-        .font_size(13.0)
-        .child(text_field)
-        .into_element()
+    match (&dialog.phase, dialog.mode) {
+        (_, AddMode::Batch | AddMode::List) if dialog.expanded.is_empty() => look,
+        (_, AddMode::Batch | AddMode::List) => Step::Add,
+        (AddPhase::Editing, _) => look,
+        (AddPhase::Probing, _) => Step::Wait,
+        (AddPhase::Duplicate { .. }, _) => Step::Choose,
+        (AddPhase::Info { .. } | AddPhase::ProbeFailed { .. }, _) => Step::Add,
+    }
 }
 
-fn info_row(theme: &crate::ui::theme::ResolvedTheme, key: &str, value: Element) -> Element {
-    rect()
-        .width(Size::fill())
-        .direction(Direction::Horizontal)
-        .cross_align(Alignment::center())
-        .spacing(10.0)
-        .child(
-            label()
-                .width(Size::px(86.0))
-                .text(key.to_string())
-                .font_size(11.5)
-                .color(theme.color(ThemeRole::TextMuted)),
-        )
-        .child(value)
-        .into_element()
+/// Whether there is something to show under what is `typed`: what was found for exactly that.
+fn has_answer(dialog: &AddDialogState, typed: &str) -> bool {
+    let typed = typed.trim();
+    if typed.is_empty() || typed != dialog.input.trim() {
+        return false;
+    }
+    match dialog.mode {
+        AddMode::Single => dialog.phase != AddPhase::Editing,
+        AddMode::Batch | AddMode::List => !dialog.expanded.is_empty() || dialog.problem.is_some(),
+    }
+}
+
+/// The folder of the category `picked`, worked out from the folder the core chose for the category it chose. `None`
+/// when that doesn't tell where the main folder is.
+fn folder_of_category(categories: &[Category], dialog: &AddDialogState, picked: &str) -> Option<String> {
+    if picked.is_empty() || dialog.category.as_deref() == Some(picked) {
+        return Some(dialog.folder.clone());
+    }
+    let folder_of = |id: &str| {
+        categories
+            .iter()
+            .find(|category| category.id == id)
+            .and_then(|category| category.folder.clone())
+    };
+    let chosen = PathBuf::from(&dialog.folder);
+    let main = match dialog.category.as_deref().and_then(folder_of) {
+        None => Some(chosen),
+        Some(folder) if Path::new(&folder).is_absolute() || folder.starts_with("~/") => None,
+        Some(folder) => {
+            let parts = Path::new(&folder).components().count();
+            chosen
+                .ends_with(&folder)
+                .then(|| chosen.ancestors().nth(parts).map(Path::to_path_buf))
+                .flatten()
+        }
+    };
+    let folder = match folder_of(picked) {
+        Some(folder) if Path::new(&folder).is_absolute() => PathBuf::from(folder),
+        Some(folder) => category_dir(&folder, &main?),
+        None => main?,
+    };
+    Some(folder.to_string_lossy().into_owned())
+}
+
+/// What the panel holds until something is added.
+#[derive(Clone, Copy, PartialEq)]
+struct Drafts {
+    input: State<String>,
+    name: State<String>,
+    folder: State<String>,
+    note: State<String>,
+    category: State<String>,
+    queue: State<String>,
+}
+
+/// The tile whose drawer is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawer {
+    Category,
+    Server,
+    Queue,
 }
 
 #[derive(Clone, PartialEq)]
@@ -93,477 +140,657 @@ pub struct AddDownloadLayer;
 impl Component for AddDownloadLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let (current, queues, categories) = {
-            let model = core.model().read();
-            (
-                model.download_add.clone(),
-                model
-                    .download_queues
-                    .queues
-                    .iter()
-                    .map(|q| (q.id.clone(), q.name.clone()))
-                    .collect::<Vec<_>>(),
-                model.download_prefs.general.categories.clone(),
-            )
-        };
+        let current = core.model().read().download_add.clone();
         let is_open = current.is_some();
+        let opening = use_openings(is_open);
         let shown = use_last_some(&current);
 
         let mut for_request = use_state(|| 0u64);
-        let mut input = use_state(String::new);
-        let mut filename = use_state(String::new);
-        let mut folder = use_state(String::new);
-        let mut description = use_state(String::new);
-        let mut category = use_state(String::new);
-        let mut start = use_state(|| MAIN_QUEUE.to_string());
-        let phase_key = shown.as_ref().map(|d| match &d.phase {
-            AddPhase::Editing => 0u8,
-            AddPhase::Probing => 1,
-            AddPhase::Info { .. } => 2,
-            AddPhase::ProbeFailed { .. } => 3,
-            AddPhase::Duplicate { .. } => 4,
-        });
-        // The info step rises into place and fades in whenever the phase changes.
-        let rise = use_animation_with_dependencies(&phase_key, |conf, _| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            AnimNum::new(0.0, 1.0)
-                .duration(motion::FLOAT_CONTENT_IN)
-                .function(motion::ease_out_fn())
-        });
-        let mut synced_phase = use_state(|| None::<u8>);
+        let mut drafts = Drafts {
+            input: use_state(String::new),
+            name: use_state(String::new),
+            folder: use_state(String::new),
+            note: use_state(String::new),
+            category: use_state(String::new),
+            queue: use_state(|| MAIN_QUEUE.to_string()),
+        };
+        let mut drawer = use_state(|| None::<Drawer>);
+        // The answer the drafts were last filled from.
+        let mut filled = use_state(|| None::<(String, AddPhase)>);
 
         let Some(dialog) = shown else {
             return rect().into_element();
         };
         if *for_request.peek() != dialog.request_id {
             for_request.set(dialog.request_id);
-            input.set(dialog.input.clone());
-            description.set(String::new());
-            start.set(MAIN_QUEUE.to_string());
-            synced_phase.set(None);
+            drafts.note.set(String::new());
+            drafts.queue.set(MAIN_QUEUE.to_string());
+            drawer.set(None);
+            filled.set(None);
         }
-        if *synced_phase.peek() != phase_key {
-            synced_phase.set(phase_key);
-            folder.set(dialog.folder.clone());
-            category.set(dialog.category.clone().unwrap_or_default());
+        let answer = (dialog.input.clone(), dialog.phase.clone());
+        if filled.peek().as_ref() != Some(&answer) {
+            filled.set(Some(answer));
+            // The core completes an address (`example.org/x` gets its scheme).
+            drafts.input.set(dialog.input.clone());
+            drafts.folder.set(dialog.folder.clone());
+            drafts.category.set(dialog.category.clone().unwrap_or_default());
             if let AddPhase::Info { probe } = &dialog.phase {
-                filename.set(probe.filename.clone());
+                drafts.name.set(probe.filename.clone());
             }
         }
-        let t = rise.get().value();
-        let text = theme.color(ThemeRole::Text);
-        let muted = theme.color(ThemeRole::TextMuted);
+        let close = EventHandler::new(move |()| {
+            core.invoke_or_log(Command::DownloadAddDialogClose);
+        });
+        Sheet {
+            open: is_open,
+            opening,
+            name: "Add download",
+            width: WIDTH,
+            closes_beside: false,
+            on_close: close.clone(),
+        }
+        .show(AddTiles {
+            dialog,
+            drafts,
+            drawer,
+            opening,
+            room: Sheet::room(),
+            on_close: close,
+        })
+    }
+}
 
-        let (close_core, esc_core) = (core.clone(), core.clone());
-        let header = rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
+/// The panel inside its glass (so its colours are the glass's ink).
+#[derive(Clone, PartialEq)]
+struct AddTiles {
+    dialog: AddDialogState,
+    drafts: Drafts,
+    drawer: State<Option<Drawer>>,
+    opening: u64,
+    room: f32,
+    on_close: EventHandler<()>,
+}
+
+/// Adds what was found, started when `later` and the chosen queue say.
+fn add(core: &CoreView, drafts: Drafts, later: bool) {
+    let filled = |draft: State<String>| Some(draft.peek().trim().to_string()).filter(|text| !text.is_empty());
+    let queue = drafts.queue.peek().clone();
+    core.invoke_or_log(Command::DownloadAddDialogConfirm {
+        filename: filled(drafts.name),
+        folder: filled(drafts.folder),
+        category: filled(drafts.category),
+        description: filled(drafts.note),
+        start: match queue.as_str() {
+            _ if later => StartWhen::Later,
+            MAIN_QUEUE => StartWhen::Now,
+            _ => StartWhen::Queue { id: queue },
+        },
+    });
+}
+
+impl AddTiles {
+    fn head(&self) -> SheetHead {
+        let name = self.drafts.name.read().clone();
+        match &self.dialog.phase {
+            AddPhase::Info { probe } if self.dialog.mode == AddMode::Single => {
+                let size = probe
+                    .total_bytes
+                    .map(format_bytes)
+                    .unwrap_or_else(|| "Unknown size".to_string());
+                SheetHead::new(
+                    download_file_icon(&name, DownloadKind::Http).0,
+                    if name.trim().is_empty() {
+                        probe.filename.clone()
+                    } else {
+                        name
+                    },
+                    format!("{size} · {}", display_host(&probe.final_url)),
+                    self.on_close.clone(),
+                )
+            }
+            AddPhase::Probing => SheetHead::new(
+                "downloads",
+                "Add download",
+                format!("Asking {}", display_host(&self.dialog.input)),
+                self.on_close.clone(),
+            ),
+            _ => SheetHead::new("downloads", "Add download", "", self.on_close.clone()),
+        }
+    }
+
+    /// Where the address, the pattern or the text is typed.
+    fn source(&self, theme: &crate::ui::theme::ResolvedTheme, on_submit: EventHandler<String>) -> Tile {
+        let mode = self.dialog.mode;
+        let field = WellField::new(
+            self.drafts.input,
+            match mode {
+                AddMode::Single => "https://example.org/file.zip",
+                AddMode::Batch => "https://example.org/photos/img[001-120].jpg",
+                AddMode::List => "Paste text with links in it, or a list from another download manager",
+            },
+        )
+        .width(Size::fill())
+        .focused();
+        Tile::new()
+            .spacing(7.0)
             .child(
-                label()
-                    .width(Size::flex(1.0))
-                    .text("Add Download")
-                    .font_size(15.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(text),
-            )
-            .child(
-                IconButton::new("close", "Close")
-                    .size(26.0)
-                    .icon_size(IconSize::Regular)
-                    .on_press(move |_| {
-                        close_core.invoke_or_log(Command::DownloadAddDialogClose);
+                rect()
+                    .width(Size::fill())
+                    // Another field for each way of typing, and focused again each time the panel opens.
+                    .key((self.opening, mode as u8))
+                    .child(if mode == AddMode::List {
+                        field.lines(116.0)
+                    } else {
+                        field.on_submit(on_submit)
                     }),
-            );
+            )
+            .maybe_child((mode == AddMode::Batch).then(|| {
+                label()
+                    .width(Size::fill())
+                    .text("[001-120] counts up. [a-z] and [0-100:5] work too.")
+                    .font_size(12.0)
+                    .color(theme.color(ThemeRole::TextMuted))
+            }))
+    }
+}
 
-        let mode = dialog.mode;
-        let tabs = rect().direction(Direction::Horizontal).spacing(6.0).children(
-            MODES
-                .iter()
-                .map(|(m, id, name)| {
-                    let core = core.clone();
-                    let id = id.to_string();
-                    let key = format!("add-mode-{id}");
-                    KitChip::new(*name)
-                        .selected(*m == mode)
-                        .on_press(move |_| {
-                            core.invoke_or_log(Command::DownloadAddDialogOpen {
-                                input: Some(input.peek().clone()),
-                                mode: Some(id.clone()),
-                            });
-                        })
-                        .key(key)
-                        .into_element()
-                })
-                .collect::<Vec<_>>(),
+impl Component for AddTiles {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let dialog = &self.dialog;
+        let drafts = self.drafts;
+        let typed = drafts.input.read().clone();
+        let step = next_step(dialog, &typed);
+        // What was found goes away with the first letter typed after it.
+        let answered = has_answer(dialog, &typed);
+
+        let go = {
+            let (core, dialog) = (core.clone(), dialog.clone());
+            move |text: String| match next_step(&dialog, &text) {
+                Step::Look { ready: true } => {
+                    core.invoke_or_log(Command::DownloadAddDialogProbe { input: text });
+                }
+                Step::Add => add(&core, drafts, false),
+                Step::Look { ready: false } | Step::Wait | Step::Choose => {}
+            }
+        };
+
+        let mode_core = core.clone();
+        let modes = Segmented::new(
+            vec![
+                Segment::new("Address", 104.0).icon("link"),
+                Segment::new("Batch", 92.0).icon("numbered-links"),
+                Segment::new("Links", 90.0).icon("link-list"),
+            ],
+            MODES.iter().position(|(mode, _)| *mode == dialog.mode).unwrap_or(0),
+            move |index: usize| {
+                mode_core.invoke_or_log(Command::DownloadAddDialogOpen {
+                    input: Some(drafts.input.peek().clone()),
+                    mode: Some(MODES[index].1.to_string()),
+                });
+            },
         );
 
-        let check_core = core.clone();
-        let check = move |_| {
-            check_core.invoke_or_log(Command::DownloadAddDialogProbe {
-                input: input.peek().clone(),
-            });
-        };
-        let submit_core = core.clone();
-        let submit = EventHandler::new(move |text: String| {
-            submit_core.invoke_or_log(Command::DownloadAddDialogProbe { input: text });
-        });
-        let input_row = rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(if mode == AddMode::List {
-                Alignment::Start
-            } else {
-                Alignment::center()
-            })
-            .spacing(8.0)
-            .child(rect().width(Size::flex(1.0)).child(field_with(
-                &theme,
-                input,
-                match mode {
-                    AddMode::Single => "https://example.org/file.zip",
-                    AddMode::Batch => "https://example.org/photos/img[001-120].jpg",
-                    AddMode::List => "Paste text with links, or a list exported from another download manager",
-                },
-                mode == AddMode::List,
-                Some(submit),
-            )))
-            .child(SettingsButton::new(
-                match mode {
-                    AddMode::Single => "Check",
-                    AddMode::Batch => "Preview",
-                    AddMode::List => "Find links",
-                },
-                check,
-            ));
-
-        // What the address, pattern or list gives.
-        let body: Option<Element> = match (&dialog.phase, mode) {
-            (_, AddMode::Batch | AddMode::List) => {
-                let count = dialog.expanded.len();
-                (count > 0 || dialog.problem.is_some()).then(|| {
-                    let mut lines: Vec<Element> = dialog
-                        .expanded
-                        .iter()
-                        .take(6)
-                        .enumerate()
-                        .map(|(i, url)| {
-                            StaggeredRow::new(i)
-                                .animate_on_mount(true)
-                                .key(format!("add-prev-{}-{i}", dialog.request_id))
-                                .child(
-                                    label()
-                                        .text(url.clone())
-                                        .font_size(11.5)
-                                        .max_lines(1)
-                                        .text_overflow(TextOverflow::Ellipsis)
-                                        .color(text),
-                                )
-                                .into_element()
-                        })
-                        .collect();
-                    if count > 6 {
-                        lines.push(
-                            label()
-                                .text(format!("… and {} more", count - 6))
-                                .font_size(11.5)
-                                .color(muted)
-                                .into_element(),
-                        );
-                    }
-                    rect()
-                        .width(Size::fill())
-                        .spacing(4.0)
-                        .child(match &dialog.problem {
-                            Some(p) => Pill::new(p.clone()).tone(UiTone::Danger).into_element(),
-                            None => Pill::new(format!("{count} addresses"))
-                                .tone(UiTone::Accent)
-                                .into_element(),
-                        })
-                        .children(lines)
-                        .into_element()
-                })
+        let answer: Element = match (&dialog.phase, dialog.mode) {
+            (_, AddMode::Batch | AddMode::List) => Found {
+                addresses: dialog.expanded.clone(),
+                problem: dialog.problem.clone(),
+                drafts,
             }
-            (AddPhase::Probing, _) => Some(
-                rect()
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .child(Spinner::new(16.0, theme.color(ThemeRole::Accent)))
-                    .child(label().text("Asking the server…").font_size(12.5).color(muted))
-                    .into_element(),
-            ),
+            .into_element(),
+            (AddPhase::Editing, _) => rect().into_element(),
+            (AddPhase::Probing, _) => Ghosts(&[(1, 134.0), (2, 54.0)]).into_element(),
             (
                 AddPhase::Duplicate {
-                    existing,
                     existing_name,
                     finished,
+                    ..
                 },
                 _,
-            ) => {
-                let (c1, c2, c3) = (core.clone(), core.clone(), core.clone());
-                let _ = existing;
-                Some(
-                    rect()
-                        .width(Size::fill())
-                        .spacing(8.0)
-                        .child(
-                            label()
-                                .text(format!(
-                                    "This address is already in the list as “{existing_name}”{}.",
-                                    if *finished { ", finished" } else { "" }
-                                ))
-                                .font_size(12.5)
-                                .color(text),
-                        )
-                        .child(
-                            rect()
-                                .direction(Direction::Horizontal)
-                                .spacing(6.0)
-                                .child(SettingsButton::new("Download again", move |_| {
-                                    c1.invoke_or_log(Command::DownloadAddDialogDuplicate {
-                                        choice: "number".into(),
-                                    });
-                                }))
-                                .child(SettingsButton::new(
-                                    if *finished { "Open it" } else { "Resume it" },
-                                    move |_| {
-                                        c2.invoke_or_log(Command::DownloadAddDialogDuplicate {
-                                            choice: "resume".into(),
-                                        });
-                                    },
-                                ))
-                                .child(SettingsButton::new("Cancel", move |_| {
-                                    c3.invoke_or_log(Command::DownloadAddDialogDuplicate {
-                                        choice: "cancel".into(),
-                                    });
-                                })),
-                        )
-                        .into_element(),
-                )
+            ) => Notice {
+                icon: download_file_icon(existing_name, DownloadKind::Http).0,
+                tone: DiscTone::Busy,
+                title: existing_name.clone(),
+                words: if *finished {
+                    "Already in your list, and finished"
+                } else {
+                    "Already in your list, not finished yet"
+                }
+                .to_string(),
             }
-            (AddPhase::Info { .. } | AddPhase::ProbeFailed { .. }, AddMode::Single) => {
-                let probe = match &dialog.phase {
-                    AddPhase::Info { probe } => Some(probe.clone()),
+            .into_element(),
+            (AddPhase::Info { probe }, _) => Choices {
+                dialog: dialog.clone(),
+                probe: Some(probe.clone()),
+                drafts,
+                drawer: self.drawer,
+            }
+            .into_element(),
+            (AddPhase::ProbeFailed { message }, _) => rect()
+                .width(Size::fill())
+                .child(Notice {
+                    icon: "warning",
+                    tone: DiscTone::Busy,
+                    title: "The server didn't answer the check".to_string(),
+                    words: format!(
+                        "{}. You can still add it; the download tries again.",
+                        message.trim_end_matches('.')
+                    ),
+                })
+                .child(gap())
+                .child(Choices {
+                    dialog: dialog.clone(),
+                    probe: None,
+                    drafts,
+                    drawer: self.drawer,
+                })
+                .into_element(),
+        };
+        // A new node per answer: swapped in place, the card kept the old one's height.
+        let answer_key = (
+            dialog.request_id,
+            match &dialog.phase {
+                AddPhase::Editing => 0u8,
+                AddPhase::Probing => 1,
+                AddPhase::Info { .. } => 2,
+                AddPhase::ProbeFailed { .. } => 3,
+                AddPhase::Duplicate { .. } => 4,
+            },
+        );
+
+        let on_close = self.on_close.clone();
+        let mut buttons = vec![CapsuleButton::new("Cancel", move |()| on_close.call(())).into_element()];
+        match step {
+            Step::Look { ready } => {
+                let go = go.clone();
+                buttons.push(
+                    CapsuleButton::new(
+                        match dialog.mode {
+                            AddMode::Single => "Check",
+                            AddMode::Batch => "Preview",
+                            AddMode::List => "Find links",
+                        },
+                        move |()| go(drafts.input.peek().clone()),
+                    )
+                    .icon("search")
+                    .primary(true)
+                    .disabled(!ready)
+                    .into_element(),
+                );
+            }
+            Step::Choose => {
+                let choose = |label: &'static str, choice: &'static str| {
+                    let core = core.clone();
+                    CapsuleButton::new(label, move |()| {
+                        core.invoke_or_log(Command::DownloadAddDialogDuplicate { choice: choice.into() });
+                    })
+                };
+                let finished = matches!(dialog.phase, AddPhase::Duplicate { finished: true, .. });
+                buttons.push(choose("Download again", "number").icon("downloads").into_element());
+                buttons.push(
+                    if finished {
+                        choose("Open it", "resume").icon("open-file")
+                    } else {
+                        choose("Resume it", "resume").icon("play")
+                    }
+                    .primary(true)
+                    .into_element(),
+                );
+            }
+            Step::Wait | Step::Add => {
+                let (later_core, now_core) = (core.clone(), core.clone());
+                let waiting = step == Step::Wait;
+                let words = if *drafts.queue.read() != MAIN_QUEUE {
+                    "Add to queue".to_string()
+                } else if dialog.mode == AddMode::Single || dialog.expanded.len() == 1 {
+                    "Download".to_string()
+                } else {
+                    format!("Download {}", dialog.expanded.len())
+                };
+                let size = match &dialog.phase {
+                    AddPhase::Info { probe } if dialog.mode == AddMode::Single => probe.total_bytes.map(format_bytes),
                     _ => None,
                 };
-                let server: Element = match probe.as_ref().and_then(|p| p.server_ip.clone()) {
-                    Some(ip) => rect()
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .spacing(6.0)
-                        .maybe_child(probe.as_ref().and_then(|p| p.server_country.clone()).map(|c| Flag {
-                            country: c,
-                            height: 11.0,
-                        }))
-                        .child(
-                            label()
-                                .text(match probe.as_ref().and_then(|p| p.server_country.clone()) {
-                                    Some(c) => format!("{ip} · {}", country_name(&c)),
-                                    None => ip,
-                                })
-                                .font_size(12.0)
-                                .color(text),
-                        )
+                buttons.push(
+                    CapsuleButton::new("Later", move |()| add(&later_core, drafts, true))
+                        .icon("schedule")
+                        .disabled(waiting)
                         .into_element(),
-                    None => label().text("—").font_size(12.0).color(muted).into_element(),
-                };
-                let mut cat_options = vec![(String::new(), "By file type".to_string())];
-                cat_options.extend(categories.iter().map(|c| (c.id.clone(), c.name.clone())));
-                Some(
-                    rect()
-                        .width(Size::fill())
-                        .spacing(7.0)
-                        .maybe_child(match &dialog.phase {
-                            AddPhase::ProbeFailed { message } => Some(
-                                rect()
-                                    .spacing(3.0)
-                                    .child(Pill::new("The server did not answer the check").tone(UiTone::Warning))
-                                    .child(label().text(message.clone()).font_size(11.5).color(muted))
-                                    .child(
-                                        label()
-                                            .text("You can still add it; the download tries again.")
-                                            .font_size(11.5)
-                                            .color(muted),
-                                    ),
-                            ),
-                            _ => None,
-                        })
-                        .child(info_row(
-                            &theme,
-                            "Name",
-                            rect()
-                                .width(Size::flex(1.0))
-                                .child(field(&theme, filename, "file name", false))
-                                .into_element(),
-                        ))
-                        .maybe_child(probe.as_ref().map(|p| {
-                            info_row(
-                                &theme,
-                                "Size",
-                                label()
-                                    .text(match p.total_bytes {
-                                        Some(b) => format!(
-                                            "{}{}",
-                                            format_bytes(b),
-                                            if p.accepts_ranges {
-                                                " · can resume"
-                                            } else {
-                                                " · cannot resume"
-                                            }
-                                        ),
-                                        None => "Unknown".to_string(),
-                                    })
-                                    .font_size(12.0)
-                                    .color(text)
-                                    .into_element(),
-                            )
-                        }))
-                        .maybe_child(probe.as_ref().and_then(|p| p.mime_type.clone()).map(|m| {
-                            info_row(
-                                &theme,
-                                "Type",
-                                label().text(m).font_size(12.0).color(text).into_element(),
-                            )
-                        }))
-                        .child(info_row(&theme, "Server", server))
-                        .child(
-                            SettingsDropdownRow::new(
-                                "Category",
-                                category.read().clone(),
-                                cat_options,
-                                move |v: String| category.set(v),
-                            )
-                            .key("add-category"),
-                        )
-                        .child(info_row(
-                            &theme,
-                            "Folder",
-                            rect()
-                                .width(Size::flex(1.0))
-                                .child(field(&theme, folder, "folder", false))
-                                .into_element(),
-                        ))
-                        .child(info_row(
-                            &theme,
-                            "Description",
-                            rect()
-                                .width(Size::flex(1.0))
-                                .child(field(&theme, description, "optional", false))
-                                .into_element(),
-                        ))
-                        .into_element(),
-                )
-            }
-            _ => None,
-        };
-
-        let mut start_options = vec![
-            (MAIN_QUEUE.to_string(), "Start now".to_string()),
-            (LATER_QUEUE.to_string(), "Download later".to_string()),
-        ];
-        start_options.extend(
-            queues
-                .iter()
-                .filter(|(id, _)| id != MAIN_QUEUE && id != LATER_QUEUE)
-                .map(|(id, name)| (id.clone(), format!("Into {name}"))),
-        );
-        let can_add = match (&dialog.phase, mode) {
-            (_, AddMode::Batch | AddMode::List) => !dialog.expanded.is_empty(),
-            (AddPhase::Duplicate { .. } | AddPhase::Probing, _) => false,
-            _ => !input.read().trim().is_empty(),
-        };
-        let add_core = core.clone();
-        let add = move |_| {
-            let s = start.peek().clone();
-            let when = match s.as_str() {
-                MAIN_QUEUE => StartWhen::Now,
-                LATER_QUEUE => StartWhen::Later,
-                other => StartWhen::Queue { id: other.to_string() },
-            };
-            let nonempty = |v: String| Some(v.trim().to_string()).filter(|v| !v.is_empty());
-            add_core.invoke_or_log(Command::DownloadAddDialogConfirm {
-                filename: nonempty(filename.peek().clone()),
-                folder: nonempty(folder.peek().clone()),
-                category: nonempty(category.peek().clone()),
-                description: nonempty(description.peek().clone()),
-                start: when,
-            });
-        };
-        let footer = rect()
-            .width(Size::fill())
-            .spacing(6.0)
-            .child(
-                SettingsDropdownRow::new("When", start.read().clone(), start_options, move |v: String| {
-                    start.set(v)
-                })
-                .key("add-start"),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::End)
-                    .spacing(8.0)
-                    .child(SettingsButton::new("Cancel", {
-                        let core = core.clone();
-                        move |_| {
-                            core.invoke_or_log(Command::DownloadAddDialogClose);
-                        }
-                    }))
-                    .child(
-                        SettingsButton::new(
-                            match mode {
-                                AddMode::Single => "Add".to_string(),
-                                _ => format!("Add {}", dialog.expanded.len().max(1)),
-                            },
-                            add,
-                        )
+                );
+                buttons.push(
+                    CapsuleButton::new(words, move |()| add(&now_core, drafts, false))
+                        .icon("downloads")
+                        .detail(size)
                         .primary(true)
-                        .disabled(!can_add),
-                    ),
-            );
+                        .disabled(waiting)
+                        .into_element(),
+                );
+            }
+        }
 
-        let card = GlassPanel::new()
-            .width(Size::px(580.0))
-            .padding(Gaps::new_all(20.0))
-            .spacing(14.0)
-            .child(header)
-            .child(tabs)
-            .child(input_row)
-            .maybe_child(body.map(|b| {
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new_all(12.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .background(theme.color(ThemeRole::Hover))
-                    .opacity(t)
-                    .offset_y(14.0 * (1.0 - t))
-                    // A new node per step: swapping the content in place left the card at the old step's height.
-                    .key(phase_key.unwrap_or_default())
-                    .child(b)
-            }))
-            .child(footer);
+        sheet_inside(
+            self.room,
+            rect()
+                .child(self.head())
+                .child(gap())
+                .child(modes)
+                .child(gap())
+                .child(self.source(&theme, EventHandler::new(go)))
+                .child(
+                    Reveal::new(answered).child(rect().width(Size::fill()).key(answer_key).child(gap()).child(answer)),
+                ),
+            sheet_foot(&theme, "", buttons),
+        )
+    }
+}
 
-        PopupPresence::centered(is_open)
-            .open_seq(dialog.request_id)
-            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
-            .backdrop_color(Color::from_argb(90, 0, 0, 0))
-            .on_backdrop_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-            .on_escape(move |_| {
-                esc_core.invoke_or_log(Command::DownloadAddDialogClose);
-            })
+/// The addresses a pattern or a text gives, and where they all go.
+#[derive(Clone, PartialEq)]
+struct Found {
+    addresses: Vec<String>,
+    problem: Option<String>,
+    drafts: Drafts,
+}
+
+impl Component for Found {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        if let Some(problem) = &self.problem {
+            return Notice {
+                icon: "warning",
+                tone: DiscTone::Busy,
+                title: "Nothing to download yet".to_string(),
+                words: problem.clone(),
+            }
+            .into_element();
+        }
+        rect()
+            .width(Size::fill())
             .child(
-                rect()
-                    .a11y_role(AccessibilityRole::Dialog)
-                    .a11y_alt("Add download")
-                    .max_width(Size::percent(92.0))
-                    .child(card),
+                Tile::new()
+                    .padding(Gaps::new(10.0, 8.0, 6.0, 8.0))
+                    .spacing(5.0)
+                    .child(
+                        rect().padding(Gaps::new(0.0, 0.0, 0.0, 8.0)).child(
+                            label()
+                                .text(counted(self.addresses.len(), "address", "addresses"))
+                                .font_size(13.0)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(theme.color(ThemeRole::Text)),
+                        ),
+                    )
+                    .child(AddressList {
+                        addresses: self.addresses.clone(),
+                        rows: 6.5,
+                    }),
             )
+            .child(gap())
+            .child(Tile::new().child(FieldRow::new(
+                "Folder",
+                FolderField::new(self.drafts.folder, "Choose where the downloads go"),
+            )))
             .into_element()
+    }
+}
+
+/// What can be chosen for one download: its name and folder, a note, its category and queue; and what the server said.
+#[derive(Clone, PartialEq)]
+struct Choices {
+    dialog: AddDialogState,
+    probe: Option<ProbeInfo>,
+    drafts: Drafts,
+    drawer: State<Option<Drawer>>,
+}
+
+impl Component for Choices {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let mut drafts = self.drafts;
+        let (categories, queues) = {
+            let model = core.model().read();
+            let queues: Vec<(String, String)> = model
+                .download_queues
+                .queues
+                .iter()
+                .filter(|queue| queue.id != LATER_QUEUE)
+                .map(|queue| (queue.id.clone(), queue.name.clone()))
+                .collect();
+            (model.download_prefs.general.folder_categories(), queues)
+        };
+        let mut drawer = self.drawer;
+        let open = *drawer.read();
+        let mut toggle = move |which: Drawer| {
+            let next = (*drawer.peek() != Some(which)).then_some(which);
+            drawer.set(next);
+        };
+        // What the drawer shows while it closes.
+        let mut last = use_state(|| Drawer::Category);
+        if let Some(open) = open
+            && *last.peek() != open
+        {
+            last.set(open);
+        }
+
+        let chosen = drafts.category.read().clone();
+        let (category, category_icon) = category_face(&categories, &chosen);
+        let queue = drafts.queue.read().clone();
+        let mut doors = tile_row().child(
+            ControlTile::new(category_icon, "Category", category)
+                .opens(open == Some(Drawer::Category))
+                .on_press(move |()| toggle(Drawer::Category)),
+        );
+        if let Some(probe) = &self.probe {
+            doors = doors.child(
+                ControlTile::new("globe", "Server", display_host(&probe.final_url))
+                    .opens(open == Some(Drawer::Server))
+                    .on_press(move |()| toggle(Drawer::Server)),
+            );
+        }
+        // Only worth a tile when there is a queue to choose.
+        let queue_door = (queues.len() > 1).then(|| {
+            let name = queues
+                .iter()
+                .find(|(id, _)| *id == queue)
+                .map_or_else(|| queue.clone(), |(_, name)| name.clone());
+            rect().width(Size::fill()).child(gap()).child(
+                ControlTile::new("queue", "Queue", name)
+                    .width(Size::fill())
+                    .opens(open == Some(Drawer::Queue))
+                    .on_press(move |()| toggle(Drawer::Queue)),
+            )
+        });
+
+        let shown = open.unwrap_or(*last.peek());
+        let room = INNER_WIDTH - 24.0;
+        let upper: Element = match (&self.probe, shown) {
+            (Some(probe), Drawer::Server) => ServerFacts { probe: probe.clone() }.into_element(),
+            _ => {
+                let (dialog, categories) = (self.dialog.clone(), categories.clone());
+                CategoryChoices::new(chosen, room, move |to: String| {
+                    // The folder goes along until another one is chosen.
+                    let before = folder_of_category(&categories, &dialog, &drafts.category.peek());
+                    if before.as_ref() == Some(&*drafts.folder.peek())
+                        && let Some(folder) = folder_of_category(&categories, &dialog, &to)
+                    {
+                        drafts.folder.set(folder);
+                    }
+                    drafts.category.set(to);
+                })
+                .into_element()
+            }
+        };
+        let queue_choices = rect()
+            .width(Size::fill())
+            .spacing(10.0)
+            .children(queues.chunks(3).enumerate().map(|(index, row)| {
+                rect()
+                    .key(index)
+                    .direction(Direction::Horizontal)
+                    .children(row.iter().map(|(id, name)| {
+                        let to = id.clone();
+                        RoundAction::new("queue", name.clone(), move |()| drafts.queue.set(to.clone()))
+                            .choice(*id == queue)
+                            .width(room / 3.0)
+                            .key(id.clone())
+                            .into_element()
+                    }))
+                    .into_element()
+            }));
+
+        rect()
+            .width(Size::fill())
+            .child(
+                Tile::new()
+                    .spacing(7.0)
+                    .child(FieldRow::new("Name", WellField::new(drafts.name, "File name")))
+                    .child(FieldRow::new(
+                        "Folder",
+                        FolderField::new(drafts.folder, "Choose where the download goes"),
+                    ))
+                    .child(FieldRow::new(
+                        "Note",
+                        WellField::new(drafts.note, "Anything to remember"),
+                    )),
+            )
+            .child(gap())
+            .child(doors)
+            .child(Reveal::new(matches!(open, Some(Drawer::Category | Drawer::Server))).child(drawer_tile(upper)))
+            .maybe_child(queue_door)
+            .child(
+                Reveal::new(open == Some(Drawer::Queue))
+                    .key("queues")
+                    .child(drawer_tile(queue_choices)),
+            )
+    }
+}
+
+/// What the server said of the file.
+#[derive(Clone, PartialEq)]
+struct ServerFacts {
+    probe: ProbeInfo,
+}
+
+impl Component for ServerFacts {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let probe = &self.probe;
+        let place = probe.server_country.as_ref().map(|country| {
+            Flag {
+                country: country.clone(),
+                height: 11.0,
+            }
+            .into_element()
+        });
+        let ip = probe.server_ip.as_ref().map(|ip| {
+            let words = match &probe.server_country {
+                Some(country) => format!("{ip} · {}", country_name(country)),
+                None => ip.clone(),
+            };
+            fact(&theme, "IP address", words).maybe_child(place)
+        });
+        rect()
+            .width(Size::fill())
+            .spacing(9.0)
+            .child(fact(&theme, "Address", format_display_url(&probe.final_url)))
+            .maybe_child(ip)
+            .maybe_child(probe.mime_type.as_ref().map(|kind| fact(&theme, "Type", kind.clone())))
+            .child(fact(
+                &theme,
+                "Resuming",
+                if probe.accepts_ranges {
+                    "Picks up where it stopped"
+                } else {
+                    "Starts over if it stops"
+                },
+            ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zendia_browser_core::downloads::categories::{built_in_categories, with_folders};
+    use zendia_browser_core::model::DownloadId;
+
+    fn dialog(mode: AddMode, phase: AddPhase) -> AddDialogState {
+        AddDialogState {
+            request_id: 1,
+            mode,
+            input: "https://a.example/x.zip".into(),
+            phase,
+            folder: "/dl/Compressed".into(),
+            category: Some("compressed".into()),
+            expanded: Vec::new(),
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn the_main_button_is_the_next_step() {
+        let look = Step::Look { ready: true };
+        let address = "https://a.example/x.zip";
+        let editing = dialog(AddMode::Single, AddPhase::Editing);
+        assert_eq!(next_step(&editing, " "), Step::Look { ready: false });
+        assert_eq!(next_step(&editing, address), look);
+        assert_eq!(
+            next_step(&dialog(AddMode::Single, AddPhase::Probing), address),
+            Step::Wait
+        );
+        let known = dialog(
+            AddMode::Single,
+            AddPhase::Info {
+                probe: ProbeInfo::default(),
+            },
+        );
+        assert_eq!(next_step(&known, address), Step::Add);
+        // Another address was typed since: that one is looked at first.
+        assert_eq!(next_step(&known, "https://a.example/y.zip"), look);
+        let twice = AddPhase::Duplicate {
+            existing: DownloadId(1),
+            existing_name: "x.zip".into(),
+            finished: true,
+        };
+        assert_eq!(next_step(&dialog(AddMode::Single, twice), address), Step::Choose);
+
+        let mut batch = dialog(AddMode::Batch, AddPhase::Editing);
+        assert_eq!(next_step(&batch, address), look);
+        batch.problem = Some("No pattern".into());
+        assert!(has_answer(&batch, address));
+        assert!(
+            !has_answer(&batch, "https://a.example/[1-3].zip"),
+            "that was about other text"
+        );
+        batch.problem = None;
+        assert!(!has_answer(&batch, address));
+        batch.expanded.push(address.into());
+        assert_eq!(next_step(&batch, address), Step::Add);
+    }
+
+    #[test]
+    fn the_folder_follows_the_category() {
+        let sorted = with_folders(&built_in_categories(), true);
+        let known = dialog(AddMode::Single, AddPhase::Editing);
+        let to = |picked| folder_of_category(&sorted, &known, picked).map(|folder| folder.replace('\\', "/"));
+        assert_eq!(to("music").as_deref(), Some("/dl/Music"));
+        assert_eq!(to("compressed").as_deref(), Some("/dl/Compressed"));
+        assert_eq!(to("").as_deref(), Some("/dl/Compressed"));
+        // `Other` stays in the main folder.
+        assert_eq!(to("other").as_deref(), Some("/dl"));
+
+        // A folder that isn't the category's says nothing of the main one.
+        let elsewhere = AddDialogState {
+            folder: "/media/usb".into(),
+            ..known.clone()
+        };
+        assert_eq!(folder_of_category(&sorted, &elsewhere, "music"), None);
+
+        // Not sorted: everything stays in one folder.
+        let flat = with_folders(&built_in_categories(), false);
+        assert_eq!(
+            folder_of_category(&flat, &known, "music").as_deref(),
+            Some("/dl/Compressed")
+        );
     }
 }

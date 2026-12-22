@@ -4,19 +4,16 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Native first-run onboarding flow covering the Living Emblem start page, Vim keys, agents, uBlock shield, Move in
-//! (import, search engine, default browser), Essential apps, and Go summary.
+//! The first run: a drop of glass over a valley asks for a name, a light and what to bring, becomes the sidebar and
+//! then the whole window, shows what the browser can do by letting people do it, and makes way for the browser.
+//!
+//! [`stage`] draws and plays all of it and knows nothing of the browser, [`view`] puts it in a window, and [`browser`]
+//! tells it about the browser and carries out what it asks for.
 
-pub mod audio;
-pub mod browser_scene;
-pub mod flower;
+pub mod browser;
 pub mod logos;
-pub mod mascot;
-pub mod scenes;
-pub mod theme;
+pub mod stage;
 pub mod view;
 
-pub use view::{
-    OnboardingOverlay, OnboardingView, OnboardingViewState, handle_onboarding_key_down, try_use_onboarding_state,
-    use_onboarding_state, use_provide_onboarding_state,
-};
+pub use browser::OnboardingLayer;
+pub use view::{Onboarding, try_use_onboarding, use_provide_onboarding};

@@ -131,8 +131,8 @@ Now the glass is sized from a measurement:
 | Panels | Every side panel (agent, agents, web chat, plugins) springs in on `MORPH_OPEN` as glass; the agent's model card and submenu, agent and permission pickers, dictation consent and listening cards, follow button, agents roster card |
 | Windows | Settings and Page Info are glass windows over the desktop like the main window: the sidebar is the window's glass, the content a whiter frost pane, with the window's rim and sheen |
 | Dialogs | About, share confirm and receive, space creation and its pickers, gradient editor, extension popup, library media preview, space routing and spaces pickers, download dialogs and popovers (`GlassPanel`) |
-| Onboarding | The welcome deck and the stage cards |
-| Controls | Every icon button, toolbar button, chip, pill, checkbox, row and onboarding button lifts into glass when pressed; switches and sliders are glass controls |
+| Onboarding | Everything on its stage: the drop, and what parts from it, is one piece of field glass ([Onboarding.md](Onboarding.md)) |
+| Controls | Every icon button, toolbar button, chip, pill, checkbox and row lifts into glass when pressed; switches and sliders are glass controls |
 
 Icons: empty states and large file-type icons are duotone (`IconGuide.md` section 3); everything small stays mono.
 
@@ -177,6 +177,42 @@ take Zendia's green from the theme as set (`fill_roles`, the deepened tone for t
 glass the accent role is the glass's own ink. The pictures show the panel on its own side (`float-left`,
 `panel-left`, `panel-beside-left` when docked left), and the side button is `swap-sides`, not an arrow that reads as
 Back. The header's right cluster is 17px wider than before, so the agent chip's label budget shrank by as much.
+
+## Control tiles (2026-12-22)
+
+Every panel of downloads is laid out as Control Center is: the details of a download and of a torrent, Properties,
+Download Video, Add download, Add torrent, the archive password and Click'n'Load. Each is tiles with an icon disc, a
+name and the state in words, on one sheet of glass. The tiles are fills, never glass on glass.
+
+| Block | What it is | Use it for |
+| --- | --- | --- |
+| `Tile` (`ui/kit/tile.rs`) | A plain rounded plate, radius 20, `TILE_GAP` apart | Grouping fields or a drawer's content |
+| `ControlTile::switch(..)` | A tile that is on or off. Its disc fills with green and its icon plays once when it comes on | A choice of yes or no, in place of a labelled switch |
+| `ControlTile::new(..).opens(open)` | A tile with up and down chevrons that opens a drawer (`Reveal`) under its row. `.stacked()` puts the disc over the words | Details most people never need. One drawer of a panel is open at a time |
+| `IconDisc` | The disc on its own: off, on, busy (amber), danger, solid | The head of a panel |
+| `PickTiles` | One of a few choices as tiles, with a green plate that glides to the chosen one | Up to about six choices with a line of detail each |
+| `PickRow` | A list row with a round tick. `.partly(true)` shows a dash, `.indent(..)` starts it further in | Picking several from a long list or a tree |
+| `Segmented` | Two to five words in a capsule | Switching what a panel shows |
+| `FillSlider` (`ui/kit/tile_slider.rs`) | The tall slider of Control Center: it fills from below, stretches past its ends, and takes the arrow keys | A few steps of more and less |
+| `RangeSlider` | A strip with two handles and marks between them | A part of something with a length |
+| `RoundAction`, `CapsuleButton` | A round button with its name under it; a capsule with an icon and a detail | A panel's actions. One of them is `primary` |
+| `SteadyCenter` (`ui/kit/steady_center.rs`) | Holds a centred panel's top in place while a drawer opens, and moves it up only to stay in the window | Every centred panel with a `Reveal` in it |
+| `Sheet`, `SheetHead`, `sheet_inside`, `sheet_foot` (`ui/downloads/sheet.rs`) | A panel in the window's middle: its glass, its head (disc, title, facts, close), its tiles that scroll, and its foot | Every centred panel of downloads |
+| `Notice` | A disc, what is wrong or worth knowing, and the words that explain it | An answer that stands in the way |
+| `Ghosts` | Empty tiles that breathe, in the layout that is coming | While something is asked for |
+| `AddressList` | Numbered addresses by file name, with their site. It draws only what is seen | Any number of addresses |
+| `CategoryChoices`, `FieldRow`, `WellField`, `FolderField` (`ui/downloads/fields.rs`) | The category grid, and the fields of a form in a tile | Forms |
+
+- **Green is for on and chosen**, amber for paused or waiting, red for failed. Everything else is neutral, and the one
+  main action is ink on glass (white on dark, black on light).
+- **State is written**, never only coloured: "On", "Whole video", "Not checked".
+- **On light glass the plates are an ink wash**: a white wash over a white page can't be seen.
+- **The buttons stay put.** A panel's content scrolls when the window is short; its footer doesn't.
+- **The main button is always the next step.** Add download says Check, then Download; it never sits there doing nothing.
+- **A panel takes the keyboard** while it is open (`use_takes_keys`, which `use_openings` calls). Without it Enter opens
+  the row behind the panel and Escape closes the library too.
+- **A popover stays where it opened**, even when what is done in it moves its row.
+- Siblings on one layer have no fixed paint order: what lies on a picture needs a `Layer::Relative` of its own.
 
 ## Adding a surface
 

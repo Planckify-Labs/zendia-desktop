@@ -77,9 +77,7 @@ class Browser:
         settings = profile / "zendia"
         if not settings.exists():
             settings.mkdir(parents=True)
-            (settings / "onboarding.conf").write_text(
-                "seen=true\npage=go\nreached=go\nvim_enabled=false\nshield_enabled=false\ndefault_browser=false\n"
-            )
+            (settings / "onboarding.conf").write_text("seen=true\n")
             (settings / "vim.conf").write_text("vim_enabled=false\nshield_enabled=false\n")
         for name in ("session.json", "session.conf", "last-session.conf"):
             (settings / name).unlink(missing_ok=True)  # Every start has the same tabs: those in `urls`.

@@ -107,7 +107,7 @@ pub fn paint_field_glass(
     let filter = shape(&mut builder).and_then(|()| {
         let mut set = |name: &str, values: &[f32]| builder.set_uniform_float(name, values).ok();
         set("depth", &[look.depth])?;
-        set("bend", &[look.depth * 0.6])?;
+        set("bend", &[look.depth * material.bend.unwrap_or(0.6)])?;
         set("split", &[0.12])?;
         set("tint", &material.tint.unit())?;
         set("saturation", &[material.saturate])?;

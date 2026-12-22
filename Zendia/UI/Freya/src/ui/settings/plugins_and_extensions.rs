@@ -801,8 +801,8 @@ impl Component for ExtensionsAndServicesGroup {
                 }),
             }))
             .child(settings_card(vec![
-                // The onboarding's Shield page sets the same choice (`shield.set_enabled`, the old Zendia's
-                // `zendia.ublock.enabled`): on installs uBlock Origin from addons.mozilla.org, off removes it.
+                // `shield.set_enabled`, the old Zendia's `zendia.ublock.enabled`: on installs uBlock Origin from
+                // addons.mozilla.org, off removes it.
                 SettingsToggleRow::new(
                     "Shield",
                     shield_enabled,

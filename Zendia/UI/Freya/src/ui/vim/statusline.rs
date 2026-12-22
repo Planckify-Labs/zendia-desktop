@@ -674,7 +674,7 @@ impl Component for VimStatusline {
         let panel_clearance = vim_state.map(|s| *s.side_panel_clearance.read()).unwrap_or(0.0);
         let overlay_obstacle = vim_state.and_then(|s| *s.overlay_obstacle.read());
         let (stage_w, stage_h) = vim_state.map(|s| *s.stage_size.read()).unwrap_or((0.0, 0.0));
-        let onboarding_open = crate::ui::onboarding::try_use_onboarding_state().is_some_and(|s| s.is_open());
+        let onboarding_open = crate::ui::onboarding::try_use_onboarding().is_some_and(|onboarding| onboarding.is_open());
         let fullscreen = vim_state.is_some_and(|s| *s.fullscreen.read()) || onboarding_open;
 
         let presence = if self.force_shrunk && vim_enabled && statusline_settings.enabled && !fullscreen {

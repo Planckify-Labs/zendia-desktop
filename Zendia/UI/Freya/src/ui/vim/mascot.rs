@@ -23,7 +23,9 @@ use crate::ui::liquid_glass::{
     field_glass_effect, paint_field_glass, use_glass_appearance,
 };
 use crate::ui::theme::{Rgba, use_theme};
-use crate::ui::vim::mascot_data::{DRAWINGS, LETTER_W, LetterSpec};
+use crate::ui::vim::mascot_data::{
+    LETTER_E, LETTER_I, LETTER_L, LETTER_N, LETTER_T, LETTER_V, LETTER_W, LetterSpec,
+};
 use freya::engine::prelude::{Canvas, Paint, PathBuilder, SkColor, SkPathFillType, SkPoint, SkRect};
 use freya::prelude::*;
 use skia_safe::RuntimeEffect;
@@ -285,12 +287,12 @@ fn pose_of(mascot: Mascot, mode: InputMode) -> &'static Pose {
 
 fn letter_of(mode: InputMode) -> &'static LetterSpec {
     match mode {
-        InputMode::Normal => &DRAWINGS[0].letter,
-        InputMode::Insert => &DRAWINGS[1].letter,
-        InputMode::Visual => &DRAWINGS[2].letter,
-        InputMode::Explorer => &DRAWINGS[3].letter,
-        InputMode::Toolbar => &DRAWINGS[4].letter,
-        InputMode::Library => &DRAWINGS[5].letter,
+        InputMode::Normal => &LETTER_N,
+        InputMode::Insert => &LETTER_I,
+        InputMode::Visual => &LETTER_V,
+        InputMode::Explorer => &LETTER_E,
+        InputMode::Toolbar => &LETTER_T,
+        InputMode::Library => &LETTER_L,
         InputMode::Window => &LETTER_W,
     }
 }
@@ -1127,6 +1129,90 @@ impl Component for VimMascot {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+/// A mascot for whoever moves and draws a whole picture at once, as onboarding does. [`VimMascot`] is one that looks
+/// after itself.
+pub struct MascotFigure {
+    rig: Rig,
+}
+
+impl MascotFigure {
+    pub fn new(mascot: Mascot, mode: InputMode) -> Self {
+        Self {
+            rig: Rig::new(Wanted {
+                mascot,
+                mode,
+                portrait: true,
+                awake: false,
+                asleep: false,
+                blinks: 0,
+                hops: 0,
+                taps: 0,
+                turns: 0,
+                look: (0.0, 0.0),
+            }),
+        }
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Wanted)) {
+        let mut wanted = self.rig.wanted;
+        change(&mut wanted);
+        if wanted != self.rig.wanted {
+            self.rig.want(wanted);
+        }
+    }
+
+    /// Becomes `mascot` in `mode`. A portrait has the logo's colours and no letter, and one that isn't moves a little
+    /// while it waits.
+    pub fn be(&mut self, mascot: Mascot, mode: InputMode, portrait: bool) {
+        self.change(|wanted| {
+            (wanted.mascot, wanted.mode) = (mascot, mode);
+            (wanted.portrait, wanted.awake) = (portrait, !portrait);
+        });
+    }
+
+    pub fn hop(&mut self) {
+        self.change(|wanted| wanted.hops += 1);
+    }
+
+    pub fn tap(&mut self) {
+        self.change(|wanted| wanted.taps += 1);
+    }
+
+    pub fn blink(&mut self) {
+        self.rig.blink = BLINK_SECONDS;
+    }
+
+    /// Looks towards something this far from its middle, px.
+    pub fn look(&mut self, x: f32, y: f32) {
+        self.change(|wanted| wanted.look = look_toward(x, y));
+    }
+
+    /// Moves on by `dt` seconds; true while something still moves. For people who asked for no motion, it's there.
+    pub fn step(&mut self, dt: f32, still: bool) -> bool {
+        if still {
+            self.rig.land();
+            return false;
+        }
+        self.rig.step(dt)
+    }
+
+    /// Draws it `size` px wide, from the canvas's origin.
+    pub fn paint(&self, canvas: &Canvas, size: f32, ink: Rgba, appearance: &GlassAppearance) {
+        let material = mascot_glass(
+            self.rig.colors[2],
+            size,
+            appearance,
+            &Adaptation::fixed(GlassScheme::Light),
+        );
+        let whole = Pop {
+            body: 1.0,
+            glass: 1.0,
+            letter: 1.0,
+        };
+        paint_mascot(canvas, (size, size), &self.rig, whole, ink, &material);
     }
 }
 

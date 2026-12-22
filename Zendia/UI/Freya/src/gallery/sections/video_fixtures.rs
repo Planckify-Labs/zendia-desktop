@@ -4,12 +4,13 @@
 
 //! Sample video panels, video rows and helper programs for the gallery's D5 ("Video") states.
 
+use freya::prelude::Bytes;
 use std::collections::BTreeMap;
 use zendia_browser_core::downloads::video::{HelpersView, VideoPanel, VideoPhase};
 use zendia_browser_core::model::{
     Download, DownloadId, DownloadKind, DownloadLogEntry, DownloadLogLevel, DownloadStatus,
 };
-use zendia_download_protocol::video::info::{Chapter, Entry, Format, SubtitleTrack, VideoInfo};
+use zendia_download_protocol::video::info::{Chapter, Entry, Format, SubtitleTrack, Thumbnail, VideoInfo};
 use zendia_download_protocol::video::job::HelperState;
 use zendia_download_protocol::video::options::VideoOptions;
 
@@ -28,6 +29,17 @@ fn format(id: &str, ext: &str, height: Option<u32>, vcodec: &str, acodec: &str, 
     }
 }
 
+/// A picture that is already here, so the gallery asks nobody for it.
+fn picture(name: &str, bytes: &'static [u8]) -> Vec<Thumbnail> {
+    let url = format!("https://img.example.org/{name}.webp");
+    crate::ui::downloads::thumbnail::keep(&url, Bytes::from_static(bytes));
+    vec![Thumbnail {
+        url,
+        width: Some(480),
+        height: Some(270),
+    }]
+}
+
 fn talk() -> VideoInfo {
     let track = |name: &str| {
         vec![SubtitleTrack {
@@ -38,9 +50,16 @@ fn talk() -> VideoInfo {
     };
     let mut subtitles = BTreeMap::new();
     subtitles.insert("en".to_string(), track("English"));
-    subtitles.insert("de".to_string(), track("Deutsch"));
+    subtitles.insert("ja".to_string(), track("Japanese"));
+    subtitles.insert("live_chat".to_string(), track("Live chat"));
+    subtitles.insert("zh-Hans".to_string(), track("Chinese (Simplified)"));
+    subtitles.insert("zh-Hant".to_string(), track("Chinese (Traditional)"));
     let mut automatic_captions = BTreeMap::new();
-    automatic_captions.insert("fr".to_string(), track("Français"));
+    for tag in [
+        "ar", "de", "en-GB", "es", "fr", "hi", "id", "it", "ko", "nl", "pl", "pt", "ru", "sv", "th", "tr", "uk", "vi",
+    ] {
+        automatic_captions.insert(tag.to_string(), track(tag));
+    }
     VideoInfo {
         id: Some("q8Lt0dCWxeA".into()),
         title: Some("Building a browser engine from scratch — keynote".into()),
@@ -61,6 +80,7 @@ fn talk() -> VideoInfo {
         ],
         subtitles,
         automatic_captions,
+        thumbnails: picture("keynote", include_bytes!("../assets/liquid_glass/sky.webp")),
         chapters: vec![
             Chapter {
                 start_time: 0.0,
@@ -97,6 +117,7 @@ fn playlist() -> VideoInfo {
             entry(6, "Wind through the pass", 640.0),
         ],
         playlist_count: Some(6),
+        thumbnails: picture("recordings", include_bytes!("../assets/liquid_glass/ventura.webp")),
         ..VideoInfo::default()
     }
 }
@@ -139,6 +160,13 @@ pub fn sample_panel(which: &str) -> VideoPanel {
             panel.url = "https://www.youtube.com/watch?v=q8Lt0dCWxeA&list=RDq8Lt0dCWxeA&start_radio=1".into();
             let mut mix = playlist();
             mix.title = Some("Mix - Designing Calm Interfaces".into());
+            // As long as a real one.
+            mix.entries = (0..566)
+                .map(|index| Entry {
+                    id: Some(format!("m{index}")),
+                    ..mix.entries[index % mix.entries.len()].clone()
+                })
+                .collect();
             panel.single = Some(Box::new(talk()));
             panel.playlist = Some(Box::new(mix.clone()));
             if which == "in-mix" {

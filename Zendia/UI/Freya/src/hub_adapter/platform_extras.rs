@@ -218,7 +218,7 @@ impl HubTabAdapter {
     }
 
     /// Attaches the browser import environment, scanning for other browsers off the UI thread only on a first run
-    /// (onboarding opens on its own then and its Move-in page lists them).
+    /// (onboarding opens on its own then, and the browsers it finds float on its stage).
     pub fn start_import_discovery(&self) {
         let core = Arc::clone(&self.core);
         let _ = std::thread::Builder::new()

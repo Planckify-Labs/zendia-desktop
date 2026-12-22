@@ -1012,6 +1012,14 @@ impl BrowserRuntime {
             });
         }
 
+        // A setup that replaces Zendia's files closes it first. It has asked the user already.
+        {
+            let core = Arc::clone(&self.core);
+            crate::setup_handoff::listen_for_quit(move || {
+                let _ = core.complete_app_quit();
+            });
+        }
+
         // Touchpad pinch (winit / Wayland pointer gestures) goes to the focused browser window.
         {
             let rt = Arc::clone(self);

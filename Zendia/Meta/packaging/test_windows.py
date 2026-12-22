@@ -6,18 +6,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
+from unittest import mock
 
 from .app_icon import render_zendia_icon_svg, write_ico_from_pngs
 from .brand import ICNS_ENTRIES, ICON_ICNS, ICON_ICO, ICON_SVG, INSTALLER_BANNER, INSTALLER_DIALOG
 from .linux import PackagePaths
 from .windows import WindowsPackager, read_pe_file_version, pe_has_icon
+from .windows_setup import MAGIC, add_vc_runtime, imports_of, libraries_for
 
 
 def _make_minimal_pe64_with_version(major: int, minor: int, build: int, rev: int) -> bytes:
@@ -79,6 +85,34 @@ def _make_minimal_pe64_with_version(major: int, minor: int, build: int, rev: int
     struct.pack_into("<IIII", buf, sec_off + 8, len(rsrc), rsrc_rva, len(rsrc), rsrc_raw_off)
     buf[rsrc_raw_off : rsrc_raw_off + len(rsrc)] = rsrc
     return bytes(buf)
+
+
+def _make_program(imports: list[str], delayed: list[str] | None = None) -> bytes:
+    """A PE32+ program with one section, which holds its import tables."""
+    base, raw = 0x1000, 0x200
+    tables = [(1, 20, 12, imports), (13, 32, 4, delayed or [])]
+    section = bytearray(sum(length * (len(names) + 1) for _, length, _, names in tables))
+    directories, at = {}, 0
+    for directory, length, name_at, names in tables:
+        if names:
+            directories[directory] = base + at
+        for name in names:
+            struct.pack_into("<I", section, at + name_at, base + len(section))
+            section += name.encode() + b"\0"
+            at += length
+        at += length
+    buf = bytearray(raw)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, 0x80)
+    buf[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", buf, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x22)
+    optional = 0x98
+    struct.pack_into("<H", buf, optional, 0x20B)
+    struct.pack_into("<I", buf, optional + 108, 16)
+    for directory, address in directories.items():
+        struct.pack_into("<I", buf, optional + 112 + directory * 8, address)
+    struct.pack_into("<8sIIII", buf, optional + 240, b".rdata", len(section), base, len(section), raw)
+    return bytes(buf + section)
 
 
 class WindowsPackagingTests(unittest.TestCase):
@@ -228,6 +262,113 @@ class WindowsPackagingTests(unittest.TestCase):
             entries.append((code, struct.unpack_from(">I", icns, offset + 8 + 16)[0]))
             offset += length
         self.assertEqual(tuple(entries), ICNS_ENTRIES)
+
+    def test_a_program_brings_the_libraries_it_needs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            program = folder / "zendia-setup.exe"
+            program.write_bytes(_make_program(["KERNEL32.dll", "VCRUNTIME140.dll"], ["late.dll"]))
+            (folder / "vcruntime140.dll").write_bytes(_make_program(["KERNEL32.dll"]))
+            (folder / "libEGL.dll").write_bytes(_make_program(["libz.dll"]))
+            (folder / "libz.dll").write_bytes(_make_program(["libEGL.dll"]))
+            (folder / "late.dll").write_bytes(b"MZ-not-a-library")
+            (folder / "unrelated.dll").write_bytes(_make_program([]))
+            self.assertEqual(imports_of(program), ["KERNEL32.dll", "VCRUNTIME140.dll", "late.dll"])
+            self.assertEqual(
+                [library.name for library in libraries_for(program, folder)],
+                ["late.dll", "libEGL.dll", "libz.dll", "vcruntime140.dll"],
+            )
+
+    def test_microsofts_runtime_comes_along(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            redist, folder = Path(tmp) / "redist", Path(tmp) / "bin"
+            redist.mkdir()
+            folder.mkdir()
+            (folder / "zendia.exe").write_bytes(_make_program(["MSVCP140.dll", "KERNEL32.dll"]))
+            with mock.patch.dict(os.environ, {"ZENDIA_VC_REDIST_DIR": str(redist)}):
+                self.assertEqual(add_vc_runtime(folder, "x86_64"), ["msvcp140.dll"])
+                (redist / "msvcp140.dll").write_bytes(_make_program(["VCRUNTIME140.dll"]))
+                (redist / "vcruntime140.dll").write_bytes(_make_program([]))
+                (redist / "concrt140.dll").write_bytes(_make_program([]))
+                self.assertEqual(add_vc_runtime(folder, "x86_64"), [])
+            self.assertEqual(
+                sorted(item.name for item in folder.iterdir()), ["msvcp140.dll", "vcruntime140.dll", "zendia.exe"]
+            )
+
+    def test_the_setup_carries_everything(self) -> None:
+        if not (shutil.which("wixl") and shutil.which("wixl-heat")):
+            self.skipTest("wixl / wixl-heat not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = self._make_fake_trees(root)
+            packager = WindowsPackager(paths=paths)
+            with self.assertRaises(FileNotFoundError):
+                packager.package_windows(root / "dist", build_setup=True)
+
+            launcher = _make_program(["KERNEL32.dll"])
+            program = _make_program(["VCRUNTIME140.dll"])
+            library = _make_program([])
+            (paths.zendia_bin_dir / "zendia-setup.exe").write_bytes(program)
+            # What comes after a program's sections is not the program's.
+            (paths.zendia_bin_dir / "zendia-setup-launcher.exe").write_bytes(launcher + b"left over")
+            (paths.engine_build_dir / "bin" / "vcruntime140.dll").write_bytes(library)
+            result = packager.package_windows(root / "dist", build_setup=True)
+            setup, msi, stage = result["setup"], result["msi"], result["stage_dir"]
+            assert setup is not None and msi is not None and stage is not None
+            self.assertEqual(setup.name, "Zendia-0.1.0-windows-x86_64-setup.exe")
+            self.assertEqual((stage / "bin" / "zendia-setup.files").read_text(encoding="utf-8"), "vcruntime140.dll\n")
+
+            data = setup.read_bytes()
+            self.assertEqual(data[: len(launcher)], launcher)
+            data = data[len(launcher) :]
+            self.assertEqual(data[: len(MAGIC)], MAGIC)
+            length = struct.unpack_from("<I", data, len(MAGIC))[0]
+            table = json.loads(data[len(MAGIC) + 4 :][:length])
+            data = data[len(MAGIC) + 4 + length :]
+            self.assertEqual(table["version"], "0.1.0")
+            self.assertGreater(table["installed_bytes"], 0)
+            carried = {}
+            for entry in table["files"]:
+                stored = data[entry["offset"] :][: entry["stored"]]
+                carried[entry["name"]] = zlib.decompress(stored, -zlib.MAX_WBITS) if entry.get("deflated") else stored
+                self.assertEqual(hashlib.sha256(carried[entry["name"]]).hexdigest(), entry["sha256"])
+            self.assertEqual(
+                carried, {"zendia-setup.exe": program, "vcruntime140.dll": library, msi.name: msi.read_bytes()}
+            )
+
+    def test_an_update_keeps_what_was_chosen(self) -> None:
+        if not all(shutil.which(tool) for tool in ("wixl", "wixl-heat", "msiinfo")):
+            self.skipTest("wixl / wixl-heat / msiinfo not installed")
+
+        def table(msi: Path, name: str) -> dict[str, list[str]]:
+            out = subprocess.check_output(["msiinfo", "export", str(msi), name], text=True)
+            return {row.split("\t")[0]: row.split("\t")[1:] for row in out.splitlines()[3:] if row.strip()}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = self._make_fake_trees(root)
+            for has_setup in (False, True):
+                if has_setup:
+                    (paths.zendia_bin_dir / "zendia-setup.exe").write_bytes(_make_program([]))
+                msi = WindowsPackager(paths=paths).package_windows(root / "dist", build_msi=True)["msi"]
+                assert msi is not None
+                # Its folder and the icon.
+                self.assertEqual(
+                    table(msi, "AppSearch"),
+                    {"INSTALLFOLDER": ["SavedFolder"], "SAVEDDESKTOPICON": ["SavedDesktopIcon"]},
+                )
+                self.assertEqual(table(msi, "RegLocator")["SavedFolder"][:3], ["1", "Software\\Zendia", "InstallDir"])
+                components = table(msi, "Component")
+                for component in ("DesktopIcon", "NoDesktopIcon"):
+                    self.assertEqual(int(components[component][2]) & 0x40, 0x40, component)
+                    self.assertIn("SAVEDDESKTOPICON", components[component][3])
+                self.assertEqual(table(msi, "Shortcut")["DesktopShortcut"][2], "DesktopIcon")
+                # The old version is taken out where it can still come back.
+                order = {action: int(row[-1]) for action, row in table(msi, "InstallExecuteSequence").items()}
+                self.assertLess(order["InstallInitialize"], order["RemoveExistingProducts"])
+                # Windows lists it once: by itself, or by the entry that opens its setup.
+                self.assertEqual("AppsEntry" in components, has_setup)
+                self.assertEqual("ARPSYSTEMCOMPONENT" in table(msi, "Property"), has_setup)
 
     def test_build_msi_with_wixl_on_linux(self) -> None:
         if not (shutil.which("wixl") and shutil.which("wixl-heat")):

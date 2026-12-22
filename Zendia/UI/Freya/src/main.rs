@@ -740,6 +740,7 @@ fn main() {
     }
 
     zendia::perf::mark("main");
+    zendia::setup_handoff::read_environment();
     if let Some(error) = std::env::var_os(CRASH_NOTICE_ENV) {
         // SAFETY: This is the only thread.
         unsafe { std::env::remove_var(CRASH_NOTICE_ENV) };

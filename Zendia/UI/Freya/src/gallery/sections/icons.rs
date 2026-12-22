@@ -744,6 +744,126 @@ const MOTION_DEMOS: &[MotionDemo] = &[
         },
     },
     MotionDemo {
+        title: "Looking up a video",
+        kind: "Activity",
+        make: |_, _| AnimatedIcon::new("look-up-video").active(true),
+    },
+    MotionDemo {
+        title: "Notifications come on",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("notifications").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Swing,
+            })
+        },
+    },
+    MotionDemo {
+        title: "Sound comes on",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("sound").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "Chapters come on",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("chapters").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "Cover art comes on",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("cover-art").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "Sponsors are skipped",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("skip-sponsors").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "Connections change",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("connections").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "A file is checked",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("file-check").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "Asking for a file list",
+        kind: "Activity",
+        make: |_, _| AnimatedIcon::new("find-peers").active(true),
+    },
+    MotionDemo {
+        title: "Trackers are asked",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("tracker").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "Pieces are checked",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("pieces").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "In order comes on",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("in-order").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
+        title: "A send limit changes",
+        kind: "Event",
+        make: |n, _| {
+            AnimatedIcon::new("upload").animation(IconAnimation::Event {
+                trigger: n,
+                event: IconEvent::Enable,
+            })
+        },
+    },
+    MotionDemo {
         title: "Library (hover)",
         kind: "Signature hover",
         make: |n, _| AnimatedIcon::new("library").animation(IconAnimation::Hover(n % 2 == 1)),

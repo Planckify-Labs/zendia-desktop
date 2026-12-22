@@ -26,7 +26,6 @@ use crate::import::browsers::{
     read_firefox_passwords, read_zen_spaces,
 };
 use crate::import::crypto::{ChromiumPasswordDecryptor, platform_chromium_decryptor_for_dir};
-use crate::onboarding::{ImportProfile, ImportSource};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -151,23 +150,6 @@ pub struct ImportSourceInfo {
 }
 
 impl ImportSourceInfo {
-    /// Converts this discovered browser into an onboarding Move-in [`ImportSource`] card entry.
-    pub fn to_onboarding_source(&self) -> ImportSource {
-        ImportSource {
-            key: self.key.clone(),
-            name: self.name.clone(),
-            icon: self.key.clone(),
-            profiles: self
-                .profiles
-                .iter()
-                .map(|p| ImportProfile {
-                    id: p.id.clone(),
-                    name: p.name.clone(),
-                })
-                .collect(),
-        }
-    }
-
     /// Returns the matching profile info, or the first profile if `profile_id` is `None`.
     pub fn profile(&self, profile_id: Option<&str>) -> Option<&ImportProfileInfo> {
         if let Some(pid) = profile_id {

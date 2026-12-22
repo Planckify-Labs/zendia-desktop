@@ -272,7 +272,8 @@ impl StubBackend {
                 continue;
             };
             let paused = matches!(row.status, DownloadStatus::Paused | DownloadStatus::Cancelled)
-                || info.phase == TorrentPhase::Finished;
+                || info.phase == TorrentPhase::Finished
+                || crate::downloads::is_seeding_paused(&row);
             let folder = row.target_folder.clone().unwrap_or_else(|| self.default_folder());
             let _ = self.send_torrent(TorrentCoreToServer::Add {
                 id: row.id.0,
@@ -880,7 +881,36 @@ mod tests {
         });
         let row = core.model().downloads.into_iter().find(|d| d.id == row.id).unwrap();
         assert_eq!(row.status, DownloadStatus::Completed);
-        assert_eq!(row.torrent.unwrap().ratio_milli, 250);
+        assert_eq!(row.torrent.as_ref().unwrap().ratio_milli, 250);
+
+        // Pausing it stops the sharing; it can be picked up again.
+        let status = || {
+            core.model()
+                .downloads
+                .into_iter()
+                .find(|d| d.id == row.id)
+                .unwrap()
+                .status
+        };
+        core.invoke(Command::DownloadPause { download_id: row.id }).unwrap();
+        assert_eq!(status(), DownloadStatus::Paused);
+        core.feed_torrent_event(TorrentServerToCore::Status {
+            id: row.id.0,
+            status: TorrentStatus {
+                phase: TorrentPhase::Paused,
+                have_bytes: 200,
+                wanted_bytes: 200,
+                ..TorrentStatus::default()
+            },
+        });
+        assert_eq!(status(), DownloadStatus::Completed, "all of it is here");
+        core.resume_torrents_after_start();
+        assert!(
+            matches!(recorder.sent.lock().unwrap().last(), Some(TorrentCoreToServer::Add { options, .. }) if options.paused),
+            "it stays paused in the next session"
+        );
+        core.invoke(Command::DownloadResume { download_id: row.id }).unwrap();
+        assert_eq!(status(), DownloadStatus::InProgress);
     }
 
     #[test]

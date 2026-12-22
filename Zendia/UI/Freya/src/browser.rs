@@ -23,7 +23,7 @@ use crate::ui::library::media_preview::{MediaPreviewOverlay, use_provide_media_p
 use crate::ui::library::sections::space_routing::use_provide_space_routing_view_state;
 use crate::ui::library::sections::spaces::use_provide_spaces_view_state;
 use crate::ui::library::use_provide_library_state;
-use crate::ui::onboarding::{OnboardingOverlay, handle_onboarding_key_down, use_provide_onboarding_state};
+use crate::ui::onboarding::{OnboardingLayer, use_provide_onboarding};
 use crate::ui::page::download_arc::{DownloadArcLayer, use_provide_download_arc};
 use crate::ui::page::gestures::{
     RawPinchGesture, emit_pinch_gesture, gesture_phase_from_touch, use_provide_page_gestures,
@@ -47,6 +47,9 @@ use zendia_browser_core::tab_source::TabSource;
 use zendia_browser_core::vim_keys::VimCommand;
 use zendia_browser_core::windows::{CloseWarningAction, WindowKind};
 
+/// Where the browser waits while onboarding covers it, px: past the edge of any window.
+const OUT_OF_SIGHT: f32 = -100_000.0;
+
 /// Flushes profile state and shuts down background services after Freya exits.
 pub fn shutdown_runtime() {
     crate::runtime::shutdown_runtime();
@@ -54,7 +57,7 @@ pub fn shutdown_runtime() {
 
 /// Builds the [`WindowConfig`] for the primary browser OS window (`WindowId(1)`).
 pub fn primary_window_config() -> WindowConfig {
-    browser_window_config(WindowId(1), WindowKind::Normal)
+    crate::setup_handoff::place(browser_window_config(WindowId(1), WindowKind::Normal))
 }
 
 /// Builds the [`WindowConfig`] for any top-level browser OS window (Normal, Blank, or Private), attaching an
@@ -253,13 +256,18 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let webchat_views = use_provide_webchat_views(Some(Arc::clone(&rt.webchat_controller)));
     let screenshot_tool = crate::ui::page::screenshot::use_provide_screenshot_tool(Some(Arc::clone(&hub_adapter)));
     let mut agent_ui_views = use_provide_agent_ui_views(Some(Arc::clone(&hub_adapter)));
-    let onboarding_state = use_provide_onboarding_state(false);
-    use_hook({
-        let stub_core = Arc::clone(&stub_core);
-        move || {
-            if window_id == WindowId(1) && !stub_core.model().onboarding.seen {
-                onboarding_state.open();
-            }
+    let opens_onboarding = use_hook(|| window_id == WindowId(1) && !stub_core.model().onboarding.seen);
+    let onboarding = use_provide_onboarding(opens_onboarding, opens_onboarding);
+    use_hook(move || {
+        if window_id == WindowId(1) && crate::setup_handoff::waits() {
+            spawn(async move {
+                while onboarding.is_open() && !onboarding.is_drawn() {
+                    timer(std::time::Duration::from_millis(50)).await;
+                }
+                // The first frames are drawn by then.
+                timer(std::time::Duration::from_millis(200)).await;
+                crate::setup_handoff::tell_ready(onboarding.is_open());
+            });
         }
     });
 
@@ -1212,10 +1220,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     address_bar_state.close_site_panel();
                     vim_picker_state.close();
                     region_picker_state.stop();
-                    onboarding_state.open();
+                    onboarding.open();
                 }
                 ViewRequest::OnboardingClose => {
-                    onboarding_state.close();
+                    onboarding.close();
                 }
                 ViewRequest::ImportDialogOpen | ViewRequest::DefaultBrowserPromptOpen => {
                     menu_state.close_all();
@@ -1914,6 +1922,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     // The tabs the browser starts with, once the first page stage knows its size.
     if *viewport_known.read() {
         rt.open_initial_tabs_once();
+        onboarding.begin();
     }
 
     // The location bar shows the address of the current tab, other than while the user edits it.
@@ -2167,6 +2176,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         let mut dictation_ui = dictation_ui;
         move |e: Event<KeyboardEventData>| {
             track_modifiers_on_up(false, &e);
+            onboarding.key_up();
             if matches!(e.key, Key::Named(NamedKey::Escape)) && *kb_lock_esc_held.peek() {
                 kb_lock_esc_held.set_if_modified(false);
                 let next_gen = kb_lock_esc_gen.peek().wrapping_add(1);
@@ -2198,8 +2208,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         let page_ctx = page_ctx.clone();
         move |e: Event<KeyboardEventData>| {
             track_modifiers(true, &e);
-            if onboarding_state.is_open() {
-                let _ = handle_onboarding_key_down(&e, &core, &onboarding_state);
+            if onboarding.is_open() && onboarding.key_down(&e) {
                 return;
             }
             // Close / Quit warning modal intercepts Escape (cancel) and Enter (confirm) and blocks other shortcuts.
@@ -2589,33 +2598,21 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         .overlay(VimOverlayLayer::new())
         .overlay(crate::ui::page::find_bar::FindBar::default());
 
-    // Every window kind (popups too) follows its primary button for page drags (`ui::dnd`).
-    let primary_press = |e: &Event<PointerEventData>| e.button().is_none_or(|button| button == MouseButton::Left);
-    let drag_ctx_down = drag_ctx.clone();
-    let page_ctx_down = page_ctx.clone();
-    let drag_ctx_up = drag_ctx.clone();
-    let page_ctx_up = page_ctx.clone();
-    rect()
+    // While onboarding covers the window, the browser stays as it is, moved out of sight: Freya draws the whole window
+    // every frame, and nothing outside a clipped box is drawn.
+    let covered = onboarding.covers_browser();
+    let browser = rect()
         .width(Size::fill())
         .height(Size::fill())
-        .on_global_pointer_down(move |e: Event<PointerEventData>| {
-            let loc = e.global_location();
-            last_click_pos.set(Some((loc.x as f32, loc.y as f32)));
-            // A page's own drag still going at a new press lost its release.
-            drag_ctx_down.end_page_only_drag(None, Some(&page_ctx_down));
-            if primary_press(&e) {
-                drag_ctx_down.set_primary_held(true);
-            }
+        .maybe(covered, |element| {
+            element.overflow(Overflow::Clip).offset_x(OUT_OF_SIGHT)
         })
-        .on_global_pointer_up(move |e: Event<PointerEventData>| {
-            if primary_press(&e) {
-                drag_ctx_up.set_primary_held(false);
-                let loc = e.global_location();
-                drag_ctx_up.end_page_only_drag(Some((loc.x as f32, loc.y as f32)), Some(&page_ctx_up));
-            }
+        // Nor does a screen reader read out what isn't there to be seen. NB: Without a role of its own, AccessKit never
+        // tells anyone what's in here again once it's no longer hidden.
+        .a11y_role(AccessibilityRole::Group)
+        .maybe(onboarding.hides_browser(), |element| {
+            element.a11y_builder(|node| node.set_hidden())
         })
-        .on_global_key_down(on_global_key_down)
-        .on_global_key_up(on_global_key_up)
         .child(if is_popup_window {
             crate::ui::chrome::popup_window::PopupWindowShell::new(page_stage).into_element()
         } else {
@@ -2649,7 +2646,36 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         .child(ExtensionPopupOverlay)
         .child(ExtensionPromptOverlay)
         .child(DictationDebugOverlay::new())
-        .child(DownloadArcLayer { pinned_progress: None })
-        .child(OnboardingOverlay)
+        .child(DownloadArcLayer { pinned_progress: None });
+
+    // Every window kind (popups too) follows its primary button for page drags (`ui::dnd`).
+    let primary_press = |e: &Event<PointerEventData>| e.button().is_none_or(|button| button == MouseButton::Left);
+    let drag_ctx_down = drag_ctx.clone();
+    let page_ctx_down = page_ctx.clone();
+    let drag_ctx_up = drag_ctx.clone();
+    let page_ctx_up = page_ctx.clone();
+    rect()
+        .width(Size::fill())
+        .height(Size::fill())
+        .on_global_pointer_down(move |e: Event<PointerEventData>| {
+            let loc = e.global_location();
+            last_click_pos.set(Some((loc.x as f32, loc.y as f32)));
+            // A page's own drag still going at a new press lost its release.
+            drag_ctx_down.end_page_only_drag(None, Some(&page_ctx_down));
+            if primary_press(&e) {
+                drag_ctx_down.set_primary_held(true);
+            }
+        })
+        .on_global_pointer_up(move |e: Event<PointerEventData>| {
+            if primary_press(&e) {
+                drag_ctx_up.set_primary_held(false);
+                let loc = e.global_location();
+                drag_ctx_up.end_page_only_drag(Some((loc.x as f32, loc.y as f32)), Some(&page_ctx_up));
+            }
+        })
+        .on_global_key_down(on_global_key_down)
+        .on_global_key_up(on_global_key_up)
+        .child(browser)
+        .child(OnboardingLayer)
         .child(CloseWarningOverlay)
 }

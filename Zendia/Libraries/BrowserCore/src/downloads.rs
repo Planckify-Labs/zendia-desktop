@@ -237,6 +237,21 @@ pub fn can_pause(download: &Download) -> bool {
         )
 }
 
+/// Whether a finished torrent is being shared with others; pausing it stops that.
+pub fn is_seeding(download: &Download) -> bool {
+    has_all_in_phase(download, zendia_download_protocol::torrent::TorrentPhase::Seeding)
+}
+
+/// Whether a finished torrent's sharing is paused; resuming it goes on.
+pub fn is_seeding_paused(download: &Download) -> bool {
+    has_all_in_phase(download, zendia_download_protocol::torrent::TorrentPhase::Paused)
+}
+
+fn has_all_in_phase(download: &Download, phase: zendia_download_protocol::torrent::TorrentPhase) -> bool {
+    download.status == DownloadStatus::Completed
+        && download.torrent.as_ref().is_some_and(|torrent| torrent.phase == phase)
+}
+
 /// Returns whether an endless/live stream can be stopped while keeping all bytes received so far.
 pub fn can_stop_keep(download: &Download) -> bool {
     download.is_endless && matches!(download.status, DownloadStatus::InProgress | DownloadStatus::Probing)

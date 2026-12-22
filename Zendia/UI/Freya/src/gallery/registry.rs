@@ -1386,97 +1386,82 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         title: "Onboarding",
         phase: 10,
         icon: "whats-new",
-        summary: "Full-window native onboarding across all seven pages, Living Emblem mascot, 2D scenes, mid-transition motion, and procedural audio.",
+        summary: "The first run, played for real with pretend browsers, agents and sites: nothing it does leaves the gallery.",
         states: &[
             GalleryStateSpec {
-                id: "start",
-                label: "Start",
-                description: "Living Emblem start page with Voronoi mascot in NORMAL pose and six interactive mode pills.",
+                id: "hello",
+                label: "Hello",
+                description: "The drop falls into the valley and says hello. Press it to go on.",
             },
             GalleryStateSpec {
-                id: "start-explorer",
-                label: "Start · Blue",
-                description: "Start page with the EXPLORER mode pill picked and the Living Emblem morphed into blue.",
+                id: "name",
+                label: "Name",
+                description: "A name for the space, typed into the drop.",
             },
             GalleryStateSpec {
-                id: "keys",
-                label: "01 Keys",
-                description: "Keys chapter with standard shortcuts selected and dimmed keycap bar.",
+                id: "light",
+                label: "Light",
+                description: "The drop is the sun: sideways changes the colours, low is night. Press it to keep them.",
             },
             GalleryStateSpec {
-                id: "keys-vim-on",
-                label: "01 Vim On",
-                description: "Keys chapter with Vim mode enabled, active Which-Key popup, mascot statusline, and tactile keycap bar.",
+                id: "move",
+                label: "Move in",
+                description: "The browsers on this computer, to bring things over from.",
             },
             GalleryStateSpec {
-                id: "agents",
-                label: "02 Agent",
-                description: "Agent chapter with Claude Code selected, installed list, Cursor CLI install hint, and live agent dock preview.",
-            },
-            GalleryStateSpec {
-                id: "agents-codex",
-                label: "02 Codex",
-                description: "Agent chapter switched to Codex with teal agent dock, tab ring, and cursor preview.",
-            },
-            GalleryStateSpec {
-                id: "agents-probing",
-                label: "02 Probing",
-                description: "Agent chapter while probing local agents (shows the 'Looking for agents on this computer…' state).",
-            },
-            GalleryStateSpec {
-                id: "shield-off",
-                label: "03 Shield Off",
-                description: "Shield chapter with ad blocking turned off showing banner and popup ads landing over the page.",
-            },
-            GalleryStateSpec {
-                id: "shield-on",
-                label: "03 Shield On",
-                description: "Shield chapter with uBlock Origin enabled showing the yellow visor shield and barrier deflecting ads.",
-            },
-            GalleryStateSpec {
-                id: "move-in",
-                label: "04 Move in",
-                description: "Move in chapter with Start fresh, Google search, and Leave links as they are.",
-            },
-            GalleryStateSpec {
-                id: "move-in-import",
-                label: "04 Import",
-                description: "Move in chapter importing Chrome's Work profile with the curved transfer arc and bookmark/history/key tokens.",
-            },
-            GalleryStateSpec {
-                id: "move-in-search",
-                label: "04 Search",
-                description: "Move in chapter focused on DuckDuckGo with the floating Zen pill address bar preview.",
-            },
-            GalleryStateSpec {
-                id: "move-in-default",
-                label: "04 Default",
-                description: "Move in chapter set to Open in Zendia with a link flying from another app into Zendia.",
+                id: "move-none",
+                label: "Move in · none",
+                description: "No other browser was found, so there are only files.",
             },
             GalleryStateSpec {
                 id: "apps",
-                label: "05 Apps",
-                description: "Apps chapter with the 3x3 Essential app picker grid and empty sidebar preview slots.",
+                label: "Sites",
+                description: "Sites drift by, to be caught for the sidebar.",
             },
             GalleryStateSpec {
-                id: "apps-selected",
-                label: "05 Pinned",
-                description: "Apps chapter with Obsidian, Discord, GitHub, and Figma pinned into the sidebar preview.",
+                id: "ready",
+                label: "Ready",
+                description: "Everything’s set up: start, or be shown around.",
             },
             GalleryStateSpec {
-                id: "go",
-                label: "06 Go",
-                description: "Go finale with standard shortcuts, Claude Code, and Ads allowed summary chips.",
+                id: "apps-left",
+                label: "Sites \u{b7} left",
+                description: "The same with the sidebar on the left, where the valley stands the other way round.",
             },
             GalleryStateSpec {
-                id: "go-configured",
-                label: "06 Full",
-                description: "Go finale reflecting Vim keys on, Codex, uBlock shield on, 4 pinned apps, and the Vim shortcut hint card.",
+                id: "ads",
+                label: "Ads",
+                description: "A page full of ads, to wipe clean with the drop.",
             },
             GalleryStateSpec {
-                id: "transition",
-                label: "Transition",
-                description: "Chapter step mid-transition (45% directional slide) with the companion mascot mid-jelly morph.",
+                id: "agent",
+                label: "Agent",
+                description: "The agent’s panel, with something to ask it for.",
+            },
+            GalleryStateSpec {
+                id: "agent-many",
+                label: "Agent · two",
+                description: "Two agents are installed, to choose from.",
+            },
+            GalleryStateSpec {
+                id: "agent-none",
+                label: "Agent · none",
+                description: "No agent is installed: how to get one.",
+            },
+            GalleryStateSpec {
+                id: "command",
+                label: "Command bar",
+                description: "Everything the browser can do, by name.",
+            },
+            GalleryStateSpec {
+                id: "keys",
+                label: "Keys",
+                description: "Whether to see Vim mode at all, or go on.",
+            },
+            GalleryStateSpec {
+                id: "end",
+                label: "The way in",
+                description: "The valley with everyone home, then the address bar and the browser behind it.",
             },
         ],
     },
@@ -2944,18 +2929,12 @@ fn format_command_detail(command: &Command) -> String {
             whole_page,
         } => format!("tab={tab_id:?} whole_page={whole_page} rect={rect:?}"),
         Command::RegionCancel => "cancelled".to_string(),
-        Command::OnboardingGoto { page } => format!("page={}", page.as_str()),
-        Command::OnboardingSetVim { enabled }
-        | Command::OnboardingSetShield { enabled }
-        | Command::OnboardingSetDefaultBrowser { enabled }
-        | Command::ShieldSetEnabled { enabled }
-        | Command::ImportSetDefaultBrowser { enabled } => format!("enabled={enabled}"),
-        Command::OnboardingSetAgent { agent_id } => format!("agent={agent_id}"),
-        Command::OnboardingSetImport { source_key, profile_id } => {
-            format!("source={source_key:?} profile={profile_id:?}")
+        Command::OnboardingGoto { moment } => format!("moment={}", moment.as_str()),
+        Command::ShieldSetEnabled { enabled } | Command::ImportSetDefaultBrowser { enabled } => {
+            format!("enabled={enabled}")
         }
-        Command::OnboardingSetSearchEngine { name } => format!("engine={name}"),
-        Command::OnboardingToggleEssential { url } => url.clone(),
+        Command::OnboardingSetAgent { agent_id } => format!("agent={agent_id}"),
+        Command::OnboardingSetSites { urls } => urls.join(" "),
         Command::ImportStart { source_key, profile_id } => format!("source={source_key} profile={profile_id:?}"),
         Command::SpaceCreateFormSubmit { name, profile, .. } => format!("name=\"{name}\" profile={profile:?}"),
         Command::ThemePickerOpen { space_id } => format!("space={space_id:?}"),

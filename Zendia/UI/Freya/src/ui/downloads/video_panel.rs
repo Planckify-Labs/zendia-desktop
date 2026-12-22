@@ -2,32 +2,43 @@
 //
 // SPDX-License-Identifier: BSD-2-Clause
 
-//! The video panel: resolving (a shimmer), then the quality picks with their sizes, every format, subtitles, a part,
-//! post-processing, the file name it gets, and for a playlist its entries with ticks.
+//! The video panel, as control tiles (`kit::tile`): the video with its picture, the quality, what to add or leave out,
+//! and where it is saved (`video_choices`); for a playlist its videos with ticks (`video_list`); and what it shows
+//! while yt-dlp is asked, or when that fails. The tiles stay where they are from one to the next.
 
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::downloads::icons::video_pick_icon;
+use crate::ui::downloads::fields::{FieldRow, FolderField, WellField};
+use crate::ui::downloads::sheet::{Ghosts, use_takes_keys};
+use crate::ui::downloads::thumbnail::{thumbnail_url, use_thumbnail};
+use crate::ui::downloads::video_choices::VideoChoices;
+use crate::ui::downloads::video_list::PlaylistChoices;
+use crate::ui::kit::tile::well_color;
 use crate::ui::kit::{
-    GlassPanel, IconButton, IconSize, KitCheckbox, KitChip, PopupPresence, Spinner, TextField, use_last_some,
+    CapsuleButton, DiscTone, GlassPanel, Icon, IconButton, IconDisc, IconSize, PopupPresence, Segment, Segmented,
+    Spinner, SteadyCenter, TILE_GAP, Tile, use_last_some,
 };
-use crate::ui::liquid_glass::Corners;
-use crate::ui::settings::controls::{SettingsButton, SettingsToggleRow};
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::downloads::format_bytes;
 use zendia_browser_core::downloads::video::{VideoPanel, VideoPanelOptions, VideoPhase};
-use zendia_download_protocol::video::options::{VideoOptions, template};
+use zendia_browser_core::downloads::{display_host, format_bytes};
+use zendia_download_protocol::video::options::VideoOptions;
 
-fn set_options(core: &CoreView, options: VideoOptions, folder: Option<String>) {
+const WIDTH: f32 = 640.0;
+const PADDING: f32 = 12.0;
+/// What the tiles share across.
+pub(super) const INNER_WIDTH: f32 = WIDTH - 2.0 * PADDING;
+
+pub(super) fn set_options(core: &CoreView, options: VideoOptions, folder: Option<String>) {
     core.invoke_or_log(Command::DownloadVideoSetOptions {
         options: Box::new(VideoPanelOptions { options, folder }),
     });
 }
 
-fn duration_text(secs: f64) -> String {
-    let s = secs as u64;
+/// A length as a player writes it: `4:05`, `1:02:01`.
+pub(super) fn duration_text(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
@@ -35,52 +46,11 @@ fn duration_text(secs: f64) -> String {
     }
 }
 
-/// Grey bars that breathe while yt-dlp answers.
-#[derive(Clone, PartialEq)]
-struct Skeleton;
-
-impl Component for Skeleton {
-    fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
-        let pulse = use_animation(|conf| {
-            conf.on_creation(OnCreation::Run);
-            conf.on_finish(OnFinish::reverse());
-            AnimNum::new(0.3, 0.75)
-                .duration(motion::LOADING_BAR_PASS)
-                .function(Function::Sine)
-                .ease(Ease::InOut)
-        });
-        let o = pulse.get().value();
-        let bar = |w: f32, h: f32| {
-            rect()
-                .width(Size::px(w))
-                .height(Size::px(h))
-                .corner_radius(CornerRadius::new_all(h / 2.0))
-                .background(theme.color(ThemeRole::TextMuted))
-                .opacity(o)
-                .into_element()
-        };
-        rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .spacing(14.0)
-            .child(
-                rect()
-                    .width(Size::px(160.0))
-                    .height(Size::px(90.0))
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .background(theme.color(ThemeRole::TextMuted))
-                    .opacity(o * 0.6),
-            )
-            .child(
-                rect()
-                    .spacing(9.0)
-                    .child(bar(260.0, 12.0))
-                    .child(bar(180.0, 10.0))
-                    .child(bar(220.0, 10.0))
-                    .child(bar(120.0, 10.0)),
-            )
-    }
+/// What can be typed in the panel, kept while it is open.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Drafts {
+    pub folder: State<String>,
+    pub limit: State<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -89,832 +59,794 @@ pub struct VideoPanelLayer;
 impl Component for VideoPanelLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
         let panel = core.model().read().video_panel.clone();
         let is_open = panel.is_some();
+        use_takes_keys(is_open);
         let shown = use_last_some(&panel);
-        let mut formats_open = use_state(|| false);
-        let mut from = use_state(String::new);
-        let mut to = use_state(String::new);
-        let mut folder = use_state(String::new);
-        let mut limit = use_state(String::new);
+        let mut drafts = Drafts {
+            folder: use_state(String::new),
+            limit: use_state(String::new),
+        };
         let mut for_request = use_state(|| 0u64);
         let mut seen_folder = use_state(String::new);
-        let Some(p) = shown else {
+        let Some(panel) = shown else {
             return rect().into_element();
         };
+        if *for_request.peek() != panel.request_id {
+            for_request.set(panel.request_id);
+            drafts.folder.set(panel.folder.clone());
+            seen_folder.set(panel.folder.clone());
+            drafts.limit.set(String::new());
+        }
         // The folder field follows the panel's folder (it moves to Music when sound is picked) until it is edited.
-        if *seen_folder.peek() != p.folder {
-            if *folder.peek() == *seen_folder.peek() {
-                folder.set(p.folder.clone());
+        if *seen_folder.peek() != panel.folder {
+            if *drafts.folder.peek() == *seen_folder.peek() {
+                drafts.folder.set(panel.folder.clone());
             }
-            seen_folder.set(p.folder.clone());
+            seen_folder.set(panel.folder.clone());
         }
-        if *for_request.peek() != p.request_id {
-            for_request.set(p.request_id);
-            folder.set(p.folder.clone());
-            seen_folder.set(p.folder.clone());
-            limit.set(String::new());
-            from.set(String::new());
-            to.set(String::new());
-            formats_open.set(false);
-        }
-        let text = theme.color(ThemeRole::Text);
-        let muted = theme.color(ThemeRole::TextMuted);
-        let close_core = core.clone();
-        let close = move || {
-            close_core.invoke_or_log(Command::DownloadVideoClose);
-        };
-        let close2 = close.clone();
-        let header = rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .child(
-                label()
-                    .width(Size::flex(1.0))
-                    .text(if matches!(p.phase, VideoPhase::Gallery { .. }) {
-                        "Download Gallery"
-                    } else {
-                        "Download Video"
-                    })
-                    .font_size(15.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(text),
-            )
-            .child(
-                IconButton::new("close", "Close")
-                    .size(26.0)
-                    .icon_size(IconSize::Regular)
-                    .on_press(move |_| close()),
-            );
-        let body: Element = match &p.phase {
-            VideoPhase::Resolving => rect()
-                .width(Size::fill())
-                .spacing(12.0)
-                .child(Skeleton)
-                .child(
-                    rect()
-                        .direction(Direction::Horizontal)
-                        .spacing(8.0)
-                        .cross_align(Alignment::center())
-                        .child(Spinner::new(14.0, theme.color(ThemeRole::Accent)))
-                        .child(
-                            label()
-                                .font_size(12.0)
-                                .color(muted)
-                                .text(format!("Asking yt-dlp about {}", p.url)),
-                        ),
-                )
-                .into_element(),
-            VideoPhase::CheckingGallery => rect()
-                .direction(Direction::Horizontal)
-                .spacing(8.0)
-                .cross_align(Alignment::center())
-                .child(Spinner::new(14.0, theme.color(ThemeRole::Accent)))
-                .child(
-                    label()
-                        .font_size(12.0)
-                        .color(muted)
-                        .text("No video here for yt-dlp; asking gallery-dl whether it is a gallery of pictures…"),
-                )
-                .into_element(),
-            VideoPhase::Gallery { extractor } => gallery_body(&core, &theme, &p, extractor, folder, limit),
-            VideoPhase::Preparing { helper } => {
-                let progress = core.model().read().helpers.installing.get(helper).copied();
-                let line = match progress {
-                    Some((done, Some(total))) if total > 0 => {
-                        format!("Getting {helper} ready (first time only)… {}%", done * 100 / total)
-                    }
-                    _ => format!("Getting {helper} ready (first time only)…"),
-                };
-                rect()
-                    .width(Size::fill())
-                    .spacing(12.0)
-                    .child(Skeleton)
-                    .child(
-                        rect()
-                            .direction(Direction::Horizontal)
-                            .spacing(8.0)
-                            .cross_align(Alignment::center())
-                            .child(Spinner::new(14.0, theme.color(ThemeRole::Accent)))
-                            .child(label().font_size(12.0).color(muted).text(line)),
-                    )
-                    .into_element()
-            }
-            VideoPhase::Failed { message } => {
-                let helper = if message.contains("install gallery-dl") {
-                    "gallery-dl"
-                } else {
-                    "yt-dlp"
-                };
-                let installing = core.model().read().helpers.installing.get(helper).copied();
-                let install = (message.contains("not installed")
-                    || message.contains("install gallery-dl")
-                    || message.contains("could not be installed"))
-                .then(|| {
-                    if let Some((done, total)) = installing {
-                        return rect()
-                            .direction(Direction::Horizontal)
-                            .spacing(8.0)
-                            .cross_align(Alignment::center())
-                            .child(Spinner::new(14.0, theme.color(ThemeRole::Accent)))
-                            .child(label().font_size(12.0).color(muted).text(match total {
-                                Some(t) if t > 0 => {
-                                    format!("Installing {helper}, checking it… {}%", done * 100 / t)
-                                }
-                                _ => format!("Installing {helper}, checking it…"),
-                            }))
-                            .into_element();
-                    }
-                    let c = core.clone();
-                    SettingsButton::new(format!("Install {helper}"), move |_| {
-                        c.invoke_or_log(Command::DownloadHelpersInstall {
-                            name: helper.into(),
-                            version: None,
-                        });
-                    })
-                    .primary(true)
-                    .into_element()
-                });
-                rect()
-                    .width(Size::fill())
-                    .spacing(10.0)
-                    .child(
-                        label()
-                            .width(Size::fill())
-                            .font_size(12.5)
-                            .color(theme.color(ThemeRole::Danger))
-                            .text(message.clone()),
-                    )
-                    .maybe_child(install)
-                    .into_element()
-            }
-            VideoPhase::Ready => ready_body(&core, &theme, &p, formats_open, from, to, folder),
-        };
-        let start_core = core.clone();
-        let later_core = core.clone();
-        let ready = matches!(p.phase, VideoPhase::Ready | VideoPhase::Gallery { .. });
-        let footer = rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::End)
-            .spacing(8.0)
-            .child(SettingsButton::new("Cancel", move |_| close2()))
-            .child(
-                SettingsButton::new("Later", move |_| {
-                    later_core.invoke_or_log(Command::DownloadVideoStart { later: true });
-                })
-                .disabled(!ready),
-            )
-            .child(
-                SettingsButton::new("Download", move |_| {
-                    start_core.invoke_or_log(Command::DownloadVideoStart { later: false });
-                })
-                .primary(true)
-                .disabled(!ready),
-            );
-        let card = GlassPanel::new()
-            .width(Size::px(620.0))
-            .padding(Gaps::new_all(20.0))
-            .spacing(14.0)
-            .child(header)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .key(match p.phase {
-                        VideoPhase::Resolving => 0,
-                        VideoPhase::Ready => 1,
-                        VideoPhase::Failed { .. } => 2,
-                        VideoPhase::CheckingGallery => 3,
-                        VideoPhase::Gallery { .. } => 4,
-                        VideoPhase::Preparing { .. } => 5,
-                    })
-                    .child(body),
-            )
-            .child(footer);
-        let esc = core.clone();
+        let window = *Platform::get().current_window().root_size.read();
+        let request = panel.request_id;
+        // What the panel shows: it is centred anew when that changes, not when a drawer in it opens.
+        let subject = request * 8
+            + match panel.phase {
+                VideoPhase::Resolving | VideoPhase::CheckingGallery | VideoPhase::Preparing { .. } => 0,
+                VideoPhase::Gallery { .. } => 1,
+                VideoPhase::Failed { .. } => 2,
+                VideoPhase::Ready if panel.whole_playlist => 3,
+                VideoPhase::Ready => 4,
+            };
         PopupPresence::centered(is_open)
-            .open_seq(p.request_id)
+            .open_seq(request)
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .backdrop_color(Color::from_argb(90, 0, 0, 0))
             .on_backdrop_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
             .on_escape(move |_| {
-                esc.invoke_or_log(Command::DownloadVideoClose);
+                core.invoke_or_log(Command::DownloadVideoClose);
             })
             .child(
                 rect()
                     .a11y_role(AccessibilityRole::Dialog)
                     .a11y_alt("Download video")
                     .max_width(Size::percent(94.0))
-                    .max_height(Size::percent(92.0))
-                    .child(card),
-            )
-            .into_element()
-    }
-}
-
-/// The panel once yt-dlp answered: when the address names a video inside a playlist (a YouTube Mix), a choice between
-/// the video (first) and the whole playlist sits above it.
-/// Where a playlist's entries go: "Saved in Music/Mix - Rumah Ke Rumah, numbered 001, 002, …".
-fn playlist_destination(
-    core: &CoreView,
-    p: &VideoPanel,
-    info: &zendia_download_protocol::video::info::VideoInfo,
-) -> String {
-    let sorted = core.model().read().download_prefs.general.sort_into_folders;
-    let base = std::path::Path::new(&p.folder)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| p.folder.clone());
-    if !sorted {
-        return format!("Saved in {base}");
-    }
-    let name = zendia_browser_core::downloads::video::folder_name(info.title.as_deref().unwrap_or("Playlist"));
-    if p.options.filesystem.output.is_some() {
-        return format!("Saved in {base}/{name}");
-    }
-    let width = info.entries.len().to_string().len().max(2);
-    format!("Saved in {base}/{name}, numbered {:0width$}, {:0width$}, …", 1, 2)
-}
-
-fn ready_body(
-    core: &CoreView,
-    theme: &crate::ui::theme::ResolvedTheme,
-    p: &VideoPanel,
-    formats_open: State<bool>,
-    from: State<String>,
-    to: State<String>,
-    folder: State<String>,
-) -> Element {
-    let body = shown_body(core, theme, p, formats_open, from, to, folder);
-    let Some(list) = p.playlist.as_deref() else {
-        return body;
-    };
-    let (video_core, list_core) = (core.clone(), core.clone());
-    let scope = rect()
-        .direction(Direction::Horizontal)
-        .spacing(6.0)
-        .child(
-            KitChip::new("This video")
-                .selected(!p.whole_playlist)
-                .on_press(move |_| {
-                    video_core.invoke_or_log(Command::DownloadVideoWholePlaylist { on: false });
-                }),
-        )
-        .child(
-            KitChip::new(format!(
-                "Whole playlist · {} {}",
-                list.entries.len(),
-                if list.entries.len() == 1 { "entry" } else { "entries" }
-            ))
-            .selected(p.whole_playlist)
-            .on_press(move |_| {
-                list_core.invoke_or_log(Command::DownloadVideoWholePlaylist { on: true });
-            }),
-        );
-    rect()
-        .width(Size::fill())
-        .spacing(12.0)
-        .child(scope)
-        .child(body)
-        .into_element()
-}
-
-fn shown_body(
-    core: &CoreView,
-    theme: &crate::ui::theme::ResolvedTheme,
-    p: &VideoPanel,
-    mut formats_open: State<bool>,
-    from: State<String>,
-    to: State<String>,
-    folder: State<String>,
-) -> Element {
-    let text = theme.color(ThemeRole::Text);
-    let muted = theme.color(ThemeRole::TextMuted);
-    let Some(info) = p.info.as_deref() else {
-        return rect().into_element();
-    };
-    let field = |draft: State<String>, placeholder: &str, width: Size| {
-        rect()
-            .width(width)
-            .height(Size::px(30.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(7.0))
-            .background(theme.color(ThemeRole::Hover))
-            .main_align(Alignment::center())
-            .font_size(12.0)
-            .child(
-                TextField::new(draft)
-                    .placeholder(placeholder.to_string())
-                    .width(Size::fill())
-                    .background(Color::TRANSPARENT)
-                    .focus_background(Color::TRANSPARENT)
-                    .color(text)
-                    .placeholder_color(muted),
-            )
-            .into_element()
-    };
-    if info.is_playlist() {
-        let rows: Vec<Element> = info
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                let c = core.clone();
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .child(KitCheckbox::new(p.ticked.contains(&i)).on_toggle(move |_: bool| {
-                        c.invoke_or_log(Command::DownloadVideoToggleEntry { index: i as u64 });
-                    }))
                     .child(
-                        label()
-                            .width(Size::flex(1.0))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .font_size(12.5)
-                            .color(text)
-                            .text(e.title.clone().unwrap_or_else(|| e.url.clone().unwrap_or_default())),
-                    )
-                    .child(
-                        label()
-                            .font_size(11.0)
-                            .color(muted)
-                            .text(e.duration.map(duration_text).unwrap_or_default()),
-                    )
-                    .into_element()
-            })
-            .collect();
-        let all = p.ticked.len() == info.entries.len();
-        let tick_core = core.clone();
-        return rect()
-            .width(Size::fill())
-            .spacing(8.0)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .child(
-                        label()
-                            .width(Size::flex(1.0))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis)
-                            .font_size(13.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(text)
-                            .text(format!(
-                                "{} · {} of {} ticked",
-                                info.title.clone().unwrap_or_else(|| "Playlist".into()),
-                                p.ticked.len(),
-                                info.entries.len()
-                            )),
-                    )
-                    .child(
-                        KitChip::new(if all { "Tick none" } else { "Tick all" }).on_press(move |_| {
-                            tick_core.invoke_or_log(Command::DownloadVideoTickAll { on: !all });
-                        }),
+                        SteadyCenter::new(subject).child(
+                            GlassPanel::new()
+                                .width(Size::px(WIDTH))
+                                .padding(Gaps::new_all(0.0))
+                                .spacing(0.0)
+                                .corner_radius(30.0)
+                                .child(VideoTiles {
+                                    panel,
+                                    drafts,
+                                    room: (window.height - 40.0).max(320.0),
+                                    key: DiffKey::from(&("video", request)),
+                                }),
+                        ),
                     ),
             )
+            .into_element()
+    }
+}
+
+/// The panel inside its glass (so its colours are the glass's ink).
+#[derive(Clone, PartialEq)]
+struct VideoTiles {
+    panel: VideoPanel,
+    drafts: Drafts,
+    /// The most height there is.
+    room: f32,
+    key: DiffKey,
+}
+
+impl Component for VideoTiles {
+    fn render(&self) -> impl IntoElement {
+        let p = &self.panel;
+        let (phase, body): (u8, Element) = match &p.phase {
+            VideoPhase::Resolving => (
+                0,
+                Waiting::new(format!("Finding what {} offers", display_host(&p.url))).into_element(),
+            ),
+            VideoPhase::CheckingGallery => (
+                0,
+                Waiting::new("No video here. Looking for a gallery of pictures").into_element(),
+            ),
+            VideoPhase::Preparing { helper } => (
+                0,
+                Waiting::new(format!("Getting {helper} ready. This happens only once"))
+                    .helper(helper.clone())
+                    .into_element(),
+            ),
+            VideoPhase::Gallery { extractor } => (
+                1,
+                GalleryChoices {
+                    panel: p.clone(),
+                    extractor: extractor.clone(),
+                    drafts: self.drafts,
+                }
+                .into_element(),
+            ),
+            VideoPhase::Failed { message } => (
+                2,
+                Failure {
+                    message: message.clone(),
+                    url: p.url.clone(),
+                }
+                .into_element(),
+            ),
+            VideoPhase::Ready => (
+                3,
+                ReadyTiles {
+                    panel: p.clone(),
+                    drafts: self.drafts,
+                }
+                .into_element(),
+            ),
+        };
+        rect()
+            .width(Size::fill())
             .child(
                 ScrollView::new()
                     .width(Size::fill())
-                    .height(Size::px((info.entries.len() as f32 * 26.0).clamp(26.0, 300.0)))
-                    .child(rect().width(Size::fill()).spacing(4.0).children(rows)),
+                    .height(Size::auto())
+                    .max_height(Size::px(self.room - 60.0))
+                    .child(
+                        rect()
+                            .key(phase)
+                            .width(Size::fill())
+                            .padding(Gaps::new(PADDING, PADDING, 8.0, PADDING))
+                            .child(body),
+                    ),
+            )
+            .child(Footer {
+                panel: p.clone(),
+                drafts: self.drafts,
+            })
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone()
+    }
+}
+
+/// Later, Download, and the way out.
+#[derive(Clone, PartialEq)]
+struct Footer {
+    panel: VideoPanel,
+    drafts: Drafts,
+}
+
+/// What starting now would bring: the button's words, and how much that is.
+fn download_words(p: &VideoPanel) -> (String, Option<String>) {
+    let Some(info) = p.info.as_deref() else {
+        return ("Download".to_string(), None);
+    };
+    if info.is_playlist() {
+        let count = p.ticked.len();
+        let what = match (p.is_sound(), count) {
+            (true, 1) => "song",
+            (true, _) => "songs",
+            (false, 1) => "video",
+            (false, _) => "videos",
+        };
+        return (
+            if count == 0 {
+                "Download".to_string()
+            } else {
+                format!("Download {count} {what}")
+            },
+            None,
+        );
+    }
+    let size = match &p.format {
+        Some(id) => info
+            .formats
+            .iter()
+            .find(|format| &format.format_id == id)
+            .and_then(|format| format.estimated_size(info.duration)),
+        None => p
+            .picks
+            .iter()
+            .find(|pick| pick.id == p.pick)
+            .and_then(|pick| pick.estimate),
+    };
+    // A part of the video is that part of its size.
+    let size = match (size, super::video_choices::chosen_part(p), info.duration) {
+        (Some(size), Some((from, to)), Some(length)) if length > 0.0 => {
+            Some((size as f64 * ((to - from) / length).clamp(0.0, 1.0)) as u64)
+        }
+        (size, ..) => size,
+    };
+    ("Download".to_string(), size.map(format_bytes))
+}
+
+impl Component for Footer {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let p = &self.panel;
+        let failed = matches!(p.phase, VideoPhase::Failed { .. });
+        let is_playlist = p.info.as_deref().is_some_and(|info| info.is_playlist());
+        let ready = match p.phase {
+            VideoPhase::Gallery { .. } => true,
+            VideoPhase::Ready => !is_playlist || !p.ticked.is_empty(),
+            _ => false,
+        };
+        let start = |later: bool| {
+            let core = core.clone();
+            let drafts = self.drafts;
+            let (options, folder) = (p.options.clone(), p.folder.clone());
+            move |()| {
+                // A folder typed and not yet taken counts.
+                let typed = drafts.folder.peek().trim().to_string();
+                if !typed.is_empty() && typed != folder {
+                    set_options(&core, options.clone(), Some(typed));
+                }
+                core.invoke_or_log(Command::DownloadVideoStart { later });
+            }
+        };
+        let close_core = core.clone();
+        let (words, size) = download_words(p);
+        let mut row = rect()
+            .width(Size::fill())
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .cross_align(Alignment::center())
+            .spacing(8.0)
+            .padding(Gaps::new(4.0, PADDING, PADDING, PADDING + 4.0))
+            .child(
+                label()
+                    .width(Size::flex(1.0))
+                    .text(if is_playlist && p.ticked.is_empty() {
+                        "Choose at least one."
+                    } else {
+                        ""
+                    })
+                    .font_size(12.0)
+                    .color(theme.color(ThemeRole::TextMuted)),
+            )
+            .child(CapsuleButton::new(if failed { "Close" } else { "Cancel" }, move |()| {
+                close_core.invoke_or_log(Command::DownloadVideoClose);
+            }));
+        if !failed {
+            row = row
+                .child(
+                    CapsuleButton::new("Later", start(true))
+                        .icon("schedule")
+                        .disabled(!ready),
+                )
+                .child(
+                    CapsuleButton::new(words, start(false))
+                        .icon("downloads")
+                        .detail(size)
+                        .primary(true)
+                        .disabled(!ready),
+                );
+        }
+        row
+    }
+}
+
+/// A tile across the panel's top: a picture, what it is of, and the panel's close button.
+fn banner(picture: impl IntoElement, heading: Heading) -> Element {
+    Tile::new()
+        .padding(Gaps::new_all(10.0))
+        .child(
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .spacing(14.0)
+                .child(picture.into_element())
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .height(Size::px(PICTURE_HEIGHT))
+                        .main_align(Alignment::center())
+                        .child(heading),
+                )
+                .child(CloseButton),
+        )
+        .into_element()
+}
+
+#[derive(Clone, PartialEq)]
+struct CloseButton;
+
+impl Component for CloseButton {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        IconButton::new("close", "Close")
+            .size(28.0)
+            .icon_size(IconSize::Regular)
+            .on_press(move |_| {
+                core.invoke_or_log(Command::DownloadVideoClose);
+            })
+    }
+}
+
+pub(super) const PICTURE_WIDTH: f32 = 160.0;
+pub(super) const PICTURE_HEIGHT: f32 = 90.0;
+
+/// The video's picture with its length in the corner, or an icon while there is none.
+#[derive(Clone, PartialEq)]
+pub(super) struct Picture {
+    pub url: Option<String>,
+    pub icon: &'static str,
+    pub badge: Option<String>,
+}
+
+impl Component for Picture {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let picture = use_thumbnail(self.url.clone());
+        let bare = picture.is_none();
+        let shown = use_animation_with_dependencies(&bare, |conf, bare| {
+            conf.on_creation(OnCreation::Finish);
+            conf.on_change(if *bare { OnChange::Finish } else { OnChange::Rerun });
+            AnimNum::new(0.0, 1.0)
+                .duration(motion::MODEL_PAGE_FADE)
+                .function(Function::Cubic)
+                .ease(Ease::Out)
+        });
+        rect()
+            .width(Size::px(PICTURE_WIDTH))
+            .height(Size::px(PICTURE_HEIGHT))
+            .corner_radius(CornerRadius::new_all(13.0))
+            .overflow(Overflow::Clip)
+            .background(well_color(&theme))
+            .center()
+            .maybe_child(bare.then(|| {
+                Icon::new(self.icon)
+                    .size(IconSize::Display(32))
+                    .role(ThemeRole::TextMuted)
+            }))
+            .maybe_child(picture.map(|picture| {
+                image(picture)
+                    .aspect_ratio(AspectRatio::Max)
+                    .position(Position::new_absolute().left(0.0).top(0.0))
+                    .width(Size::px(PICTURE_WIDTH))
+                    .height(Size::px(PICTURE_HEIGHT))
+                    .opacity(shown.get().value())
+            }))
+            .maybe_child(self.badge.as_ref().map(|badge| {
+                rect()
+                    .position(Position::new_absolute().right(6.0).bottom(6.0))
+                    // Over the picture: siblings on one layer have no fixed order.
+                    .layer(Layer::Relative(2))
+                    .padding(Gaps::new(2.0, 6.0, 2.0, 6.0))
+                    .corner_radius(CornerRadius::new_all(7.0))
+                    .background(Rgba::from_rgb_alpha(0, 0, 0, 0.72).to_color())
+                    .child(
+                        label()
+                            .text(badge.clone())
+                            .font_size(11.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(Color::WHITE),
+                    )
+            }))
+    }
+}
+
+/// The banner's title and the line under it.
+#[derive(Clone, PartialEq)]
+pub(super) struct Heading {
+    pub title: String,
+    pub facts: String,
+}
+
+impl Component for Heading {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        rect()
+            .width(Size::fill())
+            .spacing(5.0)
+            .child(
+                label()
+                    .width(Size::fill())
+                    .text(self.title.clone())
+                    .font_size(16.0)
+                    .font_weight(FontWeight::BOLD)
+                    .max_lines(2)
+                    .text_overflow(TextOverflow::Ellipsis)
+                    .color(theme.color(ThemeRole::Text)),
             )
             .child(
                 label()
                     .width(Size::fill())
-                    .max_lines(1)
+                    .text(self.facts.clone())
+                    .font_size(12.0)
+                    .font_weight(FontWeight::MEDIUM)
+                    .max_lines(2)
                     .text_overflow(TextOverflow::Ellipsis)
-                    .font_size(11.5)
-                    .color(muted)
-                    .text(playlist_destination(core, p, info)),
+                    .color(theme.color(ThemeRole::TextMuted)),
             )
-            .into_element();
     }
-    // Title and facts.
-    let facts = [
-        info.uploader.clone().or(info.channel.clone()),
-        info.duration.map(duration_text),
-        info.max_height().map(|h| format!("up to {h}p")),
-        info.is_live().then(|| "live".to_string()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
-    let title = rect()
-        .width(Size::fill())
-        .spacing(3.0)
-        .child(
-            label()
-                .width(Size::fill())
-                .max_lines(2)
-                .text_overflow(TextOverflow::Ellipsis)
-                .font_size(14.0)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .color(text)
-                .text(info.title.clone().unwrap_or_else(|| p.url.clone())),
-        )
-        .child(label().font_size(11.5).color(muted).text(facts));
-    // Picks with their size; the size of the chosen one is shown large.
-    let chips: Vec<Element> = p
-        .picks
-        .iter()
-        .filter(|k| k.available)
-        .map(|k| {
-            let c = core.clone();
-            let id = k.id.clone();
-            KitChip::new(match k.estimate {
-                Some(b) => format!("{} · {}", k.label, format_bytes(b)),
-                None => k.label.clone(),
-            })
-            .icon(video_pick_icon(&k.id))
-            .selected(p.format.is_none() && p.pick == k.id)
-            .on_press(move |_| {
-                c.invoke_or_log(Command::DownloadVideoPick { pick: id.clone() });
-            })
-            .into_element()
-        })
-        .collect();
-    // Rows of four: a wrapped row squeezes its last chip until the label breaks.
-    let mut chips = chips.into_iter().peekable();
-    let mut chip_rows: Vec<Element> = Vec::new();
-    while chips.peek().is_some() {
-        let row: Vec<Element> = chips.by_ref().take(4).collect();
-        chip_rows.push(
-            rect()
-                .direction(Direction::Horizontal)
-                .spacing(6.0)
-                .children(row)
-                .into_element(),
-        );
+}
+
+/// While something is being asked: the panel as it will be, its tiles still empty.
+#[derive(Clone, PartialEq)]
+struct Waiting {
+    words: String,
+    helper: Option<String>,
+}
+
+impl Waiting {
+    fn new(words: impl Into<String>) -> Self {
+        Self {
+            words: words.into(),
+            helper: None,
+        }
     }
-    // Every format.
-    let table: Option<Element> = (*formats_open.read()).then(|| {
-        let rows: Vec<Element> = info
-            .formats
-            .iter()
-            .rev()
-            .map(|f| {
-                let c = core.clone();
-                let id = f.format_id.clone();
-                let chosen = p.format.as_deref() == Some(&f.format_id);
-                let kind = match (f.has_video(), f.has_audio()) {
-                    (true, true) => "video+audio",
-                    (true, false) => "video",
-                    (false, true) => "audio",
-                    _ => "other",
-                };
-                let res = f
-                    .height
-                    .map(|h| format!("{h}p"))
-                    .or(f.abr.map(|a| format!("{a:.0}k")))
-                    .unwrap_or_default();
-                crate::ui::kit::PressWrap::new(Corners::Fixed(5.0))
-                    .width(Size::fill())
-                    // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .spacing(8.0)
-                            .padding(Gaps::new(3.0, 6.0, 3.0, 6.0))
-                            .corner_radius(CornerRadius::new_all(5.0))
-                            .background(if chosen {
-                                theme.color(ThemeRole::Hover)
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .on_press(move |_| {
-                                c.invoke_or_log(Command::DownloadVideoFormat {
-                                    format: Some(id.clone()),
-                                });
-                            })
-                            .child(
-                                label()
-                                    .width(Size::px(70.0))
-                                    .font_size(11.5)
-                                    .color(text)
-                                    .text(f.format_id.clone()),
-                            )
-                            .child(
-                                label()
-                                    .width(Size::px(48.0))
-                                    .font_size(11.5)
-                                    .color(muted)
-                                    .text(f.ext.clone().unwrap_or_default()),
-                            )
-                            .child(label().width(Size::px(80.0)).font_size(11.5).color(muted).text(kind))
-                            .child(label().width(Size::px(60.0)).font_size(11.5).color(muted).text(res))
-                            .child(
-                                label()
-                                    .width(Size::flex(1.0))
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis)
-                                    .font_size(11.5)
-                                    .color(muted)
-                                    .text(
-                                        f.vcodec
-                                            .clone()
-                                            .filter(|v| v != "none")
-                                            .or(f.acodec.clone())
-                                            .unwrap_or_default(),
-                                    ),
-                            )
-                            .child(
-                                label()
-                                    .font_size(11.5)
-                                    .color(muted)
-                                    .text(f.estimated_size(info.duration).map(format_bytes).unwrap_or_default()),
-                            ),
-                    )
-                    .into_element()
-            })
-            .collect();
-        ScrollView::new()
+
+    /// The helper program being fetched, whose progress is shown.
+    fn helper(mut self, helper: String) -> Self {
+        self.helper = Some(helper);
+        self
+    }
+}
+
+impl Component for Waiting {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let progress =
+            self.helper.as_ref().and_then(
+                |helper| match core.model().read().helpers.installing.get(helper).copied() {
+                    Some((done, Some(total))) if total > 0 => Some(done * 100 / total),
+                    _ => None,
+                },
+            );
+        let picture = rect()
+            .width(Size::px(PICTURE_WIDTH))
+            .height(Size::px(PICTURE_HEIGHT))
+            .corner_radius(CornerRadius::new_all(13.0))
+            .background(well_color(&theme))
+            .center()
+            .child(
+                crate::ui::kit::AnimatedIcon::new("look-up-video")
+                    .size(IconSize::Display(32))
+                    .color(theme.color(ThemeRole::Text))
+                    .active(true),
+            );
+        let heading = Heading {
+            title: self.words.clone(),
+            facts: match progress {
+                Some(percent) => format!("{percent}%"),
+                None => "This can take a few seconds".to_string(),
+            },
+        };
+        rect()
             .width(Size::fill())
-            .height(Size::px(180.0))
-            .child(rect().width(Size::fill()).spacing(1.0).children(rows))
-            .into_element()
-    });
-    // Subtitles.
-    let langs = info.subtitle_languages();
-    let subs: Vec<Element> = langs
-        .iter()
-        .take(12)
-        .map(|(lang, auto)| {
-            let (c, o, l) = (core.clone(), p.options.clone(), lang.clone());
-            let on = p.options.subtitles.langs.contains(lang);
-            KitChip::new(if *auto { format!("{lang} (auto)") } else { lang.clone() })
-                .selected(on)
-                .on_press(move |_| {
-                    let mut o = o.clone();
-                    if on {
-                        o.subtitles.langs.retain(|x| *x != l);
-                    } else {
-                        o.subtitles.langs.push(l.clone());
-                    }
-                    o.subtitles.write = !o.subtitles.langs.is_empty();
-                    o.subtitles.embed = o.subtitles.write;
-                    set_options(&c, o, None);
-                })
-                .into_element()
-        })
-        .collect();
-    let toggle = |title: &'static str, value: bool, set: fn(&mut VideoOptions, bool)| {
-        let (c, o) = (core.clone(), p.options.clone());
-        SettingsToggleRow::new(title, value, move |v: bool| {
-            let mut o = o.clone();
-            set(&mut o, v);
-            set_options(&c, o, None);
-        })
-        .key(title)
-        .into_element()
-    };
-    let chosen_pick = p.picks.iter().find(|k| k.id == p.pick);
-    let ext = p
-        .options
-        .format
-        .merge_output_format
-        .clone()
-        .filter(|_| p.format.is_none() && chosen_pick.is_none_or(|k| k.extract_audio.is_none()))
-        .or_else(|| {
-            p.format
-                .as_ref()
-                .and_then(|id| info.formats.iter().find(|f| &f.format_id == id))
-                .map(|f| f.ext.clone().unwrap_or_else(|| "mp4".into()))
-        })
-        .or_else(|| chosen_pick.and_then(|k| k.ext.clone()))
-        .unwrap_or_else(|| "mp4".into());
-    let name = template::preview(
-        p.options.filesystem.output.as_deref().unwrap_or(template::CLEAN_NAME),
-        info,
-        &ext,
-        None,
-    );
-    let (part_core, part_opts) = (core.clone(), p.options.clone());
-    let (folder_core, folder_opts) = (core.clone(), p.options.clone());
-    rect()
-        .width(Size::fill())
-        .spacing(10.0)
-        .child(title)
-        .child(rect().width(Size::fill()).spacing(6.0).children(chip_rows))
-        .child(
-            KitChip::new(if *formats_open.read() {
-                "Hide formats"
-            } else {
-                "Every format…"
-            })
-            .on_press(move |_| {
-                let open = *formats_open.peek();
-                formats_open.set(!open);
-            }),
-        )
-        .maybe_child(table)
-        .maybe_child((!subs.is_empty()).then(|| {
+            .spacing(TILE_GAP)
+            .child(banner(picture, heading))
+            .child(Ghosts(&[(6, 84.0), (3, 54.0), (3, 54.0), (1, 92.0)]))
+    }
+}
+
+/// Why nothing can be downloaded, and what may help.
+#[derive(Clone, PartialEq)]
+struct Failure {
+    message: String,
+    url: String,
+}
+
+impl Component for Failure {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let message = &self.message;
+        let helper = if message.contains("install gallery-dl") {
+            "gallery-dl"
+        } else {
+            "yt-dlp"
+        };
+        let missing = message.contains("not installed")
+            || message.contains("install gallery-dl")
+            || message.contains("could not be installed");
+        let installing = core.model().read().helpers.installing.get(helper).copied();
+        let action: Element = if let Some((done, total)) = installing {
             rect()
-                .width(Size::fill())
-                .spacing(5.0)
-                .child(label().font_size(11.5).color(muted).text("Subtitles"))
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .content(Content::wrap_spacing(5.0))
-                        .spacing(5.0)
-                        .children(subs),
-                )
-                .into_element()
-        }))
-        .child(
-            rect()
-                .width(Size::fill())
                 .direction(Direction::Horizontal)
-                .content(Content::Flex)
+                .spacing(8.0)
                 .cross_align(Alignment::center())
-                .spacing(6.0)
+                .child(Spinner::new(14.0, theme.color(ThemeRole::Text)))
                 .child(
                     label()
-                        .width(Size::flex(1.0))
-                        .font_size(11.5)
-                        .color(muted)
-                        .text(format!(
-                            "A part only{}",
-                            if info.chapters.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" ({} chapters)", info.chapters.len())
-                            }
-                        )),
+                        .font_size(12.0)
+                        .color(theme.color(ThemeRole::TextMuted))
+                        .text(match total {
+                            Some(total) if total > 0 => format!("Installing {helper}, {}%", done * 100 / total),
+                            _ => format!("Installing {helper}"),
+                        }),
                 )
-                .child(field(from, "from 1:30", Size::px(90.0)))
-                .child(field(to, "to 2:45", Size::px(90.0)))
-                .child(KitChip::new("Set").on_press(move |_| {
-                    let mut o = part_opts.clone();
-                    let (a, b) = (from.peek().trim().to_string(), to.peek().trim().to_string());
-                    o.download.sections = if a.is_empty() && b.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![format!(
-                            "*{}-{}",
-                            if a.is_empty() { "0" } else { &a },
-                            if b.is_empty() { "inf" } else { &b }
-                        )]
-                    };
-                    set_options(&part_core, o, None);
-                })),
-        )
-        .child(toggle("Embed chapters", p.options.post.embed_chapters, |o, v| {
-            o.post.embed_chapters = v
-        }))
-        .child(toggle(
-            "Embed the thumbnail as cover",
-            p.options.post.embed_thumbnail,
-            |o, v| o.post.embed_thumbnail = v,
-        ))
-        .child(toggle(
-            "Skip sponsor segments (SponsorBlock)",
-            !p.options.sponsorblock.remove.is_empty(),
-            |o, v| {
-                o.sponsorblock.remove = if v { vec!["sponsor".into()] } else { Vec::new() };
-            },
-        ))
-        .child(
+                .into_element()
+        } else if missing {
+            let core = core.clone();
+            CapsuleButton::new(format!("Install {helper}"), move |()| {
+                core.invoke_or_log(Command::DownloadHelpersInstall {
+                    name: helper.into(),
+                    version: None,
+                });
+            })
+            .icon("downloads")
+            .primary(true)
+            .into_element()
+        } else {
+            let (core, url) = (core.clone(), self.url.clone());
+            CapsuleButton::new("Try again", move |()| {
+                core.invoke_or_log(Command::DownloadVideoOpen { url: url.clone() });
+            })
+            .icon("retry")
+            .primary(true)
+            .into_element()
+        };
+        Tile::new().padding(Gaps::new(16.0, 14.0, 16.0, 16.0)).child(
             rect()
                 .width(Size::fill())
                 .direction(Direction::Horizontal)
                 .content(Content::Flex)
-                .cross_align(Alignment::center())
-                .spacing(6.0)
-                .child(field(folder, "folder", Size::flex(1.0)))
-                .child(KitChip::new("Use folder").on_press(move |_| {
-                    set_options(&folder_core, folder_opts.clone(), Some(folder.peek().clone()));
-                })),
+                .spacing(14.0)
+                .child(IconDisc::new("warning").size(46.0).tone(DiscTone::Danger))
+                .child(
+                    rect()
+                        .width(Size::flex(1.0))
+                        .spacing(6.0)
+                        .child(
+                            label()
+                                .text(if missing {
+                                    format!("{helper} is needed for this")
+                                } else {
+                                    format!("Nothing to download from {}", display_host(&self.url))
+                                })
+                                .font_size(16.0)
+                                .font_weight(FontWeight::BOLD)
+                                .color(theme.color(ThemeRole::Text)),
+                        )
+                        .child(
+                            label()
+                                .width(Size::fill())
+                                .text(message.clone())
+                                .font_size(13.0)
+                                .max_lines(8)
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(theme.color(ThemeRole::TextMuted)),
+                        )
+                        .child(rect().padding(Gaps::new(6.0, 0.0, 0.0, 0.0)).child(action)),
+                )
+                .child(CloseButton),
         )
-        .child(
-            label()
-                .width(Size::fill())
-                .max_lines(1)
-                .text_overflow(TextOverflow::Ellipsis)
-                .font_size(11.5)
-                .color(muted)
-                .text(format!("Saved as {name}")),
-        )
-        .into_element()
+    }
 }
 
 /// A gallery gallery-dl reads: where its folder goes, and how many files at most.
-fn gallery_body(
-    core: &CoreView,
-    theme: &crate::ui::theme::ResolvedTheme,
-    p: &VideoPanel,
-    extractor: &str,
-    folder: State<String>,
-    limit: State<String>,
-) -> Element {
-    let text = theme.color(ThemeRole::Text);
-    let muted = theme.color(ThemeRole::TextMuted);
-    let field = |draft: State<String>, placeholder: &str, width: Size| {
+#[derive(Clone, PartialEq)]
+struct GalleryChoices {
+    panel: VideoPanel,
+    extractor: String,
+    drafts: Drafts,
+}
+
+impl Component for GalleryChoices {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let p = &self.panel;
+        let name = zendia_browser_core::downloads::video::gallery_name(&p.url);
+        let limit_core = core.clone();
+        let picture = Picture {
+            url: None,
+            icon: "image",
+            badge: None,
+        };
+        let heading = Heading {
+            title: name.clone(),
+            facts: format!("Pictures from {} · {}", display_host(&p.url), self.extractor),
+        };
+        let note = |words: String| {
+            label()
+                .width(Size::fill())
+                .text(words)
+                .font_size(12.0)
+                .color(theme.color(ThemeRole::TextMuted))
+        };
         rect()
-            .width(width)
-            .height(Size::px(30.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-            .corner_radius(CornerRadius::new_all(7.0))
-            .background(theme.color(ThemeRole::Hover))
-            .main_align(Alignment::center())
-            .font_size(12.0)
+            .width(Size::fill())
+            .spacing(TILE_GAP)
+            .child(banner(picture, heading))
             .child(
-                TextField::new(draft)
-                    .placeholder(placeholder.to_string())
-                    .width(Size::fill())
-                    .background(Color::TRANSPARENT)
-                    .focus_background(Color::TRANSPARENT)
-                    .color(text)
-                    .placeholder_color(muted),
+                Tile::new()
+                    .child(folder_row(&core, p, self.drafts))
+                    .child(note(format!(
+                        "They go into a folder of their own, \u{201c}{name}\u{201d}. Starting it again later brings only the new ones."
+                    ))),
             )
-            .into_element()
-    };
-    let name = zendia_browser_core::downloads::video::gallery_name(&p.url);
-    let (folder_core, folder_opts) = (core.clone(), p.options.clone());
-    let limit_core = core.clone();
-    rect()
-        .width(Size::fill())
-        .spacing(10.0)
-        .child(
-            label()
-                .font_size(14.0)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .color(text)
-                .text("gallery-dl can download this gallery's pictures"),
-        )
-        .child(
-            label()
-                .font_size(11.5)
-                .color(muted)
-                .text(format!("Read by gallery-dl's {extractor} extractor · {}", p.url)),
-        )
-        .child(
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .cross_align(Alignment::center())
-                .spacing(6.0)
-                .child(
-                    label()
-                        .width(Size::px(90.0))
-                        .font_size(12.0)
-                        .color(muted)
-                        .text("Save to"),
-                )
-                .child(field(folder, "folder", Size::flex(1.0)))
-                .child(KitChip::new("Use folder").on_press(move |_| {
-                    set_options(&folder_core, folder_opts.clone(), Some(folder.peek().clone()));
-                })),
-        )
-        .child(
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .cross_align(Alignment::center())
-                .spacing(6.0)
-                .child(
-                    label()
-                        .width(Size::px(90.0))
-                        .font_size(12.0)
-                        .color(muted)
-                        .text("Files at most"),
-                )
-                .child(field(limit, "all", Size::px(110.0)))
-                .child(KitChip::new("Set").on_press(move |_| {
-                    limit_core.invoke_or_log(Command::DownloadVideoGalleryLimit {
-                        limit: limit.peek().trim().parse().ok(),
-                    });
-                }))
-                .child(
-                    label()
+            .child(
+                Tile::new().child(FieldRow::new(
+                    "At most",
+                    rect()
                         .width(Size::flex(1.0))
-                        .font_size(11.5)
-                        .color(muted)
-                        .text(match p.gallery_limit {
-                            Some(n) => format!("the first {n} the site lists (on most sites the newest)"),
-                            None => "every file in the gallery".to_string(),
-                        }),
-                ),
-        )
-        .child(label().width(Size::fill()).font_size(11.5).color(muted).text(format!(
-            "The pictures go into their own folder, \"{name}\". Starting it again later fetches only the new ones."
-        )))
-        .into_element()
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(10.0)
+                        .child(
+                            WellField::new(self.drafts.limit, "All")
+                                .width(Size::px(90.0))
+                                .on_done(move |typed: String| {
+                                    limit_core.invoke_or_log(Command::DownloadVideoGalleryLimit {
+                                        limit: typed.trim().parse().ok(),
+                                    });
+                                }),
+                        )
+                        .child(
+                            label()
+                                .width(Size::flex(1.0))
+                                .text(match p.gallery_limit {
+                                    Some(most) => {
+                                        format!("The first {most} the site lists, which are usually the newest")
+                                    }
+                                    None => "Every picture in the gallery".to_string(),
+                                })
+                                .font_size(12.0)
+                                .color(theme.color(ThemeRole::TextMuted)),
+                        ),
+                )),
+            )
+    }
+}
+
+/// The row that says where it is saved, and changes it.
+pub(super) fn folder_row(core: &CoreView, p: &VideoPanel, drafts: Drafts) -> FieldRow {
+    let (core, options, now) = (core.clone(), p.options.clone(), p.folder.clone());
+    FieldRow::new(
+        "Folder",
+        FolderField::new(drafts.folder, "Choose where the video goes").on_done(move |folder: String| {
+            let folder = folder.trim();
+            if !folder.is_empty() && folder != now {
+                set_options(&core, options.clone(), Some(folder.to_string()));
+            }
+        }),
+    )
+}
+
+/// What yt-dlp found: a video, or a playlist's videos.
+#[derive(Clone, PartialEq)]
+struct ReadyTiles {
+    panel: VideoPanel,
+    drafts: Drafts,
+}
+
+impl Component for ReadyTiles {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let p = &self.panel;
+        let Some(info) = p.info.as_deref() else {
+            return rect().into_element();
+        };
+        let list = info.is_playlist();
+        let count = info.entries.len();
+        let (picture, heading) = if list {
+            let length: f64 = info.entries.iter().filter_map(|entry| entry.duration).sum();
+            let mut facts = vec![format!("{count} {}", if count == 1 { "video" } else { "videos" })];
+            if length > 0.0 {
+                facts.push(long_length(length));
+            }
+            facts.extend(info.uploader.clone().or(info.channel.clone()));
+            (
+                Picture {
+                    url: thumbnail_url(info).or_else(|| p.single.as_deref().and_then(thumbnail_url)),
+                    icon: "playlist",
+                    badge: None,
+                },
+                Heading {
+                    title: info.title.clone().unwrap_or_else(|| "Playlist".into()),
+                    facts: facts.join(" · "),
+                },
+            )
+        } else {
+            let mut facts: Vec<String> = Vec::new();
+            facts.extend(info.uploader.clone().or(info.channel.clone()));
+            facts.push(display_host(&p.url));
+            (
+                Picture {
+                    url: thumbnail_url(info),
+                    icon: if info.max_height().is_some() { "video" } else { "audio" },
+                    badge: if info.is_live() {
+                        Some("Live".to_string())
+                    } else {
+                        info.duration.map(duration_text)
+                    },
+                },
+                Heading {
+                    title: info.title.clone().unwrap_or_else(|| p.url.clone()),
+                    facts: facts.join(" · "),
+                },
+            )
+        };
+
+        // The address may name a video and the playlist around it.
+        let scope: Option<Element> = match p.playlist.as_deref() {
+            Some(around) => {
+                let core = core.clone();
+                Some(
+                    Segmented::new(
+                        vec![
+                            Segment::new("This video", 116.0).icon("video"),
+                            Segment::new(format!("Playlist · {}", around.entries.len()), 146.0).icon("playlist"),
+                        ],
+                        usize::from(p.whole_playlist),
+                        move |index: usize| {
+                            core.invoke_or_log(Command::DownloadVideoWholePlaylist { on: index == 1 });
+                        },
+                    )
+                    .into_element(),
+                )
+            }
+            None if p.playlist_request.is_some() => Some(
+                rect()
+                    .height(Size::px(34.0))
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(8.0)
+                    .padding(Gaps::new(0.0, 0.0, 0.0, 6.0))
+                    .child(Spinner::new(14.0, theme.color(ThemeRole::Text)))
+                    .child(
+                        label()
+                            .text("Looking at its playlist")
+                            .font_size(12.0)
+                            .color(theme.color(ThemeRole::TextMuted)),
+                    )
+                    .into_element(),
+            ),
+            None => None,
+        };
+        let choices: Element = if list {
+            PlaylistChoices {
+                panel: p.clone(),
+                drafts: self.drafts,
+                scope,
+            }
+            .into_element()
+        } else {
+            VideoChoices {
+                panel: p.clone(),
+                drafts: self.drafts,
+                scope,
+            }
+            .into_element()
+        };
+        rect()
+            .width(Size::fill())
+            .spacing(TILE_GAP)
+            .child(banner(picture, heading))
+            .child(rect().key(list).width(Size::fill()).child(choices))
+            .into_element()
+    }
+}
+
+/// A length in words, for what nobody reads to the second: `48 min`, `31 h 5 min`.
+fn long_length(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round().max(1.0) as u64;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_read_as_a_player_writes_them() {
+        assert_eq!(duration_text(245.0), "4:05");
+        assert_eq!(duration_text(3_721.0), "1:02:01");
+        assert_eq!(long_length(20.0), "1 min");
+        assert_eq!(long_length(2_880.0), "48 min");
+        assert_eq!(long_length(7_200.0), "2 h");
+        assert_eq!(long_length(111_900.0), "31 h 5 min");
+    }
 }

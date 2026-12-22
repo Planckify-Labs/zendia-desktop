@@ -79,7 +79,7 @@ enum AgentDictationPhase {
     Finishing,
 }
 
-fn agent_install_command(agent_id: &str) -> &'static str {
+pub(crate) fn agent_install_command(agent_id: &str) -> &'static str {
     if cfg!(windows) {
         return match agent_id {
             "claude-code" | "claude" => "irm https://claude.ai/install.ps1 | iex",

@@ -1056,7 +1056,7 @@ impl StubBackend {
         default_agent_id: Option<AgentId>,
         selections: BTreeMap<AgentId, crate::agent::AgentSelection>,
     ) {
-        let onboarding_updated = {
+        {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.agents = agents.clone();
             state.model.models_by_agent = models_by_agent.clone();
@@ -1071,12 +1071,7 @@ impl StubBackend {
             } else if let Some(first) = models_by_agent.values().find(|l| !l.is_empty()) {
                 state.model.models = first.clone();
             }
-            if Self::sync_onboarding_agents_locked(&mut state) {
-                Some(state.model.onboarding.clone())
-            } else {
-                None
-            }
-        };
+        }
         self.bus.publish(Event::AgentsCatalogChanged {
             agents,
             models_by_agent,
@@ -1085,9 +1080,6 @@ impl StubBackend {
             default_agent_id,
             selections,
         });
-        if let Some(onboarding) = onboarding_updated {
-            self.bus.publish(Event::OnboardingChanged { state: onboarding });
-        }
     }
 
     /// Updates live per-site replying and unseen-reply status for the Web Chat panel strip and toolbar indicator.
@@ -7148,18 +7140,10 @@ impl BrowserCore for StubBackend {
             command @ (Command::OnboardingOpen
             | Command::OnboardingRestart
             | Command::OnboardingGoto { .. }
-            | Command::OnboardingNext
-            | Command::OnboardingBack
-            | Command::OnboardingFinish
-            | Command::OnboardingSkip
-            | Command::OnboardingSkipApps
-            | Command::OnboardingSetVim { .. }
+            | Command::OnboardingSetSites { .. }
             | Command::OnboardingSetAgent { .. }
-            | Command::OnboardingSetShield { .. }
-            | Command::OnboardingSetImport { .. }
-            | Command::OnboardingSetSearchEngine { .. }
-            | Command::OnboardingSetDefaultBrowser { .. }
-            | Command::OnboardingToggleEssential { .. }
+            | Command::OnboardingFinish
+            | Command::OnboardingClose
             | Command::ShieldSetEnabled { .. }
             | Command::ImportStart { .. }
             | Command::ImportSetDefaultBrowser { .. }) => self.handle_onboarding_command(command),

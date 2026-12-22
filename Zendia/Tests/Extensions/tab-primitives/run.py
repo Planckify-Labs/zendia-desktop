@@ -106,8 +106,8 @@ def main():
     home = tempfile.mkdtemp(prefix="zendia-tab-primitives-")
     os.makedirs(os.path.join(home, "cfg/zendia"))
     # Skip the first-run welcome, which covers the window.
-    open(os.path.join(home, "cfg/zendia/onboarding.conf"), "w").write(
-        "seen=true\npage=go\nreached=go\nvim_enabled=false\nshield_enabled=false\n")
+    open(os.path.join(home, "cfg/zendia/onboarding.conf"), "w").write("seen=true\n")
+    open(os.path.join(home, "cfg/zendia/vim.conf"), "w").write("vim_enabled=false\nshield_enabled=false\n")
     try:
         print("fresh start:")
         fresh, log1 = launch(args, home, args.seconds, FRESH)

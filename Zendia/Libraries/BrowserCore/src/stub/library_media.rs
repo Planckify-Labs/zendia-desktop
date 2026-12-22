@@ -765,7 +765,7 @@ impl StubBackend {
                         .iter_mut()
                         .find(|d| d.id == download_id)
                         .ok_or_else(|| not_found(&name, "download"))?;
-                    if !downloads::can_pause(download) {
+                    if !downloads::can_pause(download) && !downloads::is_seeding(download) {
                         return Ok(());
                     }
                     download.status = DownloadStatus::Paused;
@@ -791,7 +791,7 @@ impl StubBackend {
                         .iter_mut()
                         .find(|d| d.id == download_id)
                         .ok_or_else(|| not_found(&name, "download"))?;
-                    if !downloads::can_resume(download) {
+                    if !downloads::can_resume(download) && !downloads::is_seeding_paused(download) {
                         return Ok(());
                     }
                     download.status = DownloadStatus::InProgress;

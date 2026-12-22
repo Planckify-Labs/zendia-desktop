@@ -27,6 +27,7 @@ use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::focus::FocusTarget;
 use zendia_browser_core::model::{Tab, TabId, TabMoveTarget};
+use zendia_browser_core::onboarding::SITE_MARK;
 use zendia_browser_core::vim_keys::VimCommand;
 
 /// Height of an essential icon tile in expanded sidebar mode (`ESS-03`, matching `vertical-tabs.css`).
@@ -923,8 +924,15 @@ impl Component for EssentialTile {
             // ESS-04: Animated loading spinner on essential tile.
             Spinner::new(16.0, theme.color(ThemeRole::Accent)).into_element()
         } else {
+            let waits = self.tab.favicon_image.is_none()
+                && self
+                    .tab
+                    .favicon
+                    .as_deref()
+                    .is_some_and(|icon| icon.starts_with(SITE_MARK));
+            let (tile, radius) = if waits { (26.0, 8.0) } else { (18.0, 5.0) };
             TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone())
-                .tile(18.0, 12.0, 5.0)
+                .tile(tile, 12.0, radius)
                 .faded(core.model().read().is_tab_discarded(tab_id))
                 .into_element()
         };

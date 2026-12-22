@@ -8,7 +8,7 @@ A mascot sits in the corner and shows the vim mode. There are three, and people 
 | Duo | Two halves, one of them glass, that move as a pair |
 | Drop | A drop of glass with a warm heart inside |
 
-They replace the six-cell flower, which only the onboarding screens still show (`UI/Freya/src/ui/onboarding/flower.rs`).
+They replaced the six-cell flower, of which only the letters are left (`mascot_data.rs`).
 
 ## How it works
 
@@ -35,10 +35,9 @@ the whole window drawing.
 
 ## Onboarding
 
-The onboarding screens will be redesigned, and people will choose their mascot there too. What they need is ready:
-`MascotPicker` (`UI/Freya/src/ui/vim/mascot_picker.rs`) takes the current choice and reports a new one, and knows nothing of
-Settings. Send its choice to `Command::StatuslineSetMascot`. When no screen shows the flower any more, delete `flower.rs`,
-onboarding's `mascot.rs`, and everything in `mascot_data.rs` but the letters.
+Onboarding ([Onboarding.md](Onboarding.md)) draws the mascot on its own stage with `MascotFigure`, the same character without
+the element around it: whoever holds it says when it moves, hops and blinks. Pip offers to show people around, and whoever
+keeps the keys meets their mascot there and can take another.
 
 ## Adding a character
 

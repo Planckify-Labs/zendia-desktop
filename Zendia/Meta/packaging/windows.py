@@ -4,7 +4,8 @@
 
 """Windows packaging for Zendia: WiX Toolset v4 `.wxs` manifest, `.msi` installer
 (with MajorUpgrade in-place updates, Start Menu/Desktop shortcuts, Add/Remove Programs,
-and Windows Default Apps registration for `http`/`https`/HTML), and optional Authenticode signing."""
+and Windows Default Apps registration for `http`/`https`/HTML), the setup people download
+(`windows_setup.py`), and optional Authenticode signing."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from .brand import ICON_ICO, ICON_PNG, INSTALLER_BANNER, INSTALLER_DIALOG
 from .linux import LEGACY_HELPER_NAMES, PackagePaths
+from .windows_setup import LAUNCHER_PROGRAM, LIBRARY_LIST, SETUP_PROGRAM, add_vc_runtime, libraries_for, write_setup
 
 DEFAULT_UPDATE_FEED_URL = "https://github.com/Planckify-Labs/zendia-desktop/releases/latest/download/update-feed.json"
 # Stable UpgradeCode GUID so every Zendia .msi cleanly upgrades previous installations in place.
@@ -33,6 +35,7 @@ ZENDIA_WINDOWS_BINARIES: tuple[str, ...] = (
     "zendia-extension-server.exe",
     "zendia-input-server.exe",
     "zendia-plugin-host.exe",
+    SETUP_PROGRAM,
     "zendia-sync-server.exe",
     "zendia-torrent-server.exe",
 )
@@ -200,6 +203,27 @@ def annotate_wixl_file_versions(files_wxs_xml: str, stage_dir: Path) -> str:
     return ET.tostring(root, encoding="unicode", xml_declaration=True)
 
 
+def finish_wixl_msi(msi_path: Path) -> None:
+    """Sets in the package what `wixl` has no words for.
+
+    `wixl` takes the old version out before the new one is put in, as an installation of its own. If the new one then
+    fails or is stopped, neither is left. Taken out inside the installation, the old version comes back.
+    """
+    msibuild = shutil.which("msibuild")
+    if not msibuild:
+        raise RuntimeError("`msibuild` (from `msitools`) is required to build an .msi with `wixl`")
+    transitive, registry_key_path, is_64_bit = 0x40, 0x4, 0x100
+    attributes = transitive | registry_key_path | is_64_bit
+    queries = [
+        "UPDATE `InstallExecuteSequence` SET `Sequence` = 1501 WHERE `Action` = 'RemoveExistingProducts'",
+        *(
+            f"UPDATE `Component` SET `Attributes` = {attributes} WHERE `Component` = '{component}'"
+            for component in ("DesktopIcon", "NoDesktopIcon")
+        ),
+    ]
+    subprocess.run([msibuild, str(msi_path), "-q", *queries], check=True)
+
+
 def verify_msi_upgrade_integrity(msi_path: Path, stage_dir: Path) -> None:
     """Fails packaging if any staged PE binary lost its file version or was omitted from the MSI."""
     msiinfo = shutil.which("msiinfo")
@@ -215,6 +239,9 @@ def verify_msi_upgrade_integrity(msi_path: Path, stage_dir: Path) -> None:
     props = {row["Property"]: row.get("Value", "") for row in export_table("Property")}
     if props.get("REINSTALLMODE") != "amus":
         raise RuntimeError(f"Expected REINSTALLMODE=amus in {msi_path}, got {props.get('REINSTALLMODE')!r}")
+    order = {row["Action"]: int(row["Sequence"]) for row in export_table("InstallExecuteSequence")}
+    if not order["InstallInitialize"] < order["RemoveExistingProducts"] < order["ProcessComponents"]:
+        raise RuntimeError(f"{msi_path} takes the old version out where a failed update can't bring it back")
 
     msi_files: dict[str, str] = {}
     for row in export_table("File"):
@@ -247,6 +274,27 @@ def verify_msi_upgrade_integrity(msi_path: Path, stage_dir: Path) -> None:
         raise RuntimeError(f"MSI upgrade integrity check failed for {msi_path}: {'; '.join(details)}")
 
 
+# Zendia has an entry of its own there, which opens its setup.
+_HIDDEN_FROM_APPS = '    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />\n'
+
+# The setup and the updater say nothing or `DESKTOPICON=0`/`1`. What was said last counts from then on.
+_WANTS_DESKTOP_ICON = 'DESKTOPICON="1" OR (NOT DESKTOPICON AND NOT (SAVEDDESKTOPICON="0"))'
+_WANTS_NO_DESKTOP_ICON = 'DESKTOPICON="0" OR (NOT DESKTOPICON AND SAVEDDESKTOPICON="0")'
+
+# An update without a window goes where Zendia is already, and keeps what was said about the icon.
+_SAVED_PROPERTIES = """    <Property Id="INSTALLFOLDER">
+      <RegistrySearch Id="SavedFolder" Root="HKCU" Key="Software\\Zendia" Name="InstallDir" Type="raw" />
+    </Property>
+    <Property Id="SAVEDDESKTOPICON">
+      <RegistrySearch Id="SavedDesktopIcon" Root="HKCU" Key="Software\\Zendia" Name="DesktopIcon" Type="raw" />
+    </Property>
+"""
+
+
+def _stage_size(stage_dir: Path) -> int:
+    return sum(item.stat().st_size for item in stage_dir.rglob("*") if item.is_file())
+
+
 def _install_wizard_bitmaps(output_dir: Path) -> None:
     """Puts Zendia's pictures where `wixl`, run in `output_dir`, looks for the setup wizard's before its stock ones."""
     bitmaps = output_dir / "ui" / "bitmaps"
@@ -260,19 +308,87 @@ class WindowsPackager:
     paths: PackagePaths
     update_feed_url: str = DEFAULT_UPDATE_FEED_URL
 
+    def _guid(self, what: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.{what}.{self.paths.arch}")).upper()
+
+    def _extra_components(self, *, wix4: bool, installed_bytes: int | None) -> tuple[str, list[str]]:
+        """The desktop icon, and Zendia's own entry in Windows' list of apps if it has a setup to remove it with.
+
+        Returns the components, for a place inside `INSTALLFOLDER`, and their names.
+        """
+
+        def component(name: str, body: str, condition: str = "") -> str:
+            attributes = "" if wix4 else ' Win64="yes"'
+            escaped = condition.replace('"', "&quot;")
+            if condition and wix4:
+                # "Transitive": asked again when the same version is installed over itself.
+                attributes += f' Transitive="yes" Condition="{escaped}"'
+            inner = f"        <Condition>{escaped}</Condition>\n" if condition and not wix4 else ""
+            return (
+                f'      <Component Id="{name}" Guid="{self._guid(name)}"{attributes}>\n{inner}{body}      </Component>\n'
+            )
+
+        def value(key: str, name: str, text: str, *, kind: str = "string", key_path: bool = False) -> str:
+            last = ' KeyPath="yes"' if key_path else ""
+            text = text.replace('"', "&quot;")
+            return (
+                f'        <RegistryValue Root="HKCU" Key="{key}" Name="{name}" Type="{kind}" Value="{text}"{last} />\n'
+            )
+
+        settings = "Software\\Zendia"
+        shortcut = """        <Shortcut Id="DesktopShortcut"
+                  Directory="DesktopFolder"
+                  Name="Zendia"
+                  Description="Zendia Web Browser"
+                  Target="[INSTALLFOLDER]bin\\zendia.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="ZendiaIcon.ico" />
+"""
+        components = {
+            "DesktopIcon": component(
+                "DesktopIcon",
+                shortcut + value(settings, "DesktopIcon", "1", key_path=True),
+                _WANTS_DESKTOP_ICON,
+            ),
+            "NoDesktopIcon": component(
+                "NoDesktopIcon",
+                value(settings, "DesktopIcon", "0", key_path=True),
+                _WANTS_NO_DESKTOP_ICON,
+            ),
+        }
+        if installed_bytes is not None:
+            apps = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Zendia"
+            components["AppsEntry"] = component(
+                "AppsEntry",
+                value(apps, "DisplayName", "Zendia", key_path=True)
+                + value(apps, "DisplayVersion", self.paths.version)
+                + value(apps, "Publisher", "Zendia")
+                + value(apps, "DisplayIcon", "[INSTALLFOLDER]bin\\zendia.exe,0")
+                + value(apps, "InstallLocation", "[INSTALLFOLDER]")
+                + value(apps, "UninstallString", f'"[INSTALLFOLDER]bin\\{SETUP_PROGRAM}" --remove')
+                + value(apps, "QuietUninstallString", "msiexec.exe /x [ProductCode] /qn")
+                + value(apps, "EstimatedSize", str(installed_bytes // 1024), kind="integer")
+                + value(apps, "NoModify", "1", kind="integer")
+                + value(apps, "NoRepair", "1", kind="integer"),
+            )
+        return "".join(components.values()), list(components)
+
     def render_wxs(self, stage_dir: Path, *, icon_path: Path) -> str:
         """Generates a WiX Toolset v4 `.wxs` source file for building `Zendia-<version>-windows-<arch>.msi`."""
         msi_version = _msi_version(self.paths.version)
         wix_arch = "arm64" if self.paths.arch == "aarch64" else "x64"
         stage_str = str(stage_dir)
-        reg_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.registry.{self.paths.arch}")).upper()
-        shortcut_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.shortcuts.{self.paths.arch}")).upper()
+        reg_guid = self._guid("registry")
+        shortcut_guid = self._guid("shortcuts")
 
         icon_block = (
             f'    <Icon Id="ZendiaIcon.ico" SourceFile="{icon_path}" />\n'
             '    <Property Id="ARPPRODUCTICON" Value="ZendiaIcon.ico" />\n'
         )
         shortcut_icon_attr = '\n                  Icon="ZendiaIcon.ico"'
+        has_setup = (stage_dir / "bin" / SETUP_PROGRAM).is_file()
+        extras, _ = self._extra_components(wix4=True, installed_bytes=_stage_size(stage_dir) if has_setup else None)
+        properties = _SAVED_PROPERTIES + _HIDDEN_FROM_APPS * has_setup
 
         return f"""<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -288,9 +404,11 @@ class WindowsPackager:
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="REINSTALLMODE" Value="amus" />
-{icon_block}
+{properties}{icon_block}
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="INSTALLFOLDER" Name="Zendia" />
+      <Directory Id="UserProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Zendia" />
+      </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
@@ -312,12 +430,6 @@ class WindowsPackager:
                   WorkingDirectory="INSTALLFOLDER"{shortcut_icon_attr}>
           <ShortcutProperty Key="System.AppUserModel.ID" Value="Zendia" />
         </Shortcut>
-        <Shortcut Id="DesktopShortcut"
-                  Directory="DesktopFolder"
-                  Name="Zendia"
-                  Description="Zendia Web Browser"
-                  Target="[INSTALLFOLDER]bin\\zendia.exe"
-                  WorkingDirectory="INSTALLFOLDER"{shortcut_icon_attr} />
         <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\\Zendia" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
@@ -344,10 +456,14 @@ class WindowsPackager:
       </Component>
     </ComponentGroup>
 
+    <ComponentGroup Id="ZendiaExtras" Directory="INSTALLFOLDER">
+{extras}    </ComponentGroup>
+
     <Feature Id="ProductFeature" Title="Zendia Browser" Level="1">
       <ComponentGroupRef Id="ZendiaFiles" />
       <ComponentGroupRef Id="ZendiaShortcuts" />
       <ComponentGroupRef Id="ZendiaBrowserRegistration" />
+      <ComponentGroupRef Id="ZendiaExtras" />
     </Feature>
   </Package>
 </Wix>
@@ -380,18 +496,23 @@ class WindowsPackager:
         rtf_path.write_text(license_rtf, encoding="utf-8")
         return rtf_path
 
-    def render_wixl_wxs(self, *, icon_path: Path, license_rtf: Path | None = None) -> str:
+    def render_wixl_wxs(
+        self, *, icon_path: Path, license_rtf: Path | None = None, installed_bytes: int | None = None
+    ) -> str:
         """Generates a WiX v3 `.wxs` manifest with a step-by-step setup wizard compatible with Linux `wixl --ext ui`."""
         msi_version = _msi_version(self.paths.version)
         wix_arch = "arm64" if self.paths.arch == "aarch64" else "x64"
-        reg_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.registry.{self.paths.arch}")).upper()
-        shortcut_guid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"zendia.windows.shortcuts.{self.paths.arch}")).upper()
+        reg_guid = self._guid("registry")
+        shortcut_guid = self._guid("shortcuts")
 
         icon_block = (
             f'    <Icon Id="ZendiaIcon.ico" SourceFile="{icon_path}" />\n'
             '    <Property Id="ARPPRODUCTICON" Value="ZendiaIcon.ico" />\n'
         )
         shortcut_icon_attr = '\n                    Icon="ZendiaIcon.ico"'
+        extras, extra_names = self._extra_components(wix4=False, installed_bytes=installed_bytes)
+        extra_refs = "".join(f'      <ComponentRef Id="{name}" />\n' for name in extra_names)
+        properties = _SAVED_PROPERTIES + _HIDDEN_FROM_APPS * (installed_bytes is not None)
 
         license_text_control = (
             f'          <Text SourceFile="{license_rtf}" />\n'
@@ -415,7 +536,7 @@ class WindowsPackager:
     <MajorUpgrade DowngradeErrorMessage="A newer version of Zendia is already installed."
                   AllowSameVersionUpgrades="yes" />
     <Media Id="1" Cabinet="zendia.cab" EmbedCab="yes" />
-{icon_block}
+{properties}{icon_block}
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <Property Id="REINSTALLMODE" Value="amus" />
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -423,18 +544,14 @@ class WindowsPackager:
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
-        <Directory Id="INSTALLFOLDER" Name="Zendia" />
+        <Directory Id="UserProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Zendia" />
+        </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
         <Directory Id="ApplicationProgramsFolder" Name="Zendia">
           <Component Id="ApplicationShortcuts" Guid="{shortcut_guid}" Win64="yes">
             <Shortcut Id="StartMenuShortcut"
-                      Name="Zendia"
-                      Description="Zendia Web Browser"
-                      Target="[INSTALLFOLDER]bin\\zendia.exe"
-                      WorkingDirectory="INSTALLFOLDER"{shortcut_icon_attr} />
-            <Shortcut Id="DesktopShortcut"
-                      Directory="DesktopFolder"
                       Name="Zendia"
                       Description="Zendia Web Browser"
                       Target="[INSTALLFOLDER]bin\\zendia.exe"
@@ -466,13 +583,13 @@ class WindowsPackager:
         <RegistryValue Root="HKCU" Key="Software\\Classes\\AppUserModelId\\Zendia" Name="DisplayName" Type="string" Value="Zendia" />
         <RegistryValue Root="HKCU" Key="Software\\Classes\\AppUserModelId\\Zendia" Name="IconUri" Type="string" Value="[INSTALLFOLDER]share\\zendia.png" />
       </Component>
-    </DirectoryRef>
+{extras}    </DirectoryRef>
 
     <Feature Id="ProductFeature" Title="Zendia Browser" Level="1">
       <ComponentGroupRef Id="ZendiaFiles" />
       <ComponentRef Id="ApplicationShortcuts" />
       <ComponentRef Id="BrowserCapabilities" />
-    </Feature>
+{extra_refs}    </Feature>
 
     <UIRef Id="ZendiaSetupUI" />
   </Product>
@@ -572,11 +689,14 @@ class WindowsPackager:
         output_dir: Path,
         *,
         build_msi: bool = False,
+        build_setup: bool = False,
         sign_cert: str | None = None,
         timestamp_url: str = "http://timestamp.digicert.com",
     ) -> dict[str, Path | None]:
         output_dir = output_dir.resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
+        # The setup carries the package.
+        build_msi = build_msi or build_setup
 
         stage_dir = output_dir / "Zendia"
         if stage_dir.exists():
@@ -652,6 +772,18 @@ class WindowsPackager:
                 file=sys.stderr,
             )
 
+        if missing := add_vc_runtime(bin_dir, self.paths.arch):
+            print(
+                f"warning: {', '.join(missing)} not found. Without them, Zendia does not start on a PC that has no "
+                "Microsoft C++ runtime. Set ZENDIA_VC_REDIST_DIR to the folder that has them.",
+                file=sys.stderr,
+            )
+        setup_program = bin_dir / SETUP_PROGRAM
+        setup_libraries = libraries_for(setup_program, bin_dir) if setup_program.is_file() else []
+        if setup_program.is_file():
+            names = "".join(f"{library.name}\n" for library in setup_libraries)
+            (bin_dir / LIBRARY_LIST).write_text(names, encoding="utf-8")
+
         icon_path = output_dir / "zendia.ico"
         shutil.copy2(ICON_ICO, icon_path)
         wxs_text = self.render_wxs(stage_dir, icon_path=icon_path)
@@ -663,6 +795,12 @@ class WindowsPackager:
         msi_name = f"Zendia-{self.paths.version}-windows-{self.paths.arch}.msi"
         msi_path: Path | None = None
         msi_sha: Path | None = None
+        setup_path: Path | None = None
+        setup_sha: Path | None = None
+
+        launcher = (zendia_bin or Path()) / LAUNCHER_PROGRAM
+        if build_setup and not (setup_program.is_file() and launcher.is_file()):
+            raise FileNotFoundError(f"Expected `{SETUP_PROGRAM}` and `{LAUNCHER_PROGRAM}` in {zendia_bin}")
 
         if build_msi:
             if not (bin_dir / "zendia.exe").is_file():
@@ -684,7 +822,11 @@ class WindowsPackager:
                 license_rtf = self._write_license_rtf(output_dir)
                 _install_wizard_bitmaps(output_dir)
                 wixl_wxs = output_dir / "zendia-installer-wixl.wxs"
-                wixl_text = self.render_wixl_wxs(icon_path=icon_path, license_rtf=license_rtf)
+                wixl_text = self.render_wixl_wxs(
+                    icon_path=icon_path,
+                    license_rtf=license_rtf,
+                    installed_bytes=_stage_size(stage_dir) if setup_program.is_file() else None,
+                )
                 ET.fromstring(wixl_text)
                 wixl_wxs.write_text(wixl_text, encoding="utf-8")
 
@@ -728,31 +870,27 @@ class WindowsPackager:
                     cwd=output_dir,
                     check=True,
                 )
+                finish_wixl_msi(msi_path)
                 verify_msi_upgrade_integrity(msi_path, stage_dir)
             else:
                 raise RuntimeError("Need either WiX Toolset v4 (`wix`) or Linux `msitools` (`wixl` + `wixl-heat`) for --build-msi")
             if sign_cert and msi_path.is_file():
-                signtool = shutil.which("signtool")
-                if not signtool:
-                    raise RuntimeError("`signtool` is required for --sign-cert")
-                subprocess.run(
-                    [
-                        signtool,
-                        "sign",
-                        "/fd",
-                        "SHA256",
-                        "/tr",
-                        timestamp_url,
-                        "/td",
-                        "SHA256",
-                        "/f",
-                        sign_cert,
-                        str(msi_path),
-                    ],
-                    check=True,
-                )
+                _sign(msi_path, sign_cert, timestamp_url)
             if msi_path.is_file():
                 msi_sha = _write_sha256(msi_path)
+            if build_setup:
+                setup_path = write_setup(
+                    msi_path.with_name(f"{msi_path.stem}-setup.exe"),
+                    launcher=launcher,
+                    program=setup_program,
+                    libraries=setup_libraries,
+                    package=msi_path,
+                    version=self.paths.version,
+                    installed_bytes=_stage_size(stage_dir),
+                )
+                if sign_cert:
+                    _sign(setup_path, sign_cert, timestamp_url)
+                setup_sha = _write_sha256(setup_path)
 
         return {
             "stage_dir": stage_dir,
@@ -760,7 +898,19 @@ class WindowsPackager:
             "icon": icon_path,
             "msi": msi_path,
             "sha256": msi_sha,
+            "setup": setup_path,
+            "setup_sha256": setup_sha,
         }
+
+
+def _sign(path: Path, certificate: str, timestamp_url: str) -> None:
+    signtool = shutil.which("signtool")
+    if not signtool:
+        raise RuntimeError("`signtool` is required for --sign-cert")
+    subprocess.run(
+        [signtool, "sign", "/fd", "SHA256", "/tr", timestamp_url, "/td", "SHA256", "/f", certificate, str(path)],
+        check=True,
+    )
 
 
 def _write_sha256(path: Path) -> Path:

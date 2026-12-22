@@ -78,6 +78,12 @@ pub const INSTRUCTIONS_OUT: Duration = Duration::from_millis(170);
 pub const STEP_FOLD: Duration = Duration::from_millis(200);
 /// Fresh step slide-in duration (`360 ms`, matching `zendia.css:3442`).
 pub const STEP_FRESH_IN: Duration = Duration::from_millis(360);
+/// A bell icon ringing once as notifications come on (`IconEvent::Swing`).
+pub const ICON_SWING: Duration = Duration::from_millis(500);
+/// An icon playing what it does as that comes on (`IconEvent::Enable`).
+pub const ICON_ENABLE: Duration = Duration::from_millis(460);
+/// A field shaking its head at what was typed, such as a wrong password.
+pub const REFUSED_SHAKE: Duration = Duration::from_millis(420);
 /// Media warning horizontal nudge duration (`320 ms`, matching `zendia.css:3673`).
 pub const MEDIA_NUDGE: Duration = Duration::from_millis(320);
 /// Confirmation card shield breathing half-cycle (`900 ms`, matching `1.8 s` full cycle in `zendia.css:3578`).
@@ -259,47 +265,6 @@ pub const MEDIA_REAPPEAR_DELAY: Duration = Duration::from_millis(500);
 pub const MEDIA_THUMB: Duration = Duration::from_millis(150);
 /// Site data panel tile hover/active scale transition (`120 ms`).
 pub const SITE_TILE_SCALE: Duration = Duration::from_millis(120);
-
-/// Onboarding Start hero child fade-up duration (`550 ms`).
-pub const ONB_START_FADE: Duration = Duration::from_millis(550);
-/// Onboarding Start hero stagger interval (`60 ms`: `0/60/120/180 ms`).
-pub const ONB_START_STAGGER: Duration = Duration::from_millis(60);
-/// Onboarding top rail fade-down duration (`420 ms`).
-pub const ONB_RAIL_IN: Duration = Duration::from_millis(420);
-/// Onboarding decision deck fade-up duration (`450 ms`).
-pub const ONB_DECK_IN: Duration = Duration::from_millis(450);
-/// Onboarding chapter text child slide/fade duration (`360 ms`).
-pub const ONB_TEXT_ENTER: Duration = Duration::from_millis(360);
-/// Onboarding chapter text child stagger interval (`40 ms`: `0/40/80 ms`).
-pub const ONB_TEXT_STAGGER: Duration = Duration::from_millis(40);
-/// Onboarding chapter page choices slide/fade duration (`380 ms`).
-pub const ONB_PAGE_ENTER: Duration = Duration::from_millis(380);
-/// Onboarding 2D stage scene scale/fade enter duration (`440 ms`).
-pub const ONB_SCENE_ENTER: Duration = Duration::from_millis(440);
-/// Onboarding pinned app tile spring pop duration (`450 ms`).
-pub const ONB_TILE_POP: Duration = Duration::from_millis(450);
-/// Onboarding exit fade duration (`280 ms`).
-pub const ONB_EXIT_FADE: Duration = Duration::from_millis(280);
-/// Onboarding button hover lift spring duration (`350 ms`).
-pub const ONB_BTN_HOVER: Duration = Duration::from_millis(350);
-/// Onboarding button active press spring duration (`220 ms`).
-pub const ONB_BTN_PRESS: Duration = Duration::from_millis(220);
-/// Onboarding choice/pill hover transition duration (`200 ms`).
-pub const ONB_CTRL_HOVER: Duration = Duration::from_millis(200);
-/// Onboarding icon button hover scale spring duration (`250 ms`).
-pub const ONB_ICON_HOVER: Duration = Duration::from_millis(250);
-/// Onboarding ambient field color crossfade (`550 ms`).
-pub const ONB_AMBIENT_TRANSITION: Duration = Duration::from_millis(550);
-/// Onboarding emblem halo ring color crossfade (`350 ms`).
-pub const ONB_HALO_TRANSITION: Duration = Duration::from_millis(350);
-/// Onboarding stage backdrop color crossfade (`450 ms`).
-pub const ONB_STAGE_TRANSITION: Duration = Duration::from_millis(450);
-/// Onboarding interactive 2D scene toggle blend (`320 ms` / `380 ms`).
-pub const ONB_SCENE_TOGGLE: Duration = Duration::from_millis(320);
-/// Onboarding Move In scene card/browser transition (`380 ms`).
-pub const ONB_MOVEIN_TRANSITION: Duration = Duration::from_millis(380);
-/// Onboarding Vim caption chip lift spring (`300 ms`).
-pub const ONB_VIM_CHIP_LIFT: Duration = Duration::from_millis(300);
 
 /// Vertical slide distance for tab switching (`14 px`).
 pub const TAB_SLIDE_PX: f32 = 14.0;

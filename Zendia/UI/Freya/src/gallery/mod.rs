@@ -24,7 +24,6 @@ use crate::ui::library::media_preview::{MediaPreviewOverlay, use_provide_media_p
 use crate::ui::library::sections::space_routing::use_provide_space_routing_view_state;
 use crate::ui::library::sections::spaces::use_provide_spaces_view_state;
 use crate::ui::library::use_provide_library_state;
-use crate::ui::onboarding::{OnboardingOverlay, use_provide_onboarding_state};
 use crate::ui::page::download_arc::use_provide_download_arc;
 use crate::ui::page::use_provide_keymap;
 use crate::ui::panels::use_provide_dock_state;
@@ -84,7 +83,6 @@ impl App for GalleryApp {
         let grabber_open = crate::ui::library::sections::downloads::use_provide_grabber_open();
         let torrent_tab = use_state(|| "overview");
         use_provide_context(move || crate::ui::downloads::torrent_details::TorrentDetailsTabHint(torrent_tab));
-        let onboarding_state = use_provide_onboarding_state(true);
         let space_editing_state = use_provide_space_editing_state();
         let share_state = use_provide_share_state();
         let mut sync_ui_state = crate::ui::sync::use_provide_sync_ui_state();
@@ -293,8 +291,6 @@ impl App for GalleryApp {
                     }
                     // The gallery has no Hub, so web chat sites have no views to reload or navigate.
                     ViewRequest::WebChatReload { .. } | ViewRequest::WebChatNavigateHome { .. } => {}
-                    ViewRequest::OnboardingOpen => onboarding_state.open(),
-                    ViewRequest::OnboardingClose => onboarding_state.close(),
                     ViewRequest::SpaceCreateFormOpen => {
                         menu_state.close_all();
                         address_bar_state.close();
@@ -399,6 +395,8 @@ impl App for GalleryApp {
                     | ViewRequest::ProfileLaunchRequested { .. }
                     | ViewRequest::ClearDataDialogOpen
                     | ViewRequest::ClearDataDialogClose
+                    | ViewRequest::OnboardingOpen
+                    | ViewRequest::OnboardingClose
                     | ViewRequest::FocusMainWindow => {}
                     ViewRequest::AccountMenuToggle => {
                         menu_state.close_all();
@@ -592,9 +590,6 @@ impl App for GalleryApp {
                                         library_spaces_state.reset();
                                         library_routing_state.reset();
                                     }
-                                    if section_id != "onboarding" {
-                                        onboarding_state.reset_for_gallery();
-                                    }
                                     if section_id != "spaces-editing" {
                                         space_editing_state.reset();
                                     }
@@ -713,7 +708,6 @@ impl App for GalleryApp {
             .child(crate::ui::downloads::archive_password::ArchivePasswordLayer)
             .child(crate::ui::downloads::click_n_load::ClickNLoadLayer)
             .child(crate::ui::downloads::video_panel::VideoPanelLayer)
-            .child(OnboardingOverlay)
             .child(GradientGeneratorOverlay)
             .child(ShareConfirmOverlay)
             .child(crate::ui::import::ImportDialogOverlay)

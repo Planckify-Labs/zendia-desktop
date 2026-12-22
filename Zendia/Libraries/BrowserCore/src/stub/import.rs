@@ -26,7 +26,7 @@ use std::path::Path;
 
 impl StubBackend {
     /// Attaches a filesystem [`ImportEnvironment`]. Other browsers' profiles are scanned only when something shows
-    /// them (the import dialog, onboarding's Move-in), as Firefox's migration wizard does.
+    /// them (the import dialog, onboarding), as Firefox's migration wizard does.
     pub fn attach_import_environment(&self, env: ImportEnvironment) {
         *self
             .import_environment
@@ -34,7 +34,7 @@ impl StubBackend {
             .unwrap_or_else(|error| error.into_inner()) = Some(env);
     }
 
-    /// Rescans the attached [`ImportEnvironment`] for browsers and updates both the import dialog and onboarding.
+    /// Rescans the attached [`ImportEnvironment`] for browsers and updates the import dialog's state, which onboarding reads too.
     pub fn refresh_import_sources(&self) {
         let env = self
             .import_environment
@@ -45,19 +45,15 @@ impl StubBackend {
             return;
         };
         let sources = discover_import_sources(&env);
-        let onboarding_sources: Vec<_> = sources.iter().map(|s| s.to_onboarding_source()).collect();
-
-        let (dialog_state, onboarding_state) = {
+        let dialog_state = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.import_dialog.sources = sources;
             state.model.import_dialog.bookmarks_as_pinned_folders =
                 state.model.settings.migration_bookmarks_as_pinned_folders;
             state.model.import_dialog.sync_selection_after_discovery();
-            state.model.onboarding.import_sources = onboarding_sources;
-            (state.model.import_dialog.clone(), state.model.onboarding.clone())
+            state.model.import_dialog.clone()
         };
         self.bus.publish(Event::ImportDialogChanged { state: dialog_state });
-        self.publish_onboarding(onboarding_state);
     }
 
     /// Executes a profile import against the attached [`ImportEnvironment`] and writes all imported items into
@@ -633,7 +629,7 @@ impl StubBackend {
         summary
     }
 
-    /// Handles `import.start` from either onboarding Move-in or the Import dialog.
+    /// Handles `import.start`, from onboarding or the import dialog.
     pub(super) fn handle_import_start_real(&self, source_key: String, profile_id: Option<String>) -> CommandResult {
         let key = source_key.trim().to_string();
         if key.is_empty() {
@@ -648,16 +644,10 @@ impl StubBackend {
             .unwrap_or_else(|error| error.into_inner())
             .is_some();
 
-        let onboarding = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.model.onboarding.last_import = Some((key.clone(), profile_id.clone()));
-            state.model.onboarding.clone()
-        };
         self.bus.publish(Event::ImportStarted {
             source_key: key.clone(),
             profile_id: profile_id.clone(),
         });
-        self.publish_onboarding(onboarding);
 
         if has_env {
             let summary = self
@@ -773,7 +763,7 @@ impl StubBackend {
     }
 }
 
-fn unloaded_tab(
+pub(super) fn unloaded_tab(
     id: TabId,
     space_id: Option<SpaceId>,
     folder_id: Option<FolderId>,
@@ -972,7 +962,7 @@ mod tests {
         assert!(core.model().import_dialog.open);
         assert_eq!(core.model().import_dialog.sources.len(), 1);
         assert_eq!(core.model().import_dialog.sources[0].key, "zen");
-        assert_eq!(core.model().onboarding.import_sources.len(), 1);
+        assert_eq!(core.model().import_dialog.sources.len(), 1);
 
         core.invoke(Command::ImportStart {
             source_key: "zen".to_string(),

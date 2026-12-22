@@ -9,11 +9,13 @@
 
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::kit::{IconSize, favicon_glyph};
+use crate::ui::onboarding::logos::brand_logo_element;
 use crate::ui::theme::use_theme;
 use freya::elements::image::{ImageHandle, image};
 use freya::engine::prelude::{AlphaType, ColorType, ISize, ImageInfo, SkData, raster_from_data};
 use freya::prelude::*;
 use zendia_browser_core::model::FaviconImage;
+use zendia_browser_core::onboarding::SITE_MARK;
 
 /// Turns a favicon into an image Freya can draw.
 pub fn favicon_image_handle(favicon: &FaviconImage) -> Option<ImageHandle> {
@@ -86,6 +88,15 @@ impl Component for TabFavicon {
             let size = (self.tile - 2.0).max(self.glyph);
             return tile
                 .child(image(handle).width(Size::px(size)).height(Size::px(size)))
+                .into_element();
+        }
+
+        // A site pinned during onboarding, before its page has been opened.
+        if let Some(site) = self.icon.as_deref().and_then(|icon| icon.strip_prefix(SITE_MARK)) {
+            // On white, for some of the marks are black.
+            return tile
+                .background(Color::WHITE)
+                .child(brand_logo_element(site, (self.tile * 0.7).round()))
                 .into_element();
         }
 

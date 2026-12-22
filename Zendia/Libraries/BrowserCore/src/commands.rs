@@ -1988,53 +1988,26 @@ pub enum Command {
     },
     /// Cancels an active region pick without capturing.
     RegionCancel,
-    /// Opens the first-run onboarding overlay in the invoking window.
+    /// Opens onboarding in the invoking window, where it was left.
     OnboardingOpen,
-    /// Restarts the first-run onboarding flow from the Start page (used for testing and the palette).
+    /// Opens onboarding from the beginning.
     OnboardingRestart,
-    /// Jumps directly to an onboarding page.
+    /// Goes to a moment of onboarding.
     OnboardingGoto {
-        page: crate::onboarding::OnboardingPage,
+        moment: crate::onboarding::OnboardingMoment,
     },
-    /// Commits the active onboarding page's choices and advances to the next page.
-    OnboardingNext,
-    /// Steps backward to the previous onboarding chapter.
-    OnboardingBack,
-    /// Applies all onboarding choices, marks first-run setup as seen, and closes onboarding.
-    OnboardingFinish,
-    /// Dismisses onboarding and marks first-run setup as seen.
-    OnboardingSkip,
-    /// Clears selected essential apps and advances from Apps to Go.
-    OnboardingSkipApps,
-    /// Stages whether Vim mode should be enabled during onboarding.
-    OnboardingSetVim {
-        enabled: bool,
+    /// Sets the sites to pin when onboarding is over.
+    OnboardingSetSites {
+        urls: Vec<String>,
     },
-    /// Stages the selected coding agent during onboarding.
+    /// Uses a coding agent from now on, and gets it ready.
     OnboardingSetAgent {
         agent_id: String,
     },
-    /// Stages whether uBlock Origin ad blocking should stay enabled during onboarding.
-    OnboardingSetShield {
-        enabled: bool,
-    },
-    /// Stages the browser import source and optional profile during onboarding (`None` to start fresh).
-    OnboardingSetImport {
-        source_key: Option<String>,
-        profile_id: Option<String>,
-    },
-    /// Stages and applies the default search engine choice during onboarding.
-    OnboardingSetSearchEngine {
-        name: String,
-    },
-    /// Stages whether Zendia should become the system default browser during onboarding.
-    OnboardingSetDefaultBrowser {
-        enabled: bool,
-    },
-    /// Toggles a preset essential app URL during onboarding.
-    OnboardingToggleEssential {
-        url: String,
-    },
+    /// Everything's answered: pins the sites, and the browser is there behind the last moment.
+    OnboardingFinish,
+    /// Leaves onboarding, wherever it is.
+    OnboardingClose,
     /// Adds a search engine (Settings → Search → Search Shortcuts): a name, a URL with `%s` for the terms, a keyword.
     SearchEngineAdd {
         name: String,
@@ -3118,18 +3091,10 @@ impl Command {
             Self::OnboardingOpen => "onboarding.open",
             Self::OnboardingRestart => "onboarding.restart",
             Self::OnboardingGoto { .. } => "onboarding.goto",
-            Self::OnboardingNext => "onboarding.next",
-            Self::OnboardingBack => "onboarding.back",
-            Self::OnboardingFinish => "onboarding.finish",
-            Self::OnboardingSkip => "onboarding.skip",
-            Self::OnboardingSkipApps => "onboarding.skip_apps",
-            Self::OnboardingSetVim { .. } => "onboarding.set_vim",
+            Self::OnboardingSetSites { .. } => "onboarding.set_sites",
             Self::OnboardingSetAgent { .. } => "onboarding.set_agent",
-            Self::OnboardingSetShield { .. } => "onboarding.set_shield",
-            Self::OnboardingSetImport { .. } => "onboarding.set_import",
-            Self::OnboardingSetSearchEngine { .. } => "onboarding.set_search_engine",
-            Self::OnboardingSetDefaultBrowser { .. } => "onboarding.set_default_browser",
-            Self::OnboardingToggleEssential { .. } => "onboarding.toggle_essential",
+            Self::OnboardingFinish => "onboarding.finish",
+            Self::OnboardingClose => "onboarding.close",
             Self::ShieldSetEnabled { .. } => "shield.set_enabled",
             Self::ShortcutSet { .. } => "shortcut.set",
             Self::SearchEngineAdd { .. } => "search.engine_add",
@@ -5665,49 +5630,26 @@ impl Command {
             "onboarding.open" => Ok(Self::OnboardingOpen),
             "onboarding.restart" => Ok(Self::OnboardingRestart),
             "onboarding.goto" => {
-                let raw = parse_required_string_arg(name, args, "page")?;
-                let page =
-                    crate::onboarding::OnboardingPage::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                let raw = parse_required_string_arg(name, args, "moment")?;
+                let moment =
+                    crate::onboarding::OnboardingMoment::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
                         command: name.to_string(),
-                        message: format!("unknown onboarding page `{raw}`"),
+                        message: format!("unknown onboarding moment `{raw}`"),
                     })?;
-                Ok(Self::OnboardingGoto { page })
+                Ok(Self::OnboardingGoto { moment })
             }
-            "onboarding.next" => Ok(Self::OnboardingNext),
-            "onboarding.back" => Ok(Self::OnboardingBack),
-            "onboarding.finish" => Ok(Self::OnboardingFinish),
-            "onboarding.skip" => Ok(Self::OnboardingSkip),
-            "onboarding.skip_apps" => Ok(Self::OnboardingSkipApps),
-            "onboarding.set_vim" => Ok(Self::OnboardingSetVim {
-                enabled: parse_bool_arg(name, args, "enabled", true)?,
+            "onboarding.set_sites" => Ok(Self::OnboardingSetSites {
+                urls: find_arg(args, "urls")
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect(),
             }),
             "onboarding.set_agent" => Ok(Self::OnboardingSetAgent {
                 agent_id: parse_required_string_arg(name, args, "agent_id")?,
             }),
-            "onboarding.set_shield" => Ok(Self::OnboardingSetShield {
-                enabled: parse_bool_arg(name, args, "enabled", true)?,
-            }),
-            "onboarding.set_import" => Ok(Self::OnboardingSetImport {
-                source_key: args
-                    .iter()
-                    .find(|(k, _)| k == "source_key")
-                    .map(|(_, v)| v.clone())
-                    .filter(|v| !v.trim().is_empty()),
-                profile_id: args
-                    .iter()
-                    .find(|(k, _)| k == "profile_id")
-                    .map(|(_, v)| v.clone())
-                    .filter(|v| !v.trim().is_empty()),
-            }),
-            "onboarding.set_search_engine" => Ok(Self::OnboardingSetSearchEngine {
-                name: parse_required_string_arg(name, args, "name")?,
-            }),
-            "onboarding.set_default_browser" => Ok(Self::OnboardingSetDefaultBrowser {
-                enabled: parse_bool_arg(name, args, "enabled", false)?,
-            }),
-            "onboarding.toggle_essential" => Ok(Self::OnboardingToggleEssential {
-                url: parse_required_string_arg(name, args, "url")?,
-            }),
+            "onboarding.finish" => Ok(Self::OnboardingFinish),
+            "onboarding.close" => Ok(Self::OnboardingClose),
             "shortcut.set" => Ok(Self::ShortcutSet {
                 id: parse_required_string_arg(name, args, "id")?,
                 // Keys are separated by spaces (a key notation never contains one: `<Space>`).

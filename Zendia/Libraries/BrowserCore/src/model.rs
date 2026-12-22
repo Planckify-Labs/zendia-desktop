@@ -3282,7 +3282,6 @@ impl BrowserModel {
             }
             Event::ShieldChanged { enabled } => {
                 self.shield_enabled = *enabled;
-                self.onboarding.choices.shield_enabled = *enabled;
                 true
             }
             Event::ImportStarted { .. } => false,

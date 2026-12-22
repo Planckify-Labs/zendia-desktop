@@ -260,7 +260,7 @@ Until then, a debug shortcut cycles the modes.
 
 | Surface | Fork source | Lines | What to port |
 | --- | --- | --- | --- |
-| Onboarding | `tools/zendia-welcome/src` (React), `welcome/zendia-welcome.css`, `ZenWelcome.mjs` | 3,285 + 1,658 + 436 | Rebuilt in Freya, not embedded. Full-window pages: start, move in (import), vim, agents, shield (uBlock), apps, go. Each has 2D scenes, the mascot, a browser drawing, procedural audio (a Rust audio crate under an allowed license). Choices become commands |
+| Onboarding | `tools/zendia-welcome/src` (React), `welcome/zendia-welcome.css`, `ZenWelcome.mjs` | 3,285 + 1,658 + 436 | Rebuilt in Freya, not embedded, and since redesigned as one stage without pages: [Onboarding.md](Onboarding.md) |
 
 ## Foundations (phase 0)
 
@@ -346,7 +346,7 @@ own. Each phase also adds to `BrowserCore` the model types, commands and events 
 | 7 | Agents panel | Agents panel, Agents button with badge | Agent roster events | 6 |
 | 8 | Web chat | Web chat panel with the real sites loading, site strip, Ask menu, web chat button, dictation state | The chat site list, the `webchat.ask` command (stub until the Automation World) | 0 (page surfaces), 6 |
 | 9 | Library | Library shell, sections, media preview, keyboard layer | History, downloads, space routing | 2 |
-| 10 | Onboarding | All seven pages, mascot scenes, audio | First-run settings | 5 |
+| 10 | Onboarding | The stage and all its moments ([Onboarding.md](Onboarding.md)) | First-run settings | 5 |
 | 11 | Spaces editing | Space creation form, gradient generator, space swipe | Space appearance | 2 |
 | 12 | Share | Share popup | The share command | 4 |
 | 13 | Settings, plugins and extensions | The native settings window: Zen's groups and Zendia's own (vim mode, agents, web chat sites, theme), with a link to `about:settings` for Ladybird's own settings. Plugin list, extension buttons, service states | Settings, module contributions, service state events | 1, 6 |

@@ -2310,7 +2310,6 @@ impl HubTabAdapter {
     /// The tabs the window starts with: each restored window's front tab (when there was a saved session), then the
     /// addresses the browser was started with, or a new tab when there is nothing else.
     pub fn open_initial_tabs(&self, restored: Option<RestoredSession>) {
-        let restored_any = restored.is_some();
         if let Some(restored) = restored {
             // Activate secondary windows first, then primary window last so Window 1 stays active in front.
             let mut ordered: Vec<(WindowId, Option<TabId>)> = Vec::with_capacity(restored.windows.len());
@@ -2331,10 +2330,9 @@ impl HubTabAdapter {
             let _ = self.open_url_tab(None, None, true);
         }
         for url in urls {
-            // NB: On a fresh or temporary Hub profile where `first_run_complete` is false, Hub injects
-            //     `about:welcome` into `initial_urls` even when no CLI URL was given; do not cover a restored
-            //     multi-window session with an extra Welcome tab.
-            if restored_any && url.as_str() == "about:welcome" {
+            // NB: Until `about:welcome` has been gone through, the Hub gives it as the page to start with. Zendia has
+            //     an onboarding of its own (`ui::onboarding`), so nobody goes through that one.
+            if url.as_str() == "about:welcome" {
                 continue;
             }
             let _ = self.open_url_tab(Some(url), None, true);

@@ -2359,3 +2359,268 @@ def audio_opus(g):
         S(g.rect(2.2, 5.2, 19.6, 13.6, 6.8)),
         L(wave, "cut"),
     ]
+
+
+# =====================================================================================================================
+# Download tiles: the details popover, Properties and the video panel
+
+
+@icon("choose", "Pick one from a list")
+def choose(g):
+    # Control Center's mark beside a value that opens a list: up and down, close together.
+    return [L(g.line((7.4, 9.4), (12, 4.8), (16.6, 9.4)) + g.line((7.4, 14.6), (12, 19.2), (16.6, 14.6)))]
+
+
+@icon("by-type", "Sorted by what kind of thing it is", duotone=True)
+def by_type(g):
+    # One of each: a triangle, a circle and a square.
+    return [
+        P(g.poly([(12, 2.2), (17.4, 11.0), (6.6, 11.0)], [2.0, 2.0, 2.0])),
+        S(g.circle(6.8, 17.2, 4.4)),
+        S(g.rect(13.2, 13.2, 8.2, 8.2, 2.4)),
+    ]
+
+
+@icon("trim", "Keep only a part of a video", motion="Event")
+def trim(g):
+    # A trimmer around a video: two grips joined by rails.
+    y0, y1 = g.snap(4.4), g.snap(19.6)
+    rail = g.half
+    return [
+        L(g.line((5.6, y0 + rail), (18.4, y0 + rail)) + g.line((5.6, y1 - rail), (18.4, y1 - rail))),
+        P(g.rect(2.2, y0, 4.6, y1 - y0, 2.0), name="grip0"),
+        P(g.rect(17.2, y0, 4.6, y1 - y0, 2.0), name="grip1"),
+        P(play_shape(g, 12.2, 12, 5.4 if g.small else 6.4)),
+    ]
+
+
+@icon("chapters", "Chapters marked in a video", motion="Event")
+def chapters(g):
+    # A marker standing on a timeline that is split into parts.
+    y0, y1 = g.snap(17.4), g.snap(21.0)
+    r = (y1 - y0) / 2
+    return [
+        P(g.poly([(8.2, 2.6), (15.8, 2.6), (15.8, 14.4), (12, 11.4), (8.2, 14.4)], [1.8, 1.8, 0.8, 0.6, 0.8]), name="marker"),
+        P(g.rect(2.2, y0, 5.4, y1 - y0, r, snap=False), name="part0"),
+        P(g.rect(9.2, y0, 5.6, y1 - y0, r, snap=False), name="part1"),
+        P(g.rect(16.4, y0, 5.4, y1 - y0, r, snap=False), name="part2"),
+    ]
+
+
+@icon("cover-art", "The picture shown on a song or a video file", duotone=True, motion="Event")
+def cover_art(g):
+    # A record sliding out of its sleeve.
+    return [
+        S(g.circle(14.8, 12, 7.2), name="disc"),
+        F(g.rect(1.8, 4.0, 14.0, 16.0, 3.2)),
+        C(play_shape(g, 8.9, 12, 6.4)),
+    ]
+
+
+@icon("skip-sponsors", "Skip the sponsored parts of a video", motion="Event")
+def skip_sponsors(g):
+    # A hop over a block standing on the timeline.
+    base = g.snap(20.6)
+    top = g.snap(14.2)
+    return [
+        P(g.rect(8.6, top, 6.8, base - top, 1.8)),
+        L(g.arc(12, 13.6, 8.2, -82, 62), name="hop"),
+        P(solid_head(g, (20.6, 14.6), 172, 6.4), name="hop_head"),
+    ]
+
+
+@icon("connections", "How many connections a download uses at once", motion="Event")
+def connections(g):
+    # Three streams running together into one.
+    return [
+        L(g.path("M4.4 3.6 V6.4 C4.4 11.2 12 10 12 15"), name="flow0"),
+        L(g.path("M19.6 3.6 V6.4 C19.6 11.2 12 10 12 15"), name="flow2"),
+        L(g.line((12, 3.6), (12, 19.8)), name="flow1"),
+        L(head(g, (12, 20.3), 180, 6.2)),
+    ]
+
+
+@icon("file-check", "Check that a file arrived whole", duotone=True, motion="StateChange")
+def file_check(g):
+    # A seal: a scalloped disc with a tick.
+    points, radii = [], []
+    for i in range(16):
+        out = i % 2 == 0
+        points.append(polar(12, 12, 10.4 if out else 8.7, i * 22.5))
+        radii.append(1.9 if out else 1.1)
+    return [S(g.poly(points, radii)), L(g.line((7.9, 12.3), (10.7, 15.1), (16.1, 9.3)), "cut", name="tick")]
+
+
+@icon("activity-log", "What happened, step by step", motion="Event")
+def activity_log(g):
+    # A timeline: steps down a line, the newest at the top.
+    dot = 2.3
+    return [
+        L(g.line((5.2, 5), (5.2, 19)), weight=g.weight * 0.7),
+        F(g.circle(5.2, 5, dot), name="step0"),
+        F(g.circle(5.2, 12, dot), name="step1"),
+        F(g.circle(5.2, 19, dot), name="step2"),
+        L(g.line((11, 5), (20.6, 5)), name="step0"),
+        L(g.line((11, 12), (17.6, 12)), name="step1"),
+        L(g.line((11, 19), (20.6, 19)), name="step2"),
+    ]
+
+
+@icon("command-line", "Run a program", duotone=True)
+def command_line(g):
+    return [
+        S(g.rect(2.2, 4.2, 19.6, 15.6, 4)),
+        L(g.line((6.6, 9.0), (9.8, 12), (6.6, 15.0)), "cut"),
+        L(g.line((12.6, 15.0), (17.2, 15.0)), "cut"),
+    ]
+
+
+@icon("open-file", "Open a finished file", duotone=True, motion="Event")
+def open_file(g):
+    return [
+        S(page_shape(g, x=3.4, y=2.5, w=14.0, h=19.0)),
+        L(g.line((12.4, 18.6), (20.6, 10.4)) + g.line((14.6, 10.4), (20.6, 10.4), (20.6, 16.4)), "front", name="out"),
+    ]
+
+
+@icon("playlist", "Several videos in one list", duotone=True)
+def playlist(g):
+    # Two more behind the one in front.
+    return [
+        L(g.line((7.6, 3.2), (16.4, 3.2))),
+        L(g.line((5.2, 6.6), (18.8, 6.6))),
+        S(g.rect(2.4, 9.8, 19.2, 11.6, 3.2)),
+        C(play_shape(g, 12.2, 15.6, 6.4)),
+    ]
+
+
+@icon("numbered-links", "Addresses that count up, such as img001 to img120")
+def numbered_links(g):
+    # The number sign, leaning.
+    return [L(g.line((9.6, 3.6), (7.2, 20.4)) + g.line((16.8, 3.6), (14.4, 20.4)) + g.line((4.4, 8.8), (20.6, 8.8)) + g.line((3.4, 15.2), (19.6, 15.2)))]
+
+
+@icon("link-list", "Every address found in a text")
+def link_list(g):
+    # Rows of text, each with a link at its head.
+    out = []
+    for y in (5.2, 12.0, 18.8):
+        out.append(P(g.rect(2.2, y - 2.3, 7.2, 4.6, 2.3, snap=False)))
+        out.append(L(g.line((13.4, y), (21.0, y))))
+    return out
+
+
+@icon("upload", "Sending to other people", duotone=True, motion="Event")
+def upload(g):
+    tray = g.path(
+        "M3 15.6c0-.6.5-1.1 1.1-1.1h3.3c.6 0 1.1.3 1.4.8l.4.7c.3.5.8.8 1.4.8h2.8c.6 0 1.1-.3 1.4-.8l.4-.7"
+        "c.3-.5.8-.8 1.4-.8h3.3c.6 0 1.1.5 1.1 1.1V18a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z"
+    )
+    return [S(tray, name="tray"), L(g.line((12, 3.8), (12, 13.4)) + g.line((7.8, 7.8), (12, 3.6), (16.2, 7.8)), "front", name="rise")]
+
+
+@icon("peers", "The people a torrent is shared with", duotone=True)
+def peers(g):
+    # One in front, two behind.
+    return [
+        S(g.circle(5.4, 8.6, 2.7) + g.path("M1.2 17.4c0-2.7 1.8-4.6 4.2-4.6 1 0 1.8.3 2.5.8-1.2 1.2-1.9 2.8-1.9 4.9H2.3a1.1 1.1 0 0 1-1.1-1.1z")),
+        S(g.circle(18.6, 8.6, 2.7) + g.path("M22.8 17.4c0-2.7-1.8-4.6-4.2-4.6-1 0-1.8.3-2.5.8 1.2 1.2 1.9 2.8 1.9 4.9h3.7a1.1 1.1 0 0 0 1.1-1.1z")),
+        P(g.circle(12, 6.2 if g.small else 6.8, 3.4 if g.small else 3.8)),
+        F(g.path("M5.8 19.6c0-3.8 2.6-6.6 6.2-6.6s6.2 2.8 6.2 6.6a1.4 1.4 0 0 1-1.4 1.4H7.2a1.4 1.4 0 0 1-1.4-1.4z")),
+    ]
+
+
+@icon("tracker", "A server that tells a torrent who else has it", motion="Event")
+def tracker(g):
+    # A mast calling out to both sides.
+    near = g.arc(12, 9.2, 4.6, 52, 128) + g.arc(12, 9.2, 4.6, 232, 308)
+    far = g.arc(12, 9.2, 8.6, 54, 126) + g.arc(12, 9.2, 8.6, 234, 306)
+    return [
+        P(g.circle(12, 9.2, 2.3)),
+        L(g.line((12, 11.4), (12, 20.8)) + g.line((8.4, 20.8), (15.6, 20.8))),
+        L(near, name="call0"),
+        L(far, name="call1"),
+    ]
+
+
+@icon("pieces", "The pieces a torrent is made of, and which are here", duotone=True, motion="Event")
+def pieces(g):
+    # Three by three, two still to come. Every piece is a whole number of pixels, so they are all alike.
+    unit = 1 / g.s
+    if g.display:
+        size, gap = 5.8, 1.6
+    else:
+        size, gap = max(3, round(5.6 * g.s)) * unit, max(1, round(1.5 * g.s)) * unit
+    start = 12 - (3 * size + 2 * gap) / 2
+    start = start if g.display else round(start * g.s) * unit
+    out = []
+    for row in range(3):
+        for column in range(3):
+            if (row, column) in ((0, 2), (2, 1)):
+                continue
+            x, y = start + column * (size + gap), start + row * (size + gap)
+            here = P if (row + column) % 2 == 0 else S
+            out.append(here(g.rect(x, y, size, size, size * 0.28, snap=False), name=f"piece{(row + column) % 3}"))
+    return out
+
+
+@icon("in-order", "Download from the start on, to play while it arrives", motion="Event")
+def in_order(g):
+    # A play mark over a line, played part of the way.
+    return [
+        P(play_shape(g, 12, 7.8, 11.6)),
+        L(g.line((3.2, 19.2), (20.8, 19.2))),
+        F(g.circle(9.4, 19.2, 3.0), name="played"),
+    ]
+
+
+@icon("find-peers", "Asking other people for a torrent's file list", motion="Activity")
+def find_peers(g):
+    # A magnet drawing pieces in.
+    return [
+        P(g.path("M13.6 2.8v5.4h-2.8a3.8 3.8 0 0 0 0 7.6h2.8v5.4h-2.8a9.2 9.2 0 0 1 0-18.4z")),
+        L(g.line((9.8, 2.0), (9.8, 9.0)) + g.line((9.8, 15.0), (9.8, 22.0)), "hole"),
+        P(g.rect(18.4, 3.9, 3.2, 3.2, 1.1, snap=False), name="bit0"),
+        P(g.rect(16.2, 10.4, 3.2, 3.2, 1.1, snap=False), name="bit1"),
+        P(g.rect(18.4, 16.9, 3.2, 3.2, 1.1, snap=False), name="bit2"),
+    ]
+
+
+@icon("archive-locked", "An archive that needs its password", duotone=True)
+def archive_locked(g):
+    return [
+        P(g.rect(2.5, 3.5, 19, 5.5, 2.2)),
+        S(g.rect(4, 10.5, 16, 10, (1.2, 1.2, 3, 3))),
+        C(g.circle(12, 14.4, 1.7) + g.rect(11.1, 14.6, 1.8, 3.6, 0.9, snap=False)),
+    ]
+
+
+def _eye(g):
+    return [
+        P(g.path("M1.9 12.7a1.5 1.5 0 0 1 0-1.4C3.9 7.4 7.7 5 12 5s8.1 2.4 10.1 6.3a1.5 1.5 0 0 1 0 1.4C20.1 16.6 16.3 19 12 19s-8.1-2.4-10.1-6.3z")),
+        H(g.circle(12, 12, 4.1)),
+        P(g.circle(12, 12, 2.0)),
+    ]
+
+
+@icon("show-text", "Show what is typed", motion="StateChange")
+def show_text(g):
+    return _eye(g)
+
+
+@icon("hide-text", "Hide what is typed", motion="StateChange")
+def hide_text(g):
+    return [*_eye(g), slash(g)]
+
+
+@icon("look-up-video", "Finding out what a page's video offers", duotone=True, motion="Activity")
+def look_up_video(g):
+    # A lens travelling over a film frame.
+    lens = g.circle(15.2, 14.6, 4.7)
+    return [
+        S(g.rect(1.8, 3.6, 18.4, 13.6, 3.4)),
+        C(play_shape(g, 9.2, 10.2, 6.2)),
+        F(lens, name="lens"),
+        H(g.circle(15.2, 14.6, 4.7 - g.w), name="lens"),
+        L(g.line((18.8, 18.2), (21.6, 21.0)), "front", name="lens"),
+    ]

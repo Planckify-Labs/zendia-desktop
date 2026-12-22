@@ -1960,7 +1960,7 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
         palette_entry(
             "zendia.palette.show_onboarding",
             "Show onboarding",
-            "Open the first-run onboarding walkthrough",
+            "Go through the first run again, from the beginning",
             "General",
             "help",
             "onboarding.restart",

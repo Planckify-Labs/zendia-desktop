@@ -9978,6 +9978,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "zendia-setup"
+version = "0.1.1"
+dependencies = [
+ "async-channel",
+ "freya",
+ "freya-core",
+ "freya-skia-safe",
+ "freya-winit",
+ "png",
+ "rfd",
+ "windows-sys 0.60.2",
+ "zendia",
+ "zendia-browser-core",
+ "zendia-setup-launcher",
+]
+
+[[package]]
+name = "zendia-setup-launcher"
+version = "0.1.1"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "zendia-site-security"
 version = "0.1.1"
 dependencies = [

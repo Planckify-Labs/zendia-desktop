@@ -32,6 +32,8 @@ members = [
     "Services/TorrentServer",
     "UI/Freya",
     "UI/Headless",
+    "UI/Setup",
+    "UI/SetupLauncher",
 ]
 resolver = "2"
 

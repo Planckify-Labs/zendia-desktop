@@ -25,13 +25,17 @@ pub mod loading;
 pub mod morph_popup;
 pub mod overlay;
 pub mod panel;
+pub mod pick_tiles;
 pub mod picker;
 pub mod popup_presence;
 pub mod pressable;
 pub mod reveal;
 pub mod selection_plate;
 pub mod smooth_scroll;
+pub mod steady_center;
 pub mod text_field;
+pub mod tile;
+pub mod tile_slider;
 pub mod tooltip;
 pub mod transitions;
 pub mod virtual_list;
@@ -57,6 +61,7 @@ pub use loading::{IndeterminateBar, Spinner};
 pub use morph_popup::MorphPopup;
 pub use overlay::{AnchoredPopover, ConfirmationCard, Toast};
 pub use panel::{GlassPanel, Pill};
+pub use pick_tiles::{PickRow, PickTiles, Pickable};
 pub use picker::{PickerGrid, PickerItem, PickerList};
 pub use popup_presence::{
     PopupContent, PopupHorizontalAlign, PopupPlacement, PopupPresence, StaggeredRow, anchor_popup_origin,
@@ -65,10 +70,16 @@ pub use popup_presence::{
 pub use pressable::Pressable;
 pub use selection_plate::SelectionPlate;
 pub use smooth_scroll::{SmoothScroll, use_smooth_scroll};
+pub use steady_center::SteadyCenter;
 pub use text_field::{
     TextField, TextFocusTracker, delete_line_back_range, delete_word_back_range, is_text_editing_key,
     try_use_text_focus, use_provide_text_focus,
 };
+pub use tile::{
+    CapsuleButton, ControlTile, DiscTone, IconDisc, RoundAction, Segment, Segmented, TILE_GAP, TILE_RADIUS, Tile,
+    Vivid, use_vivid,
+};
+pub use tile_slider::{FillSlider, RangeSlider};
 pub use tooltip::{KitTooltip, TooltipKeepClear, estimate_tooltip_size, split_tooltip_shortcut};
 pub use transitions::{FadeTransition, SlideDirection, SlideTransition};
 pub use virtual_list::{

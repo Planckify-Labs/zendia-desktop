@@ -1,0 +1,66 @@
+# The Windows setup
+
+What people download to install Zendia on Windows: one file, `Zendia-<version>-windows-<arch>-setup.exe`. It shows one tile of glass on the desktop, with the logo's disc over its bowl. Pressing the disc installs. The disc sinks into the bowl as the work goes on, and once it has settled, the tile grows into Zendia's own window. There is no page to click through and no "Finish".
+
+Windows Installer still does the installing. The setup is a window around the `.msi`, so the updater, which runs that `.msi` by itself, needs to know nothing of it.
+
+## The parts
+
+| Where | What it is |
+| --- | --- |
+| `UI/SetupLauncher` | The file that is downloaded. It needs nothing but Windows, unpacks the setup into a folder of its own, runs it, and clears up. If the setup's window can't be shown, it opens the `.msi`'s plain wizard. |
+| `UI/Setup` | The window (`zendia-setup.exe`). `play` decides what happens, `scene` and `pages` where everything is and what is written, `draw` draws it with the app's own glass, `view` puts it in a window. None of these know of Windows. |
+| `UI/Setup/src/windows` | What only Windows can do: running the package, finding and closing the Zendia that is here, folders and drives, opening Zendia. |
+| `UI/Freya/src/setup_handoff.rs` | Zendia's side of the handoff, and how it is asked to quit. |
+| `Meta/packaging/windows_setup.py` | Puts it all into one file. |
+
+## Looking at it without Windows
+
+    cargo run -p zendia-setup -- --pretend install
+
+This runs the real window over a made-up desktop. Nothing is installed. Instead of `install`, it takes `update`, `again`, `newer`, `space`, `blocked`, `damaged`, `remove` or `slow`, with `--night` or `--day`, `--still` (less motion), `--solid` (no transparency) and `--desktop <picture>`. `cargo run -p zendia-setup --example moments -- <folder>` draws every moment to pictures.
+
+## Building it
+
+Both programs are built for the MSVC target. The launcher has Microsoft's runtime inside, because it runs before anything is unpacked:
+
+    cargo build --release -p zendia-setup
+    cargo rustc --release -p zendia-setup-launcher --bin zendia-setup-launcher -- -C target-feature=+crt-static
+    python3 Meta/zendia.py package windows --output <folder> --build-setup
+
+Set `ZENDIA_VC_REDIST_DIR` to the folder with `msvcp140.dll` and `vcruntime140.dll` unless Visual Studio's environment is there. Without them the packager warns, and Zendia does not start on a PC that has no Microsoft runtime.
+
+`--sign-cert` signs the package and the finished file. The signature goes after the archive, so nothing may be added later. An unsigned file makes Windows warn people before it opens.
+
+## Without a window
+
+    Zendia-…-setup.exe --quiet [--folder <folder>] [--no-desktop-icon]
+
+It ends with 0 when Zendia is installed, 2 when nothing was changed, and 3 when it failed. It closes a Zendia that is running, and does not open one.
+
+## What the package remembers
+
+- **The folder** (`HKCU\Software\Zendia`, `InstallDir`). New installations go to `%LOCALAPPDATA%\Programs\Zendia`, and one that is there already stays where it is. Older versions went to `%LOCALAPPDATA%\Zendia`, which is also where people's own data is.
+- **The desktop icon** (`DesktopIcon`). `DESKTOPICON=0` or `1` sets it. An update that says nothing keeps it.
+
+An update takes the old version out inside the installation, so if it fails or is stopped, the old version comes back. `wixl` can't say so, and `finish_wixl_msi` sets it afterwards.
+
+## Closing Zendia, and opening it
+
+To replace Zendia's files, the setup sets the event `Local\ZendiaQuit-<process>`. Zendia then writes down its session and quits. If it doesn't within ten seconds, or is a version that does not listen, its processes are ended. After an update it opens with the same tabs.
+
+To open it, the setup starts `zendia.exe` with `ZENDIA_SETUP_HANDOFF="<setup's process> <left> <top> <width> <height>"`. Zendia opens its window there, hidden, and says when it has drawn it (`Local\ZendiaSetup-<process>-FirstPage` or `-Ready`). The tile grows to that place, the setup sets `-Show`, and Zendia shows itself. Neither waits for the other for ever: the setup goes on after 12 seconds, and Zendia shows itself after 15, or when the setup has ended.
+
+## Removing Zendia
+
+Windows' list of apps opens `zendia-setup.exe --remove`, which runs from a copy, so Zendia's folder can go. Bookmarks, passwords and history stay unless they are switched off. Then only Zendia's own two folders are deleted, never a profile that is kept elsewhere.
+
+## The glass
+
+The setup takes a picture of the screens before its window shows, for the glass to bend. It stays in memory and is never written down. It is not taken again, so something that moves behind the tile later does not move in it. How much of the desktop the tile hides (`draw::COAT`) is set by `words_read_on_any_desktop`: everything that is written has to read over any wallpaper.
+
+## Tests
+
+`cargo test -p zendia-setup -p zendia-setup-launcher` runs everywhere. Built for Windows, the tests of `windows` run as well, also under Wine, with two more when these are set: `ZENDIA_SETUP_TEST_PROGRAM` (a program that does Zendia's side of the handoff) and `ZENDIA_SETUP_TEST_FILE` (a finished setup, which is then installed and removed for real, so not on a PC with Zendia on it).
+
+Wine goes on when it is told to stop, and has no compositor. These need a real PC: stopping and coming back to the old version, the window over the desktop on one and on several screens, and the moment the tile becomes Zendia.

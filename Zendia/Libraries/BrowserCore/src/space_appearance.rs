@@ -14,6 +14,7 @@
 use crate::agent::{cos_f32, sin_f32};
 use crate::commands::{ArgumentSchema, ArgumentType, Command, CommandDescriptor, CommandError};
 use crate::model::{SpaceGradient, SpaceId, ThemeScheme};
+use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
 #[allow(clippy::disallowed_methods)]
@@ -61,7 +62,7 @@ const BASE_GRADIENT_END: f32 = 0.75;
 pub const SPACE_PROFILES: &[&str] = &["Default", "Personal", "Work", "Banking", "Shopping"];
 
 /// Color scheme override chosen inside the gradient generator (`auto`, `light`, `dark`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SpaceColorScheme {
     #[default]
     Auto,
@@ -115,7 +116,7 @@ impl SpaceColorScheme {
 }
 
 /// Surface grain/texture style controlled by the rotary dial in the gradient generator.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TextureKind {
     None,
     #[default]
@@ -171,7 +172,7 @@ impl TextureKind {
 }
 
 /// Harmony rule positioning secondary dots relative to the primary dot on the color wheel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ColorHarmony {
     #[default]
     Floating,
@@ -250,7 +251,7 @@ impl ColorHarmony {
 }
 
 /// How a dot's pad position maps to an RGB color.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DotColorMode {
     /// Standard wheel mapping where radius drives lightness and saturation stays vibrant (`90..100%`).
     #[default]
@@ -281,7 +282,7 @@ impl DotColorMode {
 }
 
 /// One color dot placed on the gradient generator pad.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GradientDot {
     /// Stable slot index (`0` is the primary dot).
     pub id: u8,
@@ -297,7 +298,8 @@ pub struct GradientDot {
 }
 
 /// Full appearance configuration owned by a workspace in [`crate::model::BrowserModel`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SpaceAppearance {
     pub dots: Vec<GradientDot>,
     pub harmony: ColorHarmony,
