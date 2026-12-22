@@ -474,7 +474,7 @@ impl Window {
         let off = thin(look.ink, 0.4);
         if self.on_left {
             for (name, x, ink) in [
-                ("menu", area.left + 13.5, look.ink),
+                ("more", area.left + 13.5, look.ink),
                 ("sidebar", area.left + 45.5, look.ink),
                 ("back", area.right - 77.5, off),
                 ("forward", area.right - 45.5, off),
@@ -485,7 +485,7 @@ impl Window {
             return;
         }
         for (name, x, ink) in [
-            ("menu", area.left + 11.0, look.ink),
+            ("more", area.left + 11.0, look.ink),
             ("back", area.right - 134.0, off),
             ("forward", area.right - 106.0, off),
         ] {

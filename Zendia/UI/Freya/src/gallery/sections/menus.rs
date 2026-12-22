@@ -113,7 +113,7 @@ fn sample_app_toolbar_bar(
                     let anchor = (*trigger_area.peek()).map(AnchorRect::from_area);
                     menu_state.toggle_app_menu(anchor);
                 })
-                .child(Icon::new("menu").size(IconSize::Regular).role(ThemeRole::Text)),
+                .child(Icon::new("more").size(IconSize::Regular).role(ThemeRole::Text)),
         )
         .child(Icon::new("sidebar").size(IconSize::Regular).role(ThemeRole::TextMuted))
         .child(Icon::new("back").size(IconSize::Regular).role(ThemeRole::TextMuted))
