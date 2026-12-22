@@ -151,7 +151,6 @@ class WindowsPackagingTests(unittest.TestCase):
             "zendia-download-server.exe",
             "zendia-extension-server.exe",
             "zendia-input-server.exe",
-            "zendia-plugin-host.exe",
             "zendia-sync-server.exe",
             "zendia-torrent-server.exe",
         ):

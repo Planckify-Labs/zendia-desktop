@@ -436,7 +436,7 @@ pub fn shortcut_hint_from_table(
 
 /// Resolves all contributed [`MenuEntry`] items for `location` into a grouped, ordered, nested menu tree.
 ///
-/// Groups listed in `group_order` appear first in that order; any additional groups contributed by plugins or
+/// Groups listed in `group_order` appear first in that order; any additional groups contributed by
 /// extensions follow in deterministic alphabetical order. Separators are inserted between non-empty groups and
 /// collapsed so no leading, trailing, or consecutive separators are ever emitted.
 pub fn resolve_contributed_menu(
@@ -4137,7 +4137,7 @@ fn add_inspect_element_action(items: &mut Vec<ResolvedMenuItem>, request: &PageC
 
 /// Builds a page, link, image, media, or selected-text context menu following Ladybird's `UI/Qt/ContextMenus.cpp`
 /// strictly in entries, order, separators, conditions, and enabled states, then injects contributed
-/// [`MenuLocation::PageContext`] entries (Zendia's Ask, Split View, Glance, and any plugin/extension items).
+/// [`MenuLocation::PageContext`] entries (Zendia's Ask, Split View, Glance, and any extension items).
 pub fn build_page_context_menu(
     request: &PageContextMenuRequest,
     contributions: &[MenuEntry],
@@ -4781,22 +4781,22 @@ mod tests {
     }
 
     #[test]
-    fn merges_plugin_and_extension_contributions_with_deterministic_ordering() {
+    fn merges_extension_contributions_with_deterministic_ordering() {
         let mut entries = builtin_app_menu_entries(true);
-        // Plugin injects a new group and an extra item inside an existing submenu.
+        // An extension injects a new group and an extra item inside an existing submenu.
         entries.push(MenuEntry {
-            id: ContributionId::new("plugin.demo.item"),
+            id: ContributionId::new("ext.demo.item"),
             location: MenuLocation::AppMenu,
-            label: "Plugin Action".to_string(),
+            label: "Demo Action".to_string(),
             icon: Some("run".to_string()),
-            command: "plugin.demo.run".to_string(),
+            command: "ext.demo.run".to_string(),
             command_args: Vec::new(),
             shortcut_hint: None,
-            group: "zz_plugin".to_string(),
+            group: "zz_demo".to_string(),
             order: 5,
             enabled: true,
-            source: ContributionSource::Plugin {
-                plugin_id: "demo".to_string(),
+            source: ContributionSource::Extension {
+                extension_id: "demo".to_string(),
             },
             parent: None,
             kind: MenuEntryKind::Action,
@@ -4824,7 +4824,7 @@ mod tests {
         });
 
         let resolved = resolve_contributed_menu(&entries, MenuLocation::AppMenu, None, APP_MENU_GROUPS);
-        assert_eq!(resolved.last().unwrap().label, "Plugin Action");
+        assert_eq!(resolved.last().unwrap().label, "Demo Action");
         assert!(resolved[resolved.len() - 2].is_separator());
 
         let more_tools = resolved.iter().find(|i| i.label == "More Tools").unwrap();

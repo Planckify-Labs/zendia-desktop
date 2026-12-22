@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Declarative UI tree shared between modules (plugins, agents) and native UI views.
+//! Declarative UI tree shared between agents and native UI views.
 //!
 //! Modules build plain trees of [`UiNode`] values without linking against any UI toolkit. The Freya view maps every
 //! node directly onto Zendia's component kit and dispatches [`UiAction`] commands through the browser core.

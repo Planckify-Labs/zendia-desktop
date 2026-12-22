@@ -258,13 +258,6 @@ pub trait TabSource: Send + Sync {
     fn start_display_capture(&self, _tab_id: TabId, view_id: u64, answer_id: u64, _target_id: Option<&str>) {
         self.answer_page_request(view_id, answer_id, r#"{"granted":false}"#);
     }
-    /// Stops every plugin, reads the plugins folder again and starts the plugins that are on (Reload Plugins).
-    fn reload_plugins(&self) {}
-    /// Runs a command a plugin registered (`plugin.run`), in the plugin's host.
-    fn run_plugin_command(&self, _plugin_id: &str, _name: &str, _args: &[(String, String)]) {}
-    /// The plugins changed (enabled, disabled, removed, restarted): the UI process starts and stops their hosts.
-    fn plugins_changed(&self, _plugins_enabled: bool, _plugins: &[crate::modules::PluginInfo], _restart: Option<&str>) {
-    }
     /// The user allowed a camera or microphone prompt with this device chosen (`PermissionPromptDevice::id`): the engine
     /// opens it for the page. Called before `answer_permission_prompt`.
     fn choose_permission_prompt_device(&self, _view_id: u64, _answer_id: u64, _device_id: &str) {}

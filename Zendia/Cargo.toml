@@ -27,7 +27,6 @@ members = [
     "Services/DownloadServer",
     "Services/ExtensionServer",
     "Services/InputServer",
-    "Services/PluginHost",
     "Services/SyncServer",
     "Services/TorrentServer",
     "UI/Freya",

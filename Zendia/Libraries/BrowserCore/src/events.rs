@@ -24,7 +24,7 @@ use crate::model::{
     PinnedTab, ServiceState, SidebarNotification, Space, SpaceId, SplitGroup, SplitGroupId, Tab, TabId, ThemeSettings,
     WhichKeyState, WindowId,
 };
-use crate::modules::{ExtensionCommand, ExtensionId, ExtensionInfo, ExtensionInstall, ExtensionPrompt, PluginInfo};
+use crate::modules::{ExtensionCommand, ExtensionId, ExtensionInfo, ExtensionInstall, ExtensionPrompt};
 use crate::onboarding::OnboardingState;
 use crate::picker::{PickerRequest, PickerRequestId};
 use crate::region::RegionCapture;
@@ -470,10 +470,6 @@ pub enum Event {
     BrowserSettingsChanged {
         settings: BrowserSettings,
     },
-    PluginsChanged {
-        enabled: bool,
-        plugins: Vec<PluginInfo>,
-    },
     ExtensionsChanged {
         extensions: Vec<ExtensionInfo>,
     },
@@ -747,7 +743,7 @@ pub enum Event {
     ModelReplaced,
     /// A command asked one window's view to do something that only changes view state, such as opening a panel or
     /// the palette. `window` is the window whose view invoked the command. It is `None` when the caller has no window
-    /// (a key from InputServer, an agent, a plugin), and then the focused window takes the request. Every other
+    /// (a key from InputServer, an agent), and then the focused window takes the request. Every other
     /// window ignores it.
     ViewRequested {
         window: Option<WindowId>,

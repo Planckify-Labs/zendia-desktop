@@ -2,7 +2,7 @@
 
 Zendia is a fork of Ladybird with a Rust UI built on [Freya](https://github.com/freya-rs/freya). It works like a regular
 browser out of the box, and vim control is something users turn on. Following Ladybird, each major part runs in its own
-process: the keymap engine, AI agents, plugins and extensions. They all drive the browser through one command registry
+process: the keymap engine, AI agents and extensions. They all drive the browser through one command registry
 in the UI process, and Ladybird's own processes stay as upstream ships them, so the fork stays easy to merge.
 
 This is the proposed design, written on 24 November 2026. The `Zendia/` layout below exists. The Freya UI
@@ -17,7 +17,7 @@ cgx-webext lives in its own repository.
 - **One job per process.** As in Ladybird, anything that runs untrusted input, holds secrets or can hang gets its own
   process. A crash stops that feature, never the browser.
 - **Everything is a command.** Every browser action is a named, typed command in one registry. The window, keymaps,
-  plugins, extensions and agents all call it the same way.
+  extensions and agents all call it the same way.
 - **One core, any number of views.** The registry and the browser model live in the UI process's core, where Ladybird
   keeps browser state today. The Freya window is one view of it, and the core also runs with no window for headless
   agents.
@@ -32,13 +32,13 @@ cgx-webext lives in its own repository.
 
 Ladybird's Hub, renderers and helpers run as upstream ships them (see `Documentation/ProcessArchitecture.md`). Our UI
 process is the Hub's client, the same role the Qt UI has today. It holds the browser core (command registry, browser
-model, profile data) and launches our four services: InputServer, AgentServer, PluginHost and ExtensionServer. Each
+model, profile data) and launches our services, among them InputServer, AgentServer and ExtensionServer. Each
 service is a Rust process speaking LibIPC, and each locks itself into its sandbox when it starts.
 
 ```
- LLM API, MCP clients                                  PluginHost (one per plugin)
-        │ HTTPS, MCP                                        │ commands
-        │                                                   │
+ LLM API, MCP clients
+        │ HTTPS, MCP
+        │
  AgentServer ──commands──► ┌─────────── UI process ───────────┐ ──keys──►  InputServer
  (one per agent session)   │ browser core: commands, model,   │ ◄─tables─  (keymaps, profiles,
                            │ profile data · Freya view ·      │             macros, scripts)
@@ -62,7 +62,6 @@ The Compositor, RequestServer, ImageDecoder and media processes are unchanged an
 | Hub and engine processes | As upstream | As upstream | As upstream |
 | InputServer | One | The UI process | The UI keeps the last keymap table, falling back to standard shortcuts, and restarts it |
 | AgentServer | One per agent session | The UI process; the network only to the model API | That run stops and its trace is kept. Tabs stay as they are |
-| PluginHost | One per plugin | The UI process, limited to the plugin's granted capabilities | That plugin stops. Other plugins keep running |
 | ExtensionServer | One | The UI process for host calls; the Hub through the embedder channel | Extensions pause, then reload when it restarts |
 
 ### Keeping keys instant
@@ -76,13 +75,13 @@ or scripts go to InputServer: counts, macros, the `:` command line, profile scri
 
 The browser core is built around one registry. Callers never touch tabs or pages directly. Each caller invokes a
 command, the core checks permissions and applies it to the browser model, and the event bus tells every subscriber what
-changed. Adding a command makes it available to keys, the palette, plugins, extensions and agents at the same time.
+changed. Adding a command makes it available to keys, the palette, extensions and agents at the same time.
 
 ```
  Keyboard (InputServer)      ─┐
  Palette, toolbar (Freya)    ─┤                      ┌───────────────┐         ┌────────────────┐
- Plugins (PluginHost)        ─┼─ invoke(name, args) ─► Command registry ├─applies─► Browser model  ├─drives─► Engine (via the Hub)
- Extensions (ExtensionServer)─┤                      └───────────────┘         └───────┬────────┘
+ Extensions (ExtensionServer)─┼─ invoke(name, args) ─► Command registry ├─applies─► Browser model  ├─drives─► Engine (via the Hub)
+                              │                      └───────────────┘         └───────┬────────┘
  AI agent (AgentServer)      ─┘                                                        │ publishes
         ▲                                                                              ▼
         └──────── subscribe ──── Event bus: tab opened, page loaded, mode changed, download finished
@@ -104,31 +103,16 @@ Neovim. Hint labels are drawn by the UI over the page, so pages cannot hide or b
 - Schemes: standard (the default) and vim are both profiles on one keymap engine. Users can bring their own profiles,
   layered on a base profile and importable from other vim-style browsers' configs.
 
-### Plugins
-
-Sandboxed Luau scripts that add commands, keymaps, panels and agent tools. All plugin UI is declared as data (lists,
-forms, tables, Markdown) and drawn natively by Freya using the shared component kit — plugins do not run web panels
-in WebContent.
-
-- Process: one PluginHost per plugin.
-- Builds on: the Module API, isolated worlds and module schemes.
-- Trust: capabilities approved at install.
-
 ### WebExtensions
 
 Chrome and Firefox extensions through cgx-webext. They run their own way, with the standard extension APIs, manifest
-permissions and pages in WebContent. On the browser side, ExtensionServer connects through the same Module API that
-plugins use. An extension's button, menu items and shortcuts become ordinary toolbar items, palette entries and keymaps,
-so vim hints, the palette and agents work with them without extra code. The browser core never needs to know what a
-WebExtension is.
+permissions and pages in WebContent. On the browser side, ExtensionServer connects through the Module API. An
+extension's button, menu items and shortcuts become ordinary toolbar items, palette entries and keymaps, so vim hints,
+the palette and agents work with them without extra code. The browser core never needs to know what a WebExtension is.
 
-| | Plugins | WebExtensions |
-| --- | --- | --- |
-| API | Zendia's own | The standard Chrome and Firefox APIs |
-| Runs in | PluginHost | ExtensionServer, plus background pages and content scripts in WebContent |
-| Permissions | Capabilities approved at install | Manifest permissions |
-| Installed from | Zendia plugin packages | Chrome Web Store, addons.mozilla.org, files |
-| Engine seams used | Rarely | The network hook and module schemes |
+- Process: ExtensionServer, plus background pages and content scripts in WebContent.
+- Builds on: the Module API, the network hook and module schemes.
+- Trust: the permissions in the extension's manifest.
 
 ### AI agent
 
@@ -146,12 +130,12 @@ These are the browser's extension points. Each one exists once and has several u
 
 | Hook | What it provides | Used by |
 | --- | --- | --- |
-| Command registry | Every browser action as a typed command, in the browser core | Keymaps, palette, plugins, extensions, agents |
-| Isolated worlds | A privileged script context inside each page | Vim hints, agents, plugin page scripts, extension content scripts |
-| Module schemes | Serves a module's files at its own origin | `plugin://` panels, `chrome-extension://`, `moz-extension://` |
+| Command registry | Every browser action as a typed command, in the browser core | Keymaps, palette, extensions, agents |
+| Isolated worlds | A privileged script context inside each page | Vim hints, agents, extension content scripts |
+| Module schemes | Serves a module's files at its own origin | `chrome-extension://`, `moz-extension://` |
 | Network hook | Block, redirect and observe requests | Content blocking, extension rules, agent network policy |
-| Embedder channel | One generic message path between our processes and the engine | Automation World, extensions, plugin page scripts |
-| Module API | Commands, UI contributions and events for add-ons, over IPC | PluginHost, ExtensionServer |
+| Embedder channel | One generic message path between our processes and the engine | Automation World, extensions |
+| Module API | Commands, UI contributions and events for add-ons, over IPC | ExtensionServer, agents (declared UI) |
 
 ## Where state lives
 
@@ -163,7 +147,6 @@ These are the browser's extension points. Each one exists once and has several u
 | View state | Freya view | Focus, open panels, scroll of the tab strip |
 | Keyboard mode, registers, macros | InputServer | Belongs to the keymap engine |
 | Extension state | ExtensionServer | Owned by the cgx-webext core |
-| Plugin data | Each PluginHost, one store per plugin | Plugins cannot read each other's data |
 | Agent runs | AgentServer, one trace per run | Audit and replay |
 | Keyboard profiles | User config folder | Belongs to the user and can be shared |
 
@@ -173,9 +156,8 @@ These are the browser's extension points. Each one exists once and has several u
 | --- | --- | --- |
 | Web pages | WebContent sandbox | Only what the Hub serves over IPC |
 | Extensions | ExtensionServer sandbox and extension worlds | The permissions in their manifest |
-| Plugins | Their own sandboxed PluginHost | Capabilities the user approved |
 | Page text the agent reads | AgentServer, marked as data in the prompt | Nothing. It cannot grant permissions, and risky actions need the user's confirmation |
-| Model API keys | AgentServer only | Never sent to the UI, plugins or pages |
+| Model API keys | AgentServer only | Never sent to the UI, extensions or pages |
 | Shared keyboard profiles | InputServer, scripts sandboxed | Keymaps and settings only |
 
 ## Sandboxing
@@ -188,7 +170,6 @@ launched by the UI process and lock themselves in as they start, before they rea
 | Process | Sandboxed? | Why | Allowed |
 | --- | --- | --- | --- |
 | WebContent, RequestServer, ImageDecoder, media | Yes, by upstream | They run and parse the web | As upstream |
-| PluginHost | Yes, strictest | Runs third-party code | IPC to the UI process only. Files and network only through capabilities the core grants |
 | ExtensionServer | Yes | Unpacks extension packages from the internet and runs on their data | IPC, plus its own data folder. Fetches go through RequestServer |
 | AgentServer | Yes | Reads untrusted page text and holds model API keys | IPC, the network only to the model API, and its trace folder |
 | InputServer | Yes, light | Runs profile scripts, which may come from other people | IPC and read-only access to the config folder. No network |
@@ -255,7 +236,7 @@ faster than the contract. No patches flow between the repos.
  ┌─────────────────────────────────────┐       ┌──────────────────────────────────┐
  │ Upstream Ladybird + small seams     │◄╌CI╌╌╌│ webext-conformance · test kit    │
  │ UI process, InputServer,            │       │ webext-shim · chrome.*/browser.* │
- │   AgentServer, PluginHost           │       │                                  │
+ │   AgentServer                       │       │                                  │
  │ ExtensionServer (hosts the core)    │─links─► webext-core · decides, no I/O    │
  │ webext adapter (thin)               │─deps──► webext-host · typed contract     │
  └─────────────────────────────────────┘       └──────────────────────────────────┘
@@ -283,7 +264,7 @@ zendia/                            the fork repo
 │   ├── Libraries/
 │   │   ├── BrowserCore/           command registry, browser model, events, profile data
 │   │   ├── HubProtocol/           client for upstream's Hub
-│   │   ├── ModuleApi/             contract for plugins and extensions
+│   │   ├── ModuleApi/             contract for extensions, declared UI
 │   │   ├── Keymap/                keymap engine, profiles, compiled tables
 │   │   ├── Automation/            Automation World client: element refs, snapshots
 │   │   ├── Service/               service template: IPC, launch, restart
@@ -291,15 +272,13 @@ zendia/                            the fork repo
 │   ├── Services/
 │   │   ├── InputServer/
 │   │   ├── AgentServer/
-│   │   ├── PluginHost/
 │   │   └── ExtensionServer/       hosts cgx-webext core + adapter
 │   ├── UI/
 │   │   ├── Freya/                 the window (the zendia executable)
 │   │   └── Headless/              browser core without a window
 │   ├── Base/res/
 │   │   ├── keyboard/              standard.toml (default), vim.toml
-│   │   ├── automation-world/      page-side scripts
-│   │   └── plugins/examples/
+│   │   └── automation-world/      page-side scripts
 │   ├── Tests/                     services, keymaps, cgx-webext conformance runner
 │   └── Meta/                      build wrapper, merge-upstream, fork-surface check
 │
@@ -323,7 +302,7 @@ seams:
 
 | Seam | Upstream files | Why it can't live in `Zendia/` |
 | --- | --- | --- |
-| Isolated worlds, module schemes | `Libraries/LibWeb/` | Script contexts inside a page and URL schemes like `plugin://` only exist in the engine that runs the page |
+| Isolated worlds, module schemes | `Libraries/LibWeb/` | Script contexts inside a page and URL schemes like `chrome-extension://` only exist in the engine that runs the page |
 | Embedder channel | `Services/Hub/`, `Services/WebContent/` | The only way into a page is through the Hub and WebContent, so one generic message pair is added to their `.ipc` files |
 | Network hook | `Services/RequestServer/` | Blocking or redirecting a request has to happen where the request is made |
 
@@ -335,7 +314,7 @@ upstream crates such as `libipc_rust` by path, so we use the engine's code rathe
 ## Build order
 
 Each step builds on the one before it. The agent comes last because by then it is mostly a loop over commands and hooks
-that the keyboard and plugins have already tested.
+that the keyboard has already tested.
 
 1. **Fork setup.** Upstream remote, the weekly merge, `FORK.md` and the fork-surface CI check. Done: see
    `Zendia/Meta/` and `.github/workflows/zendia-ci.yml`. Adding the `upstream` remote waits for Zendia's own repository.
@@ -348,7 +327,8 @@ that the keyboard and plugins have already tested.
 5. **Engine seams and the Automation World.** Isolated worlds and the embedder channel, then hints, scrolling the right
    element, caret and visual selection.
 6. **Profile data in the browser core.** History, bookmarks and sessions, replacing the Qt UI's stores.
-7. **PluginHost and Module API.** One sandboxed process per plugin, declared UI and web panels.
+7. **Module API.** Declared UI and contributions for extensions and agents. Zendia has no plugins of its own (see
+   "Open decisions").
 8. **cgx-webext docking.** Typed contract, ExtensionServer and the adapter. Move the extension glue out of LibWebView and
    Qt into ExtensionServer and the seams.
 9. **AgentServer and MCP.** Page snapshots, tools from the registry, confirmations and run traces.
@@ -359,6 +339,7 @@ that the keyboard and plugins have already tested.
 
 - **Which seams to offer upstream.** Isolated worlds and module schemes are the likeliest to be useful to Ladybird
   itself.
-- **Plugin language.** Luau is proposed for its built-in sandbox. JavaScript or WASM are the alternatives.
+- **Zendia plugins.** Decided (user, 2026-12-23): none. PluginHost ran Luau plugins from 2026-12-12 and was removed;
+  nobody used it, and extensions cover the need.
 - **Model backend.** A hosted API only, or local models as well.
 - **Agent sessions.** Use the person's own profile, or an isolated profile by default.

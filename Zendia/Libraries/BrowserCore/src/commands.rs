@@ -19,7 +19,7 @@ use crate::model::{
     SpaceId, SplitDirection, SplitGroupId, StepId, TabId, TabMoveTarget, ThemeOverrides, ThemeScheme, ToolbarLayout,
     WindowId,
 };
-use crate::modules::{ExtensionId, PluginId};
+use crate::modules::ExtensionId;
 use crate::picker::PickerRequestId;
 use crate::region::RegionRect;
 use crate::settings::SettingsGroupId;
@@ -121,7 +121,7 @@ impl MediaAction {
     }
 }
 
-/// Every action a view, keymap, palette, plugin, extension, or agent asks the browser core to perform.
+/// Every action a view, keymap, palette, extension, or agent asks the browser core to perform.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     TabNew {
@@ -2128,37 +2128,6 @@ pub enum Command {
     SettingsResetGroup {
         group: SettingsGroupId,
     },
-    /// Toggles an installed plugin between enabled and disabled.
-    PluginToggle {
-        plugin_id: PluginId,
-    },
-    /// Explicitly enables or disables an installed plugin.
-    PluginSetEnabled {
-        plugin_id: PluginId,
-        enabled: bool,
-    },
-    /// Master toggle enabling or disabling all plugins.
-    PluginSetAllEnabled {
-        enabled: bool,
-    },
-    /// Uninstalls a plugin.
-    PluginRemove {
-        plugin_id: PluginId,
-    },
-    /// Opens a plugin's declared UI side panel.
-    PluginOpenPanel {
-        plugin_id: PluginId,
-    },
-    /// Restarts a stopped plugin sandbox.
-    PluginRestart {
-        plugin_id: PluginId,
-    },
-    /// Runs a command a plugin registered (`zendia.command`), with the arguments of a panel's action.
-    PluginRun {
-        plugin_id: PluginId,
-        name: String,
-        args: Vec<(String, String)>,
-    },
     /// Toggles an installed WebExtension between enabled and disabled.
     ExtensionToggle {
         extension_id: ExtensionId,
@@ -2362,7 +2331,7 @@ pub enum Command {
     DrmSetEnabled {
         enabled: bool,
     },
-    /// Set Widevine CDM plugin activation mode (`Always Activate` / `Never Activate`).
+    /// Set Widevine CDM activation mode (`Always Activate` / `Never Activate`).
     DrmSetActivation {
         activation: crate::drm::WidevineActivation,
     },
@@ -3123,13 +3092,6 @@ impl Command {
             Self::SettingsClose => "settings.close",
             Self::SettingsSet { .. } => "settings.set",
             Self::SettingsResetGroup { .. } => "settings.reset_group",
-            Self::PluginToggle { .. } => "plugin.toggle",
-            Self::PluginSetEnabled { .. } => "plugin.set_enabled",
-            Self::PluginSetAllEnabled { .. } => "plugin.set_all_enabled",
-            Self::PluginRemove { .. } => "plugin.remove",
-            Self::PluginOpenPanel { .. } => "plugin.open_panel",
-            Self::PluginRestart { .. } => "plugin.restart",
-            Self::PluginRun { .. } => "plugin.run",
             Self::ExtensionToggle { .. } => "extension.toggle",
             Self::ExtensionSetEnabled { .. } => "extension.set_enabled",
             Self::ExtensionSetPrivateAllowed { .. } => "extension.set_private_allowed",

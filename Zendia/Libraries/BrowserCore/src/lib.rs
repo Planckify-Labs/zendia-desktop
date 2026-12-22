@@ -6,7 +6,7 @@
 
 //! The browser core, which runs in the UI process.
 //!
-//! It holds the command registry, through which every caller (the window, InputServer, PluginHost, ExtensionServer and
+//! It holds the command registry, through which every caller (the window, InputServer, ExtensionServer and
 //! AgentServer) drives the browser; the browser model (windows and tabs); the event bus that tells subscribers what
 //! changed; and the profile data (history, bookmarks, sessions). It runs with or without a window, so agents can work
 //! headless.
@@ -135,7 +135,7 @@ pub trait BrowserCore: Send + Sync {
     /// Subscribes to subsequent events published by the core.
     fn subscribe(&self) -> Subscription;
 
-    /// Invokes a named, typed browser command for a caller with no window, such as an agent or a plugin. Requests it
+    /// Invokes a named, typed browser command for a caller with no window, such as an agent. Requests it
     /// makes of a view go to the focused window.
     fn invoke(&self, command: Command) -> CommandResult;
 

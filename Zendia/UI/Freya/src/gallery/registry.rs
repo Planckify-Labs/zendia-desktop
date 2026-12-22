@@ -204,9 +204,9 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         summary: "Sample zendia-module-api UiNode trees rendered natively through DeclaredUi and the kit.",
         states: &[
             GalleryStateSpec {
-                id: "plugin",
-                label: "Plugin Panel",
-                description: "Sample plugin tree with handled core commands and unhandled custom commands.",
+                id: "panel",
+                label: "Panel",
+                description: "Sample panel tree with handled core commands and unhandled custom commands.",
             },
             GalleryStateSpec {
                 id: "agent",
@@ -1706,7 +1706,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         title: "Settings & Modules",
         phase: 13,
         icon: "settings",
-        summary: "Native settings window (Zen and Zendia groups, search), plugins, extension toolbar buttons, and service-down states.",
+        summary: "Native settings window (Zen and Zendia groups, search), extension toolbar buttons, and service-down states.",
         states: &[
             GalleryStateSpec {
                 id: "passwords",
@@ -1747,16 +1747,6 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "webchat",
                 label: "Web Chat",
                 description: "Web chat dock layout/side, configured sites list, and add custom chat site form.",
-            },
-            GalleryStateSpec {
-                id: "plugins",
-                label: "Plugins",
-                description: "Sandboxed plugin list with master toggle, Page Notes sample plugin, capabilities, and details.",
-            },
-            GalleryStateSpec {
-                id: "plugins-stopped",
-                label: "Plugin Stopped",
-                description: "Plugin list showing a stopped plugin sandbox alongside a running plugin with Restart recovery.",
             },
             GalleryStateSpec {
                 id: "shortcuts",
@@ -1892,11 +1882,6 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 id: "service-down-agent",
                 label: "Agent Down",
                 description: "Agent panel with AgentServer stopped, preserving the conversation trace with Restart action.",
-            },
-            GalleryStateSpec {
-                id: "service-down-plugin",
-                label: "Plugin Down",
-                description: "Docked Page Notes plugin panel showing the stopped state when PluginHost is down.",
             },
             GalleryStateSpec {
                 id: "service-down-input",
@@ -2275,9 +2260,9 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Tab-level Liquid Glass bars for Widevine CDM installing, Enable DRM prompt, and CDM crash recovery.",
             },
             GalleryStateSpec {
-                id: "widevine-plugin",
-                label: "Widevine CDM Plugin",
-                description: "Settings → Plugins card for Widevine Content Decryption Module provided by Google Inc.",
+                id: "widevine-module",
+                label: "Widevine CDM",
+                description: "Settings → Extensions card for Widevine Content Decryption Module provided by Google Inc.",
             },
         ],
     },
@@ -3105,7 +3090,7 @@ mod tests {
         assert_eq!(core.model().theme.scheme, ThemeScheme::Light);
 
         let err = core.invoke(Command::Custom {
-            name: "plugin.demo.ping".to_string(),
+            name: "demo.ping".to_string(),
             args: vec![("count".to_string(), "1".to_string())],
         });
         assert!(matches!(err, Err(CommandError::UnknownCommand(_))));
@@ -3114,7 +3099,7 @@ mod tests {
         assert_eq!(log.len(), 2);
         assert_eq!(log[0].command, "theme.set");
         assert_eq!(log[0].outcome, CommandLogOutcome::Handled);
-        assert_eq!(log[1].command, "plugin.demo.ping");
+        assert_eq!(log[1].command, "demo.ping");
         assert_eq!(log[1].detail, "count=1");
         assert_eq!(log[1].outcome, CommandLogOutcome::Unhandled);
     }

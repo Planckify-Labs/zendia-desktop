@@ -1244,14 +1244,6 @@ def engine_settings(g):
     return [P(globe_layers[0].d), *[H(layer.d) if not layer.line else L(layer.d, "hole") for layer in globe_layers[1:]], *_gear_badge(g)]
 
 
-@icon("plugin", "A Zendia plugin", aliases=("plugins",))
-def plugin(g):
-    return [
-        L(g.line((9, 2.8), (9, 7)) + g.line((15, 2.8), (15, 7))),
-        P(g.path("M5 7.4h14v3.4a7 7 0 0 1-5.4 6.8v2.2a1.6 1.6 0 0 1-3.2 0v-2.2A7 7 0 0 1 5 10.8z")),
-    ]
-
-
 @icon("palette", "Colours and theme", aliases=("theme",))
 def palette(g):
     body = g.path("M12 2.6c5.2 0 9.4 3.8 9.4 8.4 0 3.2-2.6 5.2-5.2 5.2h-1.6c-.9 0-1.4 1-.9 1.7.8 1.3-.1 3.5-1.7 3.5A9.4 9.4 0 0 1 12 2.6z")

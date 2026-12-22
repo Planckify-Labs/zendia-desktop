@@ -29,7 +29,6 @@ pub mod page_a11y;
 pub mod page_style;
 pub mod passwords;
 pub mod perf;
-pub mod plugins;
 pub mod print;
 pub mod runtime;
 pub mod save_page;

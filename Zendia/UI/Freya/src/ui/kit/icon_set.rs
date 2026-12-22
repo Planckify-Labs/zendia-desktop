@@ -76,7 +76,7 @@ impl IconSize {
         IconSize::Display(px.max(32))
     }
 
-    /// The size of the scale for a size asked for from outside (a plugin's declared UI, an extension's toolbar
+    /// The size of the scale for a size asked for from outside (an agent's declared UI, an extension's toolbar
     /// slot): the scale has no other sizes.
     pub fn fit(px: f32) -> Self {
         if px <= 12.5 {

@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Stub backend command handlers, parsers, and descriptors for Phase 13: native settings, plugins, extensions, and
-//! background service states.
+//! Stub backend command handlers, parsers, and descriptors for Phase 13: native settings, extensions, and background
+//! service states.
 
 use super::StubBackend;
 use crate::commands::{
@@ -15,9 +15,8 @@ use crate::contributions::ContributionSource;
 use crate::events::{Event, ViewRequest};
 use crate::model::{BrowserModel, ServiceId, ServiceState, ServiceStatus};
 use crate::modules::{
-    ExtensionId, PluginId, PluginStatus, SAMPLE_EXTENSION_ID, cycle_service_status, extension_to_toolbar_item,
-    parse_service_id, parse_service_status, plugin_to_side_panel, service_down_summary, service_label,
-    service_status_in, service_status_label, unpinned_site_extensions,
+    ExtensionId, SAMPLE_EXTENSION_ID, cycle_service_status, extension_to_toolbar_item, parse_service_id,
+    parse_service_status, service_label, service_status_in, service_status_label, unpinned_site_extensions,
 };
 use crate::settings::{SettingsGroupId, apply_browser_setting, reset_browser_settings_group};
 
@@ -59,7 +58,7 @@ fn parse_required_string(command: &str, args: &[(String, String)], key: &str) ->
         })
 }
 
-/// Parses Phase 13 dotted command names (`settings.*`, `plugin.*`, `extension.*`, `service.*`, and `extensions.open`).
+/// Parses Phase 13 dotted command names (`settings.*`, `extension.*`, `service.*`, and `extensions.open`).
 pub(crate) fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Command>, CommandError> {
     match name {
         "settings.open" => {
@@ -90,34 +89,6 @@ pub(crate) fn parse_command(name: &str, args: &[(String, String)]) -> Result<Opt
             })?;
             Ok(Some(Command::SettingsResetGroup { group }))
         }
-        "plugin.toggle" => Ok(Some(Command::PluginToggle {
-            plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
-        })),
-        "plugin.set_enabled" => Ok(Some(Command::PluginSetEnabled {
-            plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
-            enabled: parse_bool_arg(name, args, "enabled", true)?,
-        })),
-        "plugin.set_all_enabled" => Ok(Some(Command::PluginSetAllEnabled {
-            enabled: parse_bool_arg(name, args, "enabled", true)?,
-        })),
-        "plugin.remove" => Ok(Some(Command::PluginRemove {
-            plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
-        })),
-        "plugin.open_panel" => Ok(Some(Command::PluginOpenPanel {
-            plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
-        })),
-        "plugin.restart" => Ok(Some(Command::PluginRestart {
-            plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
-        })),
-        "plugin.run" => Ok(Some(Command::PluginRun {
-            plugin_id: PluginId::new(parse_required_string(name, args, "plugin_id")?),
-            name: parse_required_string(name, args, "name")?,
-            args: args
-                .iter()
-                .filter(|(key, _)| key.as_str() != "plugin_id" && key.as_str() != "name")
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        })),
         "extension.toggle" => Ok(Some(Command::ExtensionToggle {
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
         })),
@@ -262,7 +233,7 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
                 "group",
                 ArgumentType::String,
                 false,
-                "Settings group id (look-and-feel, tab-management, spaces, glance, vim, agents, webchat, plugins, extensions)",
+                "Settings group id (look-and-feel, tab-management, spaces, glance, vim, agents, webchat, extensions)",
             )],
         },
         CommandDescriptor {
@@ -289,70 +260,6 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
                 ArgumentType::String,
                 true,
                 "Settings group id",
-            )],
-        },
-        CommandDescriptor {
-            name: "plugin.toggle".to_string(),
-            title: "Toggle Plugin".to_string(),
-            description: "Enable or disable an installed plugin".to_string(),
-            arguments: vec![ArgumentSchema::new(
-                "plugin_id",
-                ArgumentType::String,
-                true,
-                "Plugin id",
-            )],
-        },
-        CommandDescriptor {
-            name: "plugin.set_enabled".to_string(),
-            title: "Set Plugin Enabled".to_string(),
-            description: "Explicitly enable or disable an installed plugin".to_string(),
-            arguments: vec![
-                ArgumentSchema::new("plugin_id", ArgumentType::String, true, "Plugin id"),
-                ArgumentSchema::new("enabled", ArgumentType::Bool, true, "Whether the plugin is enabled"),
-            ],
-        },
-        CommandDescriptor {
-            name: "plugin.set_all_enabled".to_string(),
-            title: "Enable or Disable All Plugins".to_string(),
-            description: "Toggle all installed plugins on or off".to_string(),
-            arguments: vec![ArgumentSchema::new(
-                "enabled",
-                ArgumentType::Bool,
-                true,
-                "Master plugins switch",
-            )],
-        },
-        CommandDescriptor {
-            name: "plugin.remove".to_string(),
-            title: "Remove Plugin".to_string(),
-            description: "Uninstall a plugin and remove its contributed panels".to_string(),
-            arguments: vec![ArgumentSchema::new(
-                "plugin_id",
-                ArgumentType::String,
-                true,
-                "Plugin id",
-            )],
-        },
-        CommandDescriptor {
-            name: "plugin.open_panel".to_string(),
-            title: "Open Plugin Panel".to_string(),
-            description: "Open a plugin's declared UI side panel in the dock frame".to_string(),
-            arguments: vec![ArgumentSchema::new(
-                "plugin_id",
-                ArgumentType::String,
-                true,
-                "Plugin id",
-            )],
-        },
-        CommandDescriptor {
-            name: "plugin.restart".to_string(),
-            title: "Restart Plugin".to_string(),
-            description: "Restart a stopped plugin sandbox".to_string(),
-            arguments: vec![ArgumentSchema::new(
-                "plugin_id",
-                ArgumentType::String,
-                true,
-                "Plugin id",
             )],
         },
         CommandDescriptor {
@@ -577,7 +484,7 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
                     "service",
                     ArgumentType::String,
                     true,
-                    "Service id (agent_server, input_server, plugin_host, extension_server)",
+                    "Service id (agent_server, input_server, extension_server)",
                 ),
                 ArgumentSchema::new(
                     "status",
@@ -596,7 +503,7 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
                 "service",
                 ArgumentType::String,
                 true,
-                "Service id (agent_server, input_server, plugin_host, extension_server)",
+                "Service id (agent_server, input_server, extension_server)",
             )],
         },
         CommandDescriptor {
@@ -607,7 +514,7 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
                 "service",
                 ArgumentType::String,
                 true,
-                "Service id (agent_server, input_server, plugin_host, extension_server)",
+                "Service id (agent_server, input_server, extension_server)",
             )],
         },
         CommandDescriptor {
@@ -678,8 +585,7 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
     ]
 }
 
-/// Synchronizes extension toolbar items, site extensions, and plugin side panels inside `model` with current module and
-/// service states.
+/// Synchronizes extension toolbar items and site extensions inside `model` with current module and service states.
 pub fn sync_module_contributions(model: &mut BrowserModel) {
     let ext_status = service_status_in(&model.services, ServiceId::ExtensionServer);
 
@@ -700,55 +606,6 @@ pub fn sync_module_contributions(model: &mut BrowserModel) {
     // Keep site panel extension tiles in sync with unpinned extensions (single-location rule).
     model.site_extensions = unpinned_site_extensions(&model.extensions);
     crate::modules::apply_extension_order(&mut model.site_extensions, &model.extension_order);
-
-    // Replace only Plugin-sourced side panel entries.
-    model
-        .contributions
-        .side_panels
-        .retain(|panel| !matches!(panel.source, ContributionSource::Plugin { .. }));
-    for plugin in &model.plugins {
-        if let Some(panel) = plugin_to_side_panel(plugin) {
-            model.contributions.side_panels.push(panel);
-        }
-    }
-
-    // Replace only Plugin-sourced palette entries: the commands of the enabled plugins.
-    model
-        .contributions
-        .palette_entries
-        .retain(|entry| !matches!(entry.source, ContributionSource::Plugin { .. }));
-    let plugins_enabled = model.plugins_enabled;
-    for command in &model.plugin_commands {
-        let Some(plugin) = model.plugins.iter().find(|plugin| plugin.id == command.plugin_id) else {
-            continue;
-        };
-        if !plugins_enabled || !plugin.enabled {
-            continue;
-        }
-        model
-            .contributions
-            .palette_entries
-            .push(crate::contributions::PaletteEntry {
-                id: crate::contributions::ContributionId::new(format!("plugin.{}.{}", plugin.id.0, command.name)),
-                title: command.title.clone(),
-                detail: Some(plugin.name.clone()),
-                category: "Plugins".to_string(),
-                icon: Some(if plugin.icon.is_empty() {
-                    "puzzle".to_string()
-                } else {
-                    plugin.icon.clone()
-                }),
-                command: "plugin.run".to_string(),
-                command_args: vec![
-                    ("plugin_id".to_string(), plugin.id.0.clone()),
-                    ("name".to_string(), command.name.clone()),
-                ],
-                shortcut_hint: None,
-                source: ContributionSource::Plugin {
-                    plugin_id: plugin.id.0.clone(),
-                },
-            });
-    }
 }
 
 impl StubBackend {
@@ -761,8 +618,6 @@ impl StubBackend {
         state.live_mode = true;
         state.model.extensions.clear();
         state.model.extension_commands.clear();
-        // The stub's sample plugins ("Page Notes", "Feed Reader") are not real: the UI process feeds the installed ones.
-        state.model.plugins.clear();
         state.model.pending_extension_prompt = None;
         state.model.conversations.clear();
         state.model.active_conversations.clear();
@@ -772,9 +627,7 @@ impl StubBackend {
         state.model.models_by_agent.clear();
         state.model.default_agent_id = None;
         for svc in &mut state.model.services {
-            if svc.service == ServiceId::PluginHost {
-                svc.status = ServiceStatus::Running;
-            } else if matches!(svc.service, ServiceId::ExtensionServer | ServiceId::AgentServer) {
+            if matches!(svc.service, ServiceId::ExtensionServer | ServiceId::AgentServer) {
                 svc.status = ServiceStatus::Starting;
             }
         }
@@ -975,205 +828,6 @@ impl StubBackend {
                 if group == SettingsGroupId::Permissions {
                     self.flush_held_web_notifications_if_unheld();
                 }
-                Ok(())
-            }
-            Command::PluginToggle { plugin_id } => {
-                let target_enabled = {
-                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state
-                        .model
-                        .plugins
-                        .iter()
-                        .find(|p| p.id == plugin_id)
-                        .map(|p| !p.enabled)
-                        .ok_or_else(|| CommandError::Failed(format!("unknown plugin `{}`", plugin_id.0)))?
-                };
-                self.handle_settings_or_module_command(Command::PluginSetEnabled {
-                    plugin_id,
-                    enabled: target_enabled,
-                })
-            }
-            Command::PluginSetEnabled { plugin_id, enabled } => {
-                let (plugins_enabled, plugins, contributions) = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    let host_running = matches!(
-                        service_status_in(&state.model.services, ServiceId::PluginHost),
-                        ServiceStatus::Running
-                    );
-                    let Some(plugin) = state.model.plugins.iter_mut().find(|p| p.id == plugin_id) else {
-                        return Err(CommandError::Failed(format!("unknown plugin `{}`", plugin_id.0)));
-                    };
-                    plugin.enabled = enabled;
-                    plugin.status = if !enabled {
-                        PluginStatus::Disabled
-                    } else if host_running {
-                        PluginStatus::Running
-                    } else {
-                        PluginStatus::Stopped {
-                            reason: Some("PluginHost is not running".to_string()),
-                        }
-                    };
-                    sync_module_contributions(&mut state.model);
-                    (
-                        state.model.plugins_enabled,
-                        state.model.plugins.clone(),
-                        state.model.contributions.clone(),
-                    )
-                };
-                self.bus.publish(Event::PluginsChanged {
-                    enabled: plugins_enabled,
-                    plugins,
-                });
-                self.bus.publish(Event::ContributionsChanged { contributions });
-                self.notify_plugin_hosts(None);
-                Ok(())
-            }
-            Command::PluginSetAllEnabled { enabled } => {
-                let (plugins, contributions) = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    let host_running = matches!(
-                        service_status_in(&state.model.services, ServiceId::PluginHost),
-                        ServiceStatus::Running
-                    );
-                    state.model.plugins_enabled = enabled;
-                    for plugin in &mut state.model.plugins {
-                        if !enabled {
-                            plugin.status = PluginStatus::Disabled;
-                        } else if plugin.enabled {
-                            plugin.status = if host_running {
-                                PluginStatus::Running
-                            } else {
-                                PluginStatus::Stopped {
-                                    reason: Some("PluginHost is not running".to_string()),
-                                }
-                            };
-                        }
-                    }
-                    sync_module_contributions(&mut state.model);
-                    (state.model.plugins.clone(), state.model.contributions.clone())
-                };
-                self.bus.publish(Event::PluginsChanged { enabled, plugins });
-                self.bus.publish(Event::ContributionsChanged { contributions });
-                self.notify_plugin_hosts(None);
-                Ok(())
-            }
-            Command::PluginRemove { plugin_id } => {
-                let (plugins_enabled, plugins, contributions, panel_to_close) = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    let panel_to_close = state
-                        .model
-                        .plugins
-                        .iter()
-                        .find(|p| p.id == plugin_id)
-                        .and_then(|p| p.panel_id.clone());
-                    let before = state.model.plugins.len();
-                    state.model.plugins.retain(|p| p.id != plugin_id);
-                    if state.model.plugins.len() == before {
-                        return Err(CommandError::Failed(format!("unknown plugin `{}`", plugin_id.0)));
-                    }
-                    sync_module_contributions(&mut state.model);
-                    (
-                        state.model.plugins_enabled,
-                        state.model.plugins.clone(),
-                        state.model.contributions.clone(),
-                        panel_to_close,
-                    )
-                };
-                if let Some(panel_id) = panel_to_close {
-                    self.request_view(ViewRequest::PanelClose { panel_id });
-                }
-                self.bus.publish(Event::PluginsChanged {
-                    enabled: plugins_enabled,
-                    plugins,
-                });
-                self.bus.publish(Event::ContributionsChanged { contributions });
-                self.notify_plugin_hosts(None);
-                Ok(())
-            }
-            Command::PluginOpenPanel { plugin_id } => {
-                let (panel_id, contributions) = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    sync_module_contributions(&mut state.model);
-                    let panel_id = state
-                        .model
-                        .plugins
-                        .iter()
-                        .find(|p| p.id == plugin_id)
-                        .and_then(|p| p.panel_id.clone())
-                        .ok_or_else(|| {
-                            CommandError::Failed(format!("plugin `{}` does not declare a panel", plugin_id.0))
-                        })?;
-                    (panel_id, state.model.contributions.clone())
-                };
-                self.bus.publish(Event::ContributionsChanged { contributions });
-                self.request_view(ViewRequest::PanelOpen { panel_id, focus: true });
-                Ok(())
-            }
-            Command::PluginRun { plugin_id, name, args } => {
-                let runnable = {
-                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state.model.plugins_enabled
-                        && state
-                            .model
-                            .plugins
-                            .iter()
-                            .any(|plugin| plugin.id == plugin_id && plugin.enabled)
-                        && state
-                            .model
-                            .plugin_commands
-                            .iter()
-                            .any(|command| command.plugin_id == plugin_id && command.name == name)
-                };
-                if !runnable {
-                    return Err(CommandError::Failed(format!(
-                        "plugin `{}` has no command `{name}`",
-                        plugin_id.0
-                    )));
-                }
-                match self.current_tab_source() {
-                    Some(source) => {
-                        source.run_plugin_command(&plugin_id.0, &name, &args);
-                        Ok(())
-                    }
-                    None => Err(CommandError::BackendUnavailable(
-                        "PluginHost is not running".to_string(),
-                    )),
-                }
-            }
-            Command::PluginRestart { plugin_id } => {
-                let (plugins_enabled, plugins, svc_state, contributions) = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    if let Some(svc) = state
-                        .model
-                        .services
-                        .iter_mut()
-                        .find(|s| s.service == ServiceId::PluginHost)
-                    {
-                        svc.status = ServiceStatus::Running;
-                    }
-                    let Some(plugin) = state.model.plugins.iter_mut().find(|p| p.id == plugin_id) else {
-                        return Err(CommandError::Failed(format!("unknown plugin `{}`", plugin_id.0)));
-                    };
-                    plugin.enabled = true;
-                    plugin.status = PluginStatus::Running;
-                    sync_module_contributions(&mut state.model);
-                    (
-                        state.model.plugins_enabled,
-                        state.model.plugins.clone(),
-                        ServiceState {
-                            service: ServiceId::PluginHost,
-                            status: ServiceStatus::Running,
-                        },
-                        state.model.contributions.clone(),
-                    )
-                };
-                self.bus.publish(Event::ServiceStateChanged { state: svc_state });
-                self.bus.publish(Event::PluginsChanged {
-                    enabled: plugins_enabled,
-                    plugins,
-                });
-                self.bus.publish(Event::ContributionsChanged { contributions });
-                self.notify_plugin_hosts(Some(&plugin_id.0));
                 Ok(())
             }
             Command::ExtensionToggle { extension_id } => {
@@ -1621,12 +1275,6 @@ impl StubBackend {
                     self.show_toast("Restarting AgentServer…".to_string(), None, Some(2200));
                     return Ok(());
                 }
-                if service == ServiceId::PluginHost
-                    && let Some(source) = self.current_tab_source()
-                {
-                    // The plugins folder is read again, and every plugin that is on starts afresh.
-                    source.reload_plugins();
-                }
                 self.apply_service_status(service, ServiceStatus::Running);
                 self.show_toast(format!("{} restarted", service_label(service)), None, Some(2200));
                 Ok(())
@@ -1640,7 +1288,7 @@ impl StubBackend {
     }
 
     fn apply_service_status(&self, service: ServiceId, status: ServiceStatus) {
-        let (svc_state, plugins_update, contributions_update) = {
+        let (svc_state, contributions_update) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let svc_state = ServiceState {
                 service,
@@ -1652,41 +1300,17 @@ impl StubBackend {
                 state.model.services.push(svc_state.clone());
             }
 
-            let mut plugins_update = None;
             let mut contributions_update = None;
 
-            if service == ServiceId::PluginHost {
-                let all_enabled = state.model.plugins_enabled;
-                for plugin in &mut state.model.plugins {
-                    if !all_enabled || !plugin.enabled {
-                        plugin.status = PluginStatus::Disabled;
-                    } else {
-                        plugin.status = match &status {
-                            ServiceStatus::Running => PluginStatus::Running,
-                            ServiceStatus::Starting | ServiceStatus::Restarting => PluginStatus::Restarting,
-                            ServiceStatus::Stopped { reason } => PluginStatus::Stopped {
-                                reason: reason
-                                    .clone()
-                                    .or_else(|| Some(service_down_summary(ServiceId::PluginHost).to_string())),
-                            },
-                        };
-                    }
-                }
-                plugins_update = Some((state.model.plugins_enabled, state.model.plugins.clone()));
-            }
-
-            if matches!(service, ServiceId::ExtensionServer | ServiceId::PluginHost) {
+            if service == ServiceId::ExtensionServer {
                 sync_module_contributions(&mut state.model);
                 contributions_update = Some(state.model.contributions.clone());
             }
 
-            (svc_state, plugins_update, contributions_update)
+            (svc_state, contributions_update)
         };
 
         self.bus.publish(Event::ServiceStateChanged { state: svc_state });
-        if let Some((enabled, plugins)) = plugins_update {
-            self.bus.publish(Event::PluginsChanged { enabled, plugins });
-        }
         if let Some(contributions) = contributions_update {
             self.bus.publish(Event::ContributionsChanged { contributions });
         }
@@ -1734,7 +1358,7 @@ mod tests {
 
     use super::*;
     use crate::BrowserCore;
-    use crate::modules::{SAMPLE_EXTENSION_ID, SAMPLE_PLUGIN_ID};
+    use crate::modules::SAMPLE_EXTENSION_ID;
     use crate::settings::{GlanceTrigger, PinnedTabCloseBehavior};
 
     #[test]
@@ -1784,7 +1408,7 @@ mod tests {
     }
 
     #[test]
-    fn plugin_extension_and_service_cycle_commands_update_model_and_contributions() {
+    fn extension_and_service_cycle_commands_update_model_and_contributions() {
         let core = StubBackend::new();
         let sub = core.subscribe();
         let mut view_model = core.model();
@@ -1840,20 +1464,6 @@ mod tests {
             .find(|item| matches!(item.source, ContributionSource::Extension { .. }))
             .unwrap();
         assert!(!paused_item.enabled);
-
-        // Toggle sample plugin and restart it.
-        core.invoke(Command::PluginToggle {
-            plugin_id: PluginId::new(SAMPLE_PLUGIN_ID),
-        })
-        .unwrap();
-        assert!(!core.model().plugins[0].enabled);
-
-        core.invoke(Command::PluginRestart {
-            plugin_id: PluginId::new(SAMPLE_PLUGIN_ID),
-        })
-        .unwrap();
-        assert!(core.model().plugins[0].enabled);
-        assert_eq!(core.model().plugins[0].status, PluginStatus::Running);
 
         // Unpin extension removes it from toolbar contributions and restores it to the site panel.
         core.invoke(Command::ExtensionSetToolbarPinned {
@@ -2021,98 +1631,5 @@ mod tests {
             }
         }
         assert!(!closed_split_agent, "split agent panel must stay open on Explorer open");
-    }
-}
-
-// Zendia: the plugins the UI process runs (PluginHost), as it reports them.
-impl StubBackend {
-    /// Tells the UI process which plugins should run, so it starts and stops their hosts.
-    fn notify_plugin_hosts(&self, restart: Option<&str>) {
-        let (enabled, plugins) = {
-            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            (state.model.plugins_enabled, state.model.plugins.clone())
-        };
-        if let Some(source) = self.current_tab_source() {
-            source.plugins_changed(enabled, &plugins, restart);
-        }
-    }
-
-    fn publish_plugins(&self) {
-        let (plugins_enabled, plugins, contributions) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            sync_module_contributions(&mut state.model);
-            (
-                state.model.plugins_enabled,
-                state.model.plugins.clone(),
-                state.model.contributions.clone(),
-            )
-        };
-        self.bus.publish(Event::PluginsChanged {
-            enabled: plugins_enabled,
-            plugins,
-        });
-        self.bus.publish(Event::ContributionsChanged { contributions });
-    }
-
-    /// The installed plugins (from the profile's `plugins` folder), replacing the list.
-    pub fn feed_installed_plugins(&self, plugins: Vec<crate::modules::PluginInfo>) {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            // NB: Every plugin starts afresh after this and registers its commands again.
-            state.model.plugin_commands.clear();
-            state.model.plugins = plugins;
-        }
-        self.publish_plugins();
-    }
-
-    /// A running plugin registered a command.
-    pub fn feed_plugin_command(&self, plugin_id: &str, name: &str, title: &str) {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let plugin_id = PluginId::new(plugin_id);
-            state
-                .model
-                .plugin_commands
-                .retain(|command| !(command.plugin_id == plugin_id && command.name == name));
-            state.model.plugin_commands.push(crate::modules::PluginCommand {
-                plugin_id,
-                name: name.to_string(),
-                title: title.to_string(),
-            });
-        }
-        self.publish_plugins();
-    }
-
-    /// A running plugin declared its side panel.
-    pub fn feed_plugin_panel(&self, plugin_id: &str, ui: zendia_module_api::ui::UiNode) {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let Some(plugin) = state.model.plugins.iter_mut().find(|plugin| plugin.id.0 == plugin_id) else {
-                return;
-            };
-            plugin.panel_id = Some(crate::contributions::SidePanelId::new(format!(
-                "plugin.{plugin_id}.panel"
-            )));
-            plugin.panel_ui = Some(ui);
-        }
-        self.publish_plugins();
-    }
-
-    /// A plugin's host started, stopped or failed. A stopped plugin's commands go with it.
-    pub fn feed_plugin_status(&self, plugin_id: &str, status: PluginStatus) {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if !matches!(status, PluginStatus::Running) {
-                state
-                    .model
-                    .plugin_commands
-                    .retain(|command| command.plugin_id.0 != plugin_id);
-            }
-            let Some(plugin) = state.model.plugins.iter_mut().find(|plugin| plugin.id.0 == plugin_id) else {
-                return;
-            };
-            plugin.status = status;
-        }
-        self.publish_plugins();
     }
 }

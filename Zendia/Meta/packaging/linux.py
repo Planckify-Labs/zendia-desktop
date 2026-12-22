@@ -83,7 +83,6 @@ ZENDIA_BINARIES: tuple[str, ...] = (
     "zendia-torrent-server",
     "zendia-sync-server",
     "zendia-input-server",
-    "zendia-plugin-host",
     "zendia-download-cli",
 )
 

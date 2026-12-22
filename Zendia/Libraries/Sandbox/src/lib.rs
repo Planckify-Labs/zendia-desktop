@@ -6,8 +6,8 @@
 
 //! The sandbox profiles of Zendia's service processes: Landlock and seccomp on Linux, Seatbelt on macOS.
 //!
-//! Each service enters its profile as it starts, before it reads any untrusted input. PluginHost gets the strictest
-//! profile, then ExtensionServer and AgentServer; InputServer gets a light one.
+//! Each service enters its profile as it starts, before it reads any untrusted input. ExtensionServer
+//! and AgentServer get strict profiles; InputServer gets a light one.
 //!
 //! See `Zendia/Documentation/Architecture.md`, "Sandboxing".
 
@@ -17,8 +17,6 @@ use std::path::PathBuf;
 /// What a Zendia service process is permitted to touch once locked down.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SandboxProfile {
-    /// Strictest profile: IPC only, no filesystem writes, no direct network.
-    PluginHost,
     /// Unpacks extension packages and runs on their data: IPC, read-write access only to `data_dir`, optional
     /// read-only access to explicitly loaded local extension paths, and no direct outbound network sockets.
     ExtensionServer {
@@ -276,7 +274,7 @@ mod linux {
 
         let block_network = matches!(
             profile,
-            SandboxProfile::PluginHost | SandboxProfile::ExtensionServer { .. } | SandboxProfile::InputServer { .. }
+            SandboxProfile::ExtensionServer { .. } | SandboxProfile::InputServer { .. }
         );
         if block_network && let Err(reason) = apply_seccomp_no_network_or_exec() {
             degraded_reasons.push(reason);
@@ -398,7 +396,6 @@ mod linux {
         add_path(Path::new("/etc/localtime"), false);
 
         match profile {
-            SandboxProfile::PluginHost => {}
             SandboxProfile::ExtensionServer {
                 data_dir,
                 read_only_paths,

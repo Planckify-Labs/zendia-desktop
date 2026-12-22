@@ -63,7 +63,7 @@ impl Component for SettingsSearchResults {
                         )
                         .child(
                             label()
-                                .text("Try searching for \"layout\", \"compact\", \"pinned\", \"glance\", \"vim\", or \"plugins\".")
+                                .text("Try searching for \"layout\", \"compact\", \"pinned\", \"glance\", \"vim\", or \"extensions\".")
                                 .font_size(12.5)
                                 .color(theme.color(ThemeRole::TextMuted)),
                         )

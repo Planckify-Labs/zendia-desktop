@@ -235,13 +235,13 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                     ConversationStep::simple(
                         StepId(151),
                         StepKind::UserPrompt,
-                        "Explain how the command registry routes shortcuts and plugins.",
+                        "Explain how the command registry routes shortcuts and extensions.",
                         StepStatus::Completed,
                     ),
                     ConversationStep::simple(
                         StepId(152),
                         StepKind::Response,
-                        "Every caller — keyboard, toolbar, palette, plugin, or agent — invokes a named command through `BrowserCore`.",
+                        "Every caller — keyboard, toolbar, palette, extension, or agent — invokes a named command through `BrowserCore`.",
                         StepStatus::Completed,
                     ),
                 ],

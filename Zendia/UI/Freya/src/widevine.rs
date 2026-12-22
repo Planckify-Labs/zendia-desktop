@@ -282,7 +282,7 @@ pub fn on_enable_from_bar(core: Arc<StubBackend>, tab_id: TabId) {
     trigger_install_or_update(core, false);
 }
 
-/// Triggers a manual "Check for updates" from Settings → Plugins.
+/// Triggers a manual "Check for updates" from Settings → Extensions.
 pub fn trigger_manual_check(core: Arc<StubBackend>) {
     if !cfg!(feature = "widevine") {
         return;

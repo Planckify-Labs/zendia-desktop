@@ -120,8 +120,7 @@ before it loads (`qa_tab_restore_look.py`).
   of its own in the engine, with its own cookies, storage, IndexedDB, HSTS, service workers and permissions. New,
   restored and navigation tabs open in their space's container; the session keeps each space's container
   (`qa_containers.py`, which checks isolation both ways, the stores on disk, and a restart).
-- **Plugins:** PluginHost runs each plugin's Luau script in its sandbox, with the capabilities its manifest declares
-  (`Documentation/Plugins.md`). Its commands are in the palette and keymaps, and its declared panel is drawn natively
+- **Plugins (removed 2026-12-23, `Architecture.md`, "Open decisions"):** PluginHost ran each plugin's Luau script in its sandbox, with the capabilities its manifest declares
   (`qa_plugins.py`).
 
 **Closed on 2026-12-15** (engine seams in `FORK.md`):
@@ -214,7 +213,7 @@ stands on 2026-12-10.
 | 20 | No spell checking, page translation, geolocation, IME composition or screen reader support | Text fields, foreign sites | [Platform features](#platform-features) | Ported |
 | 21 | Session restore is manual and keeps only URLs. "Continue where you left off" is never read | Startup | [Profile data](#profile-data) | Ported, on by default, with back and forward lists |
 | 22 | uBlock is not bundled, and the Shield switch is a stub | Onboarding, settings | [Services](#services) | Ported, private windows too, with each extension's "Run in private windows" switch (2026-12-11) |
-| 23 | PluginHost and InputServer are placeholders that exit at once. Sample plugins still show | Settings, Plugins | [Services](#services) | Sample plugins hidden; InputServer shows Running. PluginHost built 2026-12-12 |
+| 23 | PluginHost and InputServer are placeholders that exit at once. Sample plugins still show | Settings, Plugins | [Services](#services) | Sample plugins hidden; InputServer shows Running. PluginHost built 2026-12-12, removed 2026-12-23 |
 | 24 | Main agent: region capture, the onboarding agent choice and full network capture are not connected | Agent panel, onboarding | [Main agent](#main-agent) | Ported |
 | 25 | Ten menu entries have no command behind them | App menu, context menus | [Menu entries with no command](#menu-entries-with-no-command) | 9 of 10 ported. Open: Look Up (macOS) |
 | 26 | Zen features with no port plan: live folders, spaces sync, the shortcuts editor, import, default browser, updates, the share service | Various | [Zen features with no plan](#zen-features-with-no-plan) | Import, default browser, shortcuts editor, updates, sync ported. Live folders and Zen mods not ported (decisions). Open: results learner, share service |
@@ -673,7 +672,7 @@ dropped. A page that waits for an answer stays stuck.
 >   was dropped (`agent.send_with_files`), so a half-written draft stays. Web chat adds "Add to every site" when it
 >   has several sites. The card's rows are drop targets measured where they are drawn (`DropRects::drop_actions`).
 > - **One command:** `dnd.ask` (`Command::DndAsk { payload, target: Agent | WebChat { site_id, all }, prompt_id }`,
->   `ViewRequest::DndAsk`) carries every such drop, so keys and plugins can do the same. The core refuses a prompt
+>   `ViewRequest::DndAsk`) carries every such drop, so keys can do the same. The core refuses a prompt
 >   that does not fit the payload and unknown sites. Web chat reads the drop with the Ask controller's gatherers
 >   (`WebChatController::ask_dropped`); the agent gets text and files (`agent_drop`, `AgentDropReady`).
 > - **Pages and links:** a sidebar tab (or several selected) dropped on the agent attaches its page's readable text as
@@ -1103,7 +1102,7 @@ plus Zen's Spaces engine (`~/zendia/src/zen/sync/*`) and Zendia's patches to the
 
 | Service | Now | What to do |
 | --- | --- | --- |
-| PluginHost | **Built 2026-12-12.** One `zendia-plugin-host` per plugin runs its Luau script in Luau's sandbox; the UI process (`plugins.rs`) starts and stops them, checks each request against the manifest's capabilities, and feeds the core their commands, keys and declared panels (`Plugins.md`, `qa_plugins.py`) | — |
+| PluginHost | **Removed 2026-12-23** (user decision). Built 2026-12-12: one `zendia-plugin-host` per plugin ran its Luau script in Luau's sandbox; the UI process (`plugins.rs`) started and stopped them, checked each request against the manifest's capabilities, and fed the core their commands, keys and declared panels | — |
 | InputServer | Placeholder, exits at once. The vim engine runs in the UI process | Tracked in `VimParity.md` and `Architecture.md` |
 | Extension compatibility (from the old fork's patches) | The old fork made extensions see a normal Firefox: `runtime.getBrowserInfo` answered "Firefox" with the Firefox version (`ext-runtime-js.patch`), AMO compatibility and the blocklist checked the Firefox version (`AddonManager-sys-mjs.patch`, `Blocklist-sys-mjs.patch`), `tabs.query` saw the tabs of **every space**, not only the open one, and skipped Zen's empty tabs (`ext-browser-js.patch`, `ext-tabs-base-js.patch`), and only signed add-ons installed (`xpinstall.signatures.required`) | Checked 2026-12-11. `runtime.getBrowserInfo` now tells a Firefox extension it runs in Firefox 140 (vendor Mozilla; it said "Ladybird 0.1", which extensions read as a Firefox too old for anything). Extensions see the tabs of every space of a window. Zendia has no placeholder tabs (a new tab opens the address bar first). Open: Mozilla signatures are not verified (the server reads the add-on id from the signing certificate only); store installs come from addons.mozilla.org over HTTPS |
 | ExtensionServer and uBlock | Ported 2026-12-07 (see above) | — |
@@ -1207,7 +1206,7 @@ them as web UI pages from the core. `about:version` can point to the About dialo
 > opens as in Zen. Private windows never open it (`qa_home_page.py`).
 
 Zendia's settings window has these groups: Look and Feel, Tab Management, Spaces, Glance, Vim, Agents, Web Chat,
-Downloads, Plugins, Extensions. Compared with the old fork, none of these exist yet:
+Downloads, Extensions. Compared with the old fork, none of these exist yet:
 
 - **General and startup.** Restore the previous session (the key exists but is unused), home page, new tab page,
   language, fonts and default zoom.
@@ -1251,7 +1250,7 @@ same meaning. "New" is to be drawn.
 | Web chat Ask | `web-chat`, `put-back`, `account`, `attach`, `image`, `send` | `tabs` (several tabs, for "Ask about tabs"; `tab` is one tab). A replying state for each site in the strip: an animation of `web-chat`, not a new drawing | The Ask submenus use the chat sites' logos |
 | Spell checking, translation, languages | `translate` | `spelling` (settings), `languages` (the settings header; `translate` means translating a page) | The address bar's translate button uses `translate` with an active state |
 | Crashes | `reload`, `retry`, `error` | `page-crashed` (the crash overlay and the crash reports list) | — |
-| Services | `plugin`, `extension`, `tracking-protection` (Slash when the shield is off), `share`, `link`, `copy` | — | uBlock shows its own logo |
+| Services | `extension`, `tracking-protection` (Slash when the shield is off), `share`, `link`, `copy` | — | uBlock shows its own logo |
 | Zen features | `feed`, `folder`, `keyboard`, `import`, `update`, `restart`, `whats-new`, `cloud`, `account`, `reset`, `warning` | `live-folder` (a folder that fills itself: a folder with a feed wave cut out), `refresh-feed` (fetch new items now; `reload` is for the page only), `sync` (two arrows in a circle, turning while syncing; Slash or `warning` on errors), `send-to-device`, `device-desktop`, `device-phone`, `device-tablet` (the device list and Send Tab), `synced-tabs` (tabs from other devices), `record-shortcut` (the shortcuts editor's "press keys"), `default-browser` | GitHub and other browsers are brand logos |
 | Settings headers | `search`, `key`, `keyboard`, `update`, `home` | `general`, `startup`, `privacy` (distinct from `tracking-protection` and `lock`), `languages`, `accessibility`, `sync`, `developer-tools` | IconGuide section 9 already asks for "each settings page's header" |
 

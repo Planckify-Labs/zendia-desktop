@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Phase 13 gallery section: native Settings window (every group + live search), Plugins (running & stopped),
+//! Phase 13 gallery section: native Settings window (every group + live search),
 //! Extension toolbar contributions (normal & paused), and every service-down state.
 
 use crate::gallery::registry::GalleryCore;
@@ -23,12 +23,12 @@ use zendia_browser_core::BrowserCore;
 use zendia_browser_core::agent::AGENT_PANEL_ID;
 use zendia_browser_core::contributions::SidePanelId;
 use zendia_browser_core::model::{BrowserModel, ServiceId, ServiceStatus, ToolbarLayout};
-use zendia_browser_core::modules::{SAMPLE_PLUGIN_PANEL_ID, default_stopped_reason, sample_stopped_plugin};
+use zendia_browser_core::modules::default_stopped_reason;
 use zendia_browser_core::settings::SettingsGroupId;
 use zendia_browser_core::stub::build_rich_sample_conversation;
 use zendia_browser_core::stub::settings_modules::sync_module_contributions;
 
-/// Gallery section showcasing Phase 13 Settings, Plugins, Extensions, and Service-Down states.
+/// Gallery section showcasing Phase 13 Settings, Extensions, and Service-Down states.
 #[derive(Clone)]
 pub struct SettingsSection {
     pub state_id: String,
@@ -148,7 +148,6 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
     // Start all managed services healthy by default for Phase 13 fixtures, then inject specific failures per state.
     set_service(&mut model, ServiceId::AgentServer, ServiceStatus::Running);
     set_service(&mut model, ServiceId::InputServer, ServiceStatus::Running);
-    set_service(&mut model, ServiceId::PluginHost, ServiceStatus::Running);
     set_service(&mut model, ServiceId::ExtensionServer, ServiceStatus::Running);
 
     if state_id.starts_with("downloads-") {
@@ -157,9 +156,6 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
         model.rss = super::torrent_fixtures::sample_rss(zendia_browser_core::downloads::current_unix_seconds());
     }
     match state_id {
-        "plugins-stopped" => {
-            model.plugins.insert(0, sample_stopped_plugin());
-        }
         "extensions-services" => {
             model.extensions = sample_store_extensions(&model.extensions);
         }
@@ -197,15 +193,6 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
             }
             model.conversations.push(conv);
         }
-        "service-down-plugin" => {
-            set_service(
-                &mut model,
-                ServiceId::PluginHost,
-                ServiceStatus::Stopped {
-                    reason: Some(default_stopped_reason(ServiceId::PluginHost)),
-                },
-            );
-        }
         "service-down-input" => {
             model.vim_mode_enabled = true;
             set_service(
@@ -241,7 +228,6 @@ fn initial_group_for_state(state_id: &str) -> SettingsGroupId {
         "vim" | "service-down-input" => SettingsGroupId::Vim,
         "agents" => SettingsGroupId::Agents,
         "webchat" => SettingsGroupId::WebChat,
-        "plugins" | "plugins-stopped" => SettingsGroupId::Plugins,
         "extensions-services" => SettingsGroupId::Extensions,
         "passwords" => SettingsGroupId::Passwords,
         _ => SettingsGroupId::LookAndFeel,
@@ -481,10 +467,6 @@ impl Component for SettingsSection {
                         ds.open_panels.set(vec![SidePanelId::new(AGENT_PANEL_ID)]);
                         ds.focused_panel.set(Some(SidePanelId::new(AGENT_PANEL_ID)));
                     }
-                    "service-down-plugin" => {
-                        ds.open_panels.set(vec![SidePanelId::new(SAMPLE_PLUGIN_PANEL_ID)]);
-                        ds.focused_panel.set(Some(SidePanelId::new(SAMPLE_PLUGIN_PANEL_ID)));
-                    }
                     _ => {
                         ds.open_panels.set(Vec::new());
                         ds.focused_panel.set(None);
@@ -495,7 +477,7 @@ impl Component for SettingsSection {
 
         let is_shell_state = matches!(
             self.state_id.as_str(),
-            "ext-toolbar-normal" | "ext-toolbar-paused" | "service-down-agent" | "service-down-plugin"
+            "ext-toolbar-normal" | "ext-toolbar-paused" | "service-down-agent"
         );
 
         if is_shell_state {

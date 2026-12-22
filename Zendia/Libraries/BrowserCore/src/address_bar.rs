@@ -101,7 +101,6 @@ const SCHEMES_WITH_AUTHORITY: &[&str] = &[
     "ladybird",
     "chrome-extension",
     "moz-extension",
-    "plugin",
 ];
 
 // Fuzzy scoring constants matching Zen's action provider ranking.
@@ -2080,7 +2079,7 @@ pub fn query_palette(
     let mut items = Vec::new();
     let mut covered_commands: HashSet<String> = HashSet::new();
 
-    // 1. Contributed palette entries (Zen global actions, plugin/extension palette contributions) in curated order.
+    // 1. Contributed palette entries (Zen global actions, extension palette contributions) in curated order.
     covered_commands.insert("tab.toggle_pin".to_string());
     covered_commands.insert("tab.toggle_essential".to_string());
     for entry in &model.contributions.palette_entries {

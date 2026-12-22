@@ -8,7 +8,7 @@
 //!
 //! Matches old Zendia's Firefox/Zen Widevine UX:
 //! - Settings → General → Digital Rights Management (DRM) Content ("Play DRM-controlled content")
-//! - Settings → Plugins → "Widevine Content Decryption Module provided by Google Inc."
+//! - Settings → Extensions → "Widevine Content Decryption Module provided by Google Inc."
 //!   (version, last updated, Always Activate / Never Activate, automatic updates, Check for updates)
 //! - Tab-level notification bars (Installing, Enable DRM, Crashed) — never showing the "Playing DRM content" doorhanger.
 
@@ -32,13 +32,13 @@ pub const WIDEVINE_LEARN_MORE_URL: &str = "https://support.mozilla.org/kb/enable
 pub const WIDEVINE_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
 /// Maximum archive size accepted when downloading a Widevine CDM package (64 MiB).
 pub const WIDEVINE_MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
-/// Display name shown in Settings → Plugins and crash notifications.
-pub const WIDEVINE_PLUGIN_NAME: &str = "Widevine Content Decryption Module provided by Google Inc.";
-/// Display description shown in Settings → Plugins.
-pub const WIDEVINE_PLUGIN_DESCRIPTION: &str =
-    "This plugin enables playback of encrypted media in compliance with the Encrypted Media Extensions specification.";
+/// Display name shown in Settings → Extensions and crash notifications.
+pub const WIDEVINE_NAME: &str = "Widevine Content Decryption Module provided by Google Inc.";
+/// Display description shown in Settings → Extensions.
+pub const WIDEVINE_DESCRIPTION: &str =
+    "This module enables playback of encrypted media in compliance with the Encrypted Media Extensions specification.";
 
-/// Plugin activation state for the Widevine CDM (mirrors Firefox's `about:addons` Plugins dropdown).
+/// Activation state for the Widevine CDM (mirrors Firefox's `about:addons` Plugins dropdown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WidevineActivation {
@@ -926,7 +926,7 @@ pub fn needs_auto_update_check(state: &WidevineState, now_secs: u64) -> bool {
     }
 }
 
-/// Human-readable "Last Updated" date for Settings → Plugins (e.g. "December 14, 2026" or "Not yet installed").
+/// Human-readable "Last Updated" date for Settings → Extensions (e.g. "December 14, 2026" or "Not yet installed").
 pub fn format_last_updated(epoch_secs: Option<u64>) -> String {
     let Some(secs) = epoch_secs else {
         return "Not yet installed".to_string();

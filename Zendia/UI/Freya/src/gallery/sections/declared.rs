@@ -17,8 +17,8 @@ pub struct DeclaredSection {
     pub state_id: String,
 }
 
-/// Builds a pure-data declarative plugin panel tree exercising every major [`UiNode`] variant.
-pub fn sample_plugin_tree() -> UiNode {
+/// Builds a pure-data declarative reader panel tree exercising every major [`UiNode`] variant.
+pub fn sample_reader_tree() -> UiNode {
     UiNode::Panel {
         glass: true,
         padding: 16.0,
@@ -33,7 +33,7 @@ pub fn sample_plugin_tree() -> UiNode {
                         role: UiRole::Accent,
                     },
                     UiNode::Text {
-                        text: "Reader & Notes Plugin".to_string(),
+                        text: "Reader & Notes".to_string(),
                         role: UiRole::Text,
                         size: Some(15.0),
                         bold: true,
@@ -42,20 +42,20 @@ pub fn sample_plugin_tree() -> UiNode {
                         label: "Sandboxed".to_string(),
                         icon: Some("lock".to_string()),
                         tone: UiTone::Success,
-                        action: Some(UiAction::new("plugin.reader.status")),
+                        action: Some(UiAction::new("demo.reader.status")),
                     },
                     UiNode::IconButton {
                         icon: "reload".to_string(),
-                        label: "Refresh plugin view".to_string(),
+                        label: "Refresh view".to_string(),
                         active: false,
                         disabled: false,
                         role: UiRole::TextMuted,
-                        action: UiAction::new("plugin.reader.refresh"),
+                        action: UiAction::new("demo.reader.refresh"),
                     },
                 ],
             },
             UiNode::Text {
-                text: "Declared entirely as plain UiNode data in zendia-module-api. Clicking actions below dispatches commands through BrowserCore (handled built-ins and unhandled plugin.* commands both appear in the command log)."
+                text: "Declared entirely as plain UiNode data in zendia-module-api. Clicking actions below dispatches commands through BrowserCore (handled built-ins and unhandled demo.* commands both appear in the command log)."
                     .to_string(),
                 role: UiRole::TextMuted,
                 size: Some(12.0),
@@ -87,7 +87,7 @@ pub fn sample_plugin_tree() -> UiNode {
                         selected: true,
                         disabled: false,
                         tone: UiTone::Success,
-                        action: Some(UiAction::new("plugin.reader.export").with_arg("format", "markdown")),
+                        action: Some(UiAction::new("demo.reader.export").with_arg("format", "markdown")),
                     },
                 ],
             },
@@ -95,7 +95,7 @@ pub fn sample_plugin_tree() -> UiNode {
                 label: Some("Auto-simplify articles on load".to_string()),
                 checked: true,
                 disabled: false,
-                action: UiAction::new("plugin.reader.set_auto_simplify"),
+                action: UiAction::new("demo.reader.set_auto_simplify"),
             },
             UiNode::Slider {
                 label: Some("Reading column width (ch)".to_string()),
@@ -104,7 +104,7 @@ pub fn sample_plugin_tree() -> UiNode {
                 max: 96.0,
                 step: Some(4.0),
                 disabled: false,
-                action: UiAction::new("plugin.reader.set_width"),
+                action: UiAction::new("demo.reader.set_width"),
             },
             UiNode::Column {
                 spacing: 4.0,
@@ -122,13 +122,13 @@ pub fn sample_plugin_tree() -> UiNode {
                     },
                     UiNode::ListRow {
                         label: "Highlight current paragraph".to_string(),
-                        detail: Some("plugin.reader.highlight (unhandled)".to_string()),
+                        detail: Some("demo.reader.highlight (unhandled)".to_string()),
                         icon: Some("appearance".to_string()),
                         key_hint: Some("<leader>h".to_string()),
                         cursor: false,
                         selected: true,
                         disabled: false,
-                        action: Some(UiAction::new("plugin.reader.highlight").with_arg("color", "yellow")),
+                        action: Some(UiAction::new("demo.reader.highlight").with_arg("color", "yellow")),
                     },
                 ],
             },
@@ -137,9 +137,9 @@ pub fn sample_plugin_tree() -> UiNode {
                 kind: UiTransition::Fade,
                 child: Box::new(UiNode::Toast {
                     message: "3 highlights saved for this page".to_string(),
-                    detail: Some("Stored inside PluginHost's isolated data folder".to_string()),
+                    detail: Some("Kept with the page".to_string()),
                     tone: UiTone::Accent,
-                    dismiss_action: Some(UiAction::new("plugin.reader.dismiss_notice")),
+                    dismiss_action: Some(UiAction::new("demo.reader.dismiss_notice")),
                 }),
             },
         ],
@@ -222,13 +222,13 @@ impl Component for DeclaredSection {
         let tree = if self.state_id == "agent" {
             sample_agent_tree()
         } else {
-            sample_plugin_tree()
+            sample_reader_tree()
         };
 
         let card_title = if self.state_id == "agent" {
             "Agent Declared UI Tree"
         } else {
-            "Plugin Panel Declared UI Tree"
+            "Panel Declared UI Tree"
         };
         let card_subtitle = "Rendered via DeclaredUi::new(UiNode) -> Freya component kit -> CoreView::invoke_or_log.";
 
@@ -252,9 +252,9 @@ mod tests {
 
     #[test]
     fn sample_declared_trees_construct_cleanly() {
-        let plugin = sample_plugin_tree();
+        let reader = sample_reader_tree();
         let agent = sample_agent_tree();
-        assert!(matches!(plugin, UiNode::Panel { glass: true, .. }));
+        assert!(matches!(reader, UiNode::Panel { glass: true, .. }));
         assert!(matches!(agent, UiNode::Panel { glass: false, .. }));
     }
 }

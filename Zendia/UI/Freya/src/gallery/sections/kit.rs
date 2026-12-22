@@ -472,7 +472,7 @@ fn lists_and_prompts_cards() -> Element {
         ))
         .child(demo_card(
             "ConfirmationCard (Normal & Danger)",
-            "Inline registry confirmation prompt shared by agents, plugins, and extensions.",
+            "Inline registry confirmation prompt shared by agents and extensions.",
             rect()
                 .width(Size::fill())
                 .direction(Direction::Horizontal)

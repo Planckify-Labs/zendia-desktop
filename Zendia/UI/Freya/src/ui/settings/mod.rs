@@ -4,16 +4,16 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Native Freya settings window: sidebar of groups, live search box, Zen and Zendia groups, plugins, extensions,
+//! Native Freya settings window: sidebar of groups, live search box, Zen and Zendia groups, extensions,
 //! background services, and secondary OS window launcher (`WinitPlatformExt::launch_window`).
 
 pub mod controls;
+pub mod extensions_and_services;
 pub mod general;
 pub mod languages;
 pub mod look_and_feel;
 pub mod passwords;
 pub mod permissions;
-pub mod plugins_and_extensions;
 pub mod privacy;
 pub mod search;
 pub mod search_results;
@@ -26,8 +26,8 @@ pub mod zendia_groups;
 use crate::ui::core_view::{use_core, use_provide_core_with_observer};
 use crate::ui::kit::{Icon, IconButton, IconSize, TextField, try_use_text_focus, use_provide_text_focus};
 use crate::ui::settings::controls::SettingsPalette;
+use crate::ui::settings::extensions_and_services::ExtensionsAndServicesGroup;
 use crate::ui::settings::look_and_feel::LookAndFeelGroup;
-use crate::ui::settings::plugins_and_extensions::{ExtensionsAndServicesGroup, PluginsGroup};
 use crate::ui::settings::search_results::SettingsSearchResults;
 use crate::ui::settings::sidebar::SettingsSidebar;
 use crate::ui::settings::tabs_and_spaces::{GlanceGroup, SpacesGroup, TabManagementGroup};
@@ -62,7 +62,6 @@ const SETTINGS_GROUP_HINT_KEYS: &[(SettingsGroupId, &str)] = &[
     (SettingsGroupId::Agents, "l"),
     (SettingsGroupId::WebChat, "q"),
     (SettingsGroupId::Downloads, "o"),
-    (SettingsGroupId::Plugins, "w"),
     (SettingsGroupId::Extensions, "e"),
     (SettingsGroupId::Passwords, "p"),
     (SettingsGroupId::Permissions, "n"),
@@ -625,7 +624,6 @@ impl Component for SettingsView {
                 SettingsGroupId::Downloads => {
                     crate::ui::downloads::settings::DownloadsSettingsGroup::default().into_element()
                 }
-                SettingsGroupId::Plugins => PluginsGroup.into_element(),
                 SettingsGroupId::Extensions => ExtensionsAndServicesGroup.into_element(),
                 SettingsGroupId::Passwords => crate::ui::settings::passwords::PasswordsGroup.into_element(),
                 SettingsGroupId::Permissions => crate::ui::settings::permissions::PermissionsGroup.into_element(),

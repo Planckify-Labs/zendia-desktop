@@ -7,7 +7,7 @@
 //! Generic keyboard-driven picker model, built-in pickers ("tabs", "agents"), text filtering,
 //! key-badge assignment, and list/grid cursor movement.
 //!
-//! Pure data and logic with no UI toolkit dependencies so commands, plugins, agents, headless
+//! Pure data and logic with no UI toolkit dependencies so commands, agents, headless
 //! runners, and Freya share the same contract.
 
 use crate::address_bar::display_url_for_result;
@@ -187,7 +187,7 @@ impl PickerItem {
     }
 }
 
-/// Complete picker specification that any command, plugin, or agent can open through `picker.open`.
+/// Complete picker specification that any command or agent can open through `picker.open`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerRequest {
     pub id: PickerRequestId,

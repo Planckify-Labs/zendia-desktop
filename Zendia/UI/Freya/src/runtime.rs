@@ -500,7 +500,6 @@ impl BrowserRuntime {
             .unwrap_or_default();
         stub.apply_site_store(site_store_path, site_store);
         crate::hub_adapter::push::start_push_service(zendia_browser_core::profiles::active_profile_file("push.json"));
-        crate::plugins::start(Arc::clone(&stub));
         let protocol_handlers_path = zendia_browser_core::profiles::active_profile_file("protocol-handlers.json");
         let protocol_handlers = protocol_handlers_path
             .as_deref()
@@ -3606,9 +3605,6 @@ impl BrowserRuntime {
         self.sync_adapter.shutdown();
         self.download_adapter.shutdown();
         self.agent_adapter.shutdown();
-        if let Some(plugins) = crate::plugins::manager() {
-            plugins.shutdown();
-        }
         self.ext_adapter.shutdown();
         frames::clear_all_view_frames();
     }

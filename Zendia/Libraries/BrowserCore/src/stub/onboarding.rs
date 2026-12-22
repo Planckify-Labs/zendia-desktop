@@ -372,9 +372,9 @@ mod tests {
     }
 
     #[test]
-    fn the_real_window_lists_no_sample_plugins() {
-        assert!(!StubBackend::new().model().plugins.is_empty());
-        assert!(StubBackend::new_for_external_tabs().model().plugins.is_empty());
+    fn the_real_window_lists_no_sample_extensions() {
+        assert!(!StubBackend::new().model().extensions.is_empty());
+        assert!(StubBackend::new_for_external_tabs().model().extensions.is_empty());
     }
 
     #[test]

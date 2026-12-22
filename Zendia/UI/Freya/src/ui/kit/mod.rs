@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Shared UI components used by built-in surfaces and rendered for declarative plugin trees.
+//! Shared UI components used by built-in surfaces and rendered for declarative UI trees.
 
 #![allow(dead_code, unused_imports)]
 

@@ -1,7 +1,7 @@
 # Zendia
 
 Zendia is a web browser built on [Ladybird](https://github.com/LadybirdBrowser/ladybird), with a Rust UI written with
-[Freya](https://github.com/freya-rs/freya). It works like a regular browser, with an optional vim mode, plugins,
+[Freya](https://github.com/freya-rs/freya). It works like a regular browser, with an optional vim mode,
 Chrome and Firefox extensions through [cgx-webext](https://github.com/Planckify-Labs/cgx-webext), and AI agents that
 automate tasks in the browser.
 
@@ -16,18 +16,17 @@ change only at the few places `FORK.md` lists. The design is in `Documentation/A
 | `Protocols/` | The `.ipc` files of our services and of the embedder channel |
 | `Libraries/BrowserCore/` | The command registry, browser model, event bus and profile data |
 | `Libraries/HubProtocol/` | The client side of upstream's Hub protocol |
-| `Libraries/ModuleApi/` | The contract plugins and extensions use |
+| `Libraries/ModuleApi/` | The contract extensions use, and the declared UI agents draw |
 | `Libraries/Keymap/` | The keymap engine, profiles and compiled key tables |
 | `Libraries/Automation/` | The client side of the Automation World |
 | `Libraries/Service/` | The template every service process is built on |
 | `Libraries/Sandbox/` | The sandbox profiles of the services |
 | `Services/InputServer/` | The keymap engine's process |
 | `Services/AgentServer/` | One AI agent session per process |
-| `Services/PluginHost/` | One plugin per process |
 | `Services/ExtensionServer/` | The cgx-webext core and its adapter |
 | `UI/Freya/` | The window (the `zendia` executable) |
 | `UI/Headless/` | The browser core without a window |
-| `Base/res/` | Resources: keyboard profiles, Automation World scripts, example plugins |
+| `Base/res/` | Resources: keyboard profiles, Automation World scripts, icons, brand |
 | `Tests/` | Tests that span processes |
 | `Meta/` | The build wrapper, the upstream merge and the fork check |
 

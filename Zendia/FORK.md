@@ -20,7 +20,7 @@ network hook in `Services/RequestServer/`.
 
 ### Isolated worlds (seam)
 
-Script contexts for the Automation World, plugin page scripts and extension content scripts, with realm-scoped CSP,
+Script contexts for the Automation World and extension content scripts, with realm-scoped CSP,
 Trusted Types, error reporting and timers. Since the 2026-12-10 merge a world is upstream's own kind of world
 (`Bindings::create_a_realm_of_wrapper_world_for_window`, `WrapperWorld::Type::Extension`), with the window's settings
 object. LibWeb's C++ can no longer run script for a result, wrap an object or call a callback, so

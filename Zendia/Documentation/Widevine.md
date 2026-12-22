@@ -59,11 +59,11 @@ From Firefox and Zen (`~/zendia`, the omni.ja of the installed old build):
 packages (the component Chrome downloads; also listed at `https://dl.google.com/widevine-cdm/`), checked by SHA-256
 from the same source, unpacked into `<profile data>/widevine/<version>/` with its manifest. It is fetched when EME is
 on and a site first asks for Widevine (the "Installing" bar shows meanwhile), then checked for updates every 24 hours,
-as Firefox does. Settings → Extensions and Plugins lists it as Firefox's Plugins did (version, last updated, activate
+as Firefox does. Settings → Extensions lists it as Firefox's Plugins did (version, last updated, activate
 always/never, automatic updates, check now).
 
 **Zendia's UI (Freya), following `LiquidGlassEverywhere.md`.** The setting, the two bars (Installing, Enable DRM) as
-glass page bars, the plugin row, the crash bar, the about:support entry (`zendia://support` or the internal pages), and
+glass page bars, the Settings card, the crash bar, the about:support entry (`zendia://support` or the internal pages), and
 the clearing paths. The "Playing DRM content" doorhanger is not shown, as in the old Zendia.
 
 **Packaging switch.** `ZENDIA_WIDEVINE` (build-time, default on for local builds, off for release builds) decides
@@ -73,7 +73,7 @@ whether the CDM path exists at all. Turning it on in releases is the user's lice
 
 Implemented and verified end-to-end on Linux (`ladybird-cdm` with Landlock + Seccomp, Google Omaha v3 JSON download &
 SHA-256/CRX3 verification, EME `com.widevine.alpha` + direct `MediaServer` → `CdmServer` decrypt IPC, per-origin CDM
-storage & clearing, `about:support`, Settings → General DRM toggle, Settings → Plugins Widevine card, and Liquid Glass
+storage & clearing, `about:support`, Settings → General DRM toggle, Settings → Extensions Widevine card, and Liquid Glass
 Installing / Enable DRM / Crash notification bars).
 
 - Confirmed early that Linux `libwidevinecdm.so` (v4.10.3112.0) supports decrypt-only `Decrypt()` for both audio and
@@ -89,7 +89,7 @@ Installing / Enable DRM / Crash notification bars).
 
 - Unit: `TestLibMedia "*cdm_host*"` (2/2 passing against `FakeCdm`), `TestLibMedia "*cenc*"` (3/3 passing), and
   `cargo test -p zendia-browser-core drm::tests` (5/5 passing).
-- Gallery: `media-pip` states `drm-bars` and `widevine-plugin` screenshotted and verified in both dark and light themes.
+- Gallery: `media-pip` states `drm-bars` and `widevine-module` screenshotted and verified in both dark and light themes.
 - Live: `.rport/qa-harness/qa_widevine.py` verified real Google Omaha CDM download, the live Liquid Glass Installing
   bar, `requestMediaKeySystemAccess("com.widevine.alpha")`, Shaka Angel One Widevine encrypted stream playback past the
   10 s clear lead (real video frames decoded), per-origin CDM storage, `SIGKILL` crash bar + `session.closed`, and the

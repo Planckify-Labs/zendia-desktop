@@ -341,7 +341,7 @@ pub fn parse_command(name: &str, args: &[(String, String)]) -> Result<Option<Com
     Ok(Some(Command::Vim(command)))
 }
 
-/// The descriptors of this module's commands, for the palette, plugins and agents.
+/// The descriptors of this module's commands, for the palette and agents.
 pub fn descriptors() -> Vec<CommandDescriptor> {
     let tab_arg = || {
         ArgumentSchema::new(

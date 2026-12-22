@@ -126,7 +126,6 @@ class MacOsPackager:
                 "zendia-download-server",
                 "zendia-extension-server",
                 "zendia-input-server",
-                "zendia-plugin-host",
                 "zendia-sync-server",
                 "zendia-torrent-server",
                 "zendia-download-cli",

@@ -158,7 +158,7 @@ fn configure_fixture(state_id: &str, gallery_core: &GalleryCore, sidebar_state: 
                 page_dark: None,
             });
         }
-        "widevine-plugin" => {
+        "widevine-module" => {
             model.settings.drm_enabled = true;
             model.drm.widevine = zendia_browser_core::drm::WidevineState {
                 compiled_in: true,
@@ -501,15 +501,15 @@ impl Component for MediaPipSection {
                         },
                     )),
             ),
-            "widevine-plugin" => demo_card(
-                "Widevine CDM Plugin Settings",
-                "Settings → Plugins card for Widevine Content Decryption Module provided by Google Inc. (version, last updated, activation, automatic updates, Check for updates).",
+            "widevine-module" => demo_card(
+                "Widevine CDM Settings",
+                "Settings → Extensions card for Widevine Content Decryption Module provided by Google Inc. (version, last updated, activation, automatic updates, Check for updates).",
                 rect()
                     .width(Size::fill())
                     .padding(Gaps::new_all(16.0))
                     .corner_radius(CornerRadius::new_all(theme.radii.dock))
                     .background(theme.color(ThemeRole::Surface))
-                    .child(crate::ui::settings::plugins_and_extensions::WidevinePluginSection),
+                    .child(crate::ui::settings::extensions_and_services::WidevineSection),
             ),
             _ => rect().into_element(),
         }

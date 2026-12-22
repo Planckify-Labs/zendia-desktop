@@ -391,9 +391,9 @@ mod tests {
         core.invoke(Command::PickerClose { request_id: None }).unwrap();
         assert!(core.active_picker().is_none());
 
-        // Custom picker registered by a plugin or agent.
+        // Custom picker registered by an agent.
         let custom = PickerRequest::new(
-            "plugin.demo",
+            "agent.demo",
             "Demo Picker",
             PickerLayout::List,
             vec![PickerItem::new(
@@ -405,12 +405,12 @@ mod tests {
         core.register_picker(custom);
         core.invoke(Command::PickerOpen {
             name: None,
-            request_id: Some(PickerRequestId::new("plugin.demo")),
+            request_id: Some(PickerRequestId::new("agent.demo")),
         })
         .unwrap();
         assert!(core.model().layout.compact_mode);
         core.invoke(Command::PickerChoose {
-            request_id: Some(PickerRequestId::new("plugin.demo")),
+            request_id: Some(PickerRequestId::new("agent.demo")),
             item_id: "demo.one".to_string(),
         })
         .unwrap();

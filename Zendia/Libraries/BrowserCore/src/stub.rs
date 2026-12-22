@@ -173,8 +173,6 @@ struct StubState {
     user_customized_compact: bool,
     popup_keyboard_until_ms: Option<u64>,
     user_keymap_json: Option<String>,
-    /// Keys running plugins mapped to their commands (`zendia.keymap`): `(mode, keys, plugin id, command)`.
-    plugin_keymaps: Vec<(String, String, String, String)>,
     vim: vim::VimState,
     captcha_watch: crate::captcha::CaptchaWatchService,
     /// Where the core's own site permission decisions persist (`site-settings.json`); `None` keeps them in memory.
@@ -425,7 +423,6 @@ impl StubBackend {
                 user_customized_compact: false,
                 popup_keyboard_until_ms: None,
                 user_keymap_json: None,
-                plugin_keymaps: Vec::new(),
                 vim: vim::VimState::default(),
                 captcha_watch: crate::captcha::CaptchaWatchService::default(),
                 site_store_path: None,
@@ -567,32 +564,16 @@ impl StubBackend {
         let (leader, user_json) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.user_keymap_json = json;
-            (
-                state.model.settings.vim_leader.clone(),
-                with_plugin_keymaps(state.user_keymap_json.as_deref(), &state.plugin_keymaps),
-            )
+            (state.model.settings.vim_leader.clone(), state.user_keymap_json.clone())
         };
         crate::input_state::rebuild_active_vim_profile(Some(&leader), user_json.as_deref()).1
-    }
-
-    /// The keys running plugins map to their commands (`zendia.keymap`), replacing the earlier set; the user's own
-    /// `keymaps` still win over them.
-    pub fn feed_plugin_keymaps(&self, keymaps: Vec<(String, String, String, String)>) {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .plugin_keymaps = keymaps;
-        self.refresh_active_vim_profile();
     }
 
     /// Rebuilds the active vim [`zendia_keymap::Profile`] from current `vim_leader` and `user_keymap_json` (`CFG-04`, `CFG-05`).
     pub fn refresh_active_vim_profile(&self) {
         let (leader, user_json) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            (
-                state.model.settings.vim_leader.clone(),
-                with_plugin_keymaps(state.user_keymap_json.as_deref(), &state.plugin_keymaps),
-            )
+            (state.model.settings.vim_leader.clone(), state.user_keymap_json.clone())
         };
         let _ = crate::input_state::rebuild_active_vim_profile(Some(&leader), user_json.as_deref());
     }
@@ -7907,13 +7888,6 @@ impl BrowserCore for StubBackend {
             | Command::SettingsClose
             | Command::SettingsSet { .. }
             | Command::SettingsResetGroup { .. }
-            | Command::PluginToggle { .. }
-            | Command::PluginSetEnabled { .. }
-            | Command::PluginSetAllEnabled { .. }
-            | Command::PluginRemove { .. }
-            | Command::PluginOpenPanel { .. }
-            | Command::PluginRestart { .. }
-            | Command::PluginRun { .. }
             | Command::ExtensionToggle { .. }
             | Command::ExtensionSetEnabled { .. }
             | Command::ExtensionSetPrivateAllowed { .. }
@@ -8212,7 +8186,7 @@ fn sample_contributions() -> Contributions {
                 id: ContributionId::new("builtin.app_menu"),
                 title: "Application Menu".to_string(),
                 tooltip: Some("Open Application Menu".to_string()),
-                icon: "menu".to_string(),
+                icon: "more".to_string(),
                 command: "menu.app.toggle".to_string(),
                 command_args: Vec::new(),
                 kind: ToolbarItemKind::AppMenu,
@@ -9199,12 +9173,6 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
             status: ServiceStatus::Running,
         },
         ServiceState {
-            service: ServiceId::PluginHost,
-            status: ServiceStatus::Stopped {
-                reason: Some("stub mode".to_string()),
-            },
-        },
-        ServiceState {
             service: ServiceId::ExtensionServer,
             status: ServiceStatus::Stopped {
                 reason: Some("stub mode".to_string()),
@@ -9323,9 +9291,6 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         theme: ThemeSettings::default(),
         layout: LayoutSettings::default(),
         settings: crate::settings::BrowserSettings::default(),
-        plugins_enabled: true,
-        plugins: crate::modules::sample_plugins(),
-        plugin_commands: Vec::new(),
         extensions: crate::modules::sample_extensions(),
         extension_commands: Vec::new(),
         pending_extension_prompt: None,
@@ -12045,41 +12010,6 @@ mod tests {
             }
         }
     }
-}
-
-/// The user's `zendia.json` keymap overlay with the plugins' keys added as one more `plugins` spec, below the user's
-/// own `keymaps`. An overlay that doesn't parse is left as it is, so its error still shows.
-fn with_plugin_keymaps(user_json: Option<&str>, keymaps: &[(String, String, String, String)]) -> Option<String> {
-    if keymaps.is_empty() {
-        return user_json.map(str::to_string);
-    }
-    let mut root = match user_json.filter(|json| !json.trim().is_empty()) {
-        Some(json) => match serde_json::from_str::<serde_json::Value>(json) {
-            Ok(value) if value.is_object() => value,
-            _ => return Some(json.to_string()),
-        },
-        None => serde_json::json!({}),
-    };
-    let keys: Vec<serde_json::Value> = keymaps
-        .iter()
-        .map(|(mode, lhs, plugin_id, command)| {
-            serde_json::json!({
-                "mode": mode,
-                "lhs": lhs,
-                "rhs": "plugin.run",
-                "args": { "plugin_id": plugin_id, "name": command },
-            })
-        })
-        .collect();
-    let plugins = root
-        .as_object_mut()
-        .expect("checked above")
-        .entry("plugins")
-        .or_insert_with(|| serde_json::json!([]));
-    if let Some(list) = plugins.as_array_mut() {
-        list.push(serde_json::json!({ "name": "zendia-plugins", "keys": keys }));
-    }
-    Some(root.to_string())
 }
 
 /// A path as Linux writes it, for tests whose folders are made up: Windows joins paths with its own separator.

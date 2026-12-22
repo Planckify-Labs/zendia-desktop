@@ -3365,30 +3365,6 @@ impl TabSource for HubTabAdapter {
         HubTabAdapter::continue_push_subscribe(self, answer_id, details_json, allowed);
     }
 
-    fn reload_plugins(&self) {
-        if let Some(plugins) = crate::plugins::manager() {
-            plugins.shutdown();
-            plugins.scan();
-        }
-    }
-
-    fn run_plugin_command(&self, plugin_id: &str, name: &str, args: &[(String, String)]) {
-        if let Some(plugins) = crate::plugins::manager() {
-            plugins.run_command(plugin_id, name, args);
-        }
-    }
-
-    fn plugins_changed(
-        &self,
-        plugins_enabled: bool,
-        plugins: &[zendia_browser_core::modules::PluginInfo],
-        restart: Option<&str>,
-    ) {
-        if let Some(manager) = crate::plugins::manager() {
-            manager.sync(plugins_enabled, plugins, restart);
-        }
-    }
-
     fn start_display_capture(&self, tab_id: TabId, view_id: u64, answer_id: u64, target_id: Option<&str>) {
         HubTabAdapter::start_display_capture(self, tab_id, view_id, answer_id, target_id);
     }

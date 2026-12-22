@@ -339,7 +339,7 @@ These have no icon today, or only a borrowed one. Each gets a name in `ICON_TABL
 | **Features still to port** | Developer tools, print, picture-in-picture, media controls, notifications, web API permissions, passwords, sessions, sync, live folders, settings headers: the full list, with what to reuse, is in `RemainingPort.md`, "Icons" |
 
 **Sparkles mean "made by AI" and nothing else:** a generated view, an AI suggestion, an agent's draft. They're no
-longer the agent panel's, the instructions', "What's new"'s or a plugin's icon. Because AI runs through all of
+longer the agent panel's, the instructions' or "What's new"'s icon. Because AI runs through all of
 Zendia, sparkles must not decorate features; they mark content an AI produced.
 
 ### Other kinds of icons
@@ -412,7 +412,7 @@ The redesign followed section 10. What exists now, and how to work with it:
 ### In code
 
 - `Icon::new("meaning").size(IconSize::Regular)`: `IconSize` is `Small`, `Regular`, `Large` or `Display(px)` (32 and
-  up); there is no other size. `IconSize::fit(px)` maps a size asked for from outside (a plugin's declared UI, an
+  up); there is no other size. `IconSize::fit(px)` maps a size asked for from outside (an agent's declared UI, an
   extension's slot) onto the scale. `.role()` or `.color()`, `.duotone(true)` (drawn only at 20px and up, off
   glass), `.on_glass(true)` (a quarter pixel heavier, mono), `.progress(Some(share))`, `.halo(colour, px)` (an
   outline, for the Vim hint pointer over any page).

@@ -1859,18 +1859,6 @@ pub const ICON_TABLE: &[IconEntry] = &[
         ],
     },
     IconEntry {
-        name: "plugin",
-        meaning: "A Zendia plugin",
-        duotone: false,
-        motion: IconMotion::Still,
-        files: [
-            include_bytes!("../../../../../Base/res/icons/ui/12/plugin.svg"),
-            include_bytes!("../../../../../Base/res/icons/ui/16/plugin.svg"),
-            include_bytes!("../../../../../Base/res/icons/ui/20/plugin.svg"),
-            include_bytes!("../../../../../Base/res/icons/ui/32/plugin.svg"),
-        ],
-    },
-    IconEntry {
         name: "palette",
         meaning: "Colours and theme",
         duotone: false,
@@ -4446,7 +4434,6 @@ pub const ICON_ALIASES: &[(&str, &str)] = &[
     ("manage", "sliders"),
     ("extension-fill", "extension"),
     ("add-ons", "extension"),
-    ("plugins", "plugin"),
     ("theme", "palette"),
     ("paintbrush", "appearance"),
     ("paintbrush-fill", "appearance"),

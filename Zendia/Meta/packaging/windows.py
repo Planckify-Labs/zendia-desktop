@@ -34,7 +34,6 @@ ZENDIA_WINDOWS_BINARIES: tuple[str, ...] = (
     "zendia-download-server.exe",
     "zendia-extension-server.exe",
     "zendia-input-server.exe",
-    "zendia-plugin-host.exe",
     SETUP_PROGRAM,
     "zendia-sync-server.exe",
     "zendia-torrent-server.exe",

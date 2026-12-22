@@ -36,7 +36,7 @@ use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::selection_plate::SelectionPlate;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{DeclaredUi, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
@@ -51,9 +51,8 @@ use zendia_browser_core::agent::{
     resolve_panel_layout_with_min, resolve_stacked_panels,
 };
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::contributions::{ContributionSource, SidePanelId, SidePanelLayout, SidePanelSide};
+use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
 use zendia_browser_core::model::{BrowserModel, ConversationStatus, ServiceId, ServiceStatus, SidebarSide, StepKind};
-use zendia_browser_core::modules::{PluginId, PluginStatus, service_down_summary, service_status_in};
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 
 /// Inset from the stage edges in Float and Slide modes.
@@ -1266,7 +1265,7 @@ impl Component for DockFrame {
     }
 }
 
-/// Default host chrome for registered side panels whose dedicated view is built in a later phase or by a plugin.
+/// Default host chrome for registered side panels whose dedicated view is built in a later phase.
 #[derive(Clone, PartialEq)]
 pub struct GenericSidePanel {
     pub resolved: ResolvedDockPanel,
@@ -1296,7 +1295,7 @@ impl Component for GenericSidePanel {
         let theme = use_theme();
         let panel_id = self.resolved.panel_id.clone();
 
-        let (title, icon_name, plugin_state) = {
+        let (title, icon_name) = {
             let model = core.model().read();
             let entry = model
                 .contributions
@@ -1305,20 +1304,7 @@ impl Component for GenericSidePanel {
                 .find(|entry| entry.id == panel_id);
             let title = entry.map(|e| e.title.clone()).unwrap_or_else(|| panel_id.0.clone());
             let icon = entry.map(|e| e.icon.clone()).unwrap_or_else(|| "layers".to_string());
-            let plugin_info = entry.and_then(|e| match &e.source {
-                ContributionSource::Plugin { plugin_id } => {
-                    let host_status = service_status_in(&model.services, ServiceId::PluginHost);
-                    let plugin = model.plugins.iter().find(|p| p.id.0 == *plugin_id).cloned();
-                    Some((
-                        PluginId::new(plugin_id.clone()),
-                        host_status,
-                        model.plugins_enabled,
-                        plugin,
-                    ))
-                }
-                _ => None,
-            });
-            (title, icon, plugin_info)
+            (title, icon)
         };
 
         let (subtitle, phase_badge) = match panel_id.0.as_str() {
@@ -1418,132 +1404,7 @@ impl Component for GenericSidePanel {
                     ),
             );
 
-        let body: Element = if let Some((plugin_id, host_status, master_enabled, maybe_plugin)) = plugin_state {
-            let host_down = !matches!(host_status, ServiceStatus::Running);
-            let plugin_stopped_reason = if !master_enabled {
-                Some("All plugins are disabled in Settings.".to_string())
-            } else if host_down {
-                match &host_status {
-                    ServiceStatus::Stopped { reason } => Some(
-                        reason
-                            .clone()
-                            .unwrap_or_else(|| service_down_summary(ServiceId::PluginHost).to_string()),
-                    ),
-                    ServiceStatus::Restarting | ServiceStatus::Starting => {
-                        Some("PluginHost is restarting…".to_string())
-                    }
-                    ServiceStatus::Running => None,
-                }
-            } else if let Some(ref p) = maybe_plugin {
-                if !p.enabled {
-                    Some(format!("{} is disabled.", p.name))
-                } else {
-                    match &p.status {
-                        PluginStatus::Running => None,
-                        PluginStatus::Disabled => Some(format!("{} is disabled.", p.name)),
-                        PluginStatus::Restarting => Some(format!("Restarting {}…", p.name)),
-                        PluginStatus::Stopped { reason } => Some(
-                            reason
-                                .clone()
-                                .unwrap_or_else(|| "This plugin sandbox stopped unexpectedly.".to_string()),
-                        ),
-                    }
-                }
-            } else {
-                Some("Plugin is not installed.".to_string())
-            };
-
-            if let Some(reason) = plugin_stopped_reason {
-                let is_restarting = matches!(host_status, ServiceStatus::Restarting | ServiceStatus::Starting)
-                    || maybe_plugin
-                        .as_ref()
-                        .is_some_and(|p| matches!(p.status, PluginStatus::Restarting));
-                let role = if is_restarting {
-                    ThemeRole::Warning
-                } else {
-                    ThemeRole::Danger
-                };
-                let core_restart = core.clone();
-                let pid_restart = plugin_id.clone();
-                rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .padding(Gaps::new(24.0, 28.0, 24.0, 28.0))
-                    .center()
-                    .spacing(12.0)
-                    .child(
-                        rect()
-                            .width(Size::px(48.0))
-                            .height(Size::px(48.0))
-                            .corner_radius(CornerRadius::new_all(14.0))
-                            .background(theme.rgba(role).with_alpha(0.15).to_color())
-                            .border(
-                                Border::new()
-                                    .width(1.0)
-                                    .alignment(BorderAlignment::Inner)
-                                    .fill(theme.rgba(role).with_alpha(0.40).to_color()),
-                            )
-                            .center()
-                            .child(Icon::new("warning").size(IconSize::Large).role(role)),
-                    )
-                    .child(
-                        label()
-                            .width(Size::fill())
-                            .text(if is_restarting {
-                                format!("{title} restarting")
-                            } else {
-                                format!("{title} stopped")
-                            })
-                            .font_size(14.5)
-                            .font_weight(FontWeight::BOLD)
-                            .text_align(TextAlign::Center)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .child(
-                        rect().width(Size::fill()).max_width(Size::px(280.0)).child(
-                            label()
-                                .width(Size::fill())
-                                .text(reason)
-                                .font_size(12.0)
-                                .line_height(1.48)
-                                .text_align(TextAlign::Center)
-                                .color(theme.color(ThemeRole::TextMuted)),
-                        ),
-                    )
-                    .child(PluginRestartButton {
-                        on_restart: EventHandler::new(move |_| {
-                            core_restart.invoke_or_log(Command::PluginRestart {
-                                plugin_id: pid_restart.clone(),
-                            });
-                        }),
-                    })
-                    .into_element()
-            } else if let Some(ui_node) = maybe_plugin.and_then(|p| p.panel_ui) {
-                ScrollView::new()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    // NB: The panel insets what a plugin declares, so no plugin's content touches the glass's edge.
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(10.0, 14.0, 14.0, 14.0))
-                            .child(DeclaredUi::new(ui_node)),
-                    )
-                    .into_element()
-            } else {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .center()
-                    .child(
-                        label()
-                            .text(format!("{title} is running"))
-                            .font_size(13.0)
-                            .color(theme.color(ThemeRole::TextMuted)),
-                    )
-                    .into_element()
-            }
-        } else {
+        let body: Element = {
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
@@ -2252,7 +2113,7 @@ pub struct SlideGutter {
 }
 
 /// Builds edge handle elements for EVERY closed side panel whose effective layout is `Slide` (including Split falling
-/// back to Slide): Agent, Agents, Web Chat, and contributed plugin panels (`DF-11`, `DF-12`, `XPN-07`).
+/// back to Slide): Agent, Agents, Web Chat, and contributed panels (`DF-11`, `DF-12`, `XPN-07`).
 ///
 /// Returned as direct stage children rather than inside a full-stage wrapper so each `10px` strip receives pointer
 /// hover/click events without blocking page clicks anywhere else on the stage.
@@ -2343,7 +2204,7 @@ pub fn build_dock_slide_handles(
 
     // DF-11: closed Slide panels on the same edge share it, one equal segment each, so every handle stays its own to
     // hover and click whichever sides the panels are moved to: from the top, the Agents roster, the Agent chat, Web
-    // Chat, then plugin panels in the order they were contributed.
+    // Chat, then other panels in the order they were contributed.
     let rank = |id: &SidePanelId| match id.0.as_str() {
         AGENTS_PANEL_ID => 0,
         AGENT_PANEL_ID => 1,
@@ -2392,74 +2253,6 @@ pub fn build_dock_slide_handles(
             )
         })
         .collect()
-}
-
-#[derive(Clone, PartialEq)]
-struct PluginRestartButton {
-    on_restart: EventHandler<()>,
-}
-
-impl Component for PluginRestartButton {
-    fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
-        let feedback = use_interactive_feedback(true);
-        let feedback_liquid = use_liquid_press(true);
-        let a11y_id = use_a11y();
-        let focus = use_focus(a11y_id);
-        let on_restart = self.on_restart.clone();
-
-        let accent = theme.rgba(ThemeRole::Accent);
-        let bg = feedback.background(
-            accent.to_color(),
-            accent.with_alpha(0.88).to_color(),
-            accent.with_alpha(0.76).to_color(),
-        );
-        let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
-
-        feedback_liquid.attach(
-            rect()
-                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift_in(Corners::Capsule, Gaps::new(0.0, 14.0, 0.0, 12.0)))
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
-                .a11y_alt("Restart Plugin")
-                .margin(Gaps::new(6.0, 0.0, 0.0, 0.0))
-                .height(Size::px(30.0))
-                .padding(Gaps::new(0.0, 14.0, 0.0, 12.0))
-                .corner_radius(CornerRadius::new_all(999.0))
-                .background(bg)
-                .border(border)
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .spacing(6.0)
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(feedback.on_pointer_over())
-                .on_pointer_out(feedback.on_pointer_out())
-                .on_press(move |e: Event<PressEventData>| {
-                    e.stop_propagation();
-                    on_restart.call(());
-                })
-                .on_key_down(move |e: Event<KeyboardEventData>| {
-                    if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
-                        e.stop_propagation();
-                    }
-                })
-                .child(
-                    Icon::new("reload")
-                        .size(IconSize::Regular)
-                        .role(ThemeRole::TextOnAccent),
-                )
-                .child(
-                    label()
-                        .text("Restart Plugin")
-                        .font_size(11.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .color(theme.color(ThemeRole::TextOnAccent)),
-                ),
-            Some(feedback),
-        )
-    }
 }
 
 #[cfg(test)]

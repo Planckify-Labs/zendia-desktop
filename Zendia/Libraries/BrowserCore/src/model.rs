@@ -25,7 +25,7 @@ use crate::focus::FocusState;
 use crate::ime::ImeCompositionState;
 use crate::import::ImportDialogState;
 use crate::input_state::{StatuslineAnnouncement, StatuslineSettings};
-use crate::modules::{ExtensionCommand, ExtensionId, ExtensionInfo, ExtensionInstall, ExtensionPrompt, PluginInfo};
+use crate::modules::{ExtensionCommand, ExtensionId, ExtensionInfo, ExtensionInstall, ExtensionPrompt};
 use crate::onboarding::OnboardingState;
 use crate::settings::BrowserSettings;
 use crate::share::ShareSettings;
@@ -159,7 +159,6 @@ pub enum ServiceId {
     Hub,
     InputServer,
     AgentServer,
-    PluginHost,
     ExtensionServer,
     SyncServer,
 }
@@ -1406,10 +1405,6 @@ pub struct BrowserModel {
     pub theme: ThemeSettings,
     pub layout: LayoutSettings,
     pub settings: BrowserSettings,
-    pub plugins_enabled: bool,
-    pub plugins: Vec<PluginInfo>,
-    /// The commands running plugins registered (`zendia.command`), offered in the palette.
-    pub plugin_commands: Vec<crate::modules::PluginCommand>,
     pub extensions: Vec<ExtensionInfo>,
     pub extension_commands: Vec<ExtensionCommand>,
     pub pending_extension_prompt: Option<ExtensionPrompt>,
@@ -3243,11 +3238,6 @@ impl BrowserModel {
             }
             Event::BrowserSettingsChanged { settings } => {
                 self.settings = settings.clone();
-                true
-            }
-            Event::PluginsChanged { enabled, plugins } => {
-                self.plugins_enabled = *enabled;
-                self.plugins = plugins.clone();
                 true
             }
             Event::ExtensionsChanged { extensions } => {

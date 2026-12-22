@@ -149,7 +149,7 @@ pub fn settings_group_section(children: Vec<Element>) -> Element {
         .into_element()
 }
 
-/// Rounded settings card grouping item lists (plugins, extensions, background services, search results).
+/// Rounded settings card grouping item lists (extensions, background services, search results).
 pub fn settings_card(children: Vec<Element>) -> Element {
     let theme = use_theme();
     let palette = SettingsPalette::for_scheme(theme.scheme);
@@ -880,7 +880,7 @@ impl Component for SettingsChoiceRow {
     }
 }
 
-/// Compact clickable settings button styled to match Zen's action buttons (`Reload Plugins`, `Restart`, `New Space…`).
+/// Compact clickable settings button styled to match Zen's action buttons (`Restart`, `New Space…`).
 #[derive(Clone, PartialEq)]
 pub struct SettingsButton {
     pub label: String,

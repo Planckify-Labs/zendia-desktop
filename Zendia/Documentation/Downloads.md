@@ -226,7 +226,7 @@ How it works for people using Zendia: [Automation.md](Automation.md).
 | Capture rules: which page downloads Zendia's engine takes (file types, sites, minimum size), keys to force or skip, "files the browser would open" | D2 |
 | Context menu entries: download link, download all links (grabber), download video, download image; "Download with…" options | D4 |
 | Command line: `zendia --download <url> [--folder] [--queue]`, `zendia-download-cli` for headless downloads with progress and JSON output | D8 |
-| Automation API: every `download.*` command and event reachable by agents (AgentServer MCP tools), plugins and extensions (Module API) | D8 |
+| Automation API: every `download.*` command and event reachable by agents (AgentServer MCP tools) and extensions (Module API) | D8 |
 | aria2 JSON-RPC server (HTTP and WebSocket, secret token, Host and Origin checks), so aria2 front ends drive Zendia | D8 |
 | Remote control: a paired phone or computer on the LAN adds and controls downloads over HTTPS (pairing codes via SPAKE2, device tokens, self-signed certificate, mDNS discovery, send to device) | Dropped (user, 2026-12-04) |
 | Headless server mode: DownloadServer and the core without a window, the remote page served | Dropped (user, 2026-12-04) |

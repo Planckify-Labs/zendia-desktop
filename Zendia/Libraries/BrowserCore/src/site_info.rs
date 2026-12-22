@@ -691,7 +691,7 @@ pub fn security_state_for_url(url: &str) -> SiteSecurityState {
         SiteSecurityState::File
     } else if lower.starts_with("chrome-extension://") || lower.starts_with("moz-extension://") {
         SiteSecurityState::Extension
-    } else if lower.starts_with("local:") || lower.starts_with("plugin://") {
+    } else if lower.starts_with("local:") {
         SiteSecurityState::Local
     } else {
         SiteSecurityState::NotSecure
@@ -773,7 +773,6 @@ mod tests {
             security_state_for_url("chrome-extension://abc/popup.html"),
             SiteSecurityState::Extension
         );
-        assert_eq!(security_state_for_url("plugin://demo/panel"), SiteSecurityState::Local);
         assert!(SiteSecurityState::NotSecure.is_warning());
         assert!(!SiteSecurityState::Secure.is_warning());
     }

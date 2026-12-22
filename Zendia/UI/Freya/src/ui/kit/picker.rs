@@ -5,7 +5,7 @@
  */
 
 //! Generic selectable picker list component shared by the floating address bar, command palette,
-//! future Vim pickers, and declarative plugin UI.
+//! future Vim pickers, and declarative UI.
 
 use crate::ui::kit::IconSize;
 use crate::ui::kit::icons::Icon;

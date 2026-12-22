@@ -83,7 +83,7 @@ thread_local! {
     static REPORTED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
 }
 
-/// A box in place of an icon nobody drew (a plugin's unknown name), so callers never fail. Each unknown name is
+/// A box in place of an icon nobody drew (an agent's unknown name), so callers never fail. Each unknown name is
 /// reported once, so a meaning missing from the set shows up in the log.
 fn missing(px: f32, colour: Color4f, name: &str) -> Element {
     REPORTED.with(|reported| {

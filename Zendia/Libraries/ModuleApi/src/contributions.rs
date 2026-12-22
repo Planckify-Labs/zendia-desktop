@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Shared UI contribution shapes used by built-in browser features, plugins, and extensions.
+//! Shared UI contribution shapes used by built-in browser features and extensions.
 
 /// Stable identifier for a contributed toolbar item, menu entry, or palette entry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -38,7 +38,6 @@ impl SidePanelId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ContributionSource {
     BuiltIn,
-    Plugin { plugin_id: String },
     Extension { extension_id: String },
 }
 

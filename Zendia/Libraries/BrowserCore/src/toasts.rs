@@ -6,7 +6,7 @@
 
 //! Toasts: short messages over the page that dismiss themselves.
 //!
-//! Any command, plugin or agent can show one through `toast.show`. The core keeps the list; views draw it, run the
+//! Any command or agent can show one through `toast.show`. The core keeps the list; views draw it, run the
 //! timeout and invoke `toast.dismiss` when it ends.
 
 /// How long a toast stays up when its caller gives no timeout, as in Zen.

@@ -155,7 +155,7 @@ pub fn command_from_action(action: &UiAction) -> Command {
                 overrides: None,
             }
         }
-        // Every other command the core knows by name (`plugin.run` from a plugin's panel, ...).
+        // Every other command the core knows by name (`toast.show`, ...).
         _ => Command::from_name_and_args(&action.command, &action.args).unwrap_or_else(|_| Command::Custom {
             name: action.command.clone(),
             args: action.args.clone(),
@@ -506,32 +506,27 @@ mod tests {
 
     #[test]
     fn runs_any_command_the_core_knows_by_name() {
-        let run = UiAction::new("plugin.run")
-            .with_arg("plugin_id", "notes")
-            .with_arg("name", "add")
-            .with_arg("from", "panel");
+        let run = UiAction::new("extension.toggle").with_arg("extension_id", "notes");
         assert_eq!(
             command_from_action(&run),
-            Command::PluginRun {
-                plugin_id: zendia_browser_core::modules::PluginId::new("notes"),
-                name: "add".to_string(),
-                args: vec![("from".to_string(), "panel".to_string())],
+            Command::ExtensionToggle {
+                extension_id: zendia_browser_core::modules::ExtensionId::new("notes"),
             }
         );
     }
 
     #[test]
-    fn falls_back_to_custom_for_unknown_or_plugin_actions() {
-        let plugin = UiAction::new("myplugin.run").with_arg("target", "page");
+    fn falls_back_to_custom_for_unknown_actions() {
+        let unknown = UiAction::new("mymodule.run").with_arg("target", "page");
         assert_eq!(
-            command_from_action(&plugin),
+            command_from_action(&unknown),
             Command::Custom {
-                name: "myplugin.run".to_string(),
+                name: "mymodule.run".to_string(),
                 args: vec![("target".to_string(), "page".to_string())],
             }
         );
 
-        let updated = action_with_value(&plugin, "value", "true".to_string());
+        let updated = action_with_value(&unknown, "value", "true".to_string());
         assert_eq!(updated.args.len(), 2);
         let replaced = action_with_value(&updated, "value", "false".to_string());
         assert_eq!(replaced.args.len(), 2);

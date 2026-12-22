@@ -4,33 +4,17 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Plugins, WebExtensions, their UI contributions, and background service lifecycle helpers.
+//! WebExtensions, their UI contributions, and background service lifecycle helpers.
 //!
-//! Plugins replace Zen's CSS mods (see `FreyaUIPort.md`, "Open decisions"). Each plugin runs in its own sandboxed
-//! `PluginHost` process and renders declared UI panels with the shared kit. Extensions run in `ExtensionServer` and
-//! expose toolbar buttons and site-panel entries as standard [`ToolbarItem`] contributions.
+//! Extensions run in `ExtensionServer` and expose toolbar buttons and site-panel entries as standard [`ToolbarItem`]
+//! contributions.
 
 use crate::contributions::{
-    BadgeTone, ContributionId, ContributionSource, SidePanelEntry, SidePanelId, SidePanelLayout, SidePanelSide,
-    ToolbarArea, ToolbarBadge, ToolbarItem, ToolbarItemKind, ToolbarPlacement, ToolbarPlacementRules,
+    BadgeTone, ContributionId, ContributionSource, ToolbarArea, ToolbarBadge, ToolbarItem, ToolbarItemKind,
+    ToolbarPlacement, ToolbarPlacementRules,
 };
 use crate::model::{ServiceId, ServiceState, ServiceStatus};
 use crate::site_info::SiteExtension;
-use zendia_module_api::ui::{UiAction, UiNode, UiRole, UiTone};
-
-/// Stable identifier for an installed Zendia plugin.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PluginId(pub String);
-
-impl PluginId {
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 /// Stable identifier for an installed WebExtension.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -44,63 +28,6 @@ impl ExtensionId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
-
-/// Runtime state of a single sandboxed plugin process.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PluginStatus {
-    Running,
-    Disabled,
-    Restarting,
-    Stopped { reason: Option<String> },
-}
-
-impl PluginStatus {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Running => "Running",
-            Self::Disabled => "Disabled",
-            Self::Restarting => "Restarting",
-            Self::Stopped { .. } => "Stopped",
-        }
-    }
-
-    pub fn is_stopped(&self) -> bool {
-        matches!(self, Self::Stopped { .. })
-    }
-}
-
-/// One configurable preference exposed by an installed plugin.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginSetting {
-    pub key: String,
-    pub label: String,
-    pub value: String,
-}
-
-/// A command a running plugin registered (`zendia.command`), which `plugin.run` runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginCommand {
-    pub plugin_id: PluginId,
-    pub name: String,
-    pub title: String,
-}
-
-/// An installed plugin, as the Settings page and its side panel show it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PluginInfo {
-    pub id: PluginId,
-    pub name: String,
-    pub version: String,
-    pub author: String,
-    pub description: String,
-    pub icon: String,
-    pub enabled: bool,
-    pub status: PluginStatus,
-    pub capabilities: Vec<String>,
-    pub panel_id: Option<SidePanelId>,
-    pub panel_ui: Option<UiNode>,
-    pub settings: Vec<PluginSetting>,
 }
 
 /// Decoded or raw image payload for a WebExtension icon sent by `ExtensionServer`.
@@ -252,7 +179,6 @@ pub struct ExtensionInfo {
 pub const MANAGED_SERVICES: &[ServiceId] = &[
     ServiceId::AgentServer,
     ServiceId::InputServer,
-    ServiceId::PluginHost,
     ServiceId::ExtensionServer,
     ServiceId::SyncServer,
 ];
@@ -263,7 +189,6 @@ pub fn service_id_as_str(service: ServiceId) -> &'static str {
         ServiceId::Hub => "hub",
         ServiceId::InputServer => "input_server",
         ServiceId::AgentServer => "agent_server",
-        ServiceId::PluginHost => "plugin_host",
         ServiceId::ExtensionServer => "extension_server",
         ServiceId::SyncServer => "sync_server",
     }
@@ -275,7 +200,6 @@ pub fn parse_service_id(raw: &str) -> Option<ServiceId> {
         "hub" => Some(ServiceId::Hub),
         "input" | "input_server" | "input-server" | "inputserver" => Some(ServiceId::InputServer),
         "agent" | "agent_server" | "agent-server" | "agentserver" => Some(ServiceId::AgentServer),
-        "plugin" | "plugins" | "plugin_host" | "plugin-host" | "pluginhost" => Some(ServiceId::PluginHost),
         "extension" | "extensions" | "extension_server" | "extension-server" | "extensionserver" => {
             Some(ServiceId::ExtensionServer)
         }
@@ -290,7 +214,6 @@ pub fn service_label(service: ServiceId) -> &'static str {
         ServiceId::Hub => "Hub",
         ServiceId::InputServer => "InputServer",
         ServiceId::AgentServer => "AgentServer",
-        ServiceId::PluginHost => "PluginHost",
         ServiceId::ExtensionServer => "ExtensionServer",
         ServiceId::SyncServer => "SyncServer",
     }
@@ -302,7 +225,6 @@ pub fn service_description(service: ServiceId) -> &'static str {
         ServiceId::Hub => "Engine broker hosting WebContent tabs and storage.",
         ServiceId::InputServer => "Compiles keyboard profiles and manages vim mode, counts, and macros.",
         ServiceId::AgentServer => "Runs sandboxed AI agent sessions, tool traces, and model API calls.",
-        ServiceId::PluginHost => "Runs each installed plugin in an isolated sandbox with declared UI.",
         ServiceId::ExtensionServer => "Hosts Chrome and Firefox WebExtensions through cgx-webext.",
         ServiceId::SyncServer => "Runs sandboxed Firefox Account sign-in, encrypted Sync 1.5, and Send Tab.",
     }
@@ -314,7 +236,6 @@ pub fn service_down_summary(service: ServiceId) -> &'static str {
         ServiceId::Hub => "Engine connection lost.",
         ServiceId::InputServer => "Falling back to standard shortcuts until InputServer restarts.",
         ServiceId::AgentServer => "Active agent runs stopped with their traces kept. Tabs stay open.",
-        ServiceId::PluginHost => "Plugin panels are stopped. Browser chrome and tabs keep running.",
         ServiceId::ExtensionServer => "Extension buttons are paused and will reload when ExtensionServer restarts.",
         ServiceId::SyncServer => "Sync is paused while SyncServer is stopped. Browsing and local data keep working.",
     }
@@ -326,7 +247,6 @@ pub fn default_stopped_reason(service: ServiceId) -> String {
         ServiceId::Hub => "Hub connection closed".to_string(),
         ServiceId::InputServer => "InputServer stopped (using standard fallback)".to_string(),
         ServiceId::AgentServer => "AgentServer exited unexpectedly (code 1)".to_string(),
-        ServiceId::PluginHost => "PluginHost sandbox exited unexpectedly".to_string(),
         ServiceId::ExtensionServer => "ExtensionServer paused (process exited)".to_string(),
         ServiceId::SyncServer => "SyncServer paused (process exited)".to_string(),
     }
@@ -364,133 +284,9 @@ pub fn service_status_label(status: &ServiceStatus) -> &'static str {
     }
 }
 
-/// Built-in panel id for the stub backend's sample plugin (`Page Notes`).
-pub const SAMPLE_PLUGIN_ID: &str = "plugin.page_notes";
-pub const SAMPLE_PLUGIN_PANEL_ID: &str = "plugin.page_notes.panel";
-
 /// Built-in identifier for the stub backend's sample WebExtension (`uBlock Origin`).
 pub const SAMPLE_EXTENSION_ID: &str = "ublock-origin@zendia";
 pub const SAMPLE_EXTENSION_TOOLBAR_ID: &str = "ext.ublock_origin";
-
-/// Declared UI tree rendered inside the sample `Page Notes` plugin panel using the shared kit.
-pub fn sample_plugin_declared_ui() -> UiNode {
-    UiNode::Column {
-        spacing: 10.0,
-        padding: 14.0,
-        children: vec![
-            UiNode::Row {
-                spacing: 8.0,
-                padding: 0.0,
-                children: vec![
-                    UiNode::Pill {
-                        label: "Sandboxed · PluginHost".to_string(),
-                        icon: Some("plugin".to_string()),
-                        tone: UiTone::Accent,
-                        action: None,
-                    },
-                    UiNode::Pill {
-                        label: "Declared UI".to_string(),
-                        icon: None,
-                        tone: UiTone::Success,
-                        action: None,
-                    },
-                ],
-            },
-            UiNode::Text {
-                text: "Quick per-origin notes rendered natively with Zendia's component kit.".to_string(),
-                role: UiRole::TextMuted,
-                size: Some(12.5),
-                bold: false,
-            },
-            UiNode::ListRow {
-                label: "Review Freya multi-window API".to_string(),
-                detail: Some("zendia.local/docs · 2m ago".to_string()),
-                icon: Some("document".to_string()),
-                key_hint: Some("1".to_string()),
-                cursor: false,
-                selected: true,
-                disabled: false,
-                action: Some(UiAction::new("toast.show").with_arg("message", "Opened note #1")),
-            },
-            UiNode::ListRow {
-                label: "Verify service-down crash isolation".to_string(),
-                detail: Some("zendia.local/docs · 14m ago".to_string()),
-                icon: Some("check".to_string()),
-                key_hint: Some("2".to_string()),
-                cursor: false,
-                selected: false,
-                disabled: false,
-                action: Some(UiAction::new("toast.show").with_arg("message", "Opened note #2")),
-            },
-            UiNode::Chip {
-                label: "Copy notes summary".to_string(),
-                icon: Some("copy".to_string()),
-                selected: false,
-                disabled: false,
-                tone: UiTone::Accent,
-                action: Some(UiAction::new("toast.show").with_arg("message", "Copied Page Notes summary")),
-            },
-        ],
-    }
-}
-
-/// Returns the stub backend's sample plugin (`FreyaUIPort.md`, "Who owns what").
-pub fn sample_plugins() -> Vec<PluginInfo> {
-    vec![PluginInfo {
-        id: PluginId::new(SAMPLE_PLUGIN_ID),
-        name: "Page Notes".to_string(),
-        version: "1.2.0".to_string(),
-        author: "Zendia Examples".to_string(),
-        description: "Keep per-origin notes in a native declared UI side panel without injecting page scripts."
-            .to_string(),
-        icon: "edit".to_string(),
-        enabled: true,
-        status: PluginStatus::Running,
-        capabilities: vec![
-            "tabs.read".to_string(),
-            "ui.panel".to_string(),
-            "storage.local".to_string(),
-        ],
-        panel_id: Some(SidePanelId::new(SAMPLE_PLUGIN_PANEL_ID)),
-        panel_ui: Some(sample_plugin_declared_ui()),
-        settings: vec![
-            PluginSetting {
-                key: "sync_by_origin".to_string(),
-                label: "Group notes by origin".to_string(),
-                value: "true".to_string(),
-            },
-            PluginSetting {
-                key: "default_side".to_string(),
-                label: "Preferred dock side".to_string(),
-                value: "right".to_string(),
-            },
-        ],
-    }]
-}
-
-/// Returns a stopped sample plugin used by gallery fixtures to show a crashed plugin alongside running ones.
-pub fn sample_stopped_plugin() -> PluginInfo {
-    PluginInfo {
-        id: PluginId::new("plugin.feed_reader"),
-        name: "Feed Reader".to_string(),
-        version: "0.9.4".to_string(),
-        author: "Community".to_string(),
-        description: "Subscribe to RSS and Atom feeds and surface unread badges in a side panel.".to_string(),
-        icon: "feed".to_string(),
-        enabled: true,
-        status: PluginStatus::Stopped {
-            reason: Some("PluginHost sandbox terminated after memory limit exceeded".to_string()),
-        },
-        capabilities: vec!["network.fetch".to_string(), "ui.panel".to_string()],
-        panel_id: Some(SidePanelId::new("plugin.feed_reader.panel")),
-        panel_ui: None,
-        settings: vec![PluginSetting {
-            key: "poll_minutes".to_string(),
-            label: "Refresh interval".to_string(),
-            value: "15 min".to_string(),
-        }],
-    }
-}
 
 /// Returns the stub backend's sample WebExtension (`FreyaUIPort.md`, "Who owns what").
 pub fn sample_extensions() -> Vec<ExtensionInfo> {
@@ -666,22 +462,6 @@ pub fn build_extension_context_menu(ext: &ExtensionInfo) -> Vec<crate::menus::Re
     items
 }
 
-/// Builds a [`SidePanelEntry`] contribution for a plugin that declares a side panel.
-pub fn plugin_to_side_panel(plugin: &PluginInfo) -> Option<SidePanelEntry> {
-    let panel_id = plugin.panel_id.clone()?;
-    Some(SidePanelEntry {
-        id: panel_id,
-        title: plugin.name.clone(),
-        icon: plugin.icon.clone(),
-        default_layout: SidePanelLayout::Float,
-        default_side: SidePanelSide::Right,
-        default_width: 360.0,
-        source: ContributionSource::Plugin {
-            plugin_id: plugin.id.0.clone(),
-        },
-    })
-}
-
 /// Returns the status of `service` from a slice of [`ServiceState`], defaulting to `Running` if absent.
 pub fn service_status_in(services: &[ServiceState], service: ServiceId) -> ServiceStatus {
     services
@@ -771,14 +551,5 @@ mod tests {
         assert!(!paused.enabled);
         assert_eq!(paused.badge.as_ref().map(|b| b.tone), Some(BadgeTone::Warning));
         assert!(paused.tooltip.as_deref().unwrap_or("").contains("paused"));
-    }
-
-    #[test]
-    fn sample_plugin_exposes_declared_side_panel() {
-        let plugins = sample_plugins();
-        assert_eq!(plugins.len(), 1);
-        let panel = plugin_to_side_panel(&plugins[0]).expect("sample plugin should declare a panel");
-        assert_eq!(panel.id, SidePanelId::new(SAMPLE_PLUGIN_PANEL_ID));
-        assert!(plugins[0].panel_ui.is_some());
     }
 }

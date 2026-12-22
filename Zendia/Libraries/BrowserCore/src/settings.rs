@@ -33,7 +33,6 @@ pub enum SettingsGroupId {
     Agents,
     WebChat,
     Downloads,
-    Plugins,
     Extensions,
     Passwords,
     Permissions,
@@ -59,7 +58,6 @@ impl SettingsGroupId {
         Self::Agents,
         Self::WebChat,
         Self::Downloads,
-        Self::Plugins,
         Self::Extensions,
     ];
 
@@ -80,8 +78,8 @@ impl SettingsGroupId {
     /// Zendia-specific settings groups.
     pub const ZENDIA_GROUPS: &'static [Self] = &[Self::Vim, Self::Agents, Self::WebChat, Self::Downloads];
 
-    /// Module and service groups (plugins, extensions, background services).
-    pub const MODULE_GROUPS: &'static [Self] = &[Self::Plugins, Self::Extensions];
+    /// Module and service groups (extensions, background services).
+    pub const MODULE_GROUPS: &'static [Self] = &[Self::Extensions];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -96,7 +94,6 @@ impl SettingsGroupId {
             Self::Agents => "agents",
             Self::WebChat => "webchat",
             Self::Downloads => "downloads",
-            Self::Plugins => "plugins",
             Self::Extensions => "extensions",
             Self::Passwords => "passwords",
             Self::Permissions => "permissions",
@@ -121,7 +118,6 @@ impl SettingsGroupId {
             "agents" | "agent" | "ai" => Some(Self::Agents),
             "webchat" | "web-chat" | "chat" => Some(Self::WebChat),
             "downloads" | "download" | "download-manager" => Some(Self::Downloads),
-            "plugins" | "mods" => Some(Self::Plugins),
             "extensions" | "services" | "extensions-services" => Some(Self::Extensions),
             "passwords" | "logins" | "autofill" | "passwords-and-autofill" => Some(Self::Passwords),
             "privacy"
@@ -155,7 +151,6 @@ impl SettingsGroupId {
             Self::Agents => "Agents",
             Self::WebChat => "Web Chat",
             Self::Downloads => "Downloads",
-            Self::Plugins => "Plugins",
             Self::Extensions => "Extensions & Services",
             Self::Passwords => "Passwords and Autofill",
             Self::Permissions => "Permissions",
@@ -177,7 +172,6 @@ impl SettingsGroupId {
             Self::Agents => "agent",
             Self::WebChat => "web-chat",
             Self::Downloads => "downloads",
-            Self::Plugins => "plugin",
             Self::Extensions => "extension",
             Self::Passwords => "key",
             Self::Permissions => "permissions",
@@ -205,7 +199,6 @@ impl SettingsGroupId {
             Self::Downloads => {
                 "Connections, proxy and DNS, network adapter, site rules, logins, and which downloads Zendia takes"
             }
-            Self::Plugins => "Sandboxed plugins, declared UI panels, and capabilities",
             Self::Passwords => "Saved logins, generated passwords, addresses, payment cards and form history",
             Self::Permissions => "Website notifications, location, camera, microphone, and per-site permissions",
             Self::Shortcuts => "See and change the keyboard shortcuts of the standard keymap",
@@ -416,9 +409,6 @@ pub struct BrowserSettings {
     pub dictation_hold_key: String,
     pub dictation_debug: bool,
     pub dictation_preload: bool,
-
-    // Plugins
-    pub plugins_auto_update: bool,
 
     // Digital Rights Management (DRM / EME: `media.eme.enabled` in Firefox / old Zendia)
     pub drm_enabled: bool,
@@ -637,7 +627,6 @@ impl Default for BrowserSettings {
             dictation_debug: false,
             dictation_preload: true,
 
-            plugins_auto_update: true,
             drm_enabled: true,
             downloads_resume_on_start: true,
             downloads_default_connections: 8,
@@ -1429,26 +1418,6 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["webchat", "chat", "left", "right", "side"])
         .command("panel.set_side"),
-        // --- Plugins ---
-        SettingEntry::new(
-            "plugins.enabled",
-            SettingsGroupId::Plugins,
-            "Plugins",
-            "Enable installed plugins",
-            "Master switch controlling whether sandboxed PluginHost plugins are active.",
-            SettingControl::Toggle,
-        )
-        .keywords(&["plugins", "mods", "pluginhost", "enable", "disable"])
-        .command("plugin.set_all_enabled"),
-        SettingEntry::new(
-            "plugins.auto_update",
-            SettingsGroupId::Plugins,
-            "Plugins",
-            "Automatically check installed plugins for updates on startup",
-            "Check plugin packages for newer releases when Zendia starts.",
-            SettingControl::Toggle,
-        )
-        .keywords(&["plugins", "mods", "update", "startup"]),
         SettingEntry::new(
             "downloads.resume_on_start",
             SettingsGroupId::Downloads,
@@ -2146,8 +2115,6 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "vim.statusline_enabled" => Some(model.statusline.enabled),
         "agent.steal_focus" => Some(s.agent_steal_focus),
         "agent.loop_enabled" => Some(s.agent_loop_enabled),
-        "plugins.enabled" => Some(model.plugins_enabled),
-        "plugins.auto_update" => Some(s.plugins_auto_update),
         "media.eme.enabled" | "drm.enabled" => Some(s.drm_enabled),
         "downloads.resume_on_start" => Some(s.downloads_resume_on_start),
         "downloads.preserve_server_mtime" => Some(s.downloads_preserve_server_mtime),
@@ -2466,9 +2433,6 @@ pub fn command_for_setting_change(key: &str, value: &str) -> Option<Command> {
             panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
             side: parse_panel_side(value)?,
         }),
-        "plugins.enabled" => Some(Command::PluginSetAllEnabled {
-            enabled: parse_bool(value)?,
-        }),
         "spaces.create" => Some(Command::SpaceCreateFormOpen),
         _ => Some(Command::SettingsSet {
             key: key.to_string(),
@@ -2645,7 +2609,6 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         }
         "agent.dictation_debug" | "zendia.dictation.debug" => settings.dictation_debug = bool_val(value)?,
         "agent.dictation_preload" | "zendia.dictation.preload" => settings.dictation_preload = bool_val(value)?,
-        "plugins.auto_update" => settings.plugins_auto_update = bool_val(value)?,
         "media.eme.enabled" | "drm.enabled" => settings.drm_enabled = bool_val(value)?,
         "downloads.resume_on_start" => settings.downloads_resume_on_start = bool_val(value)?,
         "downloads.preserve_server_mtime" => settings.downloads_preserve_server_mtime = bool_val(value)?,
@@ -2836,9 +2799,6 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.dictation_hold_key = defaults.dictation_hold_key;
             settings.dictation_debug = defaults.dictation_debug;
             settings.dictation_preload = defaults.dictation_preload;
-        }
-        SettingsGroupId::Plugins => {
-            settings.plugins_auto_update = defaults.plugins_auto_update;
         }
         SettingsGroupId::Downloads => {
             settings.downloads_resume_on_start = defaults.downloads_resume_on_start;
@@ -3106,7 +3066,6 @@ mod tests {
             assert!(!group.label().is_empty());
             assert!(!group.icon().is_empty());
         }
-        assert_eq!(SettingsGroupId::parse("mods"), Some(SettingsGroupId::Plugins));
         assert_eq!(SettingsGroupId::parse("unknown"), None);
     }
 

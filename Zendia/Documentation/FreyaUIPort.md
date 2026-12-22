@@ -75,16 +75,16 @@ and gradient fills; `use_animation` and `use_animation_transition` with easings;
   modules keep their own copies of browser state (the sidebar is the tab list, for example). The port does not.
 - **Everything is a command.** Every button, menu entry, drag that lands, and key in a surface invokes a named, typed
   command (`tab.close`, `space.switch`, `split.add`, `agent.send`, `webchat.ask`). Nothing in `UI/Freya` changes the
-  model directly. A command added for a surface is then also available to keymaps, the palette, plugins, extensions and
+  model directly. A command added for a surface is then also available to keymaps, the palette, extensions and
   agents, as the architecture intends.
 - **Built-in UI is a contribution like any other.** Toolbar items, menu entries, palette entries and side panels are
   data in the core, and the Module API uses the same shapes. Chat, Agents and Web chat are built-in toolbar items. An
-  extension's button or a plugin's item goes through the same toolbar model, so moving, hiding, hints and the palette
+  extension's button goes through the same toolbar model, so moving, hiding, hints and the palette
   work for all of them. The fork's per-widget placement code (`ZendiaChatButton`, `ZendiaAgentsButton`) becomes
   placement rules on that one toolbar model.
-- **The kit is what declared UI draws with.** Plugins describe simple UI as data, and Freya draws it
+- **The kit is what declared UI draws with.** Agents describe simple UI as data, and Freya draws it
   (`Libraries/ModuleApi`). The shared components built in phase 0 are the components that declarative tree names. Any
-  component built for a Zendia surface should be generic enough that a plugin could ask for it too.
+  component built for a Zendia surface should be generic enough that an agent could ask for it too.
 - **Keys never wait, and Freya has no keymap of its own.** Standard shortcuts resolve in the UI process from the table
   `Libraries/Keymap` compiles. Vim state (the mode, pending keys, counts, which-key's next keys) lives in InputServer and
   reaches the UI as events. The mode indicator, which-key, explorer and toolbar focus, and window mode draw those
@@ -98,20 +98,20 @@ and gradient fills; `use_animation` and `use_animation_transition` with easings;
   `about:newtab`, `about:history`, `about:downloads`, `about:bookmarks`, `about:version` and the others). They load in a
   tab as upstream ships them and are not ported. All of the fork's UI is Freya. What the fork drew as HTML becomes
   native too: the agent's pages become declared UI drawn with the kit,
-  as plugin UI is, and nothing renders HTML in the UI process. Everything around a website is native too: the panel
+  and nothing renders HTML in the UI process. Everything around a website is native too: the panel
   it sits in, its header and strips, and every menu, including the context menu a right-click on the page opens (the Hub
   asks the UI to show it, as it asks the Qt UI today).
 - **One side panel host.** The fork's `ZendiaDockFrame` (float, slide, split, either side, resizable) becomes the host
-  for every side panel: the agent panel, the agents panel, web chat, and plugin panels drawn from declared UI. The
+  for every side panel: the agent panel, the agents panel and web chat. The
   panel's layout, side and width are profile settings in the core. Whether it is open is view state.
 - **Confirmations go through the registry.** The architecture enforces confirmations in the command registry, whoever
   invoked the command. The agent panel's confirmation card is that registry prompt drawn inline, so the same component
-  serves plugins and extensions.
+  serves extensions.
 - **Secrets never reach the view.** The model chip, model card and agent panel show what AgentServer publishes (model
   names, effort levels, run state). API keys stay in AgentServer.
 - **Every service-backed surface has a "service down" state.** A crashed service stops its feature and nothing else
-  (`Architecture.md`, "Processes"). The agent panel shows the run as stopped with its trace kept, extension buttons show
-  extensions as paused, and plugin panels show the plugin as stopped. These are states to port like any other.
+  (`Architecture.md`, "Processes"). The agent panel shows the run as stopped with its trace kept, and extension buttons
+  show extensions as paused. These are states to port like any other.
 - **One core, any number of views.** Nothing a surface needs may exist only in the Freya crate, because the core also
   runs headless. Sample data and command handling live in `BrowserCore`, so the gallery, the window and later
   `UI/Headless` all use them.
@@ -130,7 +130,6 @@ and gradient fills; `use_animation` and `use_animation_transition` with easings;
 | Page hints, region capture | Automation World | Sample rectangles |
 | Agent panel, agents panel, model card, instructions, CAPTCHA summary | AgentServer, through the core's events | Sample conversations and runs |
 | Extension buttons, site panel's extensions | ExtensionServer contributions | One sample contribution |
-| Mods list, plugin panels | PluginHost contributions | One sample plugin |
 | Web chat sites | Ordinary websites in Hub views. The list of sites is a profile setting in the core | The real sites (chatgpt.com, gemini.google.com and so on) load, signed in with the browser's own cookies |
 | Panel layout, toolbar layout, compact mode, theme | Profile settings in the core | Defaults from the fork |
 | Focus, open panels, scroll, drags, animations | The Freya view | The Freya view |
@@ -217,7 +216,7 @@ needs the multi-view work in phase 1.
 | --- | --- | --- | --- |
 | Share | `share/ZenShareManager.mjs`, `zen-share-confirm.inc.xhtml` | 872 + 60 | Share confirmation popup |
 | Settings | `browser/components/preferences/zen*.inc.xhtml`, `zen-settings.js` | ~230 + JS | Look and feel (toolbar layout, compact mode, window drag), tab management (pinned tab close behavior, essentials), spaces, Glance triggers, mods |
-| Mods | `mods/ZenMods.mjs`, `zenMarketplace.inc.xhtml` | 769 | List of installed mods with switches. In Zendia this is the plugin list (see "Open decisions") |
+| Mods | `mods/ZenMods.mjs`, `zenMarketplace.inc.xhtml` | 769 | List of installed mods with switches. Not ported (see "Open decisions") |
 
 ### Vim mode surfaces (Zendia)
 
@@ -291,7 +290,7 @@ interface and a stub behind it. The real registry and model still come in build 
    src/ui/
    ├── core_view.rs      the subscription and invoke (item 3)
    ├── theme.rs          palette, roles, light and dark, glass
-   ├── kit/              shared components, also what declared plugin UI draws with
+   ├── kit/              shared components, also what declared UI draws with
    ├── panels/           the side panel host (float, slide, split)
    ├── chrome/           window, sidebar, toolbar, address bar, menus, palette
    ├── page/             page surfaces, split view, Glance, compact mode
@@ -349,7 +348,7 @@ own. Each phase also adds to `BrowserCore` the model types, commands and events 
 | 10 | Onboarding | The stage and all its moments ([Onboarding.md](Onboarding.md)) | First-run settings | 5 |
 | 11 | Spaces editing | Space creation form, gradient generator, space swipe | Space appearance | 2 |
 | 12 | Share | Share popup | The share command | 4 |
-| 13 | Settings, plugins and extensions | The native settings window: Zen's groups and Zendia's own (vim mode, agents, web chat sites, theme), with a link to `about:settings` for Ladybird's own settings. Plugin list, extension buttons, service states | Settings, module contributions, service state events | 1, 6 |
+| 13 | Settings and extensions | The native settings window: Zen's groups and Zendia's own (vim mode, agents, web chat sites, theme), with a link to `about:settings` for Ladybird's own settings. Extension buttons, service states | Settings, module contributions, service state events | 1, 6 |
 
 Phases 1 to 4 give a browser that looks like Zen. Phases 5 to 8 add what makes Zendia different, which is why they come
 before the library and the editors. Phases 9 to 13 can run in parallel once phase 4 is in.
@@ -378,7 +377,7 @@ The UI stays as it is when the services behind it arrive. The stub backend gives
 | 4. InputServer | Mode and pending-key events drive the vim surfaces. The UI resolves keys from compiled tables |
 | 5. Automation World | Page hints and region capture |
 | 6. Profile data | History, bookmarks, downloads and sessions in the library and the address bar |
-| 7. PluginHost and Module API | Plugin contributions, and declared UI drawn with the kit in side panels |
+| 7. Module API | Declared UI drawn with the kit |
 | 8. cgx-webext docking | Extension buttons, menus and sidebars as contributions, and the site panel's extensions |
 | 9. AgentServer and MCP | Agent sessions, conversations, models, confirmations and the CAPTCHA summary |
 
@@ -387,7 +386,7 @@ The UI stays as it is when the services behind it arrive. The stub backend gives
 - **Zen Mods.** Decided (user, 2026-12-10): not ported, neither the mods nor the marketplace. Zen's mods are CSS for
   Firefox's chrome, which has no counterpart in Freya.
 - **Several accounts per chat site.** Done (2026-12-15): backed by Hub's persistent containers (`webchat-<account-id>`) with `webchat.account_select`, `webchat.account_add`, `webchat.account_remove`, and `webchat.account_same_as_browser` ("Same as regular browsing").
-- **Plugin web panels.** `Architecture.md` ("Plugins") is updated so plugins use declared native UI only (lists, forms, tables, Markdown drawn with Freya's kit).
+- **Zendia plugins.** Decided (user, 2026-12-23): removed. See `Architecture.md`, "Open decisions".
 - **Extension pages.** WebExtension popups, options pages and sidebars are HTML by the extension standards, so they
   cannot be native. Either they stay on the engine, as Ladybird's internal pages do, shown in Hub views at `chrome-extension://` and
   `moz-extension://`, or extensions ship without their own UI. The first keeps extensions working as users expect.
