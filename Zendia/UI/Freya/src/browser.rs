@@ -179,6 +179,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let download_details_state = crate::ui::downloads::use_provide_download_details_state();
     let properties_state = crate::ui::downloads::properties::use_provide_download_properties_state();
     let archive_password_state = crate::ui::downloads::archive_password::use_provide_archive_password_state();
+    let extension_sites_state = crate::ui::extensions::sites::use_provide_extension_sites_state();
     let grabber_open = crate::ui::library::sections::downloads::use_provide_grabber_open();
     let space_editing_state = use_provide_space_editing_state();
     let confirm_state = crate::ui::confirm::use_provide_confirm_state();
@@ -1014,6 +1015,11 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     menu_state.close_all();
                     let mut open = archive_password_state.0;
                     open.set(Some(*download_id));
+                }
+                ViewRequest::OpenExtensionSites { extension_id } => {
+                    menu_state.close_all();
+                    let mut open = extension_sites_state.0;
+                    open.set(Some(extension_id.clone()));
                 }
                 ViewRequest::OpenGrabber => {
                     menu_state.close_all();
@@ -2631,6 +2637,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         .child(crate::ui::downloads::add_dialog::AddDownloadLayer)
         .child(crate::ui::downloads::properties::DownloadPropertiesLayer)
         .child(crate::ui::downloads::archive_password::ArchivePasswordLayer)
+        .child(crate::ui::extensions::sites::ExtensionSitesLayer)
         .child(crate::ui::downloads::click_n_load::ClickNLoadLayer)
         .child(crate::ui::downloads::video_panel::VideoPanelLayer)
         .child(GradientGeneratorOverlay)

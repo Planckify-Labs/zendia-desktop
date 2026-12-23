@@ -124,7 +124,7 @@ fn sidebar_menus(model: &BrowserModel) -> Vec<NamedMenu> {
             extension.pinned_to_toolbar = pinned;
             menus.push((
                 format!("extension menu ({})", extension.name),
-                crate::modules::build_extension_context_menu(&extension),
+                crate::modules::build_extension_context_menu(&extension, "https://example.com/"),
             ));
         }
     }

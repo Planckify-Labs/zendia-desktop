@@ -19,6 +19,8 @@ use crate::modules::{
     parse_service_status, service_label, service_status_in, service_status_label, unpinned_site_extensions,
 };
 use crate::settings::{SettingsGroupId, apply_browser_setting, reset_browser_settings_group};
+use crate::site_rules::{SiteChoice, SiteReach, SiteRules, display_site, parse_sites, site_of};
+use crate::toasts::ToastAction;
 
 fn is_ublock_extension(id: &str, name: &str) -> bool {
     id == SAMPLE_EXTENSION_ID || crate::ublock::is_ublock(id, name)
@@ -34,6 +36,30 @@ fn parse_install_id(command: &str, args: &[(String, String)]) -> Result<u64, Com
         command: command.to_string(),
         message: format!("argument `install_id` expected u64, got `{raw}`"),
     })
+}
+
+fn parse_site_choice(command: &str, args: &[(String, String)]) -> Result<Option<SiteChoice>, CommandError> {
+    let Some(raw) = find_arg(args, "choice") else {
+        return Ok(None);
+    };
+    SiteChoice::from_arg(raw)
+        .map(Some)
+        .ok_or_else(|| CommandError::InvalidArgument {
+            command: command.to_string(),
+            message: format!("argument `choice` must be `always`, `on_click` or `never`, got `{raw}`"),
+        })
+}
+
+/// At least one website.
+fn parse_sites_arg(command: &str, args: &[(String, String)]) -> Result<Vec<String>, CommandError> {
+    let raw = parse_required_string(command, args, "site")?;
+    parse_sites(&raw)
+        .ok()
+        .filter(|sites| !sites.is_empty())
+        .ok_or_else(|| CommandError::InvalidArgument {
+            command: command.to_string(),
+            message: format!("argument `site` must name websites, got `{raw}`"),
+        })
 }
 
 fn parse_bool_arg(command: &str, args: &[(String, String)], key: &str, default: bool) -> Result<bool, CommandError> {
@@ -141,7 +167,28 @@ pub(crate) fn parse_command(name: &str, args: &[(String, String)]) -> Result<Opt
         })),
         "extension.set_site_access" => Ok(Some(Command::ExtensionSetSiteAccess {
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
-            always: parse_bool_arg(name, args, "always", true)?,
+            choice: match parse_site_choice(name, args)? {
+                Some(choice) => choice,
+                // How a key was bound to this before there was a "never".
+                None if parse_bool_arg(name, args, "always", true)? => SiteChoice::On,
+                None => SiteChoice::Click,
+            },
+        })),
+        "extension.set_site_rule" => Ok(Some(Command::ExtensionSetSiteRule {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+            sites: parse_sites_arg(name, args)?,
+            choice: parse_site_choice(name, args)?,
+        })),
+        "extension.remove_site_rule" => Ok(Some(Command::ExtensionRemoveSiteRule {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+            site: parse_sites_arg(name, args)?.swap_remove(0),
+        })),
+        "extension.set_only_listed" => Ok(Some(Command::ExtensionSetOnlyListed {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
+            only_listed: parse_bool_arg(name, args, "only_listed", true)?,
+        })),
+        "extension.choose_sites" => Ok(Some(Command::ExtensionChooseSites {
+            extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
         })),
         "extension.reload" => Ok(Some(Command::ExtensionReload {
             extension_id: ExtensionId::new(parse_required_string(name, args, "extension_id")?),
@@ -331,16 +378,66 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
         CommandDescriptor {
             name: "extension.set_site_access".to_string(),
             title: "Set Extension Site Access".to_string(),
-            description: "Let an extension read and change the active site always, or only when clicked".to_string(),
+            description: "Run an extension on the active site always, only when clicked, or never".to_string(),
             arguments: vec![
                 ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension ID"),
                 ArgumentSchema::new(
-                    "always",
-                    ArgumentType::Bool,
+                    "choice",
+                    ArgumentType::String,
                     false,
-                    "Always allow (default) or only when clicked",
+                    "`always` (default), `on_click` or `never`",
                 ),
             ],
+        },
+        CommandDescriptor {
+            name: "extension.set_site_rule".to_string(),
+            title: "Add Website to Extension".to_string(),
+            description: "Set whether an extension runs on a website and everything under it".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension ID"),
+                ArgumentSchema::new("site", ArgumentType::String, true, "A website, or several with commas"),
+                ArgumentSchema::new(
+                    "choice",
+                    ArgumentType::String,
+                    false,
+                    "`always`, `on_click` or `never`; without it the website joins the extension's list",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "extension.remove_site_rule".to_string(),
+            title: "Remove Website from Extension".to_string(),
+            description: "Take a website out of an extension's list".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension ID"),
+                ArgumentSchema::new("site", ArgumentType::String, true, "The website"),
+            ],
+        },
+        CommandDescriptor {
+            name: "extension.set_only_listed".to_string(),
+            title: "Run Extension Only on Listed Websites".to_string(),
+            description: "Run an extension only on the websites in its list, or on every website except those"
+                .to_string(),
+            arguments: vec![
+                ArgumentSchema::new("extension_id", ArgumentType::String, true, "Extension ID"),
+                ArgumentSchema::new(
+                    "only_listed",
+                    ArgumentType::Bool,
+                    false,
+                    "Only the listed websites (default), or every website except them",
+                ),
+            ],
+        },
+        CommandDescriptor {
+            name: "extension.choose_sites".to_string(),
+            title: "Choose Extension Websites".to_string(),
+            description: "Choose the websites an extension may run on".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "extension_id",
+                ArgumentType::String,
+                true,
+                "Extension ID",
+            )],
         },
         CommandDescriptor {
             name: "extension.report".to_string(),
@@ -608,6 +705,14 @@ pub fn sync_module_contributions(model: &mut BrowserModel) {
     crate::modules::apply_extension_order(&mut model.site_extensions, &model.extension_order);
 }
 
+fn reload_action() -> ToastAction {
+    ToastAction {
+        label: "Reload".to_string(),
+        command: "navigation.reload".to_string(),
+        command_args: Vec::new(),
+    }
+}
+
 impl StubBackend {
     /// Initializes live module contributions for the real browser window (`new_for_external_tabs`).
     ///
@@ -634,15 +739,118 @@ impl StubBackend {
         sync_module_contributions(&mut state.model);
     }
 
-    /// The per-site access block for `extension_id` on the active page.
-    pub fn extension_origin_controls(&self, extension_id: &ExtensionId) -> Option<crate::modules::OriginControls> {
-        let (tab, url) = {
+    /// Changes the websites `extension_id` may run on. ExtensionServer is told first, so that what the user sees is what
+    /// holds; the model does not wait for its answer.
+    fn edit_site_rules(&self, extension_id: &ExtensionId, edit: impl FnOnce(&mut SiteRules)) -> CommandResult {
+        let unknown = || CommandError::Failed(format!("unknown extension `{}`", extension_id.0));
+        let mut rules = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let tab = state.model.active_tab()?;
-            (tab.view_id.map(|id| id as i64), tab.url.clone())
+            let ext = state.model.extension(extension_id).ok_or_else(unknown)?;
+            ext.site_rules.clone()
         };
-        self.current_extension_source()?
-            .origin_controls(extension_id, tab, &url)
+        edit(&mut rules);
+        if let Some(source) = self.current_extension_source() {
+            source.set_site_rules(extension_id, &rules)?;
+        }
+        let (extensions, contributions) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let ext = state.model.extensions.iter_mut().find(|ext| ext.id == *extension_id);
+            ext.ok_or_else(unknown)?.site_rules = rules;
+            sync_module_contributions(&mut state.model);
+            (state.model.extensions.clone(), state.model.contributions.clone())
+        };
+        self.bus.publish(Event::ExtensionsChanged { extensions });
+        self.bus.publish(Event::ContributionsChanged { contributions });
+        Ok(())
+    }
+
+    /// A snapshot ExtensionServer took before it heard of the user's last edit must not undo it. The rules are sent again,
+    /// in case that edit was lost with a server that stopped; one that has them does nothing.
+    pub(super) fn keep_newer_site_rules(&self, incoming: &mut [crate::modules::ExtensionInfo]) {
+        let mut newer = Vec::new();
+        {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            for ext in incoming {
+                if let Some(known) = state.model.extension(&ext.id)
+                    && known.site_rules.revision > ext.site_rules.revision
+                {
+                    ext.site_rules = known.site_rules.clone();
+                    newer.push((ext.id.clone(), ext.site_rules.clone()));
+                }
+            }
+        }
+        if let Some(source) = self.current_extension_source() {
+            for (id, rules) in newer {
+                let _ = source.set_site_rules(&id, &rules);
+            }
+        }
+    }
+
+    /// The extension, the site of the page the user is on and what the rules say of it there.
+    fn extension_here(&self, id: &ExtensionId) -> Option<(crate::modules::ExtensionInfo, String, SiteChoice)> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let ext = state.model.extension(id)?.clone();
+        let url = &state.model.active_tab()?.url;
+        let choice = ext.choice_on(url)?;
+        Some((ext, site_of(url)?, choice))
+    }
+
+    fn set_site_access_here(&self, extension_id: &ExtensionId, choice: SiteChoice) -> CommandResult {
+        let Some((ext, site, current)) = self.extension_here(extension_id) else {
+            return Err(CommandError::Failed(
+                "the page is not one extensions run on".to_string(),
+            ));
+        };
+        if choice == current {
+            return Ok(());
+        }
+        self.edit_site_rules(extension_id, |rules| rules.set(&site, choice))?;
+        let site = display_site(&site);
+        let what = match choice {
+            SiteChoice::On => format!("Always runs on {site}"),
+            SiteChoice::Click => format!("Runs only when clicked on {site}"),
+            SiteChoice::Off => format!("Off on {site}"),
+        };
+        self.show_extension_toast(&ext, what, ext.runs_by_itself.then(reload_action));
+        Ok(())
+    }
+
+    /// Says what became of an extension on the site in front. Its name has a line of its own: a long one would push out what
+    /// there is to say.
+    fn show_extension_toast(&self, ext: &crate::modules::ExtensionInfo, what: String, action: Option<ToastAction>) {
+        self.show_toast_with_description(ext.name.clone(), Some(what), action, Some(5000));
+    }
+
+    /// Runs an extension's action, and says so where the user's rules keep it from doing what a click asks for.
+    fn invoke_extension_action(
+        &self,
+        extension_id: &ExtensionId,
+        invoke: impl FnOnce() -> CommandResult,
+    ) -> CommandResult {
+        match self.extension_here(extension_id) {
+            Some((ext, site, SiteChoice::Off)) if ext.popup_url.is_none() => {
+                let run_here = ToastAction {
+                    label: "Run Here".to_string(),
+                    command: "extension.set_site_access".to_string(),
+                    command_args: vec![
+                        ("extension_id".to_string(), ext.id.0.clone()),
+                        ("choice".to_string(), SiteChoice::On.as_arg().to_string()),
+                    ],
+                };
+                self.show_extension_toast(&ext, format!("Off on {}", display_site(&site)), Some(run_here));
+                Ok(())
+            }
+            // The click lets it in, and what it would have done as the page loaded is still to be done.
+            Some((ext, site, SiteChoice::Click))
+                if ext.runs_by_itself && ext.site_reach == SiteReach::Always && !ext.site_clicked =>
+            {
+                invoke()?;
+                let what = format!("Runs for this visit to {}", display_site(&site));
+                self.show_extension_toast(&ext, what, Some(reload_action()));
+                Ok(())
+            }
+            _ => invoke(),
+        }
     }
 
     fn extension_report_url(&self, extension_id: &ExtensionId) -> Option<String> {
@@ -942,7 +1150,7 @@ impl StubBackend {
                         );
                         return Ok(());
                     }
-                    return source.invoke_action(&extension_id);
+                    return self.invoke_extension_action(&extension_id, || source.invoke_action(&extension_id));
                 }
                 let (ext_name, service_status) = {
                     let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -1003,15 +1211,29 @@ impl StubBackend {
                 Ok(())
             }
             Command::ExtensionMove { extension_id, delta } => self.handle_extension_move(extension_id, delta),
-            Command::ExtensionSetSiteAccess { extension_id, always } => {
-                let url = {
-                    let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state.model.active_tab().map(|tab| tab.url.clone()).unwrap_or_default()
-                };
-                match self.current_extension_source() {
-                    Some(source) => source.set_site_access(&extension_id, &url, always),
-                    None => Ok(()),
+            Command::ExtensionSetSiteAccess { extension_id, choice } => {
+                self.set_site_access_here(&extension_id, choice)
+            }
+            Command::ExtensionSetSiteRule {
+                extension_id,
+                sites,
+                choice,
+            } => self.edit_site_rules(&extension_id, |rules| {
+                let choice = choice.unwrap_or_else(|| rules.listed_choice());
+                for site in &sites {
+                    rules.set(site, choice);
                 }
+            }),
+            Command::ExtensionRemoveSiteRule { extension_id, site } => {
+                self.edit_site_rules(&extension_id, |rules| rules.remove(&site))
+            }
+            Command::ExtensionSetOnlyListed {
+                extension_id,
+                only_listed,
+            } => self.edit_site_rules(&extension_id, |rules| rules.set_only_listed(only_listed)),
+            Command::ExtensionChooseSites { extension_id } => {
+                self.request_view(ViewRequest::OpenExtensionSites { extension_id });
+                Ok(())
             }
             Command::ExtensionReport { extension_id } => match self.extension_report_url(&extension_id) {
                 Some(url) => crate::BrowserCore::invoke(
@@ -1320,6 +1542,172 @@ impl StubBackend {
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
+
+    /// Remembers the rules it is told, like the ExtensionServer.
+    #[derive(Default)]
+    struct Rules {
+        told: std::sync::Mutex<Vec<SiteRules>>,
+        invoked: std::sync::Mutex<usize>,
+        gone: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::extension_source::ExtensionSource for Rules {
+        fn invoke_action(&self, _: &ExtensionId) -> CommandResult {
+            *self.invoked.lock().unwrap() += 1;
+            Ok(())
+        }
+        fn set_site_rules(&self, _: &ExtensionId, rules: &SiteRules) -> CommandResult {
+            if self.gone.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(CommandError::Failed("no server".to_string()));
+            }
+            self.told.lock().unwrap().push(rules.clone());
+            Ok(())
+        }
+        fn set_enabled(&self, _: &ExtensionId, _: bool) -> CommandResult {
+            Ok(())
+        }
+        fn set_toolbar_pinned(&self, _: &ExtensionId, _: bool) -> CommandResult {
+            Ok(())
+        }
+        fn remove(&self, _: &ExtensionId) -> CommandResult {
+            Ok(())
+        }
+        fn reload(&self, _: &ExtensionId) -> CommandResult {
+            Ok(())
+        }
+        fn install_path(&self, _: &str) -> CommandResult {
+            Ok(())
+        }
+        fn answer_prompt(&self, _: u64, _: bool) -> CommandResult {
+            Ok(())
+        }
+        fn context_menu_items(&self, _: &str) -> Vec<crate::modules::ExtensionContextMenuItem> {
+            Vec::new()
+        }
+        fn context_menu_clicked(&self, _: &ExtensionId, _: &str, _: &str) -> CommandResult {
+            Ok(())
+        }
+        fn invoke_command(&self, _: &ExtensionId, _: &str) -> CommandResult {
+            Ok(())
+        }
+        fn restart_service(&self) -> CommandResult {
+            Ok(())
+        }
+    }
+
+    /// A browser with one extension, on `url`.
+    fn on_page(url: &str) -> (StubBackend, std::sync::Arc<Rules>, crate::modules::ExtensionInfo) {
+        let core = StubBackend::new();
+        let source = std::sync::Arc::new(Rules::default());
+        core.attach_extension_source(source.clone());
+        let ext = crate::modules::sample_extensions().remove(0);
+        let mut state = core.state.lock().unwrap();
+        state.model.extensions = vec![ext.clone()];
+        state.model.toasts.clear();
+        for service in &mut state.model.services {
+            service.status = ServiceStatus::Running;
+        }
+        let active = state.model.active_tab().unwrap().id;
+        state.model.tabs.iter_mut().find(|tab| tab.id == active).unwrap().url = url.to_string();
+        drop(state);
+        (core, source, ext)
+    }
+
+    fn run(
+        core: &StubBackend,
+        name: &str,
+        ext: &crate::modules::ExtensionInfo,
+        args: &[(&str, &str)],
+    ) -> CommandResult {
+        let mut all = vec![("extension_id".to_string(), ext.id.0.clone())];
+        all.extend(args.iter().map(|(key, value)| (key.to_string(), value.to_string())));
+        core.invoke(Command::from_name_and_args(name, &all)?)
+    }
+
+    #[test]
+    fn site_commands_edit_the_rules_and_tell_the_server() {
+        let (core, source, ext) = on_page("https://www.youtube.com/watch?v=1");
+        let rules = || core.model().extensions[0].site_rules.clone();
+        run(&core, "extension.set_site_access", &ext, &[("choice", "never")]).unwrap();
+        assert_eq!(rules().choice_for("youtube.com"), SiteChoice::Off);
+        assert_eq!(source.told.lock().unwrap().last(), Some(&rules()));
+        let toast = core.model().toasts.last().cloned().unwrap();
+        assert_eq!(toast.message, ext.name);
+        assert_eq!(toast.description.as_deref(), Some("Off on youtube.com"));
+        assert_eq!(toast.action.unwrap().command, "navigation.reload");
+
+        run(
+            &core,
+            "extension.set_site_rule",
+            &ext,
+            &[("site", "a.com, https://www.b.com/x")],
+        )
+        .unwrap();
+        assert_eq!(rules().sentence(), "Runs on every website except 3 websites");
+        run(&core, "extension.remove_site_rule", &ext, &[("site", "a.com")]).unwrap();
+        run(&core, "extension.set_only_listed", &ext, &[]).unwrap();
+        run(&core, "extension.set_site_rule", &ext, &[("site", "c.com")]).unwrap();
+        assert_eq!(rules().sentence(), "Runs only on c.com");
+        assert!(run(&core, "extension.set_site_rule", &ext, &[("site", "not a site")]).is_err());
+        assert!(run(&core, "extension.set_site_access", &ext, &[("choice", "perhaps")]).is_err());
+
+        let before = rules();
+        source.gone.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(run(&core, "extension.remove_site_rule", &ext, &[("site", "c.com")]).is_err());
+        assert_eq!(rules(), before, "what the server never heard of is not shown as done");
+    }
+
+    #[test]
+    fn an_older_snapshot_does_not_undo_an_edit() {
+        let (core, source, ext) = on_page("https://a.com/");
+        run(&core, "extension.set_site_rule", &ext, &[("site", "a.com")]).unwrap();
+        let edited = core.model().extensions[0].site_rules.clone();
+        core.feed_extensions_snapshot(vec![ext.clone()], Vec::new());
+        assert_eq!(core.model().extensions[0].site_rules, edited);
+        assert_eq!(
+            *source.told.lock().unwrap(),
+            [edited.clone(), edited.clone()],
+            "told again"
+        );
+        let mut newer = ext.clone();
+        newer.site_rules = SiteRules {
+            revision: 9,
+            ..SiteRules::default()
+        };
+        core.feed_extensions_snapshot(vec![newer.clone()], Vec::new());
+        assert_eq!(core.model().extensions[0].site_rules, newer.site_rules);
+        assert_eq!(source.told.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn clicking_an_extension_that_is_off_offers_to_run_it() {
+        let (core, source, ext) = on_page("https://a.com/");
+        let click = || run(&core, "extension.invoke_action", &ext, &[]).unwrap();
+        let toast = || core.model().toasts.last().cloned();
+        run(&core, "extension.set_site_rule", &ext, &[("site", "a.com")]).unwrap();
+        click();
+        assert_eq!(*source.invoked.lock().unwrap(), 0);
+        let offer = toast().unwrap().action.unwrap();
+        assert_eq!(offer.label, "Run Here");
+        core.invoke(Command::from_name_and_args(&offer.command, &offer.command_args).unwrap())
+            .unwrap();
+        assert_eq!(
+            core.model().extensions[0].site_rules.choice_for("a.com"),
+            SiteChoice::On
+        );
+
+        run(&core, "extension.set_site_access", &ext, &[("always", "false")]).unwrap();
+        click();
+        assert_eq!(*source.invoked.lock().unwrap(), 1);
+        assert_eq!(
+            toast().unwrap().description.as_deref(),
+            Some("Runs for this visit to a.com")
+        );
+        core.state.lock().unwrap().model.extensions[0].site_clicked = true;
+        core.state.lock().unwrap().model.toasts.clear();
+        click();
+        assert!(toast().is_none(), "said once a visit");
+    }
 
     #[test]
     fn private_windows_show_only_extensions_allowed_in_them() {

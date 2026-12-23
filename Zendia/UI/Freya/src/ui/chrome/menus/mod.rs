@@ -494,7 +494,8 @@ pub fn open_extension_context_menu(
     let Some(ext) = model.extensions.iter().find(|e| e.id.as_str() == extension_id) else {
         return;
     };
-    let items = zendia_browser_core::modules::build_extension_context_menu(ext);
+    let page_url = model.active_tab().map(|tab| tab.url.as_str()).unwrap_or_default();
+    let items = zendia_browser_core::modules::build_extension_context_menu(ext, page_url);
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
             position,

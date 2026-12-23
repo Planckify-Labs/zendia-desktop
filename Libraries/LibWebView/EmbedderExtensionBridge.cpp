@@ -419,7 +419,7 @@ ByteBuffer EmbedderExtensionBridge::serve_resource(URL::URL const& url, StringVi
     return buffer;
 }
 
-String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_top_frame, bool incognito, Optional<StringView> fallback_url)
+String EmbedderExtensionBridge::content_script_programs(StringView url, StringView page_url, bool is_top_frame, bool incognito, Optional<i64> tab_id, Optional<StringView> fallback_url)
 {
     if (!is_connected())
         return "[]"_string;
@@ -429,6 +429,9 @@ String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_
     req.set("isTopFrame"sv, is_top_frame);
     // AD-HOC (Zendia): Extensions not allowed in private windows get no content scripts there.
     req.set("incognito"sv, incognito);
+    req.set("pageUrl"sv, MUST(String::from_utf8(page_url)));
+    if (tab_id.has_value())
+        req.set("tabId"sv, *tab_id);
     if (fallback_url.has_value() && !fallback_url->is_empty())
         req.set("fallbackUrl"sv, MUST(String::from_utf8(*fallback_url)));
 
@@ -443,6 +446,7 @@ String EmbedderExtensionBridge::content_script_programs(StringView url, bool is_
 
 EmbedderExtensionBridge::ContextInitResult EmbedderExtensionBridge::context_init(
     StringView url,
+    StringView page_url,
     StringView origin,
     StringView bridge_key,
     bool is_top_frame,
@@ -457,6 +461,7 @@ EmbedderExtensionBridge::ContextInitResult EmbedderExtensionBridge::context_init
     JsonObject req;
     req.set("op"sv, "context_init"sv);
     req.set("url"sv, MUST(String::from_utf8(url)));
+    req.set("pageUrl"sv, MUST(String::from_utf8(page_url)));
     req.set("origin"sv, MUST(String::from_utf8(origin)));
     req.set("bridgeKey"sv, MUST(String::from_utf8(bridge_key)));
     req.set("isTopFrame"sv, is_top_frame);

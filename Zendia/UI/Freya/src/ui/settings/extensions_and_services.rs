@@ -370,6 +370,7 @@ impl Component for ExtensionCard {
         let theme = use_theme();
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let paused = !matches!(self.service_status, ServiceStatus::Running);
+        let sites_state = try_consume_context::<crate::ui::extensions::sites::ExtensionSitesState>();
 
         let (status_label, status_tone) = if !self.extension.enabled {
             ("Disabled", UiTone::Neutral)
@@ -578,7 +579,7 @@ impl Component for ExtensionCard {
                     .margin(Gaps::new(0.0, 0.0, -6.0, 0.0))
                     .spacing(4.0)
                     .maybe_child((!api_permissions.is_empty()).then(|| field("Permissions", chips(api_permissions))))
-                    .maybe_child((!site_access.is_empty()).then(|| field("Site access", chips(site_access))))
+                    .maybe_child((!site_access.is_empty()).then(|| field("Asked to run on", chips(site_access))))
                     .into_element()
             }))
             .child(divider())
@@ -586,6 +587,48 @@ impl Component for ExtensionCard {
                 rect()
                     .width(Size::fill())
                     .margin(Gaps::new(-6.0, -8.0, -6.0, -8.0))
+                    .maybe_child(ext.uses_websites.then(|| {
+                        let id = ext.id.clone();
+                        rect()
+                            .width(Size::fill())
+                            .direction(Direction::Horizontal)
+                            .content(Content::Flex)
+                            .cross_align(Alignment::center())
+                            .spacing(12.0)
+                            .padding(Gaps::new_all(8.0))
+                            .child(
+                                rect()
+                                    .width(Size::flex(1.0))
+                                    .spacing(2.0)
+                                    .child(
+                                        label()
+                                            .text("Websites")
+                                            .font_size(13.0)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .color(theme.color(ThemeRole::Text)),
+                                    )
+                                    .child(
+                                        label()
+                                            .width(Size::fill())
+                                            .text(ext.site_rules.sentence())
+                                            .font_size(11.5)
+                                            .max_lines(2)
+                                            .text_overflow(TextOverflow::Ellipsis)
+                                            .color(muted),
+                                    ),
+                            )
+                            .child(
+                                SettingsButton::new("Choose\u{2026}", move |_| {
+                                    if let Some(sites) = sites_state {
+                                        let mut open = sites.0;
+                                        open.set(Some(id.clone()));
+                                    }
+                                })
+                                .icon("globe")
+                                .key("ext-websites"),
+                            )
+                            .into_element()
+                    }))
                     .child(
                         SettingsToggleRow::new("Pin button to browser toolbar", ext.pinned_to_toolbar, move |next| {
                             core_pin.invoke_or_log(Command::ExtensionSetToolbarPinned {

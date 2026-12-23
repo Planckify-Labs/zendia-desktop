@@ -95,6 +95,7 @@ pub mod share;
 pub mod shell_layout;
 pub mod shortcuts;
 pub mod site_info;
+pub mod site_rules;
 pub mod site_store;
 pub mod space_appearance;
 pub mod space_routing;

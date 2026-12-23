@@ -6476,6 +6476,7 @@ Messages::WebContentClient::DidRequestCookieResponse WebContentPage::did_request
 // A document this page really hosts, as the Hub knows it (never as the renderer describes it), with its navigable.
 struct HostedDocumentInfo {
     URL::URL url;
+    String page_url;
     URL::Origin origin;
     Optional<String> fallback_url;
     bool is_top_frame { false };
@@ -6508,7 +6509,7 @@ static Optional<HostedDocumentInfo> find_hosted_document(WebContentPage const& p
                     fallback_url = MUST(String::formatted("{}/", serialized_origin));
             }
         }
-        info = HostedDocumentInfo { .url = move(url), .origin = document.origin(), .fallback_url = move(fallback_url), .is_top_frame = top, .frame_id = top ? 0 : static_cast<i64>(navigable.id().local_id) };
+        info = HostedDocumentInfo { .url = move(url), .page_url = page.traversable().active_document_url().serialize(), .origin = document.origin(), .fallback_url = move(fallback_url), .is_top_frame = top, .frame_id = top ? 0 : static_cast<i64>(navigable.id().local_id) };
         return IterationDecision::Break;
     });
     return info;
@@ -6577,6 +6578,16 @@ Optional<WebContentPage::ExtensionContextRecord> WebContentPage::verified_extens
     return *record;
 }
 
+// The id extensions know this page's tab by, if it is part of one. A frame with a process of its own is, although its page
+// does not display the tab.
+static Optional<i64> extension_tab_id(WebContentPage const& page, EmbedderExtensionBridge const& bridge)
+{
+    auto view_id = page.view().view_id();
+    if (bridge.is_popup_view(view_id) || bridge.is_background_view(view_id))
+        return {};
+    return static_cast<i64>(view_id);
+}
+
 Optional<String> WebContentPage::extension_context_init(Web::HTML::CrossProcessId document_id, String const& extension_id_or_empty)
 {
     auto* bridge = Application::extension_bridge();
@@ -6593,12 +6604,11 @@ Optional<String> WebContentPage::extension_context_init(Web::HTML::CrossProcessI
         .map([&](auto const& ids) { return ids.contains_slow(bridge_key); })
         .value_or(false);
     auto is_popup = bridge->is_popup_view(view().view_id());
-    Optional<i64> tab_id;
-    if (!is_popup && displays_tab() && !bridge->is_background_view(view().view_id()))
-        tab_id = static_cast<i64>(view().view_id());
+    auto tab_id = extension_tab_id(*this, *bridge);
 
     auto result = bridge->context_init(
         serialized_url.bytes_as_string_view(),
+        document->page_url.bytes_as_string_view(),
         origin_str.bytes_as_string_view(),
         bridge_key.view(),
         document->is_top_frame,
@@ -6851,8 +6861,10 @@ String WebContentPage::content_script_programs(Web::HTML::CrossProcessId documen
     auto serialized_url = document->url.serialize();
     return bridge->content_script_programs(
         serialized_url.bytes_as_string_view(),
+        document->page_url.bytes_as_string_view(),
         document->is_top_frame,
         view().is_private() == IsPrivate::Yes,
+        extension_tab_id(*this, *bridge),
         document->fallback_url.map([](auto const& s) { return s.bytes_as_string_view(); }));
 }
 
@@ -6908,8 +6920,14 @@ void WebContentPage::did_report_extension_network_stage(u64 token, String stage,
         return;
     }
     auto details = parsed.release_value().as_object();
-    auto is_tab = displays_tab() && !bridge->is_popup_view(view().view_id()) && !bridge->is_background_view(view().view_id());
-    details.set("tabId"sv, is_tab ? static_cast<i64>(view().view_id()) : -1);
+    // A page that does not display the tab hosts a frame of it, or the document it is about to show. What such a page reports
+    // without a frame of the tab, or of the blank document it starts with, is not the tab's.
+    auto tab_id = extension_tab_id(*this, *bridge);
+    auto is_blank = details.get_string("url"sv).map([](auto const& url) { return url == "about:blank"sv; }).value_or(false);
+    if (!displays_tab() && (is_blank || !navigable_id.has_value() || !traversable().find(*navigable_id).has_value()))
+        tab_id = {};
+    auto is_tab = tab_id.has_value();
+    details.set("tabId"sv, tab_id.value_or(-1));
     i64 frame_id = 0;
     i64 parent_frame_id = -1;
     JsonArray frame_ancestors;

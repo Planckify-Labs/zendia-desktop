@@ -15,6 +15,7 @@ use crate::contributions::{
 };
 use crate::model::{ServiceId, ServiceState, ServiceStatus};
 use crate::site_info::SiteExtension;
+use crate::site_rules::{SiteChoice, SiteReach, SiteRules, site_of};
 
 /// Stable identifier for an installed WebExtension.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -120,26 +121,12 @@ pub struct ExtensionContextMenuItem {
 }
 
 /// What an extension's button menu needs from the extension: the items it added for its button (`menus` API,
-/// `action` context) and its per-site access choices on the active page.
+/// `action` context).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtensionActionMenu {
     pub items: Vec<ExtensionContextMenuItem>,
-    pub origin_controls: Option<OriginControls>,
     /// The target to send back with a click on one of `items` (`extension.context_menu_click`).
     pub target_json: String,
-}
-
-/// The per-site access block of an extension's menu on the current page (Firefox's origin controls).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OriginControls {
-    /// Header "Extension Can't Read and Change Data" only.
-    pub no_access: bool,
-    /// "On All Sites" only.
-    pub all_domains: bool,
-    pub when_clicked: bool,
-    pub always_on: bool,
-    pub has_access: bool,
-    pub host: String,
 }
 
 /// Metadata and toolbar contribution settings for an installed WebExtension.
@@ -153,8 +140,17 @@ pub struct ExtensionInfo {
     pub icon_data: Option<ExtensionIcon>,
     pub enabled: bool,
     pub pinned_to_toolbar: bool,
-    pub has_site_access: bool,
-    pub site_access: Option<String>,
+    /// How far it can get on the page the user is on, whatever `site_rules` say.
+    pub site_reach: SiteReach,
+    /// The user clicked its button on that page and the visit goes on (for a site where it runs only when clicked).
+    pub site_clicked: bool,
+    /// It works on pages without being asked to, through content scripts or network rules: a page open already has to be
+    /// reloaded to see a change.
+    pub runs_by_itself: bool,
+    /// The websites the user lets it run on.
+    pub site_rules: SiteRules,
+    /// False for one that has nothing to do with websites (a theme, a new tab page): rules would mean nothing.
+    pub uses_websites: bool,
     pub permissions: Vec<String>,
     pub badge_text: Option<String>,
     pub badge_bg: Option<[u8; 4]>,
@@ -173,6 +169,14 @@ pub struct ExtensionInfo {
     pub private_allowed: bool,
     /// False when the extension's manifest forbids private windows (`"incognito": "not_allowed"`).
     pub can_run_in_private: bool,
+}
+
+impl ExtensionInfo {
+    /// What the user's rules say of the page at `url`, or `None` where the extension has nothing to run on or with.
+    pub fn choice_on(&self, url: &str) -> Option<SiteChoice> {
+        let site = site_of(url).filter(|_| self.site_reach != SiteReach::None)?;
+        Some(self.site_rules.choice_for(&site))
+    }
 }
 
 /// Services surfaced in Zendia's Settings -> Extensions & Services view and service-down indicators.
@@ -300,8 +304,11 @@ pub fn sample_extensions() -> Vec<ExtensionInfo> {
         icon_data: None,
         enabled: true,
         pinned_to_toolbar: false,
-        has_site_access: true,
-        site_access: Some("granted".to_string()),
+        site_reach: SiteReach::Always,
+        site_clicked: false,
+        runs_by_itself: true,
+        site_rules: SiteRules::default(),
+        uses_websites: true,
         permissions: vec!["webRequest".to_string(), "storage".to_string(), "tabs".to_string()],
         badge_text: Some("4".to_string()),
         badge_bg: None,
@@ -370,7 +377,6 @@ pub fn extension_to_site_extension(ext: &ExtensionInfo) -> SiteExtension {
         name: ext.name.clone(),
         icon: ext.icon.clone(),
         enabled: ext.enabled,
-        has_site_access: ext.has_site_access,
         badge_text: ext.badge_text.clone(),
         command: ext.command.clone(),
         source: ContributionSource::Extension {
@@ -410,8 +416,9 @@ pub fn extension_report_url(ext: &ExtensionInfo) -> String {
     }
 }
 
-/// Builds the Ladybird/Zen right-click context menu for an extension button (in the Site Data Panel or pinned toolbar).
-pub fn build_extension_context_menu(ext: &ExtensionInfo) -> Vec<crate::menus::ResolvedMenuItem> {
+/// Builds the Ladybird/Zen right-click context menu for an extension button (in the Site Data Panel or pinned toolbar),
+/// with where it may run on the page at `page_url` first.
+pub fn build_extension_context_menu(ext: &ExtensionInfo, page_url: &str) -> Vec<crate::menus::ResolvedMenuItem> {
     use crate::menus::ResolvedMenuItem;
     let ext_id = ext.id.0.clone();
     let pin_label = if ext.pinned_to_toolbar {
@@ -445,7 +452,37 @@ pub fn build_extension_context_menu(ext: &ExtensionInfo) -> Vec<crate::menus::Re
     remove.icon = Some("delete".to_string());
     remove.command_args = vec![("extension_id".to_string(), ext_id.clone())];
 
-    let mut items = vec![pin];
+    let mut items = Vec::new();
+    if let Some((site, current)) = site_of(page_url).zip(ext.choice_on(page_url)) {
+        for choice in SiteChoice::ALL {
+            let mut row = ResolvedMenuItem::action(
+                format!("ext.ctx.site.{}.{ext_id}", choice.as_arg()),
+                choice.menu_label(&site),
+                "extension.set_site_access",
+            );
+            row.icon = Some(choice.icon().to_string());
+            row.kind = crate::contributions::MenuEntryKind::Checkable {
+                checked: choice == current,
+            };
+            row.command_args = vec![
+                ("extension_id".to_string(), ext_id.clone()),
+                ("choice".to_string(), choice.as_arg().to_string()),
+            ];
+            items.push(row);
+        }
+    }
+    if ext.uses_websites {
+        let mut sites = ResolvedMenuItem::action(
+            format!("ext.ctx.sites.{ext_id}"),
+            "Choose Websites\u{2026}",
+            "extension.choose_sites",
+        );
+        sites.icon = Some("globe".to_string());
+        sites.command_args = vec![("extension_id".to_string(), ext_id.clone())];
+        items.push(sites);
+        items.push(ResolvedMenuItem::separator(format!("ext.ctx.sites.sep.{ext_id}")));
+    }
+    items.push(pin);
     if ext.options_url.is_some() {
         let mut options = ResolvedMenuItem::action(
             format!("ext.ctx.options.{ext_id}"),
@@ -518,10 +555,48 @@ mod tests {
         assert_eq!(item.placement_rules.multiple_toolbars, Some(ToolbarArea::TopBarEnd));
         assert_eq!(item.placement_rules.collapsed_toolbar, Some(ToolbarArea::TopBarEnd));
 
-        let unpinned_menu = build_extension_context_menu(ext);
-        assert_eq!(unpinned_menu[0].label, "Pin to Toolbar");
-        let pinned_menu = build_extension_context_menu(&pinned_ext);
-        assert_eq!(pinned_menu[0].label, "Unpin from Toolbar");
+        let has = |ext: &ExtensionInfo, label: &str| {
+            build_extension_context_menu(ext, "")
+                .iter()
+                .any(|item| item.label == label)
+        };
+        assert!(has(ext, "Pin to Toolbar") && !has(ext, "Unpin from Toolbar"));
+        assert!(has(&pinned_ext, "Unpin from Toolbar"));
+    }
+
+    #[test]
+    fn extension_menu_offers_the_website_only_where_it_means_something() {
+        let mut ext = sample_extensions().remove(0);
+        ext.site_rules.set("youtube.com", SiteChoice::Off);
+        let rows = |ext: &ExtensionInfo, url: &str| -> Vec<(String, bool)> {
+            build_extension_context_menu(ext, url)
+                .into_iter()
+                .filter(|item| {
+                    item.command.starts_with("extension.set_site") || item.command == "extension.choose_sites"
+                })
+                .map(|item| {
+                    let checked = matches!(
+                        item.kind,
+                        crate::contributions::MenuEntryKind::Checkable { checked: true }
+                    );
+                    (item.label, checked)
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(&ext, "https://www.youtube.com/watch"),
+            [
+                ("Always Run on youtube.com".to_string(), false),
+                ("Only When Clicked".to_string(), false),
+                ("Never Run on youtube.com".to_string(), true),
+                ("Choose Websites\u{2026}".to_string(), false),
+            ]
+        );
+        assert_eq!(rows(&ext, "about:newtab").len(), 1);
+        ext.site_reach = SiteReach::None;
+        assert_eq!(rows(&ext, "https://www.youtube.com/").len(), 1);
+        ext.uses_websites = false;
+        assert!(rows(&ext, "https://www.youtube.com/").is_empty());
     }
 
     #[test]

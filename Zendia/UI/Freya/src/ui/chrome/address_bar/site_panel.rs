@@ -26,11 +26,12 @@ use freya::prelude::*;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus, SidebarSide};
-use zendia_browser_core::modules::{ExtensionId, SAMPLE_EXTENSION_ID, service_status_in};
+use zendia_browser_core::modules::{ExtensionId, ExtensionInfo, SAMPLE_EXTENSION_ID, service_status_in};
 use zendia_browser_core::settings::SettingsGroupId;
 use zendia_browser_core::site_info::{
     ContentBlockingStatus, ExtensionStore, PermissionState, SiteExtension, SiteInfo, SiteSecurityState,
 };
+use zendia_browser_core::site_rules::{SiteChoice, site_of};
 
 /// Matches Zen's `#zen-unified-site-data-panel { --panel-width: 220px; }`.
 const SITE_PANEL_WIDTH: f32 = 220.0;
@@ -443,12 +444,14 @@ impl Component for SiteDataPanelCard {
                     on_context_menu: EventHandler::new(move |anchor: AnchorRect| {
                         if let Some(id) = &ctx_ext_id {
                             more_open.set_if_modified(false);
-                            let removable = !ctx_core.model().peek().extension(id).is_some_and(|info| info.is_system);
                             let menu = ctx_core.extension_action_menu(id);
+                            let model = ctx_core.model().peek();
+                            let page_url = model.active_tab().map(|tab| tab.url.as_str()).unwrap_or_default();
                             ext_menu_entries.set(extension_menu_entries(
                                 id,
                                 &ctx_ext_name,
-                                removable,
+                                model.extension(id),
+                                page_url,
                                 &menu,
                                 index,
                                 tile_count,
@@ -1512,13 +1515,6 @@ enum SiteMenuEntry {
         mark: MenuMark,
         action: SiteMenuAction,
     },
-    /// How something is and stays: a marked label with nothing to choose.
-    State {
-        label: String,
-        mark: MenuMark,
-    },
-    /// A disabled label heading a group (origin controls).
-    Header(String),
     Separator,
 }
 
@@ -1604,11 +1600,13 @@ fn store_menu_entries() -> Vec<SiteMenuEntry> {
 fn extension_menu_entries(
     ext_id: &ExtensionId,
     name: &str,
-    removable: bool,
+    ext: Option<&ExtensionInfo>,
+    page_url: &str,
     menu: &zendia_browser_core::modules::ExtensionActionMenu,
     index: usize,
     count: usize,
 ) -> Vec<SiteMenuEntry> {
+    let removable = !ext.is_some_and(|ext| ext.is_system);
     let mut entries = Vec::new();
     for item in &menu.items {
         if item.kind == "separator" {
@@ -1634,45 +1632,28 @@ fn extension_menu_entries(
     if !menu.items.is_empty() {
         entries.push(SiteMenuEntry::Separator);
     }
-    if let Some(controls) = &menu.origin_controls {
-        entries.push(SiteMenuEntry::Header(if controls.no_access {
-            "Extension Can\u{2019}t Read and Change Data".to_string()
-        } else {
-            "Extension Can Read and Change Data:".to_string()
-        }));
-        if !controls.no_access {
-            if controls.all_domains {
-                // Granted when it was installed, so there is nothing to choose here.
-                entries.push(SiteMenuEntry::State {
-                    label: "On All Sites".to_string(),
-                    mark: MenuMark::Radio(controls.has_access),
-                });
-            }
-            if controls.when_clicked {
-                entries.push(SiteMenuEntry::Item {
-                    label: "Only When Clicked".to_string(),
-                    icon: Some("pointer"),
-                    enabled: true,
-                    mark: MenuMark::Radio(!controls.has_access),
-                    action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetSiteAccess {
-                        extension_id: ext_id.clone(),
-                        always: false,
-                    }),
-                });
-            }
-            if controls.always_on {
-                entries.push(SiteMenuEntry::Item {
-                    label: format!("Always Allow on {}", controls.host),
-                    icon: Some("permissions"),
-                    enabled: true,
-                    mark: MenuMark::Radio(controls.has_access),
-                    action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetSiteAccess {
-                        extension_id: ext_id.clone(),
-                        always: true,
-                    }),
-                });
-            }
+    if let Some((site, current)) = site_of(page_url).zip(ext.and_then(|ext| ext.choice_on(page_url))) {
+        for choice in SiteChoice::ALL {
+            entries.push(SiteMenuEntry::Item {
+                label: choice.menu_label(&site),
+                icon: Some(choice.icon()),
+                enabled: true,
+                mark: MenuMark::Radio(choice == current),
+                action: SiteMenuAction::InvokeAndClose(Command::ExtensionSetSiteAccess {
+                    extension_id: ext_id.clone(),
+                    choice,
+                }),
+            });
         }
+    }
+    if ext.is_some_and(|ext| ext.uses_websites) {
+        entries.push(SiteMenuEntry::item(
+            "globe",
+            "Choose Websites\u{2026}",
+            SiteMenuAction::InvokeAndClose(Command::ExtensionChooseSites {
+                extension_id: ext_id.clone(),
+            }),
+        ));
         entries.push(SiteMenuEntry::Separator);
     }
     // Only the extensions that are not pinned have a tile here.
@@ -1950,8 +1931,7 @@ impl Component for SiteMenuCard {
         };
         let has_marks = self.entries.iter().any(|entry| match entry {
             SiteMenuEntry::Item { icon, mark, .. } => icon.is_some() || *mark != MenuMark::None,
-            SiteMenuEntry::State { mark, .. } => *mark != MenuMark::None,
-            SiteMenuEntry::Header(_) | SiteMenuEntry::Separator => false,
+            SiteMenuEntry::Separator => false,
         });
         let text_left = if has_marks { 32.0 } else { 12.0 };
         // Absolute children are placed from the row's content box, which is inside its padding.
@@ -2006,25 +1986,6 @@ impl Component for SiteMenuCard {
             .iter()
             .enumerate()
             .map(|(index, entry)| match entry {
-                SiteMenuEntry::State {
-                    label: label_text,
-                    mark,
-                } => rect()
-                    .key(index)
-                    .width(Size::fill())
-                    .height(Size::px(MENU_ROW_HEIGHT))
-                    .padding(Gaps::new(0.0, 12.0, 0.0, text_left))
-                    .main_align(Alignment::center())
-                    .child(
-                        label()
-                            .text(label_text.clone())
-                            .font_size(13.333)
-                            .color(text)
-                            .max_lines(1),
-                    )
-                    .child(draw_icon("globe", true))
-                    .maybe_child(draw_mark(*mark))
-                    .into_element(),
                 SiteMenuEntry::Separator => rect()
                     .key(index)
                     .width(Size::fill())
@@ -2032,20 +1993,6 @@ impl Component for SiteMenuCard {
                     .padding(Gaps::new(0.0, 0.0, 0.0, 8.0))
                     .main_align(Alignment::center())
                     .child(rect().width(Size::fill()).height(Size::px(1.0)).background(separator))
-                    .into_element(),
-                SiteMenuEntry::Header(label_text) => rect()
-                    .key(index)
-                    .width(Size::fill())
-                    .height(Size::px(MENU_ROW_HEIGHT))
-                    .padding(Gaps::new(0.0, 12.0, 0.0, text_left))
-                    .main_align(Alignment::center())
-                    .child(
-                        label()
-                            .text(label_text.clone())
-                            .font_size(13.333)
-                            .color(disabled_text)
-                            .max_lines(1),
-                    )
                     .into_element(),
                 SiteMenuEntry::Item {
                     label: label_text,
@@ -2344,6 +2291,9 @@ impl Component for SiteExtensionTile {
             .extension
             .extension_id()
             .and_then(|id| core.model().read().extension(&id).cloned());
+        let off_here = ext_info
+            .as_ref()
+            .and_then(|ext| crate::ui::extensions::sites::off_here(&core.model().read(), ext));
         let icon_color = extension_icon_color(&self.extension, &theme);
         let glyph: Element = if let Some(ext) = &ext_info
             && ext.icon_data.is_some()
@@ -2422,9 +2372,13 @@ impl Component for SiteExtensionTile {
             format!("{} (Disabled)", self.extension.name)
         } else if self.paused {
             format!("{} (Paused — ExtensionServer unavailable)", self.extension.name)
+        } else if let Some(site) = &off_here {
+            format!("{} is off on {site}", self.extension.name)
         } else {
             self.extension.name.clone()
         };
+        // The tile stays whole, as it can be pressed; the icon alone says the extension rests here.
+        let glyph = rect().opacity(if off_here.is_some() { 0.4 } else { 1.0 }).child(glyph);
 
         let border = focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
         let usable = self.usable;

@@ -1542,6 +1542,26 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "uBlock Origin's options: pin to the toolbar, manage, remove.",
             },
             GalleryStateSpec {
+                id: "off",
+                label: "Off Here",
+                description: "uBlock Origin is off on the site in front: its row says so and its icon rests.",
+            },
+            GalleryStateSpec {
+                id: "sites",
+                label: "Websites",
+                description: "The websites uBlock Origin may run on: every one but a few, with an exception under one of them.",
+            },
+            GalleryStateSpec {
+                id: "sites-only",
+                label: "Only Some Websites",
+                description: "uBlock Origin runs only on the websites listed.",
+            },
+            GalleryStateSpec {
+                id: "sites-empty",
+                label: "No Websites Yet",
+                description: "Only some websites, with none listed.",
+            },
+            GalleryStateSpec {
                 id: "paused",
                 label: "Paused",
                 description: "ExtensionServer is stopped, so extensions show as paused.",

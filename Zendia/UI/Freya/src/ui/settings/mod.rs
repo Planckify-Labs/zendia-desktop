@@ -278,6 +278,7 @@ impl Component for SettingsView {
         // Native Settings vim state (`PG-01`): `s` jump labels, `gg`/`gt`/`gT` prefix, count buffer, and statusline.
         let jump_active = use_state(|| false);
         use_provide_context(move || SettingsVimJumpContext { active: jump_active });
+        let extension_sites = crate::ui::extensions::sites::use_provide_extension_sites_state();
         let mut pending_g = use_state(|| false);
         let mut count_buf = use_state(String::new);
         let sl_awake = use_state(|| true);
@@ -328,6 +329,7 @@ impl Component for SettingsView {
                 let m = core_keys.model().peek();
                 (m.privacy.clear_dialog.open && m.privacy.clear_dialog.opened_from_settings)
                     || m.privacy.certificates_open
+                    || extension_sites.0.peek().is_some()
             };
             if modal_open {
                 return;
@@ -843,6 +845,7 @@ impl Component for SettingsView {
             .maybe_child(sl_overlay)
             .child(crate::ui::privacy::ClearDataDialogOverlay::for_settings())
             .child(crate::ui::privacy::CertificatesDialogOverlay)
+            .child(crate::ui::extensions::sites::ExtensionSitesLayer)
             .maybe_child(glass_window.then(|| crate::ui::liquid_glass::WindowGlass::new(glass_tokens)))
     }
 

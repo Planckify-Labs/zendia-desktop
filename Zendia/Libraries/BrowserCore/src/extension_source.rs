@@ -28,17 +28,8 @@ pub trait ExtensionSource: Send + Sync {
 
     /// Uninstalls an extension.
     fn remove(&self, extension_id: &ExtensionId) -> CommandResult;
-    /// The per-site access choices for `extension_id` on `url` in tab `tab` (`None` for MV2 extensions).
-    fn origin_controls(
-        &self,
-        _extension_id: &ExtensionId,
-        _tab: Option<i64>,
-        _url: &str,
-    ) -> Option<crate::modules::OriginControls> {
-        None
-    }
-    /// Sets the site access for `url`'s host: `always` for "Always Allow on <host>", otherwise "Only When Clicked".
-    fn set_site_access(&self, _extension_id: &ExtensionId, _url: &str, _always: bool) -> CommandResult {
+    /// Replaces the user's rules for the websites an extension may run on.
+    fn set_site_rules(&self, _extension_id: &ExtensionId, _rules: &crate::site_rules::SiteRules) -> CommandResult {
         Ok(())
     }
     /// Removes `extension_id` without asking, for a removal the user already confirmed in the browser's own dialog.

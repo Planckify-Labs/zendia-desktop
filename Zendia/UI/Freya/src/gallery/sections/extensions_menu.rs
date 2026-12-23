@@ -17,6 +17,7 @@ use std::sync::Arc;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
 use zendia_browser_core::modules::{ExtensionId, SAMPLE_EXTENSION_ID};
+use zendia_browser_core::site_rules::{SiteChoice, site_of};
 
 #[derive(Clone)]
 pub struct ExtensionsMenuSection {
@@ -76,6 +77,41 @@ impl Component for ExtensionsMenuSection {
                 extension_id: extension_id.clone(),
                 pinned: self.state_id == "pinned",
             });
+            let rule = |sites: &[&str], choice| {
+                core.invoke_or_log(Command::ExtensionSetSiteRule {
+                    extension_id: extension_id.clone(),
+                    sites: sites.iter().map(|site| site.to_string()).collect(),
+                    choice,
+                });
+            };
+            match self.state_id.as_str() {
+                "off" => {
+                    let url = core.model().peek().active_tab().map(|tab| tab.url.clone());
+                    if let Some(site) = url.and_then(|url| site_of(&url)) {
+                        rule(&[&site], Some(SiteChoice::Off));
+                    }
+                }
+                "sites" => {
+                    rule(&["bank.example", "google.com"], Some(SiteChoice::Off));
+                    rule(&["docs.google.com"], Some(SiteChoice::On));
+                    rule(&["shop.example"], Some(SiteChoice::Click));
+                }
+                "sites-only" | "sites-empty" => {
+                    core.invoke_or_log(Command::ExtensionSetOnlyListed {
+                        extension_id: extension_id.clone(),
+                        only_listed: true,
+                    });
+                    if self.state_id == "sites-only" {
+                        rule(&["youtube.com", "xn--mnchen-3ya.de"], None);
+                    }
+                }
+                _ => {}
+            }
+            if self.state_id.starts_with("sites") {
+                core.invoke_or_log(Command::ExtensionChooseSites {
+                    extension_id: extension_id.clone(),
+                });
+            }
             if self.state_id == "empty" {
                 core.invoke_or_log(Command::ExtensionRemove { extension_id });
             }
@@ -83,7 +119,7 @@ impl Component for ExtensionsMenuSection {
         }
 
         let panel = match self.state_id.as_str() {
-            "button" => None,
+            "button" | "sites" | "sites-only" | "sites-empty" => None,
             "row-menu" => Some(ExtensionsMenuPanel::new().row_menu(ExtensionId::new(SAMPLE_EXTENSION_ID))),
             _ => Some(ExtensionsMenuPanel::new()),
         };

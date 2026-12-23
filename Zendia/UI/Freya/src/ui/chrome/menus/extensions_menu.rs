@@ -24,14 +24,16 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
 use zendia_browser_core::modules::{ExtensionId, ExtensionInfo, service_status_in};
 use zendia_browser_core::settings::SettingsGroupId;
+use zendia_browser_core::site_rules::{SiteChoice, SiteReach, display_site, site_of};
 
 const MENU_WIDTH: f32 = 320.0;
 const ROW_HEIGHT: f32 = 52.0;
 const HEADER_HEIGHT: f32 = 40.0;
 const FOOTER_HEIGHT: f32 = 44.0;
 const EMPTY_HEIGHT: f32 = 92.0;
-const ROW_MENU_WIDTH: f32 = 196.0;
-const ROW_MENU_HEIGHT: f32 = 98.0;
+const ROW_MENU_WIDTH: f32 = 248.0;
+const ROW_MENU_ROW: f32 = 30.0;
+const ROW_MENU_SEPARATOR: f32 = 9.0;
 const MENU_MAX_HEIGHT: f32 = 480.0;
 
 /// Height the menu takes for `count` extensions, clamped to `max_height`, used to place it above or below its button.
@@ -44,17 +46,38 @@ fn menu_height(count: usize, max_height: f32) -> f32 {
     (HEADER_HEIGHT + body + FOOTER_HEIGHT + 12.0).min(max_height)
 }
 
-/// The line under an extension's name.
-fn status_line(ext: &ExtensionInfo, paused: bool) -> &'static str {
+/// The line under an extension's name, on the page at `page_url`.
+fn status_line(ext: &ExtensionInfo, paused: bool, page_url: &str) -> String {
     if !ext.enabled {
-        "Disabled"
-    } else if paused {
-        "Paused — ExtensionServer is not running"
-    } else if ext.has_site_access {
-        "Can read and change data on this site"
-    } else {
-        "Has no access to this site"
+        return "Disabled".to_string();
     }
+    if paused {
+        return "Paused — ExtensionServer is not running".to_string();
+    }
+    let on_site = |what: &str| match site_of(page_url) {
+        Some(site) => format!("{what} on {}", display_site(&site)),
+        None => what.to_string(),
+    };
+    match (ext.choice_on(page_url), ext.site_reach) {
+        (None, _) if site_of(page_url).is_none() => ext.site_rules.sentence(),
+        (None, _) => "Has no access to this site".to_string(),
+        (Some(SiteChoice::Off), _) => on_site("Off"),
+        (Some(SiteChoice::Click), _) if ext.site_clicked => on_site("Running for this visit"),
+        (Some(SiteChoice::Click), _) | (_, SiteReach::Click) => "Runs here when clicked".to_string(),
+        (Some(SiteChoice::On), _) => "Can read and change data on this site".to_string(),
+    }
+}
+
+/// How tall the "..." menu of `ext` is, used to place it.
+fn row_menu_height(ext: &ExtensionInfo, page_url: &str) -> f32 {
+    let site_rows = if ext.choice_on(page_url).is_some() { 3.0 } else { 0.0 };
+    let sites = if ext.uses_websites {
+        ROW_MENU_ROW + ROW_MENU_SEPARATOR
+    } else {
+        0.0
+    };
+    let options = if ext.options_url.is_some() { 1.0 } else { 0.0 };
+    (site_rows + options + 3.0) * ROW_MENU_ROW + sites + 8.0
 }
 
 /// Anchored, animated host for [`ExtensionsMenuPanel`], drawn by the menu layer while the menu is open.
@@ -192,10 +215,14 @@ impl Component for ExtensionsMenuPanel {
         let mut row_menu = use_state(move || initial_row_menu);
         let row_menu_anchor = use_state(|| None::<AnchorRect>);
 
-        let (extensions, paused) = {
+        let (extensions, paused, page_url) = {
             let model = core.model().read();
             let status = service_status_in(&model.services, ServiceId::ExtensionServer);
-            (model.extensions.clone(), !matches!(status, ServiceStatus::Running))
+            (
+                model.extensions.clone(),
+                !matches!(status, ServiceStatus::Running),
+                model.active_tab().map(|tab| tab.url.clone()).unwrap_or_default(),
+            )
         };
         let count = extensions.len();
         let root_size = *Platform::get().current_window().root_size.read();
@@ -291,6 +318,8 @@ impl Component for ExtensionsMenuPanel {
             .map(|(index, ext)| {
                 let row = ExtensionMenuRow {
                     ext: ext.clone(),
+                    status: status_line(ext, paused, &page_url),
+                    off_here: ext.choice_on(&page_url) == Some(SiteChoice::Off),
                     paused,
                     highlighted: *cursor.read() == Some(index),
                     menu_open: open_menu_id.as_ref() == Some(&ext.id),
@@ -344,7 +373,8 @@ impl Component for ExtensionsMenuPanel {
                 )
                 .child(MenuItemRow {
                     icon: "settings",
-                    title: "Manage extensions",
+                    title: "Manage extensions".to_string(),
+                    checked: false,
                     role: ThemeRole::Text,
                     height: 32.0,
                     on_press: EventHandler::new(move |_| {
@@ -363,7 +393,7 @@ impl Component for ExtensionsMenuPanel {
                 (*row_menu_anchor.read()).map(|anchor| {
                     let origin = anchor_popup_origin(
                         anchor,
-                        (ROW_MENU_WIDTH, ROW_MENU_HEIGHT),
+                        (ROW_MENU_WIDTH, row_menu_height(ext, &page_url)),
                         window_size,
                         PopupHorizontalAlign::End,
                         4.0,
@@ -389,7 +419,11 @@ impl Component for ExtensionsMenuPanel {
                     PopupPresence::inline(options_open)
                         .open_seq(seq)
                         .animate_on_mount(true)
-                        .child(ExtensionRowOptions { ext, row_menu }),
+                        .child(ExtensionRowOptions {
+                            ext,
+                            page_url: page_url.clone(),
+                            row_menu,
+                        }),
                 )
         });
 
@@ -427,6 +461,8 @@ impl Component for ExtensionsMenuPanel {
 #[derive(Clone, PartialEq)]
 struct ExtensionMenuRow {
     ext: ExtensionInfo,
+    status: String,
+    off_here: bool,
     paused: bool,
     highlighted: bool,
     menu_open: bool,
@@ -515,7 +551,7 @@ impl Component for ExtensionMenuRow {
             .corner_radius(CornerRadius::new_all(7.0))
             .background(theme.color(ThemeRole::SurfaceRaised))
             .center()
-            .opacity(if usable { 1.0 } else { 0.5 })
+            .opacity(if usable && !self.off_here { 1.0 } else { 0.5 })
             .child(crate::ui::extensions::ExtensionIconView::new(
                 format!("menu-ext-{}", ext.id.as_str()),
                 ext.icon.clone(),
@@ -561,7 +597,7 @@ impl Component for ExtensionMenuRow {
             .child(
                 label()
                     .width(Size::fill())
-                    .text(status_line(&ext, self.paused))
+                    .text(self.status.clone())
                     .font_size(11.0)
                     .max_lines(1)
                     .text_overflow(TextOverflow::Ellipsis)
@@ -652,30 +688,86 @@ impl Component for ExtensionMenuRow {
     }
 }
 
-/// The "..." menu of one extension: pin or unpin, manage, remove.
+/// The "..." menu of one extension: where it runs, pin or unpin, manage, remove.
 #[derive(Clone, PartialEq)]
 struct ExtensionRowOptions {
     ext: ExtensionInfo,
+    page_url: String,
     row_menu: State<Option<ExtensionId>>,
 }
 
 impl Component for ExtensionRowOptions {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let _theme = use_theme();
+        let theme = use_theme();
         let menu_state = crate::ui::chrome::menus::try_use_menu_state();
         let mut row_menu = self.row_menu;
         let id = self.ext.id.clone();
         let pinned = self.ext.pinned_to_toolbar;
+
+        let here = site_of(&self.page_url).zip(self.ext.choice_on(&self.page_url));
+        let site_rows: Vec<Element> = here.map_or_else(Vec::new, |(site, current)| {
+            SiteChoice::ALL
+                .map(|choice| {
+                    let (core, id) = (core.clone(), id.clone());
+                    MenuItemRow {
+                        icon: choice.icon(),
+                        title: choice.menu_label(&site),
+                        checked: choice == current,
+                        role: ThemeRole::Text,
+                        height: ROW_MENU_ROW,
+                        on_press: EventHandler::new(move |_| {
+                            core.invoke_or_log(Command::ExtensionSetSiteAccess {
+                                extension_id: id.clone(),
+                                choice,
+                            });
+                            row_menu.set(None);
+                        }),
+                    }
+                    .into_element()
+                })
+                .to_vec()
+        });
+        let sites = self.ext.uses_websites.then(|| {
+            let (core, id) = (core.clone(), id.clone());
+            rect()
+                .width(Size::fill())
+                .child(MenuItemRow {
+                    icon: "globe",
+                    title: "Choose Websites\u{2026}".to_string(),
+                    checked: false,
+                    role: ThemeRole::Text,
+                    height: ROW_MENU_ROW,
+                    on_press: EventHandler::new(move |_| {
+                        row_menu.set(None);
+                        core.invoke_or_log(Command::ExtensionChooseSites {
+                            extension_id: id.clone(),
+                        });
+                    }),
+                })
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .height(Size::px(ROW_MENU_SEPARATOR))
+                        .padding(Gaps::new(4.0, 6.0, 4.0, 6.0))
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .height(Size::px(1.0))
+                                .background(theme.color(ThemeRole::BorderSubtle)),
+                        ),
+                )
+        });
 
         let pin = {
             let core = core.clone();
             let id = id.clone();
             MenuItemRow {
                 icon: if pinned { "unpin" } else { "pin" },
-                title: if pinned { "Unpin from Toolbar" } else { "Pin to Toolbar" },
+                title: if pinned { "Unpin from Toolbar" } else { "Pin to Toolbar" }.to_string(),
+                checked: false,
                 role: ThemeRole::Text,
-                height: 30.0,
+                height: ROW_MENU_ROW,
                 on_press: EventHandler::new(move |_| {
                     core.invoke_or_log(Command::ExtensionSetToolbarPinned {
                         extension_id: id.clone(),
@@ -690,9 +782,10 @@ impl Component for ExtensionRowOptions {
             let id = id.clone();
             MenuItemRow {
                 icon: "sliders",
-                title: "Extension Options",
+                title: "Extension Options".to_string(),
+                checked: false,
                 role: ThemeRole::Text,
-                height: 30.0,
+                height: ROW_MENU_ROW,
                 on_press: EventHandler::new(move |_| {
                     core.invoke_or_log(Command::ExtensionOpenOptions {
                         extension_id: id.clone(),
@@ -706,9 +799,10 @@ impl Component for ExtensionRowOptions {
             let core = core.clone();
             MenuItemRow {
                 icon: "settings",
-                title: "Manage Extension",
+                title: "Manage Extension".to_string(),
+                checked: false,
                 role: ThemeRole::Text,
-                height: 30.0,
+                height: ROW_MENU_ROW,
                 on_press: EventHandler::new(move |_| {
                     manage_extensions(&core);
                     row_menu.set(None);
@@ -720,9 +814,10 @@ impl Component for ExtensionRowOptions {
             let core = core.clone();
             MenuItemRow {
                 icon: "delete",
-                title: "Remove Extension",
+                title: "Remove Extension".to_string(),
+                checked: false,
                 role: ThemeRole::Danger,
-                height: 30.0,
+                height: ROW_MENU_ROW,
                 on_press: EventHandler::new(move |_| {
                     core.invoke_or_log(Command::ExtensionRemove {
                         extension_id: id.clone(),
@@ -738,6 +833,8 @@ impl Component for ExtensionRowOptions {
                 .padding(Gaps::new_all(4.0))
                 .corner_radius(CornerRadius::new_all(8.0))
                 .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+                .children(site_rows)
+                .maybe_child(sites)
                 .child(pin)
                 .maybe_child(options)
                 .child(manage)
@@ -754,7 +851,9 @@ impl Component for ExtensionRowOptions {
 #[derive(Clone, PartialEq)]
 struct MenuItemRow {
     icon: &'static str,
-    title: &'static str,
+    title: String,
+    /// The one in force of a few, ticked at the row's end.
+    checked: bool,
     role: ThemeRole,
     height: f32,
     on_press: EventHandler<()>,
@@ -780,12 +879,13 @@ impl Component for MenuItemRow {
                 .a11y_id(a11y_id)
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::MenuItem)
-                .a11y_alt(self.title)
+                .a11y_alt(self.title.clone())
                 .width(Size::fill())
                 .height(Size::px(self.height))
                 .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
                 .corner_radius(CornerRadius::new_all(7.0))
                 .direction(Direction::Horizontal)
+                .content(Content::Flex)
                 .cross_align(Alignment::Center)
                 .spacing(10.0)
                 .background(feedback.background(Color::TRANSPARENT, hover, pressed))
@@ -798,12 +898,49 @@ impl Component for MenuItemRow {
                     on_press.call(());
                 })
                 .child(Icon::new(self.icon).size(IconSize::Regular).role(self.role))
-                .child(label().text(self.title).font_size(13.0).color(theme.color(self.role))),
+                .child(
+                    label()
+                        .width(Size::flex(1.0))
+                        .text(self.title.clone())
+                        .font_size(13.0)
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .color(theme.color(self.role)),
+                )
+                .maybe_child(
+                    self.checked
+                        .then(|| Icon::new("check").size(IconSize::Regular).role(ThemeRole::Text)),
+                ),
             Some(feedback),
         )
     }
 
     fn render_key(&self) -> DiffKey {
-        DiffKey::from(&self.title.to_string())
+        DiffKey::from(&self.title)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_says_how_the_extension_does_here() {
+        let mut ext = zendia_browser_core::modules::sample_extensions().remove(0);
+        let line = |ext: &ExtensionInfo, url: &str| status_line(ext, false, url);
+        assert_eq!(
+            line(&ext, "https://www.a.com/"),
+            "Can read and change data on this site"
+        );
+        ext.site_rules.set("a.com", SiteChoice::Off);
+        assert_eq!(line(&ext, "https://www.a.com/"), "Off on a.com");
+        assert_eq!(line(&ext, "about:newtab"), "Runs on every website except a.com");
+        ext.site_rules.set("a.com", SiteChoice::Click);
+        assert_eq!(line(&ext, "https://a.com/"), "Runs here when clicked");
+        ext.site_clicked = true;
+        assert_eq!(line(&ext, "https://a.com/"), "Running for this visit on a.com");
+        ext.site_reach = SiteReach::None;
+        assert_eq!(line(&ext, "https://a.com/"), "Has no access to this site");
+        assert_eq!(status_line(&ext, true, ""), "Paused — ExtensionServer is not running");
     }
 }

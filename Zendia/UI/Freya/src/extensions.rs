@@ -35,6 +35,7 @@ use zendia_browser_core::modules::{
     ExtensionInstallStage, ExtensionPrompt, ExtensionPromptDetail, ExtensionPromptSubject,
 };
 use zendia_browser_core::notifications::NotificationReport;
+use zendia_browser_core::site_rules::{SiteReach, SiteRules};
 use zendia_browser_core::stub::StubBackend;
 use zendia_service::{Frame, ServiceConnection, find_service_executable, spawn_service, verify_service_handshake};
 
@@ -1091,41 +1092,18 @@ impl ExtensionSource for ExtensionAdapter {
         .map_err(|e| CommandError::Failed(format!("remove_extension failed: {e}")))
     }
 
-    fn origin_controls(
+    fn set_site_rules(
         &self,
         extension_id: &ExtensionId,
-        tab: Option<i64>,
-        url: &str,
-    ) -> Option<zendia_browser_core::modules::OriginControls> {
-        let conn = self.connection().ok()?;
-        let reply = conn
-            .request_sync(
-                json!({ "op": "origin_controls", "extensionId": extension_id.as_str(), "tabId": tab, "url": url }),
-                Vec::new(),
-                Duration::from_millis(400),
-            )
-            .ok()?;
-        let data = reply.json.get("data")?;
-        let flag = |key: &str| data.get(key).and_then(Value::as_bool).unwrap_or(false);
-        data.is_object().then(|| zendia_browser_core::modules::OriginControls {
-            no_access: flag("noAccess"),
-            all_domains: flag("allDomains"),
-            when_clicked: flag("whenClicked"),
-            always_on: flag("alwaysOn"),
-            has_access: flag("hasAccess"),
-            host: data.get("host").and_then(Value::as_str).unwrap_or("").to_string(),
-        })
-    }
-
-    fn set_site_access(&self, extension_id: &ExtensionId, url: &str, always: bool) -> CommandResult {
+        rules: &zendia_browser_core::site_rules::SiteRules,
+    ) -> CommandResult {
         let conn = self.connection()?;
         conn.send_event(json!({
-            "op": "set_site_access",
+            "op": "set_site_rules",
             "extensionId": extension_id.as_str(),
-            "url": url,
-            "always": always,
+            "rules": rules.to_json(),
         }))
-        .map_err(|e| CommandError::Failed(format!("set_site_access failed: {e}")))
+        .map_err(|e| CommandError::Failed(format!("set_site_rules failed: {e}")))
     }
 
     fn remove_confirmed(&self, extension_id: &ExtensionId) -> CommandResult {
@@ -1440,8 +1418,7 @@ fn parse_ui_snapshot(snapshot: &Value) -> (Vec<ExtensionInfo>, Vec<ExtensionComm
                 .and_then(Value::as_bool)
                 .or_else(|| item.get("pinned").and_then(Value::as_bool))
                 .unwrap_or(true);
-            let site_access = item.get("siteAccess").and_then(Value::as_str).map(str::to_string);
-            let has_site_access = matches!(site_access.as_deref(), Some("granted" | "onClick"));
+            let flag = |key: &str, default: bool| item.get(key).and_then(Value::as_bool).unwrap_or(default);
             let permissions = item
                 .get("permissions")
                 .and_then(Value::as_array)
@@ -1483,8 +1460,11 @@ fn parse_ui_snapshot(snapshot: &Value) -> (Vec<ExtensionInfo>, Vec<ExtensionComm
                 pinned_to_toolbar,
                 has_action,
                 is_system,
-                has_site_access,
-                site_access,
+                site_reach: SiteReach::parse(item.get("siteReach").and_then(Value::as_str).unwrap_or("")),
+                site_clicked: flag("siteClicked", false),
+                runs_by_itself: flag("runsByItself", true),
+                site_rules: SiteRules::from_json(item.get("siteRules").unwrap_or(&Value::Null)),
+                uses_websites: flag("usesWebsites", true),
                 permissions,
                 badge_text,
                 badge_bg,

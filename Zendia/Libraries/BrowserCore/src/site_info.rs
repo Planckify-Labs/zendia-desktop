@@ -398,7 +398,6 @@ pub struct SiteExtension {
     pub name: String,
     pub icon: String,
     pub enabled: bool,
-    pub has_site_access: bool,
     pub badge_text: Option<String>,
     pub command: String,
     pub source: ContributionSource,

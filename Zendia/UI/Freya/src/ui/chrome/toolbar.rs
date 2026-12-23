@@ -529,7 +529,21 @@ impl Component for ToolbarItemView {
             (final_border, is_ex_foot, key_pointed, hint)
         };
 
+        let off_here = match &self.item.source {
+            ContributionSource::Extension { extension_id } => {
+                let model = core.model().read();
+                model
+                    .extension(&zendia_browser_core::modules::ExtensionId::new(extension_id.clone()))
+                    .and_then(|ext| crate::ui::extensions::sites::off_here(&model, ext))
+            }
+            _ => None,
+        };
         let a11y_label = dynamic_tooltip
+            .or_else(|| {
+                off_here
+                    .as_ref()
+                    .map(|site| format!("{} is off on {site}", self.item.title))
+            })
             .or_else(|| self.item.tooltip.clone())
             .unwrap_or_else(|| self.item.title.clone());
         let tooltip_shortcut = key_table
@@ -863,14 +877,16 @@ impl Component for ToolbarItemView {
                                 .animation(IconAnimation::Hover(feedback.is_hovered()))
                                 .into_element()
                         } else if let Some(ext) = &ext_info {
-                            crate::ui::extensions::ExtensionIconView::new(
-                                format!("tb-ext-{}", ext.id.as_str()),
-                                effective_icon,
-                                ext.icon_data.clone(),
-                                16.0,
-                                icon_role,
-                            )
-                            .into_element()
+                            rect()
+                                .opacity(if off_here.is_some() { 0.4 } else { 1.0 })
+                                .child(crate::ui::extensions::ExtensionIconView::new(
+                                    format!("tb-ext-{}", ext.id.as_str()),
+                                    effective_icon,
+                                    ext.icon_data.clone(),
+                                    16.0,
+                                    icon_role,
+                                ))
+                                .into_element()
                         } else {
                             // Toolbar icons change state by morphing; the agent's eyes move while it works.
                             AnimatedIcon::new(effective_icon)

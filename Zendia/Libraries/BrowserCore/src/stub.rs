@@ -1290,9 +1290,10 @@ impl StubBackend {
     /// Replaces the live extension list and registered shortcuts pushed from `ExtensionServer`.
     pub fn feed_extensions_snapshot(
         &self,
-        extensions: Vec<crate::modules::ExtensionInfo>,
+        mut extensions: Vec<crate::modules::ExtensionInfo>,
         commands: Vec<crate::modules::ExtensionCommand>,
     ) {
+        self.keep_newer_site_rules(&mut extensions);
         let (extensions_out, commands_out, contributions, amo_changed) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let prev_amo: Vec<(String, bool)> = state
@@ -7899,6 +7900,10 @@ impl BrowserCore for StubBackend {
             | Command::ExtensionMove { .. }
             | Command::ExtensionReport { .. }
             | Command::ExtensionSetSiteAccess { .. }
+            | Command::ExtensionSetSiteRule { .. }
+            | Command::ExtensionRemoveSiteRule { .. }
+            | Command::ExtensionSetOnlyListed { .. }
+            | Command::ExtensionChooseSites { .. }
             | Command::ExtensionReload { .. }
             | Command::ExtensionInstallPath { .. }
             | Command::ExtensionOpenOptions { .. }
@@ -7976,11 +7981,7 @@ impl BrowserCore for StubBackend {
                 }
             })
             .collect();
-        crate::modules::ExtensionActionMenu {
-            items,
-            origin_controls: self.extension_origin_controls(extension_id),
-            target_json,
-        }
+        crate::modules::ExtensionActionMenu { items, target_json }
     }
 
     fn commands(&self) -> Vec<CommandDescriptor> {

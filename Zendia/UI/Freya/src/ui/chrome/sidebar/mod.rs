@@ -2120,7 +2120,14 @@ impl Component for SidebarPinnedExtensionTile {
             None
         };
 
-        let tooltip = self.item.tooltip.clone().unwrap_or_else(|| self.item.title.clone());
+        let off_here = ext_info
+            .as_ref()
+            .and_then(|ext| crate::ui::extensions::sites::off_here(&core.model().read(), ext));
+        let tooltip = off_here
+            .as_ref()
+            .map(|site| format!("{} is off on {site}", self.item.title))
+            .or_else(|| self.item.tooltip.clone())
+            .unwrap_or_else(|| self.item.title.clone());
 
         let press_core = core.clone();
         let press_ext_id = ext_id.clone();
@@ -2189,12 +2196,14 @@ impl Component for SidebarPinnedExtensionTile {
                         .width(Size::px(22.0))
                         .height(Size::px(18.0))
                         .center()
-                        .child(crate::ui::extensions::ExtensionIconView::new(
-                            format!("sb-ext-{}", self.item.id.as_str()),
-                            self.item.icon.clone(),
-                            ext_info.as_ref().and_then(|e| e.icon_data.clone()),
-                            14.0,
-                            icon_role,
+                        .child(rect().opacity(if off_here.is_some() { 0.4 } else { 1.0 }).child(
+                            crate::ui::extensions::ExtensionIconView::new(
+                                format!("sb-ext-{}", self.item.id.as_str()),
+                                self.item.icon.clone(),
+                                ext_info.as_ref().and_then(|e| e.icon_data.clone()),
+                                14.0,
+                                icon_role,
+                            ),
                         ))
                         .maybe_child(badge),
                 )

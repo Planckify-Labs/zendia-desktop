@@ -62,8 +62,9 @@ public:
     // u32 LE meta_length | meta JSON {status, mime, csp} | body; empty if unhandled.
     ByteBuffer serve_resource(URL::URL const& url, StringView initiator_origin);
 
-    // JSON array of content-script programs matching a document.
-    String content_script_programs(StringView url, bool is_top_frame, bool incognito, Optional<StringView> fallback_url = {});
+    // JSON array of content-script programs matching a document. `page_url` is the URL of the page it is in, which is what
+    // the user's rules for the websites an extension runs on go by.
+    String content_script_programs(StringView url, StringView page_url, bool is_top_frame, bool incognito, Optional<i64> tab_id, Optional<StringView> fallback_url = {});
 
     struct ContextInitResult {
         bool ok { false };
@@ -74,6 +75,7 @@ public:
     };
     ContextInitResult context_init(
         StringView url,
+        StringView page_url,
         StringView origin,
         StringView bridge_key,
         bool is_top_frame,

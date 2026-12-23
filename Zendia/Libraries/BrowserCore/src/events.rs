@@ -1013,6 +1013,8 @@ pub enum ViewRequest {
     OpenDownloadProperties { download_id: DownloadId },
     /// Ask for the password of a download's archive.
     OpenArchivePassword { download_id: DownloadId },
+    /// Show the sheet with the websites an extension may run on.
+    OpenExtensionSites { extension_id: crate::modules::ExtensionId },
     /// Show the link grabber.
     OpenGrabber,
     /// Gather links from the current page into the grabber (`page`, `selection`, `images`, `media`).

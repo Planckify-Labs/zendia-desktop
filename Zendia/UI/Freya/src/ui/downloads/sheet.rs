@@ -176,6 +176,8 @@ pub fn tile_row() -> Rect {
 #[derive(Clone, PartialEq)]
 pub struct SheetHead {
     icon: String,
+    /// Shown in place of the icon's disc.
+    mark: Option<Element>,
     tone: DiscTone,
     active: bool,
     title: String,
@@ -192,6 +194,7 @@ impl SheetHead {
     ) -> Self {
         Self {
             icon: icon.into(),
+            mark: None,
             tone: DiscTone::Off,
             active: false,
             title: title.into(),
@@ -202,6 +205,12 @@ impl SheetHead {
 
     pub fn tone(mut self, tone: DiscTone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// The panel is about something with a picture of its own, 46 across.
+    pub fn mark(mut self, mark: impl IntoElement) -> Self {
+        self.mark = Some(mark.into_element());
         self
     }
 
@@ -223,13 +232,14 @@ impl Component for SheetHead {
             .cross_align(Alignment::center())
             .spacing(12.0)
             .padding(Gaps::new(4.0, 4.0, 6.0, 4.0))
-            .child(
+            .child(self.mark.clone().unwrap_or_else(|| {
                 IconDisc::new(self.icon.clone())
                     .size(46.0)
                     .icon_size(IconSize::Large)
                     .tone(self.tone)
-                    .active(self.active),
-            )
+                    .active(self.active)
+                    .into_element()
+            }))
             .child(
                 rect()
                     .width(Size::flex(1.0))

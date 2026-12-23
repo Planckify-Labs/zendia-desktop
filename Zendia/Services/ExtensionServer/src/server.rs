@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use webext::bus::ContextInfo;
-use webext::content_scripts::{Target, matching_content_scripts_json};
+use webext::content_scripts::{self, Target, matching_content_scripts};
 use webext::dispatch::{Dispatcher, InstallOptions};
 use webext::host::{ApiCall, ApiError, ContextKind, ErrorKind, ExtensionHost, Reply};
 use webext::loader::{Files, load_extension};
@@ -683,12 +683,8 @@ impl ServerState {
                     })));
                 }
             }
-            "origin_controls" => {
-                let result = self.dispatcher.host_event("originControls", &frame.json);
-                self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, result));
-            }
-            "set_site_access" => {
-                let _ = self.dispatcher.host_event("setSiteAccess", &frame.json);
+            "set_site_rules" => {
+                let _ = self.dispatcher.host_event("setSiteRules", &frame.json);
                 self.shared.borrow_mut().ui_dirty = true;
             }
             "set_action_pinned" => {
@@ -1011,18 +1007,12 @@ impl ServerState {
                 self.shared.borrow_mut().send_hub(&reply);
             }
             "content_script_programs" => {
-                let url = frame.json.get("url").and_then(Value::as_str).unwrap_or("");
-                let is_top_frame = frame.json.get("isTopFrame").and_then(Value::as_bool).unwrap_or(true);
+                let target = document_of(&frame.json);
                 let incognito = frame.json.get("incognito").and_then(Value::as_bool).unwrap_or(false);
-                let fallback_url = frame
-                    .json
-                    .get("fallbackUrl")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty());
-                let programs = if self.dispatcher.extension_for_url(url).is_some() {
+                let programs = if self.dispatcher.extension_for_url(target.url).is_some() {
                     Value::Array(Vec::new())
                 } else {
-                    let mut list = self.dispatcher.content_script_programs(url, is_top_frame, fallback_url);
+                    let mut list = self.dispatcher.content_script_programs_in(&target);
                     if let Some(arr) = list.as_array_mut() {
                         arr.retain(|entry| {
                             let ext_id = entry.get("extensionId").and_then(Value::as_str).unwrap_or("");
@@ -1179,15 +1169,10 @@ impl ServerState {
         let url = req.get("url").and_then(Value::as_str).unwrap_or("");
         let origin = req.get("origin").and_then(Value::as_str).unwrap_or("");
         let bridge_key = req.get("bridgeKey").and_then(Value::as_str).unwrap_or("");
-        let is_top_frame = req.get("isTopFrame").and_then(Value::as_bool).unwrap_or(true);
         let frame_id_num = req.get("frameId").and_then(Value::as_i64).unwrap_or(0);
         let tab_id = req.get("tabId").and_then(Value::as_i64);
         let is_popup = req.get("isPopup").and_then(Value::as_bool).unwrap_or(false);
         let has_injection_grant = req.get("hasInjectionGrant").and_then(Value::as_bool).unwrap_or(false);
-        let fallback_url = req
-            .get("fallbackUrl")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
 
         if bridge_key == STORE_BRIDGE_KEY {
             let store = store_for_url(url);
@@ -1247,18 +1232,20 @@ impl ServerState {
             if self.disabled_ids.contains(&ext_id) || origin_ext.is_some() {
                 return Frame::response_ok(frame_id, json!({ "ok": false }));
             }
-            let target = Target {
-                url,
-                is_top_frame,
-                fallback_url,
-            };
-            let matches = self
+            let target = document_of(req);
+            let (matches, allowed) = self
                 .dispatcher
-                .with_extension(&ext_id, |e| matching_content_scripts_json(&e.manifest, &target))
-                .and_then(|v| v.as_array().map(|a| !a.is_empty()))
-                .unwrap_or(false);
+                .with_extension(&ext_id, |e| {
+                    let matches = !matching_content_scripts(&e.manifest, &target).is_empty();
+                    (matches, content_scripts::rules_allow(&e.permissions, &target))
+                })
+                .unwrap_or_default();
             if !has_injection_grant && !matches {
                 return Frame::response_ok(frame_id, json!({ "ok": false, "misbehaved": true }));
+            }
+            // The page did nothing wrong: the user may have just taken the site from the extension.
+            if !has_injection_grant && !allowed {
+                return Frame::response_ok(frame_id, json!({ "ok": false }));
             }
             (ext_id, ContextKind::ContentScript)
         };
@@ -2347,6 +2334,17 @@ impl ServerState {
         }
 
         None
+    }
+}
+
+/// The document a Hub request is about, for what runs in it.
+fn document_of(req: &Value) -> Target<'_> {
+    let text = |key: &str| req.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let is_top_frame = req.get("isTopFrame").and_then(Value::as_bool).unwrap_or(true);
+    Target {
+        page_url: text("pageUrl"),
+        tab_id: req.get("tabId").and_then(Value::as_i64),
+        ..Target::new(text("url").unwrap_or(""), is_top_frame, text("fallbackUrl"))
     }
 }
 

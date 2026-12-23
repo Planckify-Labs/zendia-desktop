@@ -11,6 +11,7 @@ pub mod icon;
 pub mod install;
 pub mod popup;
 pub mod prompt;
+pub mod sites;
 
 pub use icon::ExtensionIconView;
 pub use install::ExtensionInstallCard;

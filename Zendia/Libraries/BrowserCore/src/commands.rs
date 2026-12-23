@@ -2188,11 +2188,31 @@ pub enum Command {
     ExtensionReport {
         extension_id: ExtensionId,
     },
-    /// Sets an extension's access to the active page's site: `always` ("Always Allow on <host>") or only when its
-    /// button is clicked.
+    /// Sets whether an extension runs on the active page's site: always, only when its button is clicked, or never.
     ExtensionSetSiteAccess {
         extension_id: ExtensionId,
-        always: bool,
+        choice: crate::site_rules::SiteChoice,
+    },
+    /// Sets whether an extension runs on `sites`, named as `site_rules::parse_sites` does. Without a `choice` they join
+    /// its list: the sites it is kept off, or the only ones it runs on.
+    ExtensionSetSiteRule {
+        extension_id: ExtensionId,
+        sites: Vec<String>,
+        choice: Option<crate::site_rules::SiteChoice>,
+    },
+    /// Takes a site out of an extension's list.
+    ExtensionRemoveSiteRule {
+        extension_id: ExtensionId,
+        site: String,
+    },
+    /// Runs an extension only on the sites in its list, or on every site but those.
+    ExtensionSetOnlyListed {
+        extension_id: ExtensionId,
+        only_listed: bool,
+    },
+    /// Opens the sheet with the websites an extension may run on.
+    ExtensionChooseSites {
+        extension_id: ExtensionId,
     },
     /// Reloads an installed WebExtension.
     ExtensionReload {
@@ -3117,6 +3137,10 @@ impl Command {
             Self::ExtensionMove { .. } => "extension.move",
             Self::ExtensionReport { .. } => "extension.report",
             Self::ExtensionSetSiteAccess { .. } => "extension.set_site_access",
+            Self::ExtensionSetSiteRule { .. } => "extension.set_site_rule",
+            Self::ExtensionRemoveSiteRule { .. } => "extension.remove_site_rule",
+            Self::ExtensionSetOnlyListed { .. } => "extension.set_only_listed",
+            Self::ExtensionChooseSites { .. } => "extension.choose_sites",
             Self::ExtensionReload { .. } => "extension.reload",
             Self::ExtensionInstallPath { .. } => "extension.install_path",
             Self::ExtensionOpenOptions { .. } => "extension.open_options",
