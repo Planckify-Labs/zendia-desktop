@@ -256,10 +256,6 @@ void PageClient::visit_edges(GC::Cell::Visitor& visitor)
         visitor.visit(range.value);
     for (auto& promise : m_pending_delete_all_cookies_promises)
         visitor.visit(promise.value);
-    for (auto& world_list : m_embedder_worlds) {
-        for (auto& world : world_list.value)
-            visitor.visit(world);
-    }
     m_pending_dom_mutations.for_each([&](auto& pending_mutation) {
         visitor.visit(pending_mutation.target);
     });
@@ -3288,7 +3284,7 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
     }
 
     auto world = Web::Internals::ExtensionWorld::create(window, world_name);
-    worlds.append(world);
+    worlds.append(*world);
 
     auto& realm = world->realm();
     auto post_fn = JS::NativeFunction::create(

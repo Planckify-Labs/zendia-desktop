@@ -73,6 +73,7 @@ GC::Ref<ExtensionWorld> ExtensionWorld::create(HTML::Window& window, String exte
     // a WindowProxy of its own, and the window's settings object (Bindings::realm_execution_context_of_wrapper_world_for_window).
     auto execution_context = Bindings::realm_execution_context_of_wrapper_world_for_window(window, *wrapper_world);
     auto world = GC::Heap::the().allocate<ExtensionWorld>(window, move(extension_id), *wrapper_world, execution_context);
+    worlds_by_realm().remove_all_matching([](auto const&, auto const& known_world) { return !known_world; });
     worlds_by_realm().set(&world->realm(), *world);
     return world;
 }

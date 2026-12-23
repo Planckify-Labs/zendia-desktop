@@ -10,6 +10,9 @@ Ladybird's own test pages, and fails if a page crashes. `Zendia/Meta/zendia.py b
 a few seconds. After a merge with upstream, or a change to style sheets, fonts or the event loop in LibWeb, run
 `Zendia/Meta/zendia.py check-engine --full`, which goes through every crash page and the CSS text tests.
 
+`Engine/frames.py PREFIX` opens and removes 60 frames in an installed Zendia on a hidden desktop, and fails if their
+documents stay in memory. Run it after changing `PageClient`'s embedder worlds or `ExtensionWorld`, and after a merge.
+
 ## Extensions
 
 - `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,

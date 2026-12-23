@@ -569,8 +569,11 @@ private:
         RefPtr<Core::Timer> timeout;
     };
 
-    // Cached isolated worlds per window for Zendia's generic embedder channel (e.g. "zendia-automation").
-    HashMap<String, Vector<GC::Ptr<Web::Internals::ExtensionWorld>>> m_embedder_worlds;
+    // Isolated worlds per window for Zendia's generic embedder channel (e.g. "zendia-automation").
+    // NB: These are weak because a world keeps its window alive, and with it the document. The window keeps its worlds
+    //     alive: its principal realm holds their realms, whose globals have functions that hold the world (see
+    //     ensure_embedder_world()).
+    HashMap<String, Vector<GC::Weak<Web::Internals::ExtensionWorld>>> m_embedder_worlds;
     HashMap<u64, PendingEmbedderFrameEval> m_pending_embedder_frame_evals;
     u64 m_next_embedder_frame_request_id { 1 };
 };
