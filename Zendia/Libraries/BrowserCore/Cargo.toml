@@ -48,6 +48,10 @@ zendia-service = { workspace = true }
 zendia-sync-protocol = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# When the user went idle, for extensions (`idle.rs`): from the compositor on Wayland, from the server on X11.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = { version = "0.13", features = ["screensaver"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "tokio"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -68,8 +72,11 @@ windows-sys = { version = "0.60", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Registry",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

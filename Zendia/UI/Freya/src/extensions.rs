@@ -10,6 +10,8 @@
 //! passed straight to Ladybird's Hub via `HubServer::connect_embedder_channel("extensions", fd)` so WebContent's
 //! synchronous extension seams bypass the UI thread completely.
 
+use crate::extension_bookmarks::{self, bookmarks_state};
+use crate::extension_notifications::{ExtensionNotifications, notification_from};
 use crate::hub::{self, startup};
 use crate::hub_adapter::HubTabAdapter;
 use base64::Engine as _;
@@ -19,18 +21,20 @@ use libipc_rust::wire::{File, Utf8String};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
 use zendia_browser_core::contributions::ContributionId;
 use zendia_browser_core::extension_source::ExtensionSource;
 use zendia_browser_core::history::HistoryClearRange;
+use zendia_browser_core::idle::{IdleReport, IdleWatcher};
 use zendia_browser_core::model::{BrowserModel, ServiceStatus, Tab, TabId, TabKind, TabMoveTarget, WindowId};
 use zendia_browser_core::modules::{
     ExtensionCommand, ExtensionContextMenuItem, ExtensionIcon, ExtensionId, ExtensionInfo, ExtensionInstall,
     ExtensionInstallStage, ExtensionPrompt, ExtensionPromptDetail, ExtensionPromptSubject,
 };
+use zendia_browser_core::notifications::NotificationReport;
 use zendia_browser_core::stub::StubBackend;
 use zendia_service::{Frame, ServiceConnection, find_service_executable, spawn_service, verify_service_handshake};
 
@@ -84,6 +88,9 @@ pub struct ExtensionAdapter {
     rx_ui: async_channel::Receiver<ExtensionUiEvent>,
     live: Mutex<LiveService>,
     startup_network_ready: Arc<(Mutex<bool>, Condvar)>,
+    notifications: Mutex<ExtensionNotifications>,
+    /// Watches for idle time, from the first extension that wants to know on.
+    idle: OnceLock<IdleWatcher>,
 }
 
 impl ExtensionAdapter {
@@ -101,6 +108,8 @@ impl ExtensionAdapter {
                 generation: 0,
             }),
             startup_network_ready: Arc::new((Mutex::new(false), Condvar::new())),
+            notifications: Mutex::new(ExtensionNotifications::default()),
+            idle: OnceLock::new(),
         })
     }
 
@@ -224,6 +233,7 @@ impl ExtensionAdapter {
             "locale": startup_info.locale,
             "loadExtensions": startup_info.load_extensions,
             "autoAcceptPrompts": startup_info.auto_accept_extension_prompts,
+            "bookmarks": bookmarks_state(&self.core),
         });
         if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
             let reason = format!("ExtensionServer init failed: {err}");
@@ -328,6 +338,9 @@ impl ExtensionAdapter {
             }
         };
         if should_notify {
+            if let Some(idle) = self.idle.get() {
+                idle.watch_intervals(Vec::new());
+            }
             self.signal_startup_network_ready();
             let reason = "ExtensionServer process exited unexpectedly".to_string();
             self.core.feed_extension_prompt(None);
@@ -340,7 +353,39 @@ impl ExtensionAdapter {
         }
     }
 
-    fn on_service_event(&self, frame: Frame) {
+    fn notifications(&self) -> MutexGuard<'_, ExtensionNotifications> {
+        self.notifications.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Closes the notifications of extensions that were turned off or removed.
+    fn close_notifications_left_behind(&self, extensions: &[ExtensionInfo]) {
+        let runs = |id: &str| extensions.iter().any(|e| e.enabled && e.id.as_str() == id);
+        let left_behind = self.notifications().left_behind(runs);
+        for id in left_behind {
+            self.core.feed_notification_close(id);
+        }
+    }
+
+    fn watch_idle(self: &Arc<Self>, intervals: Vec<u64>) {
+        if intervals.is_empty() && self.idle.get().is_none() {
+            return;
+        }
+        let watcher = self.idle.get_or_init(|| {
+            let adapter = Arc::downgrade(self);
+            IdleWatcher::new(Arc::new(move |report: IdleReport| {
+                if let Some(conn) = adapter.upgrade().and_then(|adapter| adapter.connection().ok()) {
+                    let _ = conn.send_event(json!({
+                        "op": "idle_state",
+                        "idleSeconds": report.idle_seconds,
+                        "locked": report.locked,
+                    }));
+                }
+            }))
+        });
+        watcher.watch_intervals(intervals);
+    }
+
+    fn on_service_event(self: &Arc<Self>, frame: Frame) {
         let Some(op) = frame.op() else {
             return;
         };
@@ -351,8 +396,13 @@ impl ExtensionAdapter {
             "ui_state" => {
                 if let Some(snapshot) = frame.json.get("snapshot") {
                     let (extensions, commands) = parse_ui_snapshot(snapshot);
+                    self.close_notifications_left_behind(&extensions);
                     self.core.feed_extensions_snapshot(extensions, commands);
                 }
+            }
+            "idle_interest" => {
+                let intervals = frame.json.get("intervals").and_then(Value::as_array);
+                self.watch_idle(intervals.into_iter().flatten().filter_map(Value::as_u64).collect());
             }
             "prompt" => {
                 let token = frame.json.get("token").and_then(Value::as_u64).unwrap_or(0);
@@ -555,6 +605,16 @@ impl ExtensionAdapter {
             "op": "browser_state",
             "state": state,
         }));
+    }
+
+    /// Pushes the user's bookmarks, which `ExtensionServer` compares with the last ones to tell extensions what changed.
+    ///
+    /// NB: Only from the UI thread, where the `host.bookmarks.*` calls run too: their answers then always arrive before
+    ///     a state that holds what they did.
+    pub fn push_bookmarks(&self) {
+        if let Ok(conn) = self.connection() {
+            let _ = conn.send_event(json!({ "op": "bookmarks_state", "state": bookmarks_state(&self.core) }));
+        }
     }
 
     fn build_browser_state_json(&self) -> Value {
@@ -895,45 +955,29 @@ impl ExtensionAdapter {
                 });
                 Ok(Value::Null)
             }
-            "host.bookmarks.get" | "host.bookmarks.getTree" | "host.bookmarks.search" => {
-                let query = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                let items: Vec<Value> = self
+            _ if function.starts_with("host.bookmarks.") => extension_bookmarks::host_call(&self.core, function, args),
+            "host.notifications.show" => {
+                let name = args.get("notificationId").and_then(Value::as_str).unwrap_or("");
+                let info = self
                     .core
                     .model()
-                    .bookmarks
-                    .iter()
-                    .filter(|b| {
-                        query.is_empty()
-                            || b.url.to_ascii_lowercase().contains(&query)
-                            || b.title.to_ascii_lowercase().contains(&query)
-                    })
-                    .map(|b| {
-                        json!({
-                            "id": b.id.0.to_string(),
-                            "parentId": "1",
-                            "title": b.title,
-                            "url": b.url,
-                        })
-                    })
-                    .collect();
-                if function == "host.bookmarks.getTree" {
-                    Ok(json!([{
-                        "id": "0",
-                        "title": "",
-                        "children": [{
-                            "id": "1",
-                            "parentId": "0",
-                            "title": "Bookmarks",
-                            "children": items,
-                        }]
-                    }]))
-                } else {
-                    Ok(Value::Array(items))
+                    .extension(&ExtensionId::new(extension_id.to_string()))
+                    .cloned()
+                    .ok_or("the extension is not installed")?;
+                let (id, replaces) = self.notifications().add(extension_id, name);
+                // An icon from elsewhere (a web address) is not fetched: the extension's own stands in.
+                let icon = parse_icon_data(args.get("icon")).or(info.icon_data);
+                self.core
+                    .feed_notification_show(notification_from(args, id, replaces, &info.name, icon.as_ref()));
+                Ok(Value::Null)
+            }
+            "host.notifications.clear" => {
+                let name = args.get("notificationId").and_then(Value::as_str).unwrap_or("");
+                let id = self.notifications().find(extension_id, name);
+                if let Some(id) = id {
+                    self.core.feed_notification_close(id);
                 }
+                Ok(Value::Null)
             }
             "host.search.query" => {
                 let text = args.get("text").and_then(Value::as_str).unwrap_or("");
@@ -971,6 +1015,16 @@ impl Drop for ExtensionAdapter {
 }
 
 impl ExtensionSource for ExtensionAdapter {
+    fn notification_event(&self, id: u64, event: NotificationReport) {
+        let event = self.notifications().event(id, event);
+        if let Some(mut event) = event
+            && let Ok(conn) = self.connection()
+        {
+            event["op"] = json!("notification_event");
+            let _ = conn.send_event(event);
+        }
+    }
+
     fn invoke_action(&self, extension_id: &ExtensionId) -> CommandResult {
         let conn = self.connection()?;
         let active_tab = self.core.model().active_tab.map(|t| self.extension_tab_id_of(t));

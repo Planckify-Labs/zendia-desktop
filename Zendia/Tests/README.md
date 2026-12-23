@@ -12,6 +12,12 @@ command running end to end. Tests of a single crate stay in that crate. The cgx-
   `UI/Freya/src/extensions.rs`, tab views in `hub_adapter.rs`, or cgx-webext. Build every binary first
   (`cargo build --release --workspace --bins`): `zendia` runs the `zendia-extension-server` beside it.
 
+- `Extensions/browser-events/run.py`: a test extension reads and changes the user's bookmarks, shows notifications and
+  presses their buttons, opens an offscreen page, and waits for cookie changes, a bookmark the user adds and idle time.
+  It plays the user through XTEST and takes about a minute. Run it after changing `extension_bookmarks.rs`,
+  `extension_notifications.rs`, `idle.rs` in BrowserCore, or the cookie and offscreen parts of LibWebView's
+  `EmbedderExtensionBridge.cpp`.
+
 ## Performance
 
 `Performance/perf.py` measures start-up, UI response, smoothness, pages, memory, idle use, Speedometer and size on a hidden

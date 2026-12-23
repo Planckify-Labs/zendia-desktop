@@ -28,6 +28,24 @@ pub enum NotificationDirection {
     Rtl,
 }
 
+/// The ids of extensions' notifications start here; the engine counts those of pages up from 1.
+pub const EXTENSION_NOTIFICATION_IDS: u64 = 1 << 62;
+
+/// Whether an extension showed notification `id`, rather than a page.
+pub fn is_from_extension(id: u64) -> bool {
+    id >= EXTENSION_NOTIFICATION_IDS
+}
+
+/// What became of a notification, for the page or the extension that showed it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationReport {
+    Shown,
+    Failed,
+    Clicked,
+    ButtonClicked(u32),
+    Closed { by_user: bool },
+}
+
 /// How a web notification is currently being presented (or held).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationDelivery {
@@ -58,6 +76,8 @@ pub struct WebNotification {
     pub renotify: bool,
     /// Site or notification icon in straight RGBA.
     pub icon: Option<FaviconImage>,
+    /// The labels of its buttons, which only an extension's notification has.
+    pub buttons: Vec<String>,
     pub delivery: NotificationDelivery,
 }
 
@@ -67,6 +87,7 @@ pub enum NotificationBackendEvent {
     Shown(u64),
     Failed(u64),
     Clicked(u64),
+    ButtonClicked { id: u64, button: u32 },
     Closed { id: u64, by_user: bool },
 }
 
@@ -243,6 +264,20 @@ pub fn escape_freedesktop_markup(text: &str) -> String {
     out
 }
 
+/// The action of a notification's button, before its index.
+const BUTTON_ACTION_PREFIX: &str = "button-";
+
+/// What pressing `action` of notification `id` means: one of its buttons, else the notification itself.
+fn action_event(id: u64, action: &str) -> NotificationBackendEvent {
+    match action
+        .strip_prefix(BUTTON_ACTION_PREFIX)
+        .and_then(|index| index.parse().ok())
+    {
+        Some(button) => NotificationBackendEvent::ButtonClicked { id, button },
+        None => NotificationBackendEvent::Clicked(id),
+    }
+}
+
 /// Builds freedesktop `Notify` arguments matching upstream `NotificationFreedesktopArguments.cpp`.
 pub fn build_freedesktop_notify_args(
     notification: &WebNotification,
@@ -279,11 +314,13 @@ pub fn build_freedesktop_notify_args(
         )
     };
 
-    let actions = if capabilities.actions {
-        vec!["default".to_string(), "Activate".to_string()]
-    } else {
-        Vec::new()
-    };
+    let mut actions = Vec::new();
+    if capabilities.actions {
+        actions.extend(["default".to_string(), "Activate".to_string()]);
+        for (index, label) in notification.buttons.iter().enumerate() {
+            actions.extend([format!("{BUTTON_ACTION_PREFIX}{index}"), label.clone()]);
+        }
+    }
 
     let sticky = notification.require_interaction;
     let quiet_replacement = notification.replaces.is_some() && !notification.renotify;
@@ -601,8 +638,23 @@ mod windows {
                 format!("<text placement=\"attribution\">{attr}</text>")
             };
 
+            let buttons: String = notification
+                .buttons
+                .iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    let label = xml_escape(label);
+                    format!("<action content=\"{label}\" arguments=\"{BUTTON_ACTION_PREFIX}{index}\"/>")
+                })
+                .collect();
+            let actions_xml = if buttons.is_empty() {
+                String::new()
+            } else {
+                format!("<actions>{buttons}</actions>")
+            };
+
             let xml = format!(
-                "<toast{scenario}><visual><binding template=\"ToastGeneric\">{image_xml}<text>{title}</text><text>{body}</text>{attr_xml}</binding></visual>{audio}</toast>"
+                "<toast{scenario}><visual><binding template=\"ToastGeneric\">{image_xml}<text>{title}</text><text>{body}</text>{attr_xml}</binding></visual>{actions_xml}{audio}</toast>"
             );
             let xml_ps = xml.replace('\'', "''");
             let ps = format!(
@@ -614,7 +666,7 @@ mod windows {
                  $t.Tag = '{tag}'; $t.Group = '{TOAST_GROUP}'; \
                  $done = [System.Threading.ManualResetEventSlim]::new($false); \
                  $script:evt = 'CLOSED_APP'; \
-                 $t.add_Activated({{ $script:evt = 'CLICKED'; $done.Set() }}); \
+                 $t.add_Activated({{ param($s,$e); $script:evt = 'CLICKED'; try {{ $a = ([Windows.UI.Notifications.ToastActivatedEventArgs, Windows.UI.Notifications, ContentType = WindowsRuntime]$e).Arguments; if ($a) {{ $script:evt = 'CLICKED ' + $a }} }} catch {{ }}; $done.Set() }}); \
                  $t.add_Dismissed({{ param($s,$e); if ($e.Reason -eq [Windows.UI.Notifications.ToastDismissalReason]::UserCanceled) {{ $script:evt = 'CLOSED_USER' }} else {{ $script:evt = 'CLOSED_APP' }}; $done.Set() }}); \
                  $t.add_Failed({{ $script:evt = 'FAILED'; $done.Set() }}); \
                  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{AUMID}').Show($t); \
@@ -645,7 +697,11 @@ mod windows {
                                 "CLOSED_USER" => callback(NotificationBackendEvent::Closed { id, by_user: true }),
                                 "CLOSED_APP" => callback(NotificationBackendEvent::Closed { id, by_user: false }),
                                 "FAILED" => callback(NotificationBackendEvent::Failed(id)),
-                                _ => {}
+                                other => {
+                                    if let Some(action) = other.strip_prefix("CLICKED ") {
+                                        callback(action_event(id, action));
+                                    }
+                                }
                             }
                         }
                         let _ = child.wait();
@@ -899,7 +955,7 @@ mod linux {
 
         match member.as_str() {
             "ActionInvoked" => {
-                let Ok((daemon_id, _action)) = msg.body().deserialize::<(u32, String)>() else {
+                let Ok((daemon_id, action)) = msg.body().deserialize::<(u32, String)>() else {
                     return;
                 };
                 let id = {
@@ -910,7 +966,7 @@ mod linux {
                     guard.id_for_daemon_id.get(&daemon_id).copied()
                 };
                 if let Some(id) = id {
-                    callback(NotificationBackendEvent::Clicked(id));
+                    callback(action_event(id, &action));
                 }
             }
             "NotificationClosed" => {
@@ -973,8 +1029,28 @@ mod tests {
             require_interaction: false,
             renotify: false,
             icon: None,
+            buttons: Vec::new(),
             delivery: NotificationDelivery::System,
         }
+    }
+
+    #[test]
+    fn buttons_become_actions_and_their_presses_come_back() {
+        let mut notification = sample(1, "Update");
+        notification.buttons = vec!["Install".into(), "Later".into()];
+        let with_actions = FreedesktopCapabilities::from_names(["body", "actions"]);
+        let args = build_freedesktop_notify_args(&notification, with_actions, 0);
+        assert_eq!(
+            args.actions,
+            ["default", "Activate", "button-0", "Install", "button-1", "Later"]
+        );
+        assert_eq!(
+            action_event(1, "button-1"),
+            NotificationBackendEvent::ButtonClicked { id: 1, button: 1 }
+        );
+        assert_eq!(action_event(1, "default"), NotificationBackendEvent::Clicked(1));
+        let without = build_freedesktop_notify_args(&notification, FreedesktopCapabilities::default(), 0);
+        assert!(without.actions.is_empty());
     }
 
     #[test]

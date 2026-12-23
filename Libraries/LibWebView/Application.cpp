@@ -2016,6 +2016,9 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
         if (!current || current->cookie_jar.ptr() != jar)
             return;
         ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::Yes);
+        // Zendia: the extensions of the ExtensionServer hear of it too.
+        if (auto* bridge = extension_bridge())
+            bridge->cookie_did_change(cookie, change, IsPrivate::Yes);
     });
     session->permission_manager = PermissionManager::create_for_private_session(*the().m_default_session->permission_manager);
     session->permission_manager->register_observer(*the().m_permission_manager_observer);
@@ -3210,6 +3213,9 @@ ErrorOr<void> Application::launch_services()
 
     m_default_session->cookie_jar->set_on_cookie_change([](HTTP::Cookie::Cookie const& cookie, CookieChange change) {
         ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::No);
+        // Zendia: the extensions of the ExtensionServer hear of it too.
+        if (auto* bridge = extension_bridge())
+            bridge->cookie_did_change(cookie, change, IsPrivate::No);
     });
 
     m_default_session->blob_url_store = make<BlobURLStore>();

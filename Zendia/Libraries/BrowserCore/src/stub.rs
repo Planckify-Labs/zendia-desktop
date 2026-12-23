@@ -46,6 +46,7 @@ use std::sync::{Arc, Mutex};
 
 mod agent;
 mod archives;
+mod bookmark_changes;
 mod chrome_actions;
 mod debrid;
 mod default_browser;
@@ -3137,7 +3138,8 @@ impl StubBackend {
         Ok(())
     }
 
-    fn handle_bookmark_folder_remove(&self, folder_id: u64) -> CommandResult {
+    /// Removes a folder with all that is in it; `with_toast` offers the user to undo it.
+    pub fn remove_bookmark_folder(&self, folder_id: u64, with_toast: bool) -> CommandResult {
         let (urls, title, count) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(folder) = state.model.bookmark_folders.iter().find(|f| f.id == folder_id) else {
@@ -3208,41 +3210,14 @@ impl StubBackend {
             (urls, title, count)
         };
         self.publish_bookmarks(&urls, true);
+        if !with_toast {
+            return Ok(());
+        }
         self.show_undo_toast(match count {
             0 => format!("Removed \u{201c}{title}\u{201d}"),
             1 => format!("Removed \u{201c}{title}\u{201d} and its bookmark"),
             n => format!("Removed \u{201c}{title}\u{201d} and its {n} bookmarks"),
         });
-        Ok(())
-    }
-
-    fn handle_bookmark_folder_create(&self, parent: u64, title: String) -> CommandResult {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            if !state.model.bookmark_folders.iter().any(|f| f.id == parent) {
-                return Err(CommandError::InvalidArgument {
-                    command: "bookmark.folder.create".to_string(),
-                    message: format!("unknown parent folder {parent}"),
-                });
-            }
-            let id = state
-                .model
-                .bookmark_folders
-                .iter()
-                .map(|f| f.id)
-                .max()
-                .unwrap_or(3)
-                .max(3)
-                + 1;
-            state.model.bookmark_folders.push(crate::model::BookmarkFolder {
-                id,
-                title,
-                parent: Some(parent),
-            });
-            state.sync_ids.mark_bookmark_folder_changed(id);
-            Self::save_sync_ids_locked(&state);
-        }
-        self.publish_bookmarks(&[], true);
         Ok(())
     }
 
@@ -7187,6 +7162,7 @@ impl BrowserCore for StubBackend {
                 state,
             } => self.handle_site_permission_set(origin, permission, state),
             command @ (Command::NotificationClick { .. }
+            | Command::NotificationButtonClick { .. }
             | Command::WebNotificationDismiss { .. }
             | Command::NotificationFocusTab { .. }
             | Command::NotificationOpenUrl { .. }
@@ -7279,8 +7255,10 @@ impl BrowserCore for StubBackend {
             } => self.handle_bookmark_move(bookmark_id, folder_id, before),
             Command::BookmarkRestore => self.handle_bookmark_restore(),
             Command::BookmarkFolderRename { folder_id, title } => self.handle_bookmark_folder_rename(folder_id, title),
-            Command::BookmarkFolderRemove { folder_id } => self.handle_bookmark_folder_remove(folder_id),
-            Command::BookmarkFolderCreate { parent, title } => self.handle_bookmark_folder_create(parent, title),
+            Command::BookmarkFolderRemove { folder_id } => self.remove_bookmark_folder(folder_id, true),
+            Command::BookmarkFolderCreate { parent, title } => {
+                self.add_bookmark_folder(parent, None, title).map(|_| ())
+            }
             Command::SiteGetExtensions { store } => {
                 let url = store.url();
                 let open_tab = {

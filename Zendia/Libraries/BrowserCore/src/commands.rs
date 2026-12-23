@@ -328,6 +328,11 @@ pub enum Command {
     NotificationClick {
         id: u64,
     },
+    /// User pressed a button of an extension's notification (`button` counts from 0).
+    NotificationButtonClick {
+        id: u64,
+        button: u32,
+    },
     /// Dismisses a web notification (fallback toast or active desktop notification).
     WebNotificationDismiss {
         id: u64,
@@ -2575,6 +2580,7 @@ impl Command {
             Self::PasswordsSetPrimary { .. } => "passwords.set_primary",
             Self::PasswordsUnlock { .. } => "passwords.unlock",
             Self::NotificationClick { .. } => "notification.click",
+            Self::NotificationButtonClick { .. } => "notification.button_click",
             Self::WebNotificationDismiss { .. } => "web_notification.dismiss",
             Self::NotificationFocusTab { .. } => "notification.focus_tab",
             Self::NotificationOpenUrl { .. } => "notification.open_url",
@@ -3337,6 +3343,10 @@ impl Command {
             }),
             "notification.click" => Ok(Self::NotificationClick {
                 id: parse_required_u64_arg(name, args, "id")?,
+            }),
+            "notification.button_click" => Ok(Self::NotificationButtonClick {
+                id: parse_required_u64_arg(name, args, "id")?,
+                button: parse_required_u64_arg(name, args, "button")? as u32,
             }),
             "web_notification.dismiss" => Ok(Self::WebNotificationDismiss {
                 id: parse_required_u64_arg(name, args, "id")?,
@@ -6448,6 +6458,15 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 true,
                 "Notification id",
             )],
+        },
+        CommandDescriptor {
+            name: "notification.button_click".to_string(),
+            title: "Press Notification Button".to_string(),
+            description: "Press a button of an extension's notification".to_string(),
+            arguments: vec![
+                ArgumentSchema::new("id", ArgumentType::Integer, true, "Notification id"),
+                ArgumentSchema::new("button", ArgumentType::Integer, true, "Which button, from 0"),
+            ],
         },
         CommandDescriptor {
             name: "web_notification.dismiss".to_string(),

@@ -14,7 +14,7 @@ use crate::events::{Event, ViewRequest};
 use crate::model::TabId;
 use crate::notifications::{
     EnqueueResult, NotificationBackend, NotificationBackendEvent, NotificationDelivery, NotificationQueue,
-    WebNotification,
+    NotificationReport, WebNotification, is_from_extension,
 };
 use std::sync::Arc;
 
@@ -32,6 +32,30 @@ impl StubBackend {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
+    }
+
+    /// Tells whoever showed notification `id`, the engine for a page's or the extension service for an extension's, what
+    /// became of it. Returns whether there was anyone to tell.
+    fn report_notification(&self, id: u64, report: NotificationReport) -> bool {
+        if is_from_extension(id) {
+            let Some(source) = self.current_extension_source() else {
+                return false;
+            };
+            source.notification_event(id, report);
+            return true;
+        }
+        let Some(source) = self.current_tab_source() else {
+            return false;
+        };
+        match report {
+            NotificationReport::Shown => source.notification_shown(id),
+            NotificationReport::Failed => source.notification_failed(id),
+            NotificationReport::Clicked => source.notification_clicked(id),
+            // Pages' notifications have no buttons.
+            NotificationReport::ButtonClicked(_) => {}
+            NotificationReport::Closed { by_user } => source.notification_closed(id, by_user),
+        }
+        true
     }
 
     fn sync_and_publish_notifications(&self) {
@@ -90,11 +114,9 @@ impl StubBackend {
         };
         if marked {
             self.sync_and_publish_notifications();
-            if let Some(source) = self.current_tab_source() {
-                source.notification_shown(id);
-            }
-        } else if let Some(source) = self.current_tab_source() {
-            source.notification_failed(id);
+            self.report_notification(id, NotificationReport::Shown);
+        } else {
+            self.report_notification(id, NotificationReport::Failed);
         }
     }
 
@@ -112,14 +134,12 @@ impl StubBackend {
             NotificationDelivery::System => {
                 if let Some(backend) = self.current_notification_backend() {
                     backend.close(id);
-                } else if let Some(source) = self.current_tab_source() {
-                    source.notification_closed(id, false);
+                } else {
+                    self.report_notification(id, NotificationReport::Closed { by_user: false });
                 }
             }
             NotificationDelivery::Held | NotificationDelivery::FallbackToast => {
-                if let Some(source) = self.current_tab_source() {
-                    source.notification_closed(id, false);
-                }
+                self.report_notification(id, NotificationReport::Closed { by_user: false });
             }
         }
     }
@@ -128,9 +148,7 @@ impl StubBackend {
     pub fn feed_notification_backend_event(&self, event: NotificationBackendEvent) {
         match event {
             NotificationBackendEvent::Shown(id) => {
-                if let Some(source) = self.current_tab_source() {
-                    source.notification_shown(id);
-                }
+                self.report_notification(id, NotificationReport::Shown);
             }
             NotificationBackendEvent::Failed(id) => {
                 let marked = {
@@ -139,11 +157,9 @@ impl StubBackend {
                 };
                 if marked {
                     self.sync_and_publish_notifications();
-                    if let Some(source) = self.current_tab_source() {
-                        source.notification_shown(id);
-                    }
-                } else if let Some(source) = self.current_tab_source() {
-                    source.notification_failed(id);
+                    self.report_notification(id, NotificationReport::Shown);
+                } else {
+                    self.report_notification(id, NotificationReport::Failed);
                 }
             }
             NotificationBackendEvent::Clicked(id) => {
@@ -151,11 +167,14 @@ impl StubBackend {
                     let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     state.notification_queue.active_by_id(id).and_then(|n| n.tab_id)
                 };
-                if let Some(source) = self.current_tab_source() {
-                    source.notification_clicked(id);
-                } else if let Some(tab_id) = tab_id {
+                if !self.report_notification(id, NotificationReport::Clicked)
+                    && let Some(tab_id) = tab_id
+                {
                     let _ = self.focus_tab_and_space(tab_id);
                 }
+            }
+            NotificationBackendEvent::ButtonClicked { id, button } => {
+                self.report_notification(id, NotificationReport::ButtonClicked(button));
             }
             NotificationBackendEvent::Closed { id, by_user } => {
                 let removed = {
@@ -165,9 +184,7 @@ impl StubBackend {
                 if removed {
                     self.sync_and_publish_notifications();
                 }
-                if let Some(source) = self.current_tab_source() {
-                    source.notification_closed(id, by_user);
-                }
+                self.report_notification(id, NotificationReport::Closed { by_user });
             }
         }
     }
@@ -253,12 +270,23 @@ impl StubBackend {
                     self.sync_and_publish_notifications();
                 }
                 let tab_id = removed.as_ref().and_then(|n| n.tab_id);
-                if let Some(source) = self.current_tab_source() {
-                    // Report click before close so NotificationManager dispatches JS `onclick` while the record exists.
-                    source.notification_clicked(id);
-                    source.notification_closed(id, true);
+                // Report click before close so NotificationManager dispatches JS `onclick` while the record exists.
+                if self.report_notification(id, NotificationReport::Clicked) {
+                    self.report_notification(id, NotificationReport::Closed { by_user: true });
                 } else if let Some(tab_id) = tab_id {
                     self.focus_tab_and_space(tab_id)?;
+                }
+                Ok(())
+            }
+            Command::NotificationButtonClick { id, button } => {
+                let removed = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.notification_queue.remove(id)
+                };
+                if removed.is_some() {
+                    self.sync_and_publish_notifications();
+                    self.report_notification(id, NotificationReport::ButtonClicked(button));
+                    self.report_notification(id, NotificationReport::Closed { by_user: true });
                 }
                 Ok(())
             }
@@ -273,14 +301,12 @@ impl StubBackend {
                         NotificationDelivery::System => {
                             if let Some(backend) = self.current_notification_backend() {
                                 backend.close(id);
-                            } else if let Some(source) = self.current_tab_source() {
-                                source.notification_closed(id, by_user);
+                            } else {
+                                self.report_notification(id, NotificationReport::Closed { by_user });
                             }
                         }
                         NotificationDelivery::Held | NotificationDelivery::FallbackToast => {
-                            if let Some(source) = self.current_tab_source() {
-                                source.notification_closed(id, by_user);
-                            }
+                            self.report_notification(id, NotificationReport::Closed { by_user });
                         }
                     }
                 }
@@ -366,6 +392,7 @@ mod tests {
             require_interaction: false,
             renotify: false,
             icon: None,
+            buttons: Vec::new(),
             delivery: NotificationDelivery::System,
         }
     }

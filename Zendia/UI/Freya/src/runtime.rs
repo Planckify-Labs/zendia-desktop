@@ -268,6 +268,7 @@ pub struct BrowserRuntime {
     clear_on_exit_ran: AtomicBool,
     shutdown_clear_waiter: Arc<Mutex<Option<ShutdownClearWaiter>>>,
     session_save_seq: Arc<AtomicU64>,
+    bookmarks_push_seq: AtomicU64,
     dl_save_seq: Arc<AtomicU64>,
     yank_save_seq: Arc<AtomicU64>,
 }
@@ -423,6 +424,15 @@ impl BrowserRuntime {
         let adapter = Arc::new(HubTabAdapter::new(Arc::clone(&stub), 1.0));
         stub.attach_tab_source(Arc::clone(&adapter) as Arc<dyn TabSource>);
         adapter.start_media_poller();
+        // Before the extensions, which may ask for the bookmarks as soon as they run.
+        let bookmark_store_path = zendia_browser_core::bookmark_store::bookmark_store_profile_path();
+        let bookmark_store = bookmark_store_path.as_deref().and_then(|path| {
+            zendia_browser_core::bookmark_store::load_bookmark_store_from(path).unwrap_or_else(|err| {
+                eprintln!("zendia: failed to load bookmarks.json: {err}");
+                None
+            })
+        });
+        stub.apply_bookmark_store(bookmark_store_path, bookmark_store);
         let ext = ExtensionAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
         stub.attach_extension_source(Arc::clone(&ext) as Arc<dyn ExtensionSource>);
         if let Err(err) = ext.start() {
@@ -509,14 +519,6 @@ impl BrowserRuntime {
         if let Some(path) = zendia_browser_core::results_learner::learner_profile_path() {
             stub.apply_results_learner(zendia_browser_core::results_learner::load_learner(&path));
         }
-        let bookmark_store_path = zendia_browser_core::bookmark_store::bookmark_store_profile_path();
-        let bookmark_store = bookmark_store_path.as_deref().and_then(|path| {
-            zendia_browser_core::bookmark_store::load_bookmark_store_from(path).unwrap_or_else(|err| {
-                eprintln!("zendia: failed to load bookmarks.json: {err}");
-                None
-            })
-        });
-        stub.apply_bookmark_store(bookmark_store_path, bookmark_store);
         let download_prefs_path = zendia_browser_core::download_prefs::download_prefs_profile_path();
         match download_prefs_path
             .as_deref()
@@ -688,6 +690,7 @@ impl BrowserRuntime {
             clear_on_exit_ran: AtomicBool::new(false),
             shutdown_clear_waiter: Arc::new(Mutex::new(None)),
             session_save_seq: Arc::new(AtomicU64::new(0)),
+            bookmarks_push_seq: AtomicU64::new(0),
             dl_save_seq: Arc::new(AtomicU64::new(0)),
             yank_save_seq: Arc::new(AtomicU64::new(0)),
         }
@@ -946,6 +949,18 @@ impl BrowserRuntime {
             if let Some((session_path, _)) = zendia_browser_core::session::session_profile_paths() {
                 let snap = zendia_browser_core::session::snapshot_from_model(&core.model());
                 let _ = zendia_browser_core::session::save_session_to(&session_path, &snap);
+            }
+        });
+    }
+
+    /// Tells extensions of changed bookmarks, once for a run of changes (an import, a sync).
+    fn schedule_bookmarks_push(self: &Arc<Self>) {
+        let mine = self.bookmarks_push_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let runtime = Arc::clone(self);
+        spawn_global(async move {
+            timer(std::time::Duration::from_millis(250)).await;
+            if runtime.bookmarks_push_seq.load(Ordering::Relaxed) == mine {
+                runtime.ext_adapter.push_bookmarks();
             }
         });
     }
@@ -1494,6 +1509,9 @@ impl BrowserRuntime {
             }
             CoreEvent::ZoomChanged { .. } => {
                 self.ext_adapter.push_browser_state();
+            }
+            CoreEvent::BookmarksChanged { .. } | CoreEvent::BookmarkFoldersChanged { .. } => {
+                self.schedule_bookmarks_push();
             }
             CoreEvent::TabsReordered { .. }
             | CoreEvent::PinnedTabsChanged { .. }

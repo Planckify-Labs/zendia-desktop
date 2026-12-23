@@ -19,6 +19,8 @@ pub mod devtools_client;
 pub mod devtools_network;
 pub mod dictation;
 pub mod downloads;
+pub mod extension_bookmarks;
+pub mod extension_notifications;
 pub mod extensions;
 pub mod frames;
 pub mod gallery;

@@ -14,7 +14,7 @@ use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::use_interactive_feedback;
 use crate::ui::kit::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, surface_glass, use_glass_linger_list};
+use crate::ui::kit::{Icon, IconSize, KitChip, surface_glass, use_glass_linger_list};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -171,6 +171,24 @@ impl Component for WebNotificationCard {
                 )
         });
 
+        // An extension's notification may have buttons.
+        let buttons = (!self.notification.buttons.is_empty()).then(|| {
+            rect()
+                .direction(Direction::Horizontal)
+                .spacing(6.0)
+                .margin(Gaps::new(5.0, 0.0, 0.0, 0.0))
+                .children(self.notification.buttons.iter().enumerate().map(|(index, text)| {
+                    let button_core = core.clone();
+                    KitChip::new(text.clone())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            let button = index as u32;
+                            button_core.invoke_or_log(Command::NotificationButtonClick { id, button });
+                        })
+                        .into_element()
+                }))
+        });
+
         let close_button = close_hovered_lp.attach(
             rect()
                 .child(close_hovered_lp.lift(Corners::Fixed(999.0)))
@@ -269,7 +287,8 @@ impl Component for WebNotificationCard {
                                 .color(theme.color(ThemeRole::TextMuted))
                                 .max_lines(3)
                                 .text_overflow(TextOverflow::Ellipsis)
-                        })),
+                        }))
+                        .maybe_child(buttons),
                 )
                 .child(close_button),
         )

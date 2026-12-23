@@ -330,6 +330,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                     require_interaction: false,
                     renotify: false,
                     icon: sample_notification_icon(99, 152, 245),
+                    buttons: Vec::new(),
                     delivery: NotificationDelivery::FallbackToast,
                 },
                 WebNotification {
@@ -347,6 +348,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                     require_interaction: true,
                     renotify: false,
                     icon: None,
+                    buttons: vec!["Join".to_string(), "Snooze".to_string()],
                     delivery: NotificationDelivery::FallbackToast,
                 },
             ];

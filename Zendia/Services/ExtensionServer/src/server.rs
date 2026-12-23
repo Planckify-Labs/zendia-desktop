@@ -92,6 +92,7 @@ struct SharedState {
     next_alarm_at_ms: Option<i64>,
     ui_dirty: bool,
     network_interest_dirty: bool,
+    watch_interest_dirty: bool,
     pending_ui_calls: HashMap<u64, Reply>,
     pending_hub_calls: HashMap<u64, Reply>,
     pending_prompts: HashMap<u64, PromptCallback>,
@@ -319,6 +320,10 @@ impl ExtensionHost for ServerHost {
             shared.network_interest_dirty = true;
             return;
         }
+        if event == "__idle.changed" {
+            shared.watch_interest_dirty = true;
+            return;
+        }
         let payload = json!({
             "kind": "event",
             "name": event,
@@ -468,6 +473,8 @@ fn is_hub_host_call(function: &str) -> bool {
             | "host.cookies.remove"
             | "host.browsingData.remove"
             | "host.search.engines"
+            | "host.offscreen.create"
+            | "host.offscreen.close"
     )
 }
 
@@ -491,6 +498,8 @@ struct ServerState {
     pending_start_reasons: HashMap<String, StartReason>,
     active_tab_id: Option<i64>,
     last_network_interest: u32,
+    last_idle_intervals: Vec<u64>,
+    last_cookie_interest: bool,
     startup_network_ready_sent: bool,
 }
 
@@ -506,6 +515,7 @@ impl ServerState {
             next_alarm_at_ms: None,
             ui_dirty: false,
             network_interest_dirty: false,
+            watch_interest_dirty: false,
             pending_ui_calls: HashMap::new(),
             pending_hub_calls: HashMap::new(),
             pending_prompts: HashMap::new(),
@@ -530,6 +540,8 @@ impl ServerState {
             pending_start_reasons: HashMap::new(),
             active_tab_id: None,
             last_network_interest: 0,
+            last_idle_intervals: Vec::new(),
+            last_cookie_interest: false,
             startup_network_ready_sent: false,
         }
     }
@@ -572,14 +584,19 @@ impl ServerState {
             }
         }
 
-        let (ui_dirty, net_dirty) = {
+        let (ui_dirty, net_dirty, watch_dirty) = {
             let mut shared = self.shared.borrow_mut();
             let ui = std::mem::take(&mut shared.ui_dirty);
             let net = std::mem::take(&mut shared.network_interest_dirty);
-            (ui, net)
+            let watch = std::mem::take(&mut shared.watch_interest_dirty);
+            (ui, net, watch)
         };
         if net_dirty {
             self.push_network_interest();
+        }
+        // A permission granted or taken back redraws the UI, so that is when the interest may have changed too.
+        if watch_dirty || ui_dirty {
+            self.push_watch_interest();
         }
         if ui_dirty {
             self.push_ui_state();
@@ -613,6 +630,17 @@ impl ServerState {
                     let _ = self.dispatcher.host_event("browserState", state);
                     self.shared.borrow_mut().ui_dirty = true;
                 }
+            }
+            "bookmarks_state" => {
+                if let Some(state) = frame.json.get("state") {
+                    let _ = self.dispatcher.host_event("bookmarksState", state);
+                }
+            }
+            "idle_state" => {
+                let _ = self.dispatcher.host_event("idleState", &frame.json);
+            }
+            "notification_event" => {
+                let _ = self.dispatcher.host_event("notificationEvent", &frame.json);
             }
             "install_cancel" => {
                 let install_id = frame.json.get("installId").and_then(Value::as_u64).unwrap_or(0);
@@ -864,6 +892,11 @@ impl ServerState {
         }
         self.store = Some(StoreState::new(packages_dir));
 
+        // The user's bookmarks, before any extension runs and may ask for them.
+        if let Some(bookmarks) = args.get("bookmarks") {
+            let _ = self.dispatcher.host_event("bookmarksState", bookmarks);
+        }
+
         // 1. Load kept store packages from disk.
         let mut kept_ids = Vec::new();
         let kept_entries = self
@@ -917,6 +950,7 @@ impl ServerState {
         }
 
         self.push_network_interest();
+        self.push_watch_interest();
         self.push_ui_state();
         if !self.has_enabled_startup_network_extension() {
             self.notify_startup_network_ready();
@@ -1088,6 +1122,12 @@ impl ServerState {
                         }
                     }
                 }
+            }
+            "cookie_changed" => {
+                let _ = self.dispatcher.host_event("cookieChanged", &frame.json);
+            }
+            "offscreen_closed" => {
+                let _ = self.dispatcher.host_event("offscreenClosed", &frame.json);
             }
             "hub_host_call_reply" => {
                 let token = frame.json.get("token").and_then(Value::as_u64).unwrap_or(0);
@@ -1869,6 +1909,7 @@ impl ServerState {
             },
         );
         self.push_network_interest();
+        self.push_watch_interest();
         self.push_ui_state();
         Ok(self
             .dispatcher
@@ -1912,6 +1953,7 @@ impl ServerState {
         self.stop_background_page(&id);
         self.start_background_page(&id, StartReason::Install);
         self.push_network_interest();
+        self.push_watch_interest();
         self.push_ui_state();
         Ok(self
             .dispatcher
@@ -1983,8 +2025,12 @@ impl ServerState {
         })));
     }
 
+    /// Stops the background page, and with it the extension's offscreen page (the Hub closes both).
     fn stop_background_page(&mut self, id: &str) {
         self.pending_start_reasons.remove(id);
+        let _ = self
+            .dispatcher
+            .host_event("offscreenClosed", &json!({ "extensionId": id }));
         self.shared.borrow_mut().send_hub(&Frame::event(json!({
             "op": "stop_background_page",
             "extensionId": id,
@@ -2018,6 +2064,7 @@ impl ServerState {
             self.stop_background_page(id);
         }
         self.push_network_interest();
+        self.push_watch_interest();
         self.push_ui_state();
     }
 
@@ -2086,6 +2133,7 @@ impl ServerState {
             }
         }
         self.push_network_interest();
+        self.push_watch_interest();
         self.push_ui_state();
         true
     }
@@ -2132,6 +2180,35 @@ impl ServerState {
             if stages != 0 {
                 self.notify_startup_network_ready();
             }
+        }
+    }
+
+    /// Tells the UI for how long the user must be idle for an extension to hear of it, and the Hub whether any extension
+    /// hears of cookie changes, so that neither watches for nobody.
+    fn push_watch_interest(&mut self) {
+        let mut idle_intervals = std::collections::BTreeSet::new();
+        let mut cookies = false;
+        for id in self.dispatcher.installed_ids() {
+            if self.disabled_ids.contains(&id) {
+                continue;
+            }
+            idle_intervals.extend(self.dispatcher.idle_interval(&id));
+            cookies |= self.dispatcher.wants_cookie_changes(&id);
+        }
+        let idle_intervals: Vec<u64> = idle_intervals.into_iter().collect();
+        if idle_intervals != self.last_idle_intervals {
+            self.shared.borrow_mut().send_ui(&Frame::event(json!({
+                "op": "idle_interest",
+                "intervals": idle_intervals,
+            })));
+            self.last_idle_intervals = idle_intervals;
+        }
+        if cookies != self.last_cookie_interest {
+            self.last_cookie_interest = cookies;
+            self.shared.borrow_mut().send_hub(&Frame::event(json!({
+                "op": "set_cookie_interest",
+                "enabled": cookies,
+            })));
         }
     }
 
@@ -2338,6 +2415,7 @@ fn activate_installed(
     was_installed: bool,
 ) {
     apply_default_unpinned_if_new(shared, dispatcher, installed_id);
+    let _ = dispatcher.host_event("offscreenClosed", &json!({ "extensionId": installed_id }));
     if let Some(bg_url) = dispatcher.background_url(installed_id) {
         let mut s = shared.borrow_mut();
         s.send_hub(&Frame::event(json!({
@@ -2953,6 +3031,148 @@ mod tests {
                 }
             }
         }
+
+        drop(ui);
+        drop(hub);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The next frame with `op`, past any others.
+    fn next_op(stream: &mut impl std::io::Read, op: &str) -> Value {
+        loop {
+            let frame = read_frame(stream).unwrap().unwrap();
+            if frame.op() == Some(op) {
+                return frame.json;
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_browser_owns_goes_to_it_and_its_changes_come_back() {
+        let (mut ui, ui_server) = zendia_service::ipc_pair().unwrap();
+        let (mut hub, hub_server) = zendia_service::ipc_pair().unwrap();
+        let thread = std::thread::spawn(move || run(ui_server, Some(hub_server)).unwrap());
+
+        let tmp = std::env::temp_dir().join(format!("zendia-extsrv-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let extension = tmp.join("extension");
+        std::fs::create_dir_all(&extension).unwrap();
+        let manifest = json!({
+            "manifest_version": 3,
+            "name": "Watcher",
+            "version": "1",
+            "permissions": ["bookmarks", "cookies", "idle", "offscreen"],
+            "host_permissions": ["<all_urls>"],
+            "background": { "service_worker": "background.js" },
+        });
+        std::fs::write(extension.join("manifest.json"), manifest.to_string()).unwrap();
+        std::fs::write(extension.join("background.js"), "").unwrap();
+        std::fs::write(extension.join("offscreen.html"), "<p>hidden").unwrap();
+
+        // SAFETY: as in the test above, which sets the same flag to the same value.
+        unsafe { std::env::set_var("ZENDIA_DISABLE_SANDBOX", "1") };
+        let hello = json!({ "op": "hello", "expectedService": SERVICE_NAME, "protocolVersion": PROTOCOL_VERSION });
+        write_frame(&mut ui, &Frame::request(1, hello)).unwrap();
+        let tree = |title: &str| {
+            let page = json!({ "id": "12", "title": title, "url": "https://user.test/" });
+            let bar = json!({ "id": "1", "title": "Bookmarks bar", "children": [page] });
+            json!({ "defaultParentId": "1", "root": { "id": "0", "title": "", "children": [bar] } })
+        };
+        let init = json!({
+            "op": "init",
+            "dataDir": tmp.join("data").to_string_lossy(),
+            "locale": "en-US",
+            "loadExtensions": [extension.to_string_lossy()],
+            "autoAcceptPrompts": true,
+            "bookmarks": tree("The user's own"),
+        });
+        write_frame(&mut ui, &Frame::request(2, init)).unwrap();
+
+        // Someone listens now, so the UI and the Hub start to watch.
+        assert_eq!(next_op(&mut ui, "idle_interest")["intervals"], json!([60]));
+        let snapshot = next_op(&mut ui, "ui_state")["snapshot"].clone();
+        assert_eq!(next_op(&mut hub, "set_cookie_interest")["enabled"], true);
+
+        let base_url = snapshot["extensions"][0]["baseUrl"].as_str().unwrap().to_string();
+        let page = json!({
+            "op": "context_init",
+            "url": format!("{base_url}page.html"),
+            "origin": base_url.trim_end_matches('/'),
+        });
+        write_frame(&mut hub, &Frame::request(10, page)).unwrap();
+        let context_id = loop {
+            let frame = read_frame(&mut hub).unwrap().unwrap();
+            if frame.kind == FrameKind::Response && frame.id == 10 {
+                break frame.json["data"]["contextId"].as_u64().unwrap();
+            }
+        };
+        let mut request_id = 0;
+        let mut call = |hub: &mut _, name: &str, args: Value| {
+            request_id += 1;
+            let call = json!({
+                "op": "api_call",
+                "contextId": context_id,
+                "requestId": request_id,
+                "name": name,
+                "argsJson": args.to_string(),
+            });
+            write_frame(hub, &Frame::event(call)).unwrap();
+        };
+        let result = |reply: Value| -> Value { serde_json::from_str(reply["json"].as_str().unwrap()).unwrap() };
+
+        call(&mut hub, "bookmarks.search", json!(["user.test"]));
+        let found = result(next_op(&mut hub, "api_reply"));
+        assert_eq!(found[0]["title"], "The user's own");
+
+        // A bookmark is made when the UI says so, under the id it gives.
+        let details = json!([{ "parentId": "1", "title": "New", "url": "https://new.test/" }]);
+        call(&mut hub, "bookmarks.create", details.clone());
+        let asked = next_op(&mut ui, "host_call");
+        assert_eq!(asked["function"], "host.bookmarks.create");
+        assert_eq!(
+            (&asked["args"]["title"], &asked["args"]["index"]),
+            (&json!("New"), &json!(1))
+        );
+        let made = json!({
+            "op": "host_call_reply", "token": asked["token"], "ok": true, "data": { "id": "14", "index": 1 },
+        });
+        write_frame(&mut ui, &Frame::event(made)).unwrap();
+        assert_eq!(result(next_op(&mut hub, "api_reply"))["id"], "14");
+
+        // And one the UI refuses is an error, not a success.
+        call(&mut hub, "bookmarks.create", details);
+        let asked = next_op(&mut ui, "host_call");
+        let refused = json!({ "op": "host_call_reply", "token": asked["token"], "ok": false, "error": "No." });
+        write_frame(&mut ui, &Frame::event(refused)).unwrap();
+        assert_eq!(next_op(&mut hub, "api_reply")["ok"], false);
+
+        // The user's own edit.
+        write_frame(
+            &mut ui,
+            &Frame::event(json!({ "op": "bookmarks_state", "state": tree("Renamed") })),
+        )
+        .unwrap();
+        // The two channels are not ordered with each other: ask until the edit is in.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            call(&mut hub, "bookmarks.search", json!(["user.test"]));
+            let found = result(next_op(&mut hub, "api_reply"));
+            if found[0]["title"] == "Renamed" {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the edit never arrived: {found}");
+        }
+
+        // An offscreen page is the Hub's to open.
+        let details = json!([{ "url": "offscreen.html", "reasons": ["DOM_PARSER"], "justification": "a test" }]);
+        call(&mut hub, "offscreen.createDocument", details);
+        let asked = next_op(&mut hub, "hub_host_call");
+        assert_eq!(asked["function"], "host.offscreen.create");
+        assert_eq!(asked["args"]["url"], format!("{base_url}offscreen.html"));
+        let opened = json!({ "op": "hub_host_call_reply", "token": asked["token"], "ok": true, "data": null });
+        write_frame(&mut hub, &Frame::event(opened)).unwrap();
+        assert_eq!(next_op(&mut hub, "api_reply")["ok"], true);
 
         drop(ui);
         drop(hub);

@@ -101,6 +101,7 @@ void EmbedderExtensionBridge::disconnect()
     m_read_buffer.clear();
     m_deferred_frames.clear();
     m_background_views.clear();
+    m_offscreen_pages.clear();
     m_popup_views.clear();
 
     // Release any WebContent fetches waiting on a network answer from the dead ExtensionServer.
@@ -725,6 +726,10 @@ bool EmbedderExtensionBridge::is_background_view(u64 view_id) const
         if (view->view_id() == view_id)
             return true;
     }
+    for (auto const& [id, page] : m_offscreen_pages) {
+        if (page.view->view_id() == view_id)
+            return true;
+    }
     return false;
 }
 
@@ -766,6 +771,10 @@ void EmbedderExtensionBridge::dispatch_incoming_frame(Frame const& frame)
             client.async_set_extension_network_interest(stages);
             return IterationDecision::Continue;
         });
+        return;
+    }
+    if (op == "set_cookie_interest"sv) {
+        m_reports_cookie_changes = frame.json.get_bool("enabled"sv).value_or(false);
         return;
     }
     if (op == "network_answer"sv) {
@@ -826,6 +835,14 @@ void EmbedderExtensionBridge::dispatch_incoming_frame(Frame const& frame)
     }
 }
 
+// A page of an extension that no window shows.
+static ErrorOr<NonnullOwnPtr<HeadlessWebView>> create_hidden_extension_view()
+{
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY(Gfx::load_system_theme(theme_path.string()));
+    return HeadlessWebView::try_create(move(theme), { 800, 600 }, IsPrivate::No, /* is_extension_background_page */ true);
+}
+
 void EmbedderExtensionBridge::handle_start_background_page(ByteString const& extension_id, StringView url_string)
 {
     if (m_background_views.contains(extension_id))
@@ -834,14 +851,12 @@ void EmbedderExtensionBridge::handle_start_background_page(ByteString const& ext
     if (!url.has_value())
         return;
 
-    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
-    auto theme = Gfx::load_system_theme(theme_path.string());
-    if (theme.is_error()) {
-        warnln("Extensions: cannot load theme for background page: {}", theme.error());
+    auto view_or_error = create_hidden_extension_view();
+    if (view_or_error.is_error()) {
+        warnln("Extensions: cannot create the background page: {}", view_or_error.error());
         return;
     }
-
-    auto view = HeadlessWebView::create(theme.value(), { 800, 600 }, IsPrivate::No, /* is_extension_background_page */ true);
+    auto view = view_or_error.release_value();
     view->on_load_finish = [weak = make_weak_ptr(), extension_id, fired = false](URL::URL const&) mutable {
         if (exchange(fired, true) || !weak)
             return;
@@ -857,6 +872,70 @@ void EmbedderExtensionBridge::handle_start_background_page(ByteString const& ext
 void EmbedderExtensionBridge::handle_stop_background_page(ByteString const& extension_id)
 {
     m_background_views.remove(extension_id);
+    close_offscreen_page(extension_id, "The extension was stopped."sv);
+}
+
+void EmbedderExtensionBridge::handle_create_offscreen_page(u64 token, ByteString const& extension_id, StringView url_string)
+{
+    if (m_offscreen_pages.contains(extension_id))
+        return send_hub_host_call_error(token, "Only a single offscreen document may be created."sv);
+    auto url = URL::Parser::basic_parse(url_string);
+    if (!url.has_value())
+        return send_hub_host_call_error(token, "Invalid URL."sv);
+    auto view_or_error = create_hidden_extension_view();
+    if (view_or_error.is_error()) {
+        warnln("Extensions: cannot create the offscreen page: {}", view_or_error.error());
+        return send_hub_host_call_error(token, "The offscreen document could not be created."sv);
+    }
+    auto view = view_or_error.release_value();
+    view->on_load_finish = [weak = make_weak_ptr(), extension_id](URL::URL const&) {
+        if (!weak)
+            return;
+        auto page = weak->m_offscreen_pages.find(extension_id);
+        if (page == weak->m_offscreen_pages.end() || !page->value.pending_token.has_value())
+            return;
+        JsonObject reply;
+        reply.set("op"sv, "hub_host_call_reply"sv);
+        reply.set("token"sv, page->value.pending_token.release_value());
+        reply.set("ok"sv, true);
+        reply.set("data"sv, JsonValue {});
+        weak->send_event(reply);
+    };
+    view->on_web_content_crashed = [weak = make_weak_ptr(), extension_id, view_id = view->view_id()](auto) {
+        // NB: The view must not go while it is telling us this.
+        Core::deferred_invoke([weak, extension_id, view_id] {
+            if (!weak)
+                return;
+            auto page = weak->m_offscreen_pages.find(extension_id);
+            if (page == weak->m_offscreen_pages.end() || page->value.view->view_id() != view_id)
+                return;
+            weak->close_offscreen_page(extension_id, "The offscreen document crashed."sv);
+            JsonObject event;
+            event.set("op"sv, "offscreen_closed"sv);
+            event.set("extensionId"sv, MUST(String::from_byte_string(extension_id)));
+            weak->send_event(event);
+        });
+    };
+    auto& page_view = *view;
+    m_offscreen_pages.set(extension_id, OffscreenPage { move(view), token });
+    page_view.load_from_browser_ui(*url);
+}
+
+void EmbedderExtensionBridge::close_offscreen_page(ByteString const& extension_id, StringView reason)
+{
+    auto page = m_offscreen_pages.take(extension_id);
+    if (page.has_value() && page->pending_token.has_value())
+        send_hub_host_call_error(*page->pending_token, reason);
+}
+
+void EmbedderExtensionBridge::send_hub_host_call_error(u64 token, StringView error)
+{
+    JsonObject reply;
+    reply.set("op"sv, "hub_host_call_reply"sv);
+    reply.set("token"sv, token);
+    reply.set("ok"sv, false);
+    reply.set("error"sv, MUST(String::from_utf8(error)));
+    send_event(reply);
 }
 
 void EmbedderExtensionBridge::handle_reload_extension_pages(StringView base_url)
@@ -904,6 +983,32 @@ static JsonObject serialize_extension_cookie(HTTP::Cookie::Cookie const& cookie,
     return obj;
 }
 
+void EmbedderExtensionBridge::cookie_did_change(HTTP::Cookie::Cookie const& cookie, CookieChange const& change, IsPrivate is_private)
+{
+    if (!m_reports_cookie_changes)
+        return;
+    StringView cause = "explicit"sv;
+    switch (change.cause) {
+    case CookieChange::Cause::Explicit:
+        break;
+    case CookieChange::Cause::Overwrite:
+        cause = "overwrite"sv;
+        break;
+    case CookieChange::Cause::Expired:
+        cause = "expired"sv;
+        break;
+    case CookieChange::Cause::ExpiredOverwrite:
+        cause = "expired_overwrite"sv;
+        break;
+    }
+    JsonObject event;
+    event.set("op"sv, "cookie_changed"sv);
+    event.set("removed"sv, change.removed);
+    event.set("cause"sv, cause);
+    event.set("cookie"sv, serialize_extension_cookie(cookie, is_private == IsPrivate::Yes ? "1"sv : "0"sv));
+    send_event(event);
+}
+
 void EmbedderExtensionBridge::handle_hub_host_call(u64 token, ByteString const& extension_id, StringView function, JsonObject const& args)
 {
     auto send_ok = [weak = make_weak_ptr(), token](JsonValue data) {
@@ -917,14 +1022,8 @@ void EmbedderExtensionBridge::handle_hub_host_call(u64 token, ByteString const& 
         weak->send_event(reply);
     };
     auto send_err = [weak = make_weak_ptr(), token](StringView error) {
-        if (!weak)
-            return;
-        JsonObject reply;
-        reply.set("op"sv, "hub_host_call_reply"sv);
-        reply.set("token"sv, token);
-        reply.set("ok"sv, false);
-        reply.set("error"sv, MUST(String::from_utf8(error)));
-        weak->send_event(reply);
+        if (weak)
+            weak->send_hub_host_call_error(token, error);
     };
     auto send_json_result = [send_ok, send_err](ErrorOr<ByteString> result) {
         if (result.is_error()) {
@@ -943,6 +1042,15 @@ void EmbedderExtensionBridge::handle_hub_host_call(u64 token, ByteString const& 
     if (function == "host.scripting.inject"sv) {
         run_extension_injection_in_tab(extension_id, args, move(send_json_result));
         return;
+    }
+    if (function == "host.offscreen.create"sv) {
+        auto url = args.get_string("url"sv).value_or({});
+        handle_create_offscreen_page(token, extension_id, url.bytes_as_string_view());
+        return;
+    }
+    if (function == "host.offscreen.close"sv) {
+        close_offscreen_page(extension_id, "The offscreen document was closed before it had loaded."sv);
+        return send_ok(JsonValue {});
     }
 
     auto& app = Application::the();

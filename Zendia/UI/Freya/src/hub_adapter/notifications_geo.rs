@@ -413,6 +413,7 @@ impl HubTabAdapter {
             require_interaction: data.require_interaction,
             renotify: data.renotify,
             icon: icon_image,
+            buttons: Vec::new(),
             delivery: NotificationDelivery::System,
         };
         self.core.feed_notification_show(notification);

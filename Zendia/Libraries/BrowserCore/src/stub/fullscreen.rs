@@ -686,6 +686,7 @@ mod tests {
             require_interaction: false,
             renotify: false,
             icon: None,
+            buttons: Vec::new(),
             delivery: crate::notifications::NotificationDelivery::System,
         });
         assert_eq!(core.model().held_web_notifications_count, 1);

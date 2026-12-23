@@ -21,6 +21,7 @@
 #include <AK/Weakable.h>
 #include <LibCore/Notifier.h>
 #include <LibCore/Timer.h>
+#include <LibHTTP/Cookie/Cookie.h>
 #include <LibRequests/Forward.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Forward.h>
@@ -28,6 +29,7 @@
 namespace WebView {
 
 class HeadlessWebView;
+struct CookieChange;
 
 // Thin Hub-side bridge over the generic embedder channel to Zendia's sandboxed ExtensionServer process.
 //
@@ -93,7 +95,11 @@ public:
     // webNavigation for a navigation the UI process fetches ("beforeNavigate").
     static void report_navigation_of_ui_process(CanonicalNavigable const&, StringView event, URL::URL const&);
 
+    // cookies.onChanged, for a cookie of the ordinary session or of the private one.
+    void cookie_did_change(HTTP::Cookie::Cookie const&, CookieChange const&, IsPrivate);
+
     u32 network_interest() const { return m_network_interest; }
+    // Whether the view shows an extension's background page or its offscreen page, neither of which is a tab.
     bool is_background_view(u64 view_id) const;
     bool is_popup_view(u64 view_id) const;
 
@@ -131,6 +137,9 @@ private:
 
     void handle_start_background_page(ByteString const& extension_id, StringView url_string);
     void handle_stop_background_page(ByteString const& extension_id);
+    void handle_create_offscreen_page(u64 token, ByteString const& extension_id, StringView url_string);
+    void close_offscreen_page(ByteString const& extension_id, StringView reason);
+    void send_hub_host_call_error(u64 token, StringView error);
     void handle_reload_extension_pages(StringView base_url);
     void handle_hub_host_call(u64 token, ByteString const& extension_id, StringView function, JsonObject const& args);
     void handle_download_url(u64 token, URL::URL url, u32 redirects = 0);
@@ -143,7 +152,15 @@ private:
     u64 m_next_request_id { 1 };
 
     u32 m_network_interest { 0 };
+    bool m_reports_cookie_changes { false };
     HashMap<ByteString, NonnullOwnPtr<HeadlessWebView>> m_background_views;
+    // The page of chrome.offscreen, of which an extension has one at most.
+    struct OffscreenPage {
+        NonnullOwnPtr<HeadlessWebView> view;
+        // The host.offscreen.create call to answer once the page has loaded.
+        Optional<u64> pending_token;
+    };
+    HashMap<ByteString, OffscreenPage> m_offscreen_pages;
     HashTable<u64> m_popup_views;
     // Each WebContent process numbers its own tokens, so the same token can come from two processes at once. The
     // ExtensionServer sees the bridge's own number instead, which maps back to the process and its token.

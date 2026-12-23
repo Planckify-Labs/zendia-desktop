@@ -206,6 +206,7 @@ impl StubBackend {
                 require_interaction: false,
                 renotify: false,
                 icon: None,
+                buttons: Vec::new(),
                 delivery: crate::notifications::NotificationDelivery::System,
             };
             if backend.show(&notif).is_ok() {

@@ -49,6 +49,7 @@ pub mod gestures;
 pub mod history;
 pub mod history_store;
 pub mod http_auth;
+pub mod idle;
 pub mod ime;
 pub mod import;
 pub mod input_state;

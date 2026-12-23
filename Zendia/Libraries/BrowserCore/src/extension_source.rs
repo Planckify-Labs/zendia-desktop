@@ -74,6 +74,9 @@ pub trait ExtensionSource: Send + Sync {
     /// Invokes a manifest-declared keyboard command on an extension.
     fn invoke_command(&self, extension_id: &ExtensionId, name: &str) -> CommandResult;
 
+    /// What became of notification `id`, which an extension showed (see [`crate::notifications::is_from_extension`]).
+    fn notification_event(&self, _id: u64, _event: crate::notifications::NotificationReport) {}
+
     /// Restarts the `ExtensionServer` process.
     fn restart_service(&self) -> CommandResult;
 }
