@@ -178,38 +178,72 @@ A document is recorded on the Compositor's main thread and written on a thread o
 is given up with an error. The SVG writer began as a port of the one in steren's fork of Ladybird (BSD-2-Clause) onto
 the raster painter. Skia needs its `pdf` and `jpeg` features, which `vcpkg.json` asks for.
 
-- `Base/res/ladybird/pdfjs/pdfjs-zendia-print.mjs` (new), `pdfjs-ladybird-transport.mjs` (loads it)
+- `Base/res/ladybird/pdfjs/pdfjs-zendia-print.mjs` (new)
+- `Base/res/ladybird/pdfjs/pdfjs-ladybird-transport.mjs` (loads it)
 - `Libraries/LibCompositing/PageCapture.h` (new)
-- `Libraries/LibCompositing/Rust/src/display_list/commands.rs`, `replay.rs`, `validate.rs`, `Rust/src/host/replay.rs`
-- `Libraries/LibWeb/Compositor/CompositorConnection.cpp`, `CompositorConnection.h`, `CompositorHost.cpp`,
-  `CompositorHost.h`
-- `Libraries/LibWeb/HTML/LocalNavigable.cpp`, `LocalNavigable.h`, `PaintConfig.h`
-- `Libraries/LibWeb/Page/Page.cpp`, `Page.h`
+- `Libraries/LibCompositing/Rust/src/display_list/commands.rs`
+- `Libraries/LibCompositing/Rust/src/display_list/replay.rs`
+- `Libraries/LibCompositing/Rust/src/display_list/validate.rs`
+- `Libraries/LibCompositing/Rust/src/host/replay.rs`
+- `Libraries/LibWeb/Compositor/CompositorConnection.cpp`
+- `Libraries/LibWeb/Compositor/CompositorConnection.h`
+- `Libraries/LibWeb/Compositor/CompositorHost.cpp`
+- `Libraries/LibWeb/Compositor/CompositorHost.h`
+- `Libraries/LibWeb/HTML/LocalNavigable.cpp`
+- `Libraries/LibWeb/HTML/LocalNavigable.h`
+- `Libraries/LibWeb/HTML/PaintConfig.h`
+- `Libraries/LibWeb/Page/Page.cpp`
+- `Libraries/LibWeb/Page/Page.h`
 - `Libraries/LibWeb/Painting/PaintingRustBridge.cpp`
-- `Libraries/LibWeb/Rust/src/painting/display_list/recorder.rs`, `host/paint.rs`, `record/frame_inputs.rs`,
-  `record/inputs.rs`, `record/paint/text.rs`
+- `Libraries/LibWeb/Rust/src/painting/display_list/recorder.rs`
+- `Libraries/LibWeb/Rust/src/painting/host/paint.rs`
+- `Libraries/LibWeb/Rust/src/painting/record/frame_inputs.rs`
+- `Libraries/LibWeb/Rust/src/painting/record/inputs.rs`
+- `Libraries/LibWeb/Rust/src/painting/record/paint/text.rs`
 - `Libraries/LibWebCommon/Page/Screenshot.h`
-- `Libraries/LibWebView/Application.cpp`, `Application.h`
-- `Libraries/LibWebView/CompositorClient.cpp`, `CompositorClient.h`
-- `Libraries/LibWebView/ViewImplementation.cpp`, `ViewImplementation.h`
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/CompositorClient.cpp`
+- `Libraries/LibWebView/CompositorClient.h`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
 - `Services/Compositor/CMakeLists.txt`
-- `Services/Compositor/CompositorControlClient.ipc`, `CompositorControlServer.ipc`
-- `Services/Compositor/CompositorState.cpp`, `CompositorState.h`
-- `Services/Compositor/CompositorWebContentClient.ipc`, `CompositorWebContentServer.ipc`
-- `Services/Compositor/ConnectionFromClient.cpp`, `ConnectionFromClient.h`
-- `Services/Compositor/ConnectionFromWebContent.cpp`, `ConnectionFromWebContent.h`
+- `Services/Compositor/CompositorControlClient.ipc`
+- `Services/Compositor/CompositorControlServer.ipc`
+- `Services/Compositor/CompositorState.cpp`
+- `Services/Compositor/CompositorState.h`
+- `Services/Compositor/CompositorWebContentClient.ipc`
+- `Services/Compositor/CompositorWebContentServer.ipc`
+- `Services/Compositor/ConnectionFromClient.cpp`
+- `Services/Compositor/ConnectionFromClient.h`
+- `Services/Compositor/ConnectionFromWebContent.cpp`
+- `Services/Compositor/ConnectionFromWebContent.h`
 - `Services/Compositor/Forward.h`
-- `Services/Compositor/GrayscaleCanvas.cpp`, `GrayscaleCanvas.h` (new)
-- `Services/Compositor/PaintingSurface.cpp`, `PaintingSurface.h`
-- `Services/Compositor/Rust/src/core/mod.rs`, `core/presenting.rs`, `ffi.rs`, `overlays.rs`
-- `Services/Compositor/SkiaPainter.cpp`, `SkiaPainter.h`
-- `Services/Compositor/SvgPainter.cpp`, `SvgPainter.h` (new)
-- `Services/Compositor/VectorScreenshot.cpp`, `VectorScreenshot.h` (new)
-- `Services/Hub/HubClient.ipc`, `HubServer.ipc`, `Operations.cpp`, `Rust/src/commands.rs`
-- `Services/WebContent/ConnectionFromClient.cpp`, `ConnectionFromClient.h`, `WebContentServer.ipc`
+- `Services/Compositor/GrayscaleCanvas.cpp` (new)
+- `Services/Compositor/GrayscaleCanvas.h` (new)
+- `Services/Compositor/PaintingSurface.cpp`
+- `Services/Compositor/PaintingSurface.h`
+- `Services/Compositor/Rust/src/core/mod.rs`
+- `Services/Compositor/Rust/src/core/presenting.rs`
+- `Services/Compositor/Rust/src/ffi.rs`
+- `Services/Compositor/Rust/src/overlays.rs`
+- `Services/Compositor/SkiaPainter.cpp`
+- `Services/Compositor/SkiaPainter.h`
+- `Services/Compositor/SvgPainter.cpp` (new)
+- `Services/Compositor/SvgPainter.h` (new)
+- `Services/Compositor/VectorScreenshot.cpp` (new)
+- `Services/Compositor/VectorScreenshot.h` (new)
+- `Services/Hub/HubClient.ipc`
+- `Services/Hub/HubServer.ipc`
+- `Services/Hub/Operations.cpp`
+- `Services/Hub/Rust/src/commands.rs`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/ConnectionFromClient.h`
+- `Services/WebContent/WebContentServer.ipc`
 - `UI/Qt/HubConnection.h`
 - `UI/cmake/ResourceFiles.cmake`
-- `Tests/Compositor/CMakeLists.txt`, `TestVectorScreenshot.cpp` (new)
+- `Tests/Compositor/CMakeLists.txt`
+- `Tests/Compositor/TestVectorScreenshot.cpp` (new)
 - `vcpkg.json`
 
 ### Clearing one site's data (seam)

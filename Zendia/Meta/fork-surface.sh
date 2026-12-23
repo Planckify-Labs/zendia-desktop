@@ -31,6 +31,11 @@ ledger="Zendia/FORK.md"
 mapfile -t changed < <(git diff --name-only "$base" HEAD -- . ':(exclude)Zendia' ':(exclude,glob).github/workflows/zendia-*.yml' \
     ':(exclude).github/README.md')
 
+declare -A is_changed=()
+for file in "${changed[@]}"; do
+    is_changed["$file"]=1
+done
+
 missing=()
 for file in "${changed[@]}"; do
     if ! grep --quiet --fixed-strings -- "- \`$file\`" "$ledger"; then
@@ -40,7 +45,7 @@ done
 
 stale=()
 while IFS= read -r file; do
-    if ! printf '%s\n' "${changed[@]}" | grep --quiet --line-regexp --fixed-strings -- "$file"; then
+    if [[ -z "${is_changed[$file]:-}" ]]; then
         stale+=("$file")
     fi
 done < <(sed -n 's/^- `\([^`]*\)`$/\1/p' "$ledger")
