@@ -31,6 +31,7 @@ from packaging.linux import (  # noqa: E402
     resolve_zendia_bin_dir,
 )
 from packaging.macos import MacOsPackager  # noqa: E402
+from packaging.portability import NotPortable  # noqa: E402
 from packaging.windows import WindowsPackager  # noqa: E402
 
 
@@ -377,6 +378,9 @@ def main() -> int:
         args.handler(args)
     except subprocess.CalledProcessError as error:
         return error.returncode
+    except NotPortable as error:
+        print(error, file=sys.stderr)
+        return 1
     return 0
 
 

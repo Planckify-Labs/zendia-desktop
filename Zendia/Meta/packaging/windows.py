@@ -21,6 +21,7 @@ from pathlib import Path
 
 from .brand import ICON_ICO, ICON_PNG, INSTALLER_BANNER, INSTALLER_DIALOG
 from .linux import LEGACY_HELPER_NAMES, PackagePaths
+from .portability import check_windows_package
 from .windows_setup import LAUNCHER_PROGRAM, LIBRARY_LIST, SETUP_PROGRAM, add_vc_runtime, libraries_for, write_setup
 
 DEFAULT_UPDATE_FEED_URL = "https://github.com/Planckify-Labs/zendia-desktop/releases/latest/download/update-feed.json"
@@ -777,6 +778,7 @@ class WindowsPackager:
                 "Microsoft C++ runtime. Set ZENDIA_VC_REDIST_DIR to the folder that has them.",
                 file=sys.stderr,
             )
+        check_windows_package(bin_dir, arch=self.paths.arch)
         setup_program = bin_dir / SETUP_PROGRAM
         setup_libraries = libraries_for(setup_program, bin_dir) if setup_program.is_file() else []
         if setup_program.is_file():

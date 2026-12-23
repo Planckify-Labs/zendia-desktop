@@ -22,6 +22,7 @@ from unittest import mock
 from .app_icon import render_zendia_icon_svg, write_ico_from_pngs
 from .brand import ICNS_ENTRIES, ICON_ICNS, ICON_ICO, ICON_SVG, INSTALLER_BANNER, INSTALLER_DIALOG
 from .linux import PackagePaths
+from .portability import NotPortable
 from .windows import WindowsPackager, read_pe_file_version, pe_has_icon
 from .windows_setup import MAGIC, add_vc_runtime, imports_of, libraries_for
 
@@ -212,6 +213,17 @@ class WindowsPackagingTests(unittest.TestCase):
             (paths.zendia_bin_dir / "zendia.exe").unlink()
             with self.assertRaises(FileNotFoundError):
                 WindowsPackager(paths=paths).package_windows(root / "dist", build_msi=True)
+
+    def test_stops_if_a_program_needs_a_newer_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = self._make_fake_trees(root)
+            program = bytearray(_make_program([]))
+            struct.pack_into("<HH", program, 0x98 + 48, 10, 1)
+            (paths.engine_build_dir / "bin" / "ladybird-gpu.exe").write_bytes(program)
+            with self.assertRaisesRegex(NotPortable, r"ladybird-gpu\.exe \(10\.1\)"):
+                WindowsPackager(paths=paths).package_windows(root / "dist", build_msi=True)
+            self.assertEqual(list((root / "dist").glob("*.msi")), [])
 
     def test_write_ico_from_pngs_packs_valid_header(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

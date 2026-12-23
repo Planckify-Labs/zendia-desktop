@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .app_icon import ICON_SIZES, generate_app_icons
+from .portability import NotPortable, check_linux_package
 
 APP_ID = "com.planckify.zendia"
 DESKTOP_ID = "zendia.desktop"
@@ -74,6 +75,9 @@ RUNTIME_DLOPEN_LIB_PREFIXES: tuple[str, ...] = (
     "libavcodec-ladybird.so",
     "libswresample-ladybird.so",
 )
+
+# Libraries of the system that not every Linux has, so they are bundled. `libmimalloc-secure.so` needs this one.
+BUNDLED_SYSTEM_LIB_PREFIXES: tuple[str, ...] = ("libatomic.so",)
 
 ZENDIA_BINARIES: tuple[str, ...] = (
     "zendia",
@@ -577,7 +581,7 @@ def _discover_ldd_libs(binaries: Iterable[Path], allowed_roots: list[Path]) -> l
                 dep_path.parent.resolve() == root or dep_real.parent == root or str(dep_real).startswith(str(root) + "/")
                 for root in resolved_roots
             )
-            if not in_allowed:
+            if not in_allowed and not dep_path.name.startswith(BUNDLED_SYSTEM_LIB_PREFIXES):
                 continue
             if dep_path.name.startswith("liblagom-test"):
                 continue
@@ -812,6 +816,10 @@ class LinuxPackager(PlatformPackager):
         (share_lagom / "zendia-version").write_text(f"{self.paths.version}\n", encoding="utf-8")
         return installed_bins
 
+    def _check_portability(self, root: Path) -> None:
+        # NB: Not for `package_local`, which is for the computer that builds.
+        check_linux_package(root, arch=self.paths.arch, system_libs=SYSTEM_LIB_PREFIXES)
+
     def _write_local_launcher(self, prefix: Path) -> Path:
         launcher = prefix / "zendia"
         launcher.write_text(
@@ -903,6 +911,7 @@ class LinuxPackager(PlatformPackager):
         with tempfile.TemporaryDirectory(prefix="zendia-tarball-") as tmp:
             stage = Path(tmp) / "zendia"
             self._populate_runtime_tree(stage, package_format="LocalInstall")
+            self._check_portability(stage)
             self._write_local_launcher(stage)
             with tarfile.open(archive, "w:gz") as tf:
                 tf.add(stage, arcname="zendia")
@@ -919,6 +928,12 @@ class LinuxPackager(PlatformPackager):
 
         usr = appdir / "usr"
         self._populate_runtime_tree(usr, package_format="AppImage")
+        try:
+            self._check_portability(usr)
+        except NotPortable:
+            # Nothing may be left that could still be packed by hand.
+            shutil.rmtree(appdir)
+            raise
 
         # Icons inside `usr/share/icons/hicolor` + top-level `zendia.png` and `.DirIcon`.
         hicolor_root = usr / "share" / "icons" / "hicolor"
