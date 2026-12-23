@@ -886,29 +886,39 @@ void FontComputer::load_fonts_from_sheet(StyleSheetState& sheet)
         });
     }
 
+    // NB: Connecting a font face reaches far outside of the sheet, so that waits until the walk over its rules is done.
+    struct FontFaceRule {
+        u64 identity { 0 };
+        bool should_be_css_connected { false };
+    };
+    Vector<FontFaceRule> font_face_rules;
     for_each_nested_font_rule(sheet.native_rules().handle(), [&](RustRuleView const& rule) {
-        if (rule.type() == RustRule::Type::FontFace) {
-            auto descriptors = rule.descriptors();
-            auto should_be_css_connected = effective_font_rules.contains(rule.identity())
-                && descriptors.descriptor(DescriptorID::FontFamily)
-                && descriptors.descriptor(DescriptorID::Src);
-            auto connected_font_face = sheet.css_connected_font_face(rule.identity());
-            if (!should_be_css_connected) {
-                if (connected_font_face)
-                    connected_font_face->disconnect_from_css_rule();
-                return;
-            }
-
-            if (connected_font_face)
-                return;
-
-            // https://drafts.csswg.org/css-font-loading/#font-face-css-connection
-            // A CSS @font-face rule automatically defines a corresponding FontFace object, which is automatically
-            // placed in the document's font source when the rule is parsed. This FontFace object is CSS-connected.
-            auto font_face = FontFaceState::create_css_connected(document().relevant_settings_object(), rule.identity(), sheet);
-            document().fonts()->add_css_connected_font(font_face);
-        }
+        if (rule.type() != RustRule::Type::FontFace)
+            return;
+        auto descriptors = rule.descriptors();
+        auto should_be_css_connected = effective_font_rules.contains(rule.identity())
+            && descriptors.descriptor(DescriptorID::FontFamily)
+            && descriptors.descriptor(DescriptorID::Src);
+        font_face_rules.append({ rule.identity(), should_be_css_connected });
     });
+
+    for (auto const& rule : font_face_rules) {
+        auto connected_font_face = sheet.css_connected_font_face(rule.identity);
+        if (!rule.should_be_css_connected) {
+            if (connected_font_face)
+                connected_font_face->disconnect_from_css_rule();
+            continue;
+        }
+
+        if (connected_font_face)
+            continue;
+
+        // https://drafts.csswg.org/css-font-loading/#font-face-css-connection
+        // A CSS @font-face rule automatically defines a corresponding FontFace object, which is automatically
+        // placed in the document's font source when the rule is parsed. This FontFace object is CSS-connected.
+        auto font_face = FontFaceState::create_css_connected(document().relevant_settings_object(), rule.identity, sheet);
+        document().fonts()->add_css_connected_font(font_face);
+    }
 
     document().fonts()->synchronize_css_connected_font_order();
 }
@@ -922,12 +932,15 @@ void FontComputer::unload_fonts_from_sheet(StyleSheetState& sheet)
 
     // https://drafts.csswg.org/css-font-loading/#font-face-css-connection
     // If a @font-face rule is removed from the document, its connected FontFace object is no longer CSS-connected.
+    Vector<NonnullRefPtr<FontFaceState>> connected_font_faces;
     for_each_nested_font_rule(sheet.native_rules().handle(), [&](RustRuleView const& rule) {
         if (rule.type() == RustRule::Type::FontFace) {
             if (auto font_face = sheet.css_connected_font_face(rule.identity()))
-                font_face->disconnect_from_css_rule();
+                connected_font_faces.append(font_face.release_nonnull());
         }
     });
+    for (auto const& font_face : connected_font_faces)
+        font_face->disconnect_from_css_rule();
 }
 
 Optional<FontComputer&> font_computer_for_font_source(HTML::EnvironmentSettingsObject& settings_object)

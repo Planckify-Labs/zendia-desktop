@@ -77,7 +77,8 @@ What to run after a change:
   `Zendia/Meta/zendia.py run --skip-upstream` or the binaries in `Zendia/target/release/`.
 - **Changed nothing upstream**: always pass `--skip-upstream` to `zendia.py build` and `zendia.py run`. Without it they
   run Ladybird's build first, which is slow even when nothing changed.
-- **Merged upstream Ladybird**: run `Meta/ladybird.py build` once, then continue as above.
+- **Merged upstream Ladybird, or changed the engine**: run `Meta/ladybird.py build` once, then
+  `Zendia/Meta/zendia.py check-engine --full`, then continue as above.
 - **Do not add `--debug` to `zendia.py`** unless asked. Running the debug binaries is slow, and it is a second set of
   artifacts.
 - **Never set a new `CARGO_TARGET_DIR`** or build in a copy of the repo with its own `target`; that is another full Rust

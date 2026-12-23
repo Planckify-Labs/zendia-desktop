@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<script>
+    // Extensions such as Dark Reader read the rules of every style sheet as it is added.
+    new MutationObserver(records => {
+        for (const { addedNodes } of records) {
+            for (const node of addedNodes) {
+                for (const rule of node.sheet?.cssRules ?? []) rule.cssText;
+            }
+        }
+    }).observe(document, { childList: true, subtree: true });
+</script>
+<style>
+    @font-face {
+        font-family: "First";
+        src: url("does-not-exist-1.woff2");
+    }
+    @media all {
+        @font-face {
+            font-family: "Second";
+            src: url("does-not-exist-2.woff2");
+        }
+    }
+    body { font-family: First, Second; }
+</style>
+<p>Text in both fonts</p>

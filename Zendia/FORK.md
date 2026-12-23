@@ -786,6 +786,33 @@ style rules stays fast.
 - `Libraries/LibWeb/Rust/src/css/rule/compilation.rs`
 - `Libraries/LibWeb/Rust/src/css/style/sheet_input.rs`
 
+### Style sheets survive scripts that read them while they change
+
+An extension such as Dark Reader reads the rules of a style sheet the moment it appears. Connecting the sheet's
+`@font-face` rules could run its script in the middle of a walk over those rules, which crashed the tab ("RefCell already
+borrowed" in `css/rule.rs`). Three things keep that from happening:
+
+- A walk over the rules of a sheet keeps nothing borrowed while it calls out (`NativeRuleList::visit_rules`). It holds a
+  handle to the list instead, which an edit copies while a walk is under way. Copying the list for each walk would slow
+  down `insertRule`, which walks it every time.
+- Font faces are connected and disconnected after the walk, and connecting one opens no execution context.
+- Page scripts that become ready while the fonts of a sheet follow a change wait until that is done
+  (`web_css_sheet_fonts`).
+
+Upstream ported the font code to Rust after our last merge (`22a6f633bc7`), where it collects the rules first as well.
+Take upstream's version when `FontComputer.cpp` and `FontFace.cpp` conflict, and keep the walk and the wait: at
+`0225d463d32` upstream still has neither. `web_css_sheet_fonts` is gone there, so the wait has to move to where the style
+engine calls the font code. `Zendia/Tests/Engine/run.py` tells whether it all holds.
+
+- `Libraries/LibWeb/CSS/FontComputer.cpp`
+- `Libraries/LibWeb/CSS/FontFace.cpp`
+- `Libraries/LibWeb/CSS/StyleEngineInput.cpp`
+- `Libraries/LibWeb/CSS/StyleSheetState.cpp`
+- `Libraries/LibWeb/Rust/src/css/rule.rs`
+- `Libraries/LibWeb/Rust/src/css/rule/read.rs`
+- `Tests/LibWeb/Crash/CSS/font-face-sheet-read-by-mutation-observer.html` (new)
+- `Tests/LibWeb/Crash/CSS/font-face-sheet-read-when-media-change-ends-font-load.html` (new)
+
 ### Widevine Content Decryption Module (seam)
 
 Plays Widevine-protected media (`com.widevine.alpha`, software L3, decrypt-only with Zendia's own audio/video decoders)

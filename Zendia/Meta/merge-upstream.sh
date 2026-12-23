@@ -40,3 +40,7 @@ if ! git merge --no-ff -m "$title" "$remote/master"; then
 fi
 
 Zendia/Meta/fork-surface.sh "$remote/master"
+
+echo
+echo "Merged. Now build it, and check that pages still survive extensions that read their style sheets:"
+echo "  Zendia/Meta/zendia.py build && Zendia/Meta/zendia.py check-engine --full"

@@ -86,4 +86,5 @@ Zendia/Meta/merge-upstream.sh
 ```
 
 It merges upstream's `master` and then runs `Meta/fork-surface.sh`, which fails if an upstream file we change is missing
-from `FORK.md`.
+from `FORK.md`. Then build, and run `Zendia/Meta/zendia.py check-engine --full`: it checks that pages still survive
+extensions that read their style sheets.

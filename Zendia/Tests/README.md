@@ -3,6 +3,13 @@
 Tests that span processes: for example a key typed in the UI process reaching a page through InputServer, or an agent
 command running end to end. Tests of a single crate stay in that crate. The cgx-webext conformance runner goes here too.
 
+## Engine
+
+`Engine/run.py` loads an extension that reads and edits every style sheet the moment it appears, as Dark Reader does, into
+Ladybird's own test pages, and fails if a page crashes. `Zendia/Meta/zendia.py build` runs it after each engine build, in
+a few seconds. After a merge with upstream, or a change to style sheets, fonts or the event loop in LibWeb, run
+`Zendia/Meta/zendia.py check-engine --full`, which goes through every crash page and the CSS text tests.
+
 ## Extensions
 
 - `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,

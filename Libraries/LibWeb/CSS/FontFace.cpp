@@ -35,7 +35,6 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
-#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/Platform/Timer.h>
 #include <LibWeb/ValueParserRustFFI.h>
 
@@ -268,8 +267,6 @@ NonnullRefPtr<FontFaceState> FontFaceState::create(HTML::EnvironmentSettingsObje
 // https://drafts.csswg.org/css-font-loading/#font-face-css-connection
 NonnullRefPtr<FontFaceState> FontFaceState::create_css_connected(HTML::EnvironmentSettingsObject& environment, u64 rule_identity, StyleSheetState& sheet)
 {
-    HTML::TemporaryExecutionContext execution_context { environment };
-
     auto font_face = adopt_ref(*new FontFaceState(environment));
 
     font_face->m_css_font_face_rule_identity = rule_identity;

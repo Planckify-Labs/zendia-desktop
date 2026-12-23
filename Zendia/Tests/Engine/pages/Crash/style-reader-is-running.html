@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html class="test-wait">
+<!-- Times out when the style reader extension does not reach the page, as the other pages would then prove nothing. -->
+<script>
+    document.addEventListener("style-reader-pong", () => document.documentElement.classList.remove("test-wait"));
+    document.dispatchEvent(new Event("style-reader-ping"));
+</script>
+</html>

@@ -44,6 +44,10 @@ def build_upstream() -> None:
     run([sys.executable, str(SOURCE_ROOT / "Meta" / "ladybird.py"), "build"], SOURCE_ROOT)
 
 
+def check_engine(*arguments: str) -> None:
+    run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / "run.py"), *arguments], SOURCE_ROOT)
+
+
 def cargo_profile(args: argparse.Namespace) -> list[str]:
     return [] if args.debug else ["--release"]
 
@@ -52,6 +56,9 @@ def command_build(args: argparse.Namespace) -> None:
     if not args.skip_upstream:
         build_upstream()
     run(["cargo", "build", "--workspace", *cargo_profile(args)], ZENDIA_ROOT)
+    # Last, so that both builds are there to look into when it fails.
+    if not args.skip_upstream:
+        check_engine()
 
 
 def command_run(args: argparse.Namespace) -> None:
@@ -67,6 +74,10 @@ def command_gallery(args: argparse.Namespace) -> None:
         ["cargo", "run", "-p", "zendia", "--bin", "zendia-gallery", *cargo_profile(args), "--", *arguments],
         ZENDIA_ROOT,
     )
+
+
+def command_check_engine(args: argparse.Namespace) -> None:
+    check_engine(*(["--full"] if args.full else []))
 
 
 def command_check(args: argparse.Namespace) -> None:
@@ -306,6 +317,12 @@ def main() -> int:
 
     check = commands.add_parser("check", help="Format check, clippy, tests and the fork check")
     check.set_defaults(handler=command_check)
+
+    engine = commands.add_parser(
+        "check-engine", help="Check that pages survive an extension that reads their style sheets (Tests/Engine)"
+    )
+    engine.add_argument("--full", action="store_true", help="Every crash page. Run it after merging upstream")
+    engine.set_defaults(handler=command_check_engine)
 
     pkg = commands.add_parser("package", help="Package Zendia for distribution (Linux local, tarball, AppImage, Flatpak)")
     pkg_sub = pkg.add_subparsers(dest="package_target", required=True)

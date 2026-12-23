@@ -520,30 +520,35 @@ impl NativeRuleList {
         if self.rules.borrow().is_some() || !self.exposed_rules.borrow().is_empty() {
             return self.visit_rules(visit);
         }
-        let parsed = self.parsed_source.borrow();
-        let Some(parsed) = parsed.as_ref() else {
+        // NB: As in visit_rules(), no borrow lasts while `visit` runs.
+        let parsed = self.parsed_source.borrow().clone();
+        let Some(parsed) = parsed else {
             return ControlFlow::Continue(());
         };
         parsed.visit_media_holding_rules(&mut |rule| visit(RuleRef::Shared(rule, self)))
     }
 
+    /// Visits the rules the list holds when the visit starts.
+    ///
+    /// `visit` can end up in the host, and from there in a script that reads or edits this very list. So no borrow of
+    /// the list lasts while it runs, as the CSSOM would panic on that borrow and take the page down.
     pub(crate) fn visit_rules(&self, visit: &mut impl FnMut(RuleRef<'_>) -> ControlFlow<()>) -> ControlFlow<()> {
-        if let Some(rules) = self.rules.borrow().as_ref() {
-            for rule in rules {
+        let rules = self.rules.borrow().clone();
+        if let Some(rules) = rules {
+            for rule in rules.iter() {
                 visit(RuleRef::Materialized(rule))?;
             }
             return ControlFlow::Continue(());
         }
-        let parsed = self.parsed_source.borrow();
-        let exposed = self.exposed_rules.borrow();
+        let parsed = self.parsed_source.borrow().clone();
         let mut index = 0;
-        parsed.as_ref().unwrap().visit_rules(&mut |rule| {
-            let rule = match exposed.get(&index) {
-                Some(rule) => RuleRef::Materialized(rule),
-                None => RuleRef::Shared(rule, self),
-            };
+        parsed.unwrap().visit_rules(&mut |rule| {
+            let exposed = self.exposed_rules.borrow().get(&index).cloned();
             index += 1;
-            visit(rule)
+            match &exposed {
+                Some(rule) => visit(RuleRef::Materialized(rule)),
+                None => visit(RuleRef::Shared(rule, self)),
+            }
         })
     }
 }

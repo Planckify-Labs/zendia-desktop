@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/ScopeGuard.h>
 #include <LibWeb/Animations/AnimationEffect.h>
 #include <LibWeb/CSS/CSSStyleRule.h>
 #include <LibWeb/CSS/ElementBoxKind.h>
@@ -24,6 +25,7 @@
 #include <LibWeb/DOM/Slottable.h>
 #include <LibWeb/DOM/Text.h>
 #include <LibWeb/HTML/DecodedImageData.h>
+#include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/FormAssociatedElement.h>
 #include <LibWeb/HTML/HTMLBRElement.h>
 #include <LibWeb/HTML/HTMLBodyElement.h>
@@ -663,6 +665,13 @@ void StyleEngineFFI::web_css_sheet_lend_base_url(void const* companion, DOM::Nod
 
 void StyleEngineFFI::web_css_sheet_fonts(void const* companion, DOM::Node const* document, FfiSheetFontsChange change)
 {
+    // The style engine calls this in the middle of taking a sheet in, or letting it go. Following the change can start
+    // or settle a font load, whose promises run the page's microtasks once no script is on the stack. Those may read or
+    // edit the very sheet that is changing, so they wait for the next checkpoint.
+    auto& event_loop = HTML::main_thread_event_loop();
+    event_loop.defer_microtask_checkpoints();
+    ScopeGuard resume_microtask_checkpoints = [&] { event_loop.resume_microtask_checkpoints(); };
+
     switch (change) {
     case FfiSheetFontsChange::Rules:
         state_of(companion).synchronize_fonts_after_rule_change();

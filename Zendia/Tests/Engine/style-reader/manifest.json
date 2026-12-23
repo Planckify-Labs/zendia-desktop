@@ -1,0 +1,17 @@
+{
+    "manifest_version": 2,
+    "name": "Style reader",
+    "description": "Reads the rules of every style sheet as soon as it can, as Dark Reader does.",
+    "version": "1.0",
+    "browser_specific_settings": { "gecko": { "id": "style-reader@zendia.test" } },
+    "permissions": ["<all_urls>"],
+    "content_scripts": [
+        {
+            "matches": ["<all_urls>", "file:///*"],
+            "js": ["reader.js"],
+            "run_at": "document_start",
+            "all_frames": true,
+            "match_about_blank": true
+        }
+    ]
+}

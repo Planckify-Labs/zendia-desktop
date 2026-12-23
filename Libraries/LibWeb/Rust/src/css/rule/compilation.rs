@@ -1013,6 +1013,70 @@ mod tests {
         assert!(ancestors(&leaf).is_empty());
     }
 
+    /// A visit can end up in the host, and from there in a script: one that reads the rules of every sheet as it is
+    /// added, as extensions do, once took the page down here.
+    #[test]
+    fn a_visit_survives_the_cssom_reading_and_editing_the_visited_rules() {
+        fn visited(list: &NativeRuleList, mut during: impl FnMut(usize)) -> Vec<u64> {
+            let mut identities = Vec::new();
+            let _ = list.visit_rules(&mut |rule| {
+                during(identities.len());
+                // The rule the visit handed out stays readable, whatever became of the list.
+                let _ = rule.visit_children(&mut |_| std::ops::ControlFlow::Continue(()));
+                identities.push(rule.identity());
+                std::ops::ControlFlow::Continue(())
+            });
+            identities
+        }
+
+        const SOURCE: &str = "@font-face { font-family: a; src: url(a); }
+            @media all { .first { color: red; } }
+            .second { color: blue; }";
+        let identities_of = |list: &NativeRuleList| visited(list, |_| {});
+
+        // Each rule is exposed while it, one before it or one after it is visited.
+        for exposed in 0..3 {
+            for visiting in 0..3 {
+                let source = sheet(SOURCE);
+                let list = source.rules();
+                let before = identities_of(list);
+                let during = visited(list, |index| {
+                    if index == visiting {
+                        assert_eq!(list.rule_at(exposed).identity, before[exposed]);
+                    }
+                });
+                assert_eq!(during, before);
+                assert_eq!(identities_of(list), before);
+            }
+        }
+
+        // An edit shows in the next visit, for a list that is still the parse's as for one that was edited before.
+        let source = sheet(SOURCE);
+        let list = source.rules();
+        for count in [3, 2] {
+            let before = identities_of(list);
+            assert_eq!(before.len(), count);
+            let during = visited(list, |index| {
+                if index == 0 {
+                    drop(list.materialized_rules_mut().remove(0));
+                }
+            });
+            assert_eq!(during, before);
+            assert_eq!(identities_of(list), before[1..]);
+        }
+
+        // So does one while only the rules that hold a @media rule are visited.
+        let source = sheet(SOURCE);
+        let mut visits = 0;
+        let _ = source.rules().visit_media_holding_rules(&mut |_| {
+            visits += 1;
+            source.rules().clear();
+            std::ops::ControlFlow::Continue(())
+        });
+        assert_eq!(visits, 1);
+        assert_eq!(source.rules().len(), 0);
+    }
+
     #[test]
     fn cssom_access_only_materializes_requested_rules_and_preserves_detached_identities() {
         use crate::css::rule::{RULE_OWNER_ALLOCATIONS, rule_list_identity_at, rust_rule_list_clear};

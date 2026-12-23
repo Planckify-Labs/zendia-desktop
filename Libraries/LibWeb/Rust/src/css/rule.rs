@@ -198,7 +198,8 @@ thread_local! {
 }
 
 pub struct NativeRuleList {
-    rules: RefCell<Option<Vec<Rc<NativeRule>>>>,
+    // Shared with the visits that are under way, so that an edit during one copies the rules, and any other does not.
+    rules: RefCell<Option<Rc<Vec<Rc<NativeRule>>>>>,
     exposed_rules: RefCell<ExposedRules>,
     identity_base: Cell<u64>,
     // Document media results, never rule or declaration owners in the shared parsed graph.
@@ -530,7 +531,7 @@ impl NativeRule {
         if let Some(children) = rule.children.get() {
             *children.owner.borrow_mut() = Rc::downgrade(&rule);
             if let Some(materialized) = children.rules.borrow().as_ref() {
-                for child in materialized {
+                for child in materialized.iter() {
                     child.set_parent(Rc::downgrade(&rule));
                 }
             }
@@ -557,7 +558,7 @@ impl NativeRuleList {
         let media_results = source.media_results.borrow().clone();
         let import_media = source.import_media.borrow().clone();
         self.clear();
-        for rule in rules.iter().flatten().chain(exposed.values()) {
+        for rule in rules.iter().flat_map(|rules| rules.iter()).chain(exposed.values()) {
             rule.set_parent(self.owner.borrow().clone());
         }
         self.rules.replace(rules);
@@ -698,8 +699,8 @@ impl NativeRuleList {
     }
 
     pub(crate) fn clear(&self) {
-        if let Some(rules) = self.rules.replace(Some(Vec::new())) {
-            for rule in rules {
+        if let Some(rules) = self.rules.replace(Some(Rc::default())) {
+            for rule in rules.iter() {
                 rule.set_parent(Weak::new());
             }
         } else {
@@ -773,14 +774,14 @@ impl NativeRuleList {
         if self.rules.borrow().is_none() {
             let rules = (0..self.len()).map(|index| self.rule_at(index)).collect();
             self.exposed_rules.borrow_mut().clear();
-            self.rules.replace(Some(rules));
+            self.rules.replace(Some(Rc::new(rules)));
         }
-        Ref::map(self.rules.borrow(), |rules| rules.as_ref().unwrap())
+        Ref::map(self.rules.borrow(), |rules| &**rules.as_ref().unwrap())
     }
 
     fn materialized_rules_mut(&self) -> RefMut<'_, Vec<Rc<NativeRule>>> {
         drop(self.materialized_rules());
-        RefMut::map(self.rules.borrow_mut(), |rules| rules.as_mut().unwrap())
+        RefMut::map(self.rules.borrow_mut(), |rules| Rc::make_mut(rules.as_mut().unwrap()))
     }
 
     // https://drafts.csswg.org/css-namespaces/#syntax
@@ -807,7 +808,7 @@ impl NativeRuleList {
 
     pub(crate) fn new(rules: Vec<Rc<NativeRule>>, parsed_source: Option<Arc<ParsedStyleSheet>>) -> Rc<Self> {
         Rc::new(Self {
-            rules: RefCell::new(Some(rules)),
+            rules: RefCell::new(Some(Rc::new(rules))),
             exposed_rules: RefCell::default(),
             identity_base: Cell::new(0),
             media_results: Rc::default(),

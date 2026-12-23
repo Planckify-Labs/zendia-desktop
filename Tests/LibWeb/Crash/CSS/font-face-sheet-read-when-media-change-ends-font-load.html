@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html class="test-wait">
+<script src="../../Text/input/include.js"></script>
+<iframe id="frame" width="400" height="100"></iframe>
+<script>
+    const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    window.onload = async () => {
+        const server = httpTestServer();
+        const token = crypto.randomUUID();
+        const font = await server.createEcho("GET", "/still-loading.woff", {
+            status: 200,
+            headers: { "Content-Type": "font/woff", "Access-Control-Allow-Origin": "*" },
+            body: "",
+            wait_for_unblock: token,
+        });
+        const { body, fonts, styleSheets } = frame.contentDocument;
+        body.innerHTML = `
+            <style>
+                @media (min-width: 300px) {
+                    @font-face { font-family: Slow; src: url("${font}"); }
+                }
+                p { font-family: Slow; }
+            </style>
+            <p>Text in a font that is still loading</p>`;
+
+        await frames();
+        fonts.load("16px Slow").catch(() => {});
+        if (fonts.status !== "loading") throw new Error("The font has to be loading");
+
+        // The media change takes the font away in a rendering update, where no script is on the stack. That settles
+        // the promise, whose reaction reads the rules that are changing.
+        let readRules = false;
+        fonts.ready.then(() => {
+            for (const rule of styleSheets[0].cssRules) {
+                rule.cssText;
+                for (const child of rule.cssRules ?? []) child.cssText;
+            }
+            readRules = true;
+        });
+        frame.width = 200;
+        while (!readRules) await frames();
+        await fetch(`${server.baseURL}/unblock/${token}`);
+        document.documentElement.classList.remove("test-wait");
+    };
+</script>
+</html>
