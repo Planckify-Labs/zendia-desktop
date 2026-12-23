@@ -428,10 +428,7 @@ pub fn spawn_hub_with_env(
             let log_dir = PathBuf::from(local_app_data).join("zendia").join("logs");
             if std::fs::create_dir_all(&log_dir).is_ok() {
                 let current_log = log_dir.join("zendia.log");
-                let prev_log = log_dir.join("zendia.previous.log");
-                if current_log.exists() {
-                    let _ = std::fs::rename(&current_log, &prev_log);
-                }
+                keep_earlier_logs(&log_dir);
                 if let Ok(log_file) = std::fs::File::create(&current_log) {
                     if let Ok(log_err) = log_file.try_clone() {
                         command.stdout(Stdio::from(log_file)).stderr(Stdio::from(log_err));
@@ -464,9 +461,47 @@ pub fn spawn_hub_with_env(
     }
 }
 
+/// How many logs of earlier starts are kept.
+#[cfg(any(windows, test))]
+const EARLIER_LOGS: usize = 5;
+
+/// Moves `zendia.log` to `zendia.previous.log`, that one to `zendia.previous-2.log`, and so on. Every open profile is a
+/// start of its own, so the log of a browser that still runs is among these.
+#[cfg(any(windows, test))]
+fn keep_earlier_logs(folder: &std::path::Path) {
+    let log = |age: usize| {
+        folder.join(match age {
+            0 => "zendia.log".to_string(),
+            1 => "zendia.previous.log".to_string(),
+            _ => format!("zendia.previous-{age}.log"),
+        })
+    };
+    for age in (0..EARLIER_LOGS).rev() {
+        // There may be no log of that age yet, and that is fine.
+        let _ = std::fs::rename(log(age), log(age + 1));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_starts_leave_the_log_of_the_browser_that_runs() {
+        let folder = std::env::temp_dir().join(format!("zendia-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        for start in 0..8 {
+            keep_earlier_logs(&folder);
+            std::fs::write(folder.join("zendia.log"), start.to_string()).unwrap();
+        }
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).ok();
+        assert_eq!(read("zendia.log").as_deref(), Some("7"));
+        assert_eq!(read("zendia.previous.log").as_deref(), Some("6"));
+        assert_eq!(read("zendia.previous-5.log").as_deref(), Some("2"));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1 + EARLIER_LOGS);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
     use libipc_rust::wire::{ByteString, Utf8String, Utf16String};
 
     #[test]

@@ -436,6 +436,35 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// `path` with its links followed, in the form that every program takes.
+///
+/// Windows answers with `\\?\C:\...`, and in a path of that form it takes a `/` for a part of a name. The engine joins
+/// paths with `/`, so it can't use such a folder at all.
+fn real_path(path: PathBuf) -> PathBuf {
+    plain_path(fs::canonicalize(&path).unwrap_or(path))
+}
+
+/// `path` without the `\\?\` that Windows puts in front of a path it has looked up.
+fn plain_path(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    match path.to_str().and_then(without_verbatim_prefix) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
+}
+
+/// None for a path that has no such prefix, or that has no other form.
+fn without_verbatim_prefix(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    let drive = rest.as_bytes();
+    (drive.len() >= 3 && drive[0].is_ascii_alphabetic() && &drive[1..3] == br":\").then(|| rest.to_string())
+}
+
 /// Computes the short, deterministic Hub `--profile` identifier (`z-<12 hex>`) for `profile_root`.
 ///
 /// Passing `--profile <id>` together with per-profile `XDG_{CONFIG,DATA,CACHE}_HOME` inside `profile_root/engine/`
@@ -753,6 +782,14 @@ impl ProfilesRegistry {
             first.name = FIRST_PROFILE_NAME.to_string();
             dirty = true;
         }
+        // Builds from before 2026-12-23 wrote down paths here that the engine can't use.
+        for profile in &mut registry.profiles {
+            let plain = plain_path(profile.path.clone());
+            if plain != profile.path {
+                profile.path = plain;
+                dirty = true;
+            }
+        }
         for index in 0..registry.profiles.len() {
             if registry.profiles[index].look.is_none() {
                 let look = look_for_name(&registry.profiles[index].name, &registry.colours());
@@ -898,7 +935,7 @@ impl ProfilesRegistry {
         let entry = ProfileEntry {
             id,
             name,
-            path: fs::canonicalize(&root_dir).unwrap_or(root_dir),
+            path: real_path(root_dir),
             is_default: self.profiles.is_empty(),
             created_at_unix: now_unix_secs(),
             look: Some(look),
@@ -1122,7 +1159,7 @@ pub fn resolve_startup_profile(
                 .unwrap_or_else(|_| raw_path.clone())
         };
         create_dir_private(&abs).map_err(|e| format!("unable to create profile folder {}: {e}", abs.display()))?;
-        let canonical = fs::canonicalize(&abs).unwrap_or(abs);
+        let canonical = real_path(abs);
         let zendia_dir = canonical.join(ZENDIA_SUBDIR);
         create_dir_private(&zendia_dir)
             .map_err(|e| format!("unable to create profile data folder {}: {e}", zendia_dir.display()))?;
@@ -1134,7 +1171,7 @@ pub fn resolve_startup_profile(
         if let Some(matched) = registry
             .profiles
             .iter()
-            .find(|p| fs::canonicalize(&p.path).unwrap_or_else(|_| p.path.clone()) == canonical)
+            .find(|p| real_path(p.path.clone()) == canonical)
         {
             return Ok(StartupProfileDecision::LaunchProfile(matched.to_active()));
         }
@@ -1527,8 +1564,52 @@ mod tests {
         let StartupProfileDecision::LaunchProfile(cp) = c else {
             panic!("expected custom profile");
         };
-        assert_eq!(cp.root_dir, fs::canonicalize(&custom).unwrap());
+        assert_eq!(cp.root_dir, real_path(custom));
         assert_eq!(cp.zendia_dir, cp.root_dir.join(ZENDIA_SUBDIR));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_path_windows_looked_up_is_made_plain() {
+        let plain = |path| without_verbatim_prefix(path);
+        assert_eq!(
+            plain(r"\\?\C:\Users\Ada\zendia\Profiles\k3v9x2qm.work").as_deref(),
+            Some(r"C:\Users\Ada\zendia\Profiles\k3v9x2qm.work")
+        );
+        assert_eq!(plain(r"\\?\UNC\nas\home\zendia").as_deref(), Some(r"\\nas\home\zendia"));
+        for other in [
+            r"C:\Users\Ada",
+            r"\\nas\home",
+            "/home/ada",
+            r"\\?\Volume{b75e2c83-0000}\zendia",
+        ] {
+            assert_eq!(plain(other), None, "{other}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_engine_can_use_the_folder_of_every_profile() {
+        let base = std::env::temp_dir().join(format!("zendia-plain-paths-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (cfg, data) = (base.join("config"), base.join("data"));
+        let named = |name| NewProfile {
+            name,
+            ..Default::default()
+        };
+        let mut registry = ProfilesRegistry::load_or_init(&cfg, &data);
+        let made = registry.create_profile(&cfg, &data, named("School")).unwrap();
+        // The engine joins paths like this.
+        fs::create_dir_all(format!("{}/engine/config", made.path.display())).unwrap();
+
+        // One that was written down like that gets repaired, and is still the same profile.
+        let hub_id = hub_profile_id(&made.path);
+        registry.profiles[1].path = fs::canonicalize(&made.path).unwrap();
+        assert!(registry.profiles[1].path.to_string_lossy().starts_with(r"\\?\"));
+        registry.save(&cfg).unwrap();
+        let repaired = ProfilesRegistry::load_or_init(&cfg, &data);
+        assert_eq!(repaired.profiles[1].path, made.path);
+        assert_eq!(hub_profile_id(&repaired.profiles[1].path), hub_id);
         let _ = fs::remove_dir_all(&base);
     }
 }
