@@ -312,7 +312,7 @@ impl Component for PageSurface {
             move || {
                 let prev_id = mounted_view.borrow_mut().take();
                 if let Some(old_id) = prev_id {
-                    page_ctx.unregister_view_surface(old_id, a11y_id);
+                    page_ctx.drop_view_surface(old_id, a11y_id);
                     page_ctx.tracker().borrow_mut().unmount_surface(old_id);
                 }
             }

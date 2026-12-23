@@ -930,6 +930,7 @@ impl StubBackend {
             )
         };
 
+        self.on_window_closed_for_fullscreen(window_id);
         if let Some(source) = self.current_tab_source() {
             for tab_id in tabs_to_destroy {
                 let _ = source.close_tab_immediately(tab_id);

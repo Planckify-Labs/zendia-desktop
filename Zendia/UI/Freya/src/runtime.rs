@@ -2587,7 +2587,7 @@ impl BrowserRuntime {
                         let _ = tx.try_send(WindowInboxMsg::FullscreenRequest { view_id });
                     }
                     // No window shows it: answer the page (denied) instead of leaving its promise pending.
-                    None => self.core.feed_view_fullscreen_request(view_id, false),
+                    None => self.core.feed_view_fullscreen_request(view_id, None),
                 }
             }
             HubMessage::ViewExitFullscreenWindow(client::ViewExitFullscreenWindow { view_id }) => {

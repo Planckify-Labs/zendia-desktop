@@ -9,7 +9,7 @@
 //! Matches Firefox 160's `browser-fullScreenAndPointerLock.js`, `greprefs.js`, and `browser.ftl` for triggers,
 //! timings, and strings, while leaving presentation and motion to Zendia's Liquid Glass UI.
 
-use crate::model::TabId;
+use crate::model::{TabId, WindowId};
 use std::time::Duration;
 
 /// Delay before showing the DOM fullscreen warning notice (`full-screen-api.warning.delay`: `500 ms`).
@@ -140,6 +140,8 @@ impl FullscreenNotice {
 /// Complete browser/page fullscreen, pointer lock, and keyboard lock state owned by [`BrowserModel`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FullscreenState {
+    /// The window in fullscreen (`None` while no window is). The other windows keep their normal UI and keys.
+    pub window: Option<WindowId>,
     /// Browser-level fullscreen (F11 / View -> Full Screen). Preserved while a page enters and exits DOM fullscreen
     /// so exiting page fullscreen returns to F11 mode if it was already active.
     pub browser_fullscreen: bool,
@@ -162,6 +164,24 @@ pub struct FullscreenState {
 }
 
 impl FullscreenState {
+    /// The state as `window` shows it: without the fullscreen of another window. Pointer lock stays, because only the
+    /// focused window can hold it.
+    pub fn for_window(&self, window: WindowId) -> Self {
+        let mut state = self.clone();
+        if self.window.is_some_and(|owner| owner != window) {
+            state.leave();
+        }
+        state
+    }
+
+    /// Leaves DOM and browser fullscreen. Returns the page that was in DOM fullscreen, if any.
+    pub fn leave(&mut self) -> Option<(TabId, Option<u64>)> {
+        let exited_dom = self.exit_dom_fullscreen();
+        self.browser_fullscreen = false;
+        self.window = None;
+        exited_dom
+    }
+
     /// Whether the OS window should be fullscreen (either F11 browser fullscreen or DOM/page fullscreen).
     pub fn is_window_fullscreen(&self) -> bool {
         self.browser_fullscreen || self.dom_fullscreen_tab.is_some()
@@ -268,6 +288,9 @@ impl FullscreenState {
         self.dom_fullscreen_domain = None;
         self.keyboard_locked = false;
         self.locked_keys.clear();
+        if !self.browser_fullscreen {
+            self.window = None;
+        }
         if self.pointer_lock_tab.is_some() {
             self.notice_seq = self.notice_seq.wrapping_add(1);
         }
@@ -281,11 +304,12 @@ impl FullscreenState {
     /// Returns any DOM fullscreen `(TabId, Option<u64>)` that was exited as a result.
     pub fn toggle_browser_fullscreen(&mut self) -> Option<(TabId, Option<u64>)> {
         if self.is_dom_fullscreen() {
-            let exited_dom = self.exit_dom_fullscreen();
-            self.browser_fullscreen = false;
-            exited_dom
+            self.leave()
         } else {
             self.browser_fullscreen = !self.browser_fullscreen;
+            if !self.browser_fullscreen {
+                self.window = None;
+            }
             None
         }
     }

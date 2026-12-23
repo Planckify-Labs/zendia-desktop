@@ -448,7 +448,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                             if event.r#type == Web_KeyEvent_Type::KeyDown
                                 && event.key == Web_UIEvents_KeyCode::Key_Escape
                                 && event.modifiers == Web_UIEvents_KeyModifier::Mod_None
-                                && stub_core.model().fullscreen.is_browser_fullscreen_only()
+                                && stub_core
+                                    .model_for_window(window_id)
+                                    .fullscreen
+                                    .is_browser_fullscreen_only()
                                 && !menu_state.has_open_overlay_peek()
                                 && !find_bar.is_open()
                             {
@@ -488,7 +491,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                             }
                             menu_state.close_all();
                             page_gestures.cancel_active_swipe();
-                            stub_core.feed_view_fullscreen_request(view_id, focused);
+                            stub_core.feed_view_fullscreen_request(view_id, focused.then_some(window_id));
                         }
                         WindowInboxMsg::Pinch(pinch) => {
                             let core_view = core_slot.borrow().clone();
@@ -845,6 +848,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 keymap.reload_vim_profile(settings.vim_timeoutlen);
             }
             CoreEvent::FullscreenChanged { state } => {
+                let state = state.for_window(window_id);
                 vim_statusline_state.set_fullscreen(state.is_dom_fullscreen());
                 if state.is_dom_fullscreen() {
                     if find_bar.is_open() {
@@ -2567,9 +2571,14 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 let os_fullscreen = window.fullscreen().is_some();
                 if os_fullscreen != last_os_fs.get() {
                     last_os_fs.set(os_fullscreen);
-                    fullscreen_core.reconcile_os_window_fullscreen(os_fullscreen);
+                    fullscreen_core.reconcile_os_window_fullscreen(window_id, os_fullscreen);
                 }
-                vim_statusline_state.set_fullscreen(fullscreen_core.model().fullscreen.is_dom_fullscreen());
+                vim_statusline_state.set_fullscreen(
+                    fullscreen_core
+                        .model_for_window(window_id)
+                        .fullscreen
+                        .is_dom_fullscreen(),
+                );
             });
         }
     };

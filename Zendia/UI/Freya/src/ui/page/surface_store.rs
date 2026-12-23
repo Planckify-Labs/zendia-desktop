@@ -9,7 +9,8 @@
 //! Each mounted [`PageSurface`](crate::ui::page::PageSurface) registers its `view_id` here so that:
 //! - Mounted views become `Visible` and receive their own measured `ViewSetViewport`.
 //! - Views not mounted on screen transition to `Hidden` so the Compositor stops presenting frames for them.
-//! - Focus transitions update `ViewSetHasSystemFocus` and `ActiveViewChanged` for the focused surface only.
+//! - Focus transitions update `ViewSetHasSystemFocus` and `ActiveViewChanged` for the focused surface only. Its page has
+//!   the focus while the OS window has it.
 
 use crate::frames::{PageBackingStores, Presentation};
 use crate::hub;
@@ -365,7 +366,10 @@ pub struct PageSurfaceTracker {
     mounted_counts: HashMap<u64, usize>,
     rects: HashMap<u64, SurfaceRect>,
     sent_viewports: HashMap<u64, ((i32, i32), f64)>,
+    /// The view that takes the keys in this window, also while another window has the focus.
     focused_view: Option<u64>,
+    /// Whether the OS window has the focus.
+    window_focused: bool,
     next_drag_input_id: u64,
     active_drag: Option<ActivePageDrag>,
     pending_drops: HashMap<u64, PendingPageDrop>,
@@ -469,6 +473,7 @@ impl PageSurfaceTracker {
             rects: HashMap::new(),
             sent_viewports: HashMap::new(),
             focused_view: None,
+            window_focused: true,
             last_move: None,
             pointer_lock: None,
             next_drag_input_id: 1,
@@ -558,6 +563,20 @@ impl PageSurfaceTracker {
         self.mounted_counts.get(&view_id).copied().unwrap_or(0) > 0
     }
 
+    /// The OS window got or lost the focus: so does the page that takes its keys.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        if self.window_focused == focused {
+            return;
+        }
+        self.window_focused = focused;
+        if let Some(view_id) = self.focused_view {
+            self.sink.set_focused(view_id, focused);
+            if focused {
+                self.sink.set_active_view(Some(view_id));
+            }
+        }
+    }
+
     /// Moves system keyboard focus to `view_id` (or clears page focus when `None`).
     pub fn set_focused_view(&mut self, view_id: Option<u64>) {
         if self.focused_view == view_id {
@@ -568,7 +587,7 @@ impl PageSurfaceTracker {
         }
         if let Some(next) = view_id {
             self.focused_view = Some(next);
-            self.sink.set_focused(next, true);
+            self.sink.set_focused(next, self.window_focused);
             self.sink.set_active_view(Some(next));
         }
     }
@@ -1109,15 +1128,27 @@ impl<Id: Copy + PartialEq> SurfaceFocusCoordinator<Id> {
     }
 
     fn register_view_surface(&self, view_id: u64, a11y_id: Id, has_last_focused: bool) -> bool {
-        self.surface_a11y.borrow_mut().insert(view_id, a11y_id);
+        let replaced = self.surface_a11y.borrow_mut().insert(view_id, a11y_id);
+        // The page moves to a new surface that mounts before the old one goes: its focus moves along.
+        let takes_over =
+            replaced.is_some_and(|old| old != a11y_id) && self.tracker.borrow().focused_view() == Some(view_id);
         let pending_matches = *self.pending_focus_view.borrow() == Some(view_id);
         let none_focused = !has_last_focused && self.tracker.borrow().focused_view().is_none();
-        if pending_matches || none_focused {
+        if pending_matches || takes_over || none_focused {
             *self.pending_focus_view.borrow_mut() = None;
             self.record_focused_surface(view_id);
             true
         } else {
             false
+        }
+    }
+
+    /// The surface goes away while its page has the keys. If the page mounts in a new one (entering or leaving
+    /// fullscreen), it gets them back, unless another page asked for them.
+    fn hold_focus_for_remount(&self, view_id: u64, a11y_id: Id) {
+        let is_current = self.surface_a11y.borrow().get(&view_id) == Some(&a11y_id);
+        if is_current && self.tracker.borrow().focused_view() == Some(view_id) {
+            self.pending_focus_view.borrow_mut().get_or_insert(view_id);
         }
     }
 
@@ -1496,6 +1527,12 @@ impl PageSurfaceContext {
         }
     }
 
+    /// Forgets a [`PageSurface`] that is being dropped. Its page keeps the focus if it mounts again elsewhere.
+    pub fn drop_view_surface(&self, view_id: u64, a11y_id: AccessibilityId) {
+        self.focus_coord.hold_focus_for_remount(view_id, a11y_id);
+        self.unregister_view_surface(view_id, a11y_id);
+    }
+
     pub fn unregister_view_surface(&self, view_id: u64, a11y_id: AccessibilityId) {
         if let Some(os_wid) = *self.focus_coord.os_window_id.borrow() {
             remove_view_os_window(view_id, os_wid);
@@ -1567,6 +1604,8 @@ pub fn use_provide_page_surfaces() -> PageSurfaceContext {
     let surfaces = use_state(HashMap::<u64, PageSurfaceData>::new);
     let last_focused_a11y = use_state(|| None::<AccessibilityId>);
     let focus_coord = use_hook(|| SurfaceFocusCoordinator::new(Rc::new(LiveHubSink)));
+    let window_focused = *Platform::get().current_window().is_app_focused.read();
+    focus_coord.tracker.borrow_mut().set_window_focused(window_focused);
 
     use_provide_context(|| PageSurfaceContext {
         surfaces,
@@ -1717,6 +1756,68 @@ mod tests {
         tracker.remove_closed_view(20);
         assert_eq!(tracker.focused_view(), None);
         assert!(sink.take_calls().is_empty());
+    }
+
+    #[test]
+    fn the_page_has_the_focus_only_while_its_window_has_it() {
+        let sink = Rc::new(MockHubSink::default());
+        let mut tracker = PageSurfaceTracker::new(Rc::clone(&sink) as Rc<dyn PageHubSink>);
+        tracker.set_focused_view(Some(10));
+        let _ = sink.take_calls();
+
+        // Another window takes the focus and gives it back. This window still knows which page takes its keys.
+        tracker.set_window_focused(false);
+        tracker.set_window_focused(false);
+        assert_eq!(tracker.focused_view(), Some(10));
+        assert_eq!(sink.take_calls(), vec!["focus:10:false"]);
+        tracker.set_window_focused(true);
+        assert_eq!(sink.take_calls(), vec!["focus:10:true", "active:Some(10)"]);
+
+        // A page shown meanwhile (a link opened from another app) waits for the window.
+        tracker.set_window_focused(false);
+        tracker.set_focused_view(Some(20));
+        assert_eq!(
+            sink.take_calls(),
+            vec!["focus:10:false", "focus:10:false", "focus:20:false", "active:Some(20)"]
+        );
+        tracker.set_window_focused(true);
+        assert_eq!(sink.take_calls(), vec!["focus:20:true", "active:Some(20)"]);
+    }
+
+    #[test]
+    fn a_page_keeps_the_focus_when_it_moves_to_a_new_surface() {
+        let sink = Rc::new(MockHubSink::default());
+        let coord = SurfaceFocusCoordinator::<u64>::new(Rc::clone(&sink) as Rc<dyn PageHubSink>);
+        let mount = |view_id: u64, a11y: u64| {
+            coord.tracker.borrow_mut().mount_surface(view_id);
+            coord.register_view_surface(view_id, a11y, true)
+        };
+        let drop_surface = |view_id: u64, a11y: u64| {
+            coord.hold_focus_for_remount(view_id, a11y);
+            coord.unregister_view_surface(view_id, a11y);
+            coord.tracker.borrow_mut().unmount_surface(view_id);
+        };
+        mount(1, 101);
+        coord.focus_view(1);
+
+        // The old surface goes first, then the new one comes first.
+        drop_surface(1, 101);
+        assert!(mount(1, 102));
+        assert!(mount(1, 103));
+        drop_surface(1, 102);
+        assert_eq!(coord.tracker.borrow().focused_view(), Some(1));
+
+        // Switching to another page: the old one does not take the focus back.
+        coord.focus_view(2);
+        drop_surface(1, 103);
+        assert!(mount(2, 201));
+        assert!(!mount(1, 104));
+        assert_eq!(coord.tracker.borrow().focused_view(), Some(2));
+
+        // A page without the focus (the user types in the address bar) does not get it by moving.
+        coord.tracker.borrow_mut().clear_focused_view_if(2);
+        drop_surface(2, 201);
+        assert!(!mount(2, 202));
     }
 
     #[test]

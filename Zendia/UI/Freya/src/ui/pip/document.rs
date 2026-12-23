@@ -63,6 +63,12 @@ impl Component for DocumentPipSurface {
                 post_mouse(self.pip_view_id, event);
             }
         }
+        if *prev_focused.peek() != app_focused {
+            hub::connection().post_or_log(server::ViewSetHasSystemFocus {
+                view_id: self.pip_view_id,
+                has_system_focus: app_focused,
+            });
+        }
         prev_focused.set_if_modified(app_focused);
         fn sync_mouse_modifiers(state: &mut MouseState) {
             let mods = crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id())

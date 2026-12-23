@@ -2275,6 +2275,7 @@ impl BrowserModel {
         projected.current_window = Some(window_id);
         projected.active_space = window.active_space;
         projected.active_tab = window.active_tab;
+        projected.fullscreen = self.fullscreen.for_window(window_id);
 
         if window.kind.is_synced() {
             projected
@@ -2798,8 +2799,12 @@ impl BrowserModel {
             }
             Event::FullscreenChanged { state } => {
                 let window_fs = state.is_window_fullscreen();
-                let changed = self.fullscreen != *state || self.window_fullscreen != window_fs;
-                self.fullscreen = state.clone();
+                let state = match self.current_window {
+                    Some(window) => state.for_window(window),
+                    None => state.clone(),
+                };
+                let changed = self.fullscreen != state || self.window_fullscreen != window_fs;
+                self.fullscreen = state;
                 self.window_fullscreen = window_fs;
                 changed
             }
