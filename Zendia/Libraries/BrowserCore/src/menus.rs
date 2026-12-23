@@ -61,7 +61,7 @@ pub const THIRD_PARTY_LICENSES: &[ThirdPartyLicense] = &[
         name: "Zendia",
         license: "BSD-2-Clause",
         copyright: "Copyright (c) 2026-present, the Zendia developers.",
-        url: "https://github.com/Planckify-Labs/zendia/blob/master/Zendia/LICENSE",
+        url: "https://github.com/Planckify-Labs/zendia-desktop/blob/main/Zendia/LICENSE",
         notice: "Redistribution and use in source and binary forms, with or without modification, are permitted under the 2-Clause BSD License.",
     },
     ThirdPartyLicense {
@@ -218,7 +218,7 @@ impl AboutInfo {
 const ABOUT_PRIMARY_LINKS: &[AboutLink] = &[
     AboutLink {
         label: "What's new",
-        url: "https://github.com/Planckify-Labs/zendia/releases",
+        url: "https://github.com/Planckify-Labs/zendia-desktop/releases",
     },
     AboutLink {
         label: "Donate",
@@ -226,7 +226,7 @@ const ABOUT_PRIMARY_LINKS: &[AboutLink] = &[
     },
     AboutLink {
         label: "Report an issue",
-        url: "https://github.com/Planckify-Labs/zendia/issues",
+        url: "https://github.com/Planckify-Labs/zendia-desktop/issues",
     },
 ];
 
@@ -241,7 +241,7 @@ const ABOUT_LEGAL_LINKS: &[AboutLink] = &[
     },
     AboutLink {
         label: "Privacy",
-        url: "https://github.com/Planckify-Labs/zendia",
+        url: "https://github.com/Planckify-Labs/zendia-desktop",
     },
 ];
 
@@ -259,7 +259,7 @@ pub fn about_info() -> AboutInfo {
         engine_line: "Based on Ladybird",
         community_prefix: "Zendia is free and open source, built on Ladybird by a ",
         community_link_label: "community of contributors",
-        community_link_url: "https://github.com/Planckify-Labs/zendia",
+        community_link_url: "https://github.com/Planckify-Labs/zendia-desktop",
         community_suffix: ".",
         primary_links: ABOUT_PRIMARY_LINKS,
         legal_links: ABOUT_LEGAL_LINKS,

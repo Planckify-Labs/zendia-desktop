@@ -643,7 +643,7 @@ def render_metainfo_xml(*, version: str, desktop_id: str) -> str:
         "    </p>\n"
         "  </description>\n"
         f'  <launchable type="desktop-id">{desktop_id}</launchable>\n'
-        '  <url type="homepage">https://github.com/Planckify-Labs/zendia</url>\n'
+        '  <url type="homepage">https://github.com/Planckify-Labs/zendia-desktop</url>\n'
         '  <developer id="com.planckify">\n'
         "    <name>The Zendia Developers</name>\n"
         "  </developer>\n"
@@ -1033,7 +1033,7 @@ class LinuxPackager(PlatformPackager):
 
         tar_url = (
             tarball_url
-            or f"https://github.com/Planckify-Labs/zendia/releases/download/v{self.paths.version}/zendia-{self.paths.version}-linux-{self.paths.arch}.tar.gz"
+            or f"https://github.com/Planckify-Labs/zendia-desktop/releases/download/v{self.paths.version}/zendia-{self.paths.version}-linux-{self.paths.arch}.tar.gz"
         )
         tar_sha = tarball_sha256 or ("0" * 64)
 

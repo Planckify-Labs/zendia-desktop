@@ -23,13 +23,13 @@ use zendia_browser_core::commands::Command;
 use zendia_browser_core::menus::{
     ABOUT_LICENSES_ACTION_URL, AboutInfo, AboutLink, AboutUpdateStatus, THIRD_PARTY_LICENSES, about_info,
 };
+use zendia_browser_core::updater::DEFAULT_MANUAL_DOWNLOAD_URL;
 
 /// Matches `--zen-about-width: 280px` (`zen-about.css:8`).
 const ABOUT_CARD_WIDTH: f32 = 280.0;
 /// Matches `#zen-about-logo` `80px × 80px` (`zen-about.css:40-42`).
 const ABOUT_LOGO_SIZE: f32 = 80.0;
 const ABOUT_LOGO: &[u8] = include_bytes!("../../../../../Base/res/brand/zendia-256.png");
-const MANUAL_DOWNLOAD_URL: &str = "https://github.com/Planckify-Labs/zendia/releases";
 
 fn about_text_color(scheme: ResolvedScheme) -> Color {
     match scheme {
@@ -738,7 +738,7 @@ impl Component for AboutUpdateSection {
                     ("Try again", false, UpdateAction::Check)
                 } else {
                     let url = if self.manual_download_url.is_empty() {
-                        MANUAL_DOWNLOAD_URL.to_string()
+                        DEFAULT_MANUAL_DOWNLOAD_URL.to_string()
                     } else {
                         self.manual_download_url.clone()
                     };

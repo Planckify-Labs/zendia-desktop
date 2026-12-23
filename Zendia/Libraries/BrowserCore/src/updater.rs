@@ -46,10 +46,10 @@ pub const MAX_FEED_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Fallback download page URL when automatic installation is unavailable or fails.
-pub const DEFAULT_MANUAL_DOWNLOAD_URL: &str = "https://github.com/Planckify-Labs/zendia/releases";
+pub const DEFAULT_MANUAL_DOWNLOAD_URL: &str = "https://github.com/Planckify-Labs/zendia-desktop/releases";
 
 /// Fallback release notes URL ("What's new in Zendia").
-pub const DEFAULT_RELEASE_NOTES_URL: &str = "https://github.com/Planckify-Labs/zendia/releases";
+pub const DEFAULT_RELEASE_NOTES_URL: &str = "https://github.com/Planckify-Labs/zendia-desktop/releases";
 
 /// Per-profile state file storing `zen.updates.last-version` and the last check timestamp.
 pub const PROFILE_UPDATE_STATE_FILE: &str = "update-state.json";
@@ -648,7 +648,7 @@ pub fn build_update_complete_notification(release_notes_url: &str) -> SidebarNot
             SidebarNotificationLink {
                 label: "Something broke?".to_string(),
                 icon: "warning".to_string(),
-                url: Some("https://github.com/Planckify-Labs/zendia/issues".to_string()),
+                url: Some("https://github.com/Planckify-Labs/zendia-desktop/issues".to_string()),
                 command: None,
                 special: false,
             },

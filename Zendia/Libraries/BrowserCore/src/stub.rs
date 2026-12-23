@@ -8049,7 +8049,7 @@ pub fn sample_update_notification() -> SidebarNotification {
             SidebarNotificationLink {
                 label: "What's new in Zendia".to_string(),
                 icon: "whats-new".to_string(),
-                url: Some("https://github.com/Planckify-Labs/zendia/releases".to_string()),
+                url: Some("https://github.com/Planckify-Labs/zendia-desktop/releases".to_string()),
                 command: None,
                 special: true,
             },
@@ -8063,7 +8063,7 @@ pub fn sample_update_notification() -> SidebarNotification {
             SidebarNotificationLink {
                 label: "Something broke?".to_string(),
                 icon: "warning".to_string(),
-                url: Some("https://github.com/Planckify-Labs/zendia/issues".to_string()),
+                url: Some("https://github.com/Planckify-Labs/zendia-desktop/issues".to_string()),
                 command: None,
                 special: false,
             },

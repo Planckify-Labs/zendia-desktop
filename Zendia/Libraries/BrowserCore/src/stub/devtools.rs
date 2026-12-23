@@ -1459,7 +1459,7 @@ impl StubBackend {
                 .updater
                 .release_notes_url
                 .clone()
-                .unwrap_or_else(|| "https://github.com/Planckify-Labs/zendia/releases".to_string())
+                .unwrap_or_else(|| crate::updater::DEFAULT_RELEASE_NOTES_URL.to_string())
         };
         self.invoke(Command::TabNew {
             url: Some(url),

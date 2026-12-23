@@ -190,8 +190,10 @@ impl Component for ProfilesUpdatesSection {
                     managed_by_os: false,
                     current_version: "0.1.0".to_string(),
                     available_version: Some("0.2.0".to_string()),
-                    release_notes_url: Some("https://github.com/Planckify-Labs/zendia/releases/tag/v0.2.0".to_string()),
-                    manual_download_url: "https://github.com/Planckify-Labs/zendia/releases".to_string(),
+                    release_notes_url: Some(
+                        "https://github.com/Planckify-Labs/zendia-desktop/releases/tag/v0.2.0".to_string(),
+                    ),
+                    manual_download_url: "https://github.com/Planckify-Labs/zendia-desktop/releases".to_string(),
                     last_checked_unix: Some(1_765_000_000),
                     prompt: Some(UpdatePromptKind::Available {
                         version: "0.2.0".to_string(),
@@ -299,7 +301,7 @@ impl Component for ProfilesUpdatesSection {
                                 rect().spacing(8.0).child(state_caption("MANUAL DOWNLOAD")).child(
                                     UpdatePromptCard::new(UpdatePromptKind::Manual {
                                         version: "0.2.0".to_string(),
-                                        url: "https://github.com/Planckify-Labs/zendia/releases".to_string(),
+                                        url: "https://github.com/Planckify-Labs/zendia-desktop/releases".to_string(),
                                     })
                                     .on_primary(move |_| {
                                         c3.invoke_or_log(Command::HelpReleaseNotes);
@@ -372,8 +374,9 @@ impl Component for ProfilesUpdatesSection {
                 let model = core.model().read().clone();
                 let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
                 let items = build_app_menu(&model, Some(&key_table));
-                let notif =
-                    build_update_complete_notification("https://github.com/Planckify-Labs/zendia/releases/tag/v0.2.0");
+                let notif = build_update_complete_notification(
+                    "https://github.com/Planckify-Labs/zendia-desktop/releases/tag/v0.2.0",
+                );
                 demo_card(
                     "Post-Update Notification & App Menu Update Banner",
                     "Sidebar \"Update Complete!\" notice (ZenUpdates.mjs) alongside App Menu update banner.",
