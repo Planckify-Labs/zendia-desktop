@@ -20,6 +20,7 @@ use freya::prelude::*;
 use freya::winit::dpi::{LogicalSize, PhysicalPosition};
 use freya::winit::window::{Window, WindowLevel};
 use freya_winit::WinitPlatformExt;
+use freya_winit::backdrop::WindowBackdrop;
 use skia_safe::Image;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -164,6 +165,8 @@ fn window(stage: &Rc<Stage>, size: (f32, f32), place: Option<(f32, f32)>, larger
         .with_decorations(false)
         .with_resizable(false)
         .with_transparency(true)
+        // The glass is drawn from a picture of the desktop. Windows' own blur would fill the whole window behind it.
+        .with_backdrop(WindowBackdrop::None)
         .with_background(Color::TRANSPARENT)
         .with_window_attributes(move |attributes, _| {
             let attributes = match position {

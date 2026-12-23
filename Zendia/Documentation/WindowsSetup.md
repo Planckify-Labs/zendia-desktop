@@ -2,13 +2,15 @@
 
 What people download to install Zendia on Windows: one file, `Zendia-<version>-windows-<arch>-setup.exe`. It shows one tile of glass on the desktop, with the logo's disc over its bowl. Pressing the disc installs. The disc sinks into the bowl as the work goes on, and once it has settled, the tile grows into Zendia's own window. There is no page to click through and no "Finish".
 
-Windows Installer still does the installing. The setup is a window around the `.msi`, so the updater, which runs that `.msi` by itself, needs to know nothing of it.
+It is the only thing we publish for Windows, and there is no `.msi` to download since 2026-12-23. Windows Installer still does the installing: the setup has a package for it inside, which is what brings the old version back when an update fails. The updater downloads the same setup and runs it with `--quiet`.
+
+The updater finds it in `update-feed.json` as `windows-<arch>-setup`. Zendia 0.1 looks for `windows-<arch>` and takes only an `.msi`, so the feed leaves that out, and those versions send people to the download page.
 
 ## The parts
 
 | Where | What it is |
 | --- | --- |
-| `UI/SetupLauncher` | The file that is downloaded. It needs nothing but Windows, unpacks the setup into a folder of its own, runs it, and clears up. If the setup's window can't be shown, it opens the `.msi`'s plain wizard. |
+| `UI/SetupLauncher` | The file that is downloaded. It needs nothing but Windows, unpacks the setup into a folder of its own, runs it, and clears up. If the setup's window can't be shown, it opens the plain wizard of the package. |
 | `UI/Setup` | The window (`zendia-setup.exe`). `play` decides what happens, `scene` and `pages` where everything is and what is written, `draw` draws it with the app's own glass, `view` puts it in a window. None of these know of Windows. |
 | `UI/Setup/src/windows` | What only Windows can do: running the package, finding and closing the Zendia that is here, folders and drives, opening Zendia. |
 | `UI/Freya/src/setup_handoff.rs` | Zendia's side of the handoff, and how it is asked to quit. |
@@ -56,6 +58,8 @@ To open it, the setup starts `zendia.exe` with `ZENDIA_SETUP_HANDOFF="<setup's p
 Windows' list of apps opens `zendia-setup.exe --remove`, which runs from a copy, so Zendia's folder can go. Bookmarks, passwords and history stay unless they are switched off. Then only Zendia's own two folders are deleted, never a profile that is kept elsewhere.
 
 ## The glass
+
+The window is larger than the tile and shows nothing else: Windows' own blur, round corners, line and shadow are all off, since they would show where the window ends.
 
 The setup takes a picture of the screens before its window shows, for the glass to bend. It stays in memory and is never written down. It is not taken again, so something that moves behind the tile later does not move in it. How much of the desktop the tile hides (`draw::COAT`) is set by `words_read_on_any_desktop`: everything that is written has to read over any wallpaper.
 

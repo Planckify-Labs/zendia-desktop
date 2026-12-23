@@ -2,10 +2,10 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause
 
-"""Windows packaging for Zendia: WiX Toolset v4 `.wxs` manifest, `.msi` installer
-(with MajorUpgrade in-place updates, Start Menu/Desktop shortcuts, Add/Remove Programs,
-and Windows Default Apps registration for `http`/`https`/HTML), the setup people download
-(`windows_setup.py`), and optional Authenticode signing."""
+"""Windows packaging for Zendia: the setup people download (`windows_setup.py`), with optional
+Authenticode signing. Inside it is a package for Windows Installer (WiX Toolset v4 `.wxs` manifest,
+MajorUpgrade in-place updates, Start Menu/Desktop shortcuts, Add/Remove Programs, and Windows
+Default Apps registration for `http`/`https`/HTML), which is never published by itself."""
 
 from __future__ import annotations
 
@@ -688,15 +688,15 @@ class WindowsPackager:
         self,
         output_dir: Path,
         *,
-        build_msi: bool = False,
         build_setup: bool = False,
+        keep_package: bool = False,
         sign_cert: str | None = None,
         timestamp_url: str = "http://timestamp.digicert.com",
     ) -> dict[str, Path | None]:
         output_dir = output_dir.resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-        # The setup carries the package.
-        build_msi = build_msi or build_setup
+        # The setup carries the package, and only tests look at it by itself.
+        build_package = build_setup or keep_package
 
         stage_dir = output_dir / "Zendia"
         if stage_dir.exists():
@@ -795,7 +795,6 @@ class WindowsPackager:
 
         msi_name = f"Zendia-{self.paths.version}-windows-{self.paths.arch}.msi"
         msi_path: Path | None = None
-        msi_sha: Path | None = None
         setup_path: Path | None = None
         setup_sha: Path | None = None
 
@@ -803,11 +802,11 @@ class WindowsPackager:
         if build_setup and not (setup_program.is_file() and launcher.is_file()):
             raise FileNotFoundError(f"Expected `{SETUP_PROGRAM}` and `{LAUNCHER_PROGRAM}` in {zendia_bin}")
 
-        if build_msi:
+        if build_package:
             if not (bin_dir / "zendia.exe").is_file():
-                raise FileNotFoundError(f"Expected `zendia.exe` in {zendia_bin} before building .msi")
+                raise FileNotFoundError(f"Expected `zendia.exe` in {zendia_bin} before building the setup")
             if not (bin_dir / "ladybird-hub.exe").is_file() and not (bin_dir / "Hub.exe").is_file():
-                raise FileNotFoundError(f"Expected `ladybird-hub.exe` in {engine_dir} before building .msi")
+                raise FileNotFoundError(f"Expected `ladybird-hub.exe` in {engine_dir} before building the setup")
             wix = shutil.which("wix")
             wixl = shutil.which("wixl")
             wixl_heat = shutil.which("wixl-heat")
@@ -874,11 +873,9 @@ class WindowsPackager:
                 finish_wixl_msi(msi_path)
                 verify_msi_upgrade_integrity(msi_path, stage_dir)
             else:
-                raise RuntimeError("Need either WiX Toolset v4 (`wix`) or Linux `msitools` (`wixl` + `wixl-heat`) for --build-msi")
+                raise RuntimeError("Need either WiX Toolset v4 (`wix`) or Linux `msitools` (`wixl` + `wixl-heat`) for --build-setup")
             if sign_cert and msi_path.is_file():
                 _sign(msi_path, sign_cert, timestamp_url)
-            if msi_path.is_file():
-                msi_sha = _write_sha256(msi_path)
             if build_setup:
                 setup_path = write_setup(
                     msi_path.with_name(f"{msi_path.stem}-setup.exe"),
@@ -892,15 +889,17 @@ class WindowsPackager:
                 if sign_cert:
                     _sign(setup_path, sign_cert, timestamp_url)
                 setup_sha = _write_sha256(setup_path)
+            if not keep_package:
+                msi_path.unlink()
+                msi_path = None
 
         return {
             "stage_dir": stage_dir,
             "wxs": wxs_path,
             "icon": icon_path,
-            "msi": msi_path,
-            "sha256": msi_sha,
+            "package": msi_path,
             "setup": setup_path,
-            "setup_sha256": setup_sha,
+            "sha256": setup_sha,
         }
 
 

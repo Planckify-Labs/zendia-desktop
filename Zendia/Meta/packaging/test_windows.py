@@ -171,7 +171,7 @@ class WindowsPackagingTests(unittest.TestCase):
             root = Path(tmp)
             paths = self._make_fake_trees(root)
             out_dir = root / "dist"
-            result = WindowsPackager(paths=paths).package_windows(out_dir, build_msi=False)
+            result = WindowsPackager(paths=paths).package_windows(out_dir)
 
             stage_dir = result["stage_dir"]
             assert stage_dir is not None
@@ -206,13 +206,13 @@ class WindowsPackagingTests(unittest.TestCase):
             self.assertIn('Target="[INSTALLFOLDER]bin\\zendia.exe"', wxs_text)
             self.assertIn('"[INSTALLFOLDER]bin\\zendia.exe" "%1"', wxs_text)
 
-    def test_build_msi_requires_zendia_and_hub_binaries(self) -> None:
+    def test_the_package_requires_zendia_and_hub_binaries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = self._make_fake_trees(root)
             (paths.zendia_bin_dir / "zendia.exe").unlink()
             with self.assertRaises(FileNotFoundError):
-                WindowsPackager(paths=paths).package_windows(root / "dist", build_msi=True)
+                WindowsPackager(paths=paths).package_windows(root / "dist", keep_package=True)
 
     def test_stops_if_a_program_needs_a_newer_windows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -222,7 +222,7 @@ class WindowsPackagingTests(unittest.TestCase):
             struct.pack_into("<HH", program, 0x98 + 48, 10, 1)
             (paths.engine_build_dir / "bin" / "ladybird-gpu.exe").write_bytes(program)
             with self.assertRaisesRegex(NotPortable, r"ladybird-gpu\.exe \(10\.1\)"):
-                WindowsPackager(paths=paths).package_windows(root / "dist", build_msi=True)
+                WindowsPackager(paths=paths).package_windows(root / "dist", keep_package=True)
             self.assertEqual(list((root / "dist").glob("*.msi")), [])
 
     def test_write_ico_from_pngs_packs_valid_header(self) -> None:
@@ -323,8 +323,8 @@ class WindowsPackagingTests(unittest.TestCase):
             # What comes after a program's sections is not the program's.
             (paths.zendia_bin_dir / "zendia-setup-launcher.exe").write_bytes(launcher + b"left over")
             (paths.engine_build_dir / "bin" / "vcruntime140.dll").write_bytes(library)
-            result = packager.package_windows(root / "dist", build_setup=True)
-            setup, msi, stage = result["setup"], result["msi"], result["stage_dir"]
+            result = packager.package_windows(root / "dist", build_setup=True, keep_package=True)
+            setup, msi, stage = result["setup"], result["package"], result["stage_dir"]
             assert setup is not None and msi is not None and stage is not None
             self.assertEqual(setup.name, "Zendia-0.1.0-windows-x86_64-setup.exe")
             self.assertEqual((stage / "bin" / "zendia-setup.files").read_text(encoding="utf-8"), "vcruntime140.dll\n")
@@ -347,6 +347,11 @@ class WindowsPackagingTests(unittest.TestCase):
                 carried, {"zendia-setup.exe": program, "vcruntime140.dll": library, msi.name: msi.read_bytes()}
             )
 
+            # People get the setup alone.
+            self.assertIsNone(packager.package_windows(root / "only", build_setup=True)["package"])
+            self.assertEqual([item.name for item in (root / "only").glob("Zendia-*.exe")], [setup.name])
+            self.assertEqual(list((root / "only").rglob("*.msi*")), [])
+
     def test_an_update_keeps_what_was_chosen(self) -> None:
         if not all(shutil.which(tool) for tool in ("wixl", "wixl-heat", "msiinfo")):
             self.skipTest("wixl / wixl-heat / msiinfo not installed")
@@ -361,7 +366,7 @@ class WindowsPackagingTests(unittest.TestCase):
             for has_setup in (False, True):
                 if has_setup:
                     (paths.zendia_bin_dir / "zendia-setup.exe").write_bytes(_make_program([]))
-                msi = WindowsPackager(paths=paths).package_windows(root / "dist", build_msi=True)["msi"]
+                msi = WindowsPackager(paths=paths).package_windows(root / "dist", keep_package=True)["package"]
                 assert msi is not None
                 # Its folder and the icon.
                 self.assertEqual(
@@ -381,19 +386,17 @@ class WindowsPackagingTests(unittest.TestCase):
                 self.assertEqual("AppsEntry" in components, has_setup)
                 self.assertEqual("ARPSYSTEMCOMPONENT" in table(msi, "Property"), has_setup)
 
-    def test_build_msi_with_wixl_on_linux(self) -> None:
+    def test_the_package_with_wixl_on_linux(self) -> None:
         if not (shutil.which("wixl") and shutil.which("wixl-heat")):
             self.skipTest("wixl / wixl-heat not installed")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = self._make_fake_trees(root)
-            result = WindowsPackager(paths=paths).package_windows(root / "dist", build_msi=True)
-            msi = result["msi"]
-            sha = result["sha256"]
-            assert msi is not None and sha is not None
+            result = WindowsPackager(paths=paths).package_windows(root / "dist", keep_package=True)
+            msi = result["package"]
+            assert msi is not None
             self.assertTrue(msi.is_file())
-            self.assertTrue(sha.is_file())
-            # Real MSI Compound File Binary magic header expected by `updater.rs`.
+            # The header of a Compound File Binary, which Windows Installer expects.
             self.assertEqual(msi.read_bytes()[:8], b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
             if shutil.which("msiinfo"):
                 # The wizard shows Zendia's pictures, not `wixl`'s stock ones.

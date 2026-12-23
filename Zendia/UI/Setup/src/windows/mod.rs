@@ -28,7 +28,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, POINT};
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories};
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE};
@@ -618,16 +621,23 @@ impl Host for OnWindows {
         };
         self.window.set(window);
         zendia_browser_core::desktop::set_primary_window_hwnd(window);
-        let corners = DWMWCP_DONOTROUND;
-        // SAFETY: The value is as large as said. Before Windows 11 there is no such thing, and the call fails.
-        unsafe {
-            DwmSetWindowAttribute(
-                window as _,
-                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                (&raw const corners).cast(),
-                size_of_val(&corners) as u32,
-            )
-        };
+        // The window is larger than what it shows, so nothing of Windows' own may show where it ends: no round corners,
+        // no line around it, and no shadow.
+        for (attribute, value) in [
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND as u32),
+            (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
+            (DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED as u32),
+        ] {
+            // SAFETY: The value is as large as said. Windows 10 does not know the first two, and those calls fail.
+            unsafe {
+                DwmSetWindowAttribute(
+                    window as _,
+                    attribute as u32,
+                    (&raw const value).cast(),
+                    size_of_val(&value) as u32,
+                )
+            };
+        }
     }
 
     fn carry_out(&self, order: Order) {

@@ -908,15 +908,15 @@ fn main() {
 
     if let Some(relaunch) = zendia::updater::take_pending_relaunch() {
         #[cfg(target_os = "windows")]
-        if let Some(msi_path) = relaunch.msi_installer.as_ref() {
+        if let Some(setup_path) = relaunch.windows_setup.as_ref() {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const DETACHED_PROCESS: u32 = 0x0000_0008;
             let pid = std::process::id();
             let script_path = std::env::temp_dir().join(format!("zendia-apply-update-{pid}.ps1"));
-            let script = zendia_browser_core::updater::build_windows_msi_update_script(
+            let script = zendia_browser_core::updater::build_windows_update_script(
                 pid,
-                msi_path,
+                setup_path,
                 &relaunch.executable,
                 &relaunch.args,
                 &script_path,
@@ -939,7 +939,7 @@ fn main() {
                 .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
                 .spawn()
             {
-                eprintln!("zendia: failed to spawn Windows MSI updater: {err}");
+                eprintln!("zendia: failed to start the Windows updater: {err}");
                 std::process::exit(1);
             }
             std::process::exit(0);

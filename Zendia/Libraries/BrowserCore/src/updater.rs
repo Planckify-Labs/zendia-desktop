@@ -112,7 +112,9 @@ impl InstallKind {
             Self::LinuxLocalInstall { .. } => vec![format!("linux-{arch}-local"), "linux-local".to_string()],
             Self::LinuxAppImage { .. } => vec![format!("linux-{arch}-appimage"), "linux-appimage".to_string()],
             Self::MacOsApp { .. } => vec![format!("macos-{arch}"), "macos".to_string()],
-            Self::WindowsInstall { .. } => vec![format!("windows-{arch}"), "windows".to_string()],
+            // NB: Zendia 0.1 looks for `windows-<arch>` and takes only an `.msi`. Without that key in the feed, it sends
+            //     people to the download page.
+            Self::WindowsInstall { .. } => vec![format!("windows-{arch}-setup")],
             _ => Vec::new(),
         }
     }
@@ -216,19 +218,18 @@ pub struct RelaunchSpec {
     pub executable: PathBuf,
     pub args: Vec<String>,
     pub updated_to_version: String,
-    /// On Windows MSI updates, the staged `.msi` installer to execute *after* the current browser and Hub processes
-    /// exit (so locked files in `bin\` are replaced cleanly before relaunching `executable`).
-    pub msi_installer: Option<PathBuf>,
+    /// On Windows, the setup of the new version. It runs *after* the current browser and Hub processes exit, so that
+    /// locked files in `bin\` are replaced cleanly before `executable` is relaunched.
+    pub windows_setup: Option<PathBuf>,
 }
 
-/// Generates a PowerShell post-exit updater script for Windows `.msi` self-updates.
+/// Generates a PowerShell post-exit updater script for Windows self-updates.
 ///
-/// Waits for `wait_pid` to exit, runs `msiexec.exe /i <msi_path> /qn /norestart` (accepting exit codes `0` and
-/// `3010`), cleans up the staged MSI and script, and relaunches `executable` with `args` and
-/// `ZENDIA_RESTORE_SESSION_ONCE=1`.
-pub fn build_windows_msi_update_script(
+/// Waits for `wait_pid` to exit, runs the setup without a window (it ends with `0` once Zendia is installed), cleans up
+/// the staged setup and script, and relaunches `executable` with `args` and `ZENDIA_RESTORE_SESSION_ONCE=1`.
+pub fn build_windows_update_script(
     wait_pid: u32,
-    msi_path: &Path,
+    setup_path: &Path,
     executable: &Path,
     args: &[String],
     script_path: &Path,
@@ -236,7 +237,7 @@ pub fn build_windows_msi_update_script(
     fn ps_quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', "''"))
     }
-    let msi_q = ps_quote(&msi_path.to_string_lossy());
+    let setup_q = ps_quote(&setup_path.to_string_lossy());
     let exe_q = ps_quote(&executable.to_string_lossy());
     let script_q = ps_quote(&script_path.to_string_lossy());
     let args_array = if args.is_empty() {
@@ -252,11 +253,11 @@ pub fn build_windows_msi_update_script(
              Start-Sleep -Milliseconds 150\r\n\
          }}\r\n\
          Start-Sleep -Milliseconds 250\r\n\
-         $msi = {msi_q}\r\n\
-         $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden\r\n\
+         $setup = {setup_q}\r\n\
+         $p = Start-Process -FilePath $setup -ArgumentList '--quiet' -Wait -PassThru -WindowStyle Hidden\r\n\
          $code = if ($p) {{ $p.ExitCode }} else {{ -1 }}\r\n\
-         if ($code -eq 0 -or $code -eq 3010) {{\r\n\
-             Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue\r\n\
+         if ($code -eq 0) {{\r\n\
+             Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue\r\n\
          }}\r\n\
          $env:ZENDIA_RESTORE_SESSION_ONCE = '1'\r\n\
          $exe = {exe_q}\r\n\
@@ -1384,31 +1385,27 @@ impl UpdateBackend for LinuxUpdateBackend {
                 })
             }
             InstallKind::WindowsInstall { install_dir } => {
-                // Windows updates are distributed as `.msi` installers (Compound File Binary magic).
-                const MSI_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-                let mut header = [0u8; 8];
+                // Windows updates are the setup people download, which is a program.
+                let mut header = [0u8; 2];
                 let mut f = File::open(&staged.download_path)
-                    .map_err(|e| UpdateError::StageFailed(format!("failed to open Windows MSI: {e}")))?;
-                f.read_exact(&mut header)
-                    .map_err(|_| UpdateError::StageFailed("downloaded Windows update is not a valid .msi file".to_string()))?;
-                if header != MSI_MAGIC {
+                    .map_err(|e| UpdateError::StageFailed(format!("failed to open the Windows setup: {e}")))?;
+                if f.read_exact(&mut header).is_err() || header != *b"MZ" {
                     return Err(UpdateError::StageFailed(
-                        "downloaded Windows update is missing the MSI compound-file header".to_string(),
+                        "the downloaded Windows update is not a setup program".to_string(),
                     ));
                 }
-                let staging_msi = self
+                let staging_setup = self
                     .lock_dir
-                    .join(format!("Zendia-{}.msi", staged.release.version));
-                if let Some(parent) = staging_msi.parent() {
+                    .join(format!("Zendia-{}-setup.exe", staged.release.version));
+                if let Some(parent) = staging_setup.parent() {
                     fs::create_dir_all(parent).map_err(|e| UpdateError::StageFailed(e.to_string()))?;
                 }
-                fs::copy(&staged.download_path, &staging_msi)
-                    .map_err(|e| UpdateError::StageFailed(e.to_string()))?;
+                fs::copy(&staged.download_path, &staging_setup).map_err(|e| UpdateError::StageFailed(e.to_string()))?;
 
                 Ok(PreparedInstall {
                     version: staged.release.version.clone(),
                     release_notes_url: staged.release.release_notes_url.clone(),
-                    staged_path: staging_msi,
+                    staged_path: staging_setup,
                     target_path: install_dir.clone(),
                     is_directory_swap: false,
                 })
@@ -1470,16 +1467,16 @@ impl UpdateBackend for LinuxUpdateBackend {
                 executable: launcher,
                 args: relaunch_args.to_vec(),
                 updated_to_version: prepared.version.clone(),
-                msi_installer: None,
+                windows_setup: None,
             })
         } else if prepared
             .staged_path
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("msi"))
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
         {
-            // Defer `msiexec /i <msi> /qn /norestart` until after `zendia.exe` and `ladybird-hub.exe` exit so Windows
-            // Installer never races against locked executables/DLLs in `bin\`.
+            // The setup waits until `zendia.exe` and `ladybird-hub.exe` have exited, so it never races against locked
+            // executables/DLLs in `bin\`.
             let _ = fs::remove_file(self.lock_file_path());
             let bin_exe = prepared.target_path.join("bin").join("zendia.exe");
             let executable = if bin_exe.is_file() || !prepared.target_path.join("zendia.exe").is_file() {
@@ -1491,7 +1488,7 @@ impl UpdateBackend for LinuxUpdateBackend {
                 executable,
                 args: relaunch_args.to_vec(),
                 updated_to_version: prepared.version.clone(),
-                msi_installer: Some(prepared.staged_path.clone()),
+                windows_setup: Some(prepared.staged_path.clone()),
             })
         } else {
             let backup = prepared.target_path.with_extension("AppImage.bak");
@@ -1515,7 +1512,7 @@ impl UpdateBackend for LinuxUpdateBackend {
                 executable: prepared.target_path.clone(),
                 args: relaunch_args.to_vec(),
                 updated_to_version: prepared.version.clone(),
-                msi_installer: None,
+                windows_setup: None,
             })
         }
     }
@@ -2039,15 +2036,14 @@ mod tests {
             b"new-mac"
         );
 
-        // 2. Windows .msi installer update
+        // 2. Windows setup update
         let current_win = dir.join("ZendiaWin");
         fs::create_dir_all(&current_win).unwrap();
         fs::write(current_win.join("zendia.exe"), b"old-win").unwrap();
 
-        let win_msi = dir.join("Zendia-0.2.0-windows-x86_64.msi");
-        let mut msi_bytes = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-        msi_bytes.extend_from_slice(b"fake-msi-payload");
-        fs::write(&win_msi, &msi_bytes).unwrap();
+        let win_setup = dir.join("Zendia-0.2.0-windows-x86_64-setup.exe");
+        let setup_bytes = b"MZ-fake-setup".to_vec();
+        fs::write(&win_setup, &setup_bytes).unwrap();
 
         let win_backend = LinuxUpdateBackend::for_testing(
             InstallKind::WindowsInstall {
@@ -2060,21 +2056,27 @@ mod tests {
         );
         let win_staged = StagedUpdate {
             release: mac_staged.release,
-            download_path: win_msi,
+            download_path: win_setup.clone(),
             sha256: "def".to_string(),
-            bytes_downloaded: msi_bytes.len() as u64,
+            bytes_downloaded: setup_bytes.len() as u64,
         };
         let prepared_win = win_backend.stage_update(&win_staged).unwrap();
+        // Only a program is one.
+        fs::write(&win_setup, b"\xD0\xCF\x11\xE0 the package of Windows Installer").unwrap();
+        assert!(matches!(
+            win_backend.stage_update(&win_staged),
+            Err(UpdateError::StageFailed(_))
+        ));
         assert!(!prepared_win.is_directory_swap);
         assert_eq!(
             prepared_win.staged_path.extension().and_then(|e| e.to_str()),
-            Some("msi")
+            Some("exe")
         );
         let relaunch_win = win_backend.apply_prepared(&prepared_win, &[]).unwrap();
         assert_eq!(relaunch_win.executable, current_win.join("zendia.exe"));
-        assert_eq!(relaunch_win.msi_installer.as_deref(), Some(prepared_win.staged_path.as_path()));
+        assert_eq!(relaunch_win.windows_setup.as_deref(), Some(prepared_win.staged_path.as_path()));
 
-        let script = build_windows_msi_update_script(
+        let script = build_windows_update_script(
             4242,
             &prepared_win.staged_path,
             &relaunch_win.executable,
@@ -2082,7 +2084,9 @@ mod tests {
             &dir.join("apply.ps1"),
         );
         assert!(script.contains("Get-Process -Id 4242"));
-        assert!(script.contains("msiexec.exe"));
+        assert!(script.contains("Zendia-0.2.0-setup.exe"));
+        assert!(script.contains("'--quiet'"));
+        assert!(!script.contains("msiexec"));
         assert!(script.contains("O''Brien"));
         assert!(script.contains("ZENDIA_RESTORE_SESSION_ONCE"));
 

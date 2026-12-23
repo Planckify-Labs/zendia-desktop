@@ -214,20 +214,16 @@ def command_package_windows(args: argparse.Namespace) -> None:
     packager = WindowsPackager(paths=paths)
     result = packager.package_windows(
         output_dir=Path(args.output),
-        build_msi=args.build_msi,
         build_setup=args.build_setup,
         sign_cert=args.sign_cert,
     )
     print(f"Built Windows stage: {result['stage_dir']}")
     print(f"  WiX manifest: {result['wxs']}")
-    if result["msi"] is not None:
-        print(f"  MSI:          {result['msi']}")
+    if result["setup"] is not None:
+        print(f"  setup:        {result['setup']}")
         print(f"  SHA-256:      {result['sha256']}")
-        if result["setup"] is not None:
-            print(f"  setup:        {result['setup']}")
-            print(f"  SHA-256:      {result['setup_sha256']}")
-    elif not args.build_msi:
-        print("Note: pass --build-msi with WiX Toolset v4 (`wix`) to compile the .msi installer.")
+    else:
+        print("Note: pass --build-setup to build the setup people download.")
 
 
 # Zendia's release server: GitHub Releases of the desktop repository. Each release carries its packages and the
@@ -259,8 +255,10 @@ def command_release_feed(args: argparse.Namespace) -> None:
         f"linux-{arch}-local": packages_dir / f"zendia-{version}-linux-{arch}.tar.gz",
         "macos-aarch64": packages_dir / f"zendia-{version}-macos-aarch64.tar.gz",
         "macos-x86_64": packages_dir / f"zendia-{version}-macos-x86_64.tar.gz",
-        "windows-x86_64": packages_dir / f"Zendia-{version}-windows-x86_64.msi",
-        "windows-aarch64": packages_dir / f"Zendia-{version}-windows-aarch64.msi",
+        # NB: Not `windows-x86_64`: Zendia 0.1 reads that one and takes only an `.msi`. Without it, it shows the download
+        #     page.
+        "windows-x86_64-setup": packages_dir / f"Zendia-{version}-windows-x86_64-setup.exe",
+        "windows-aarch64-setup": packages_dir / f"Zendia-{version}-windows-aarch64-setup.exe",
     }
     packages = {}
     for key, path in candidates.items():
@@ -369,15 +367,14 @@ def main() -> int:
     pkg_macos.add_argument("--no-tarball", action="store_true", help="Skip building the .tar.gz update archive")
     pkg_macos.set_defaults(handler=command_package_macos)
 
-    pkg_windows = pkg_sub.add_parser("windows", help="Generate WiX v4 manifest and build a Windows .msi installer (with optional Authenticode signing)")
+    pkg_windows = pkg_sub.add_parser("windows", help="Build the setup people download for Windows (with optional Authenticode signing)")
     _add_common_package_args(pkg_windows)
-    pkg_windows.add_argument("--output", required=True, help="Output directory for Windows .wxs / .msi artifacts")
+    pkg_windows.add_argument("--output", required=True, help="Output directory for the setup and its parts")
     pkg_windows.add_argument("--arch", help="Target architecture (e.g. x86_64, aarch64)")
-    pkg_windows.add_argument("--build-msi", action="store_true", help="Invoke WiX Toolset v4 (`wix build`) to compile the .msi")
     pkg_windows.add_argument(
         "--build-setup",
         action="store_true",
-        help="Also build the one file people download, Zendia's own setup around the .msi (see Documentation/WindowsSetup.md)",
+        help="Build the one file people download, with WiX Toolset v4 or `wixl` (see Documentation/WindowsSetup.md)",
     )
     pkg_windows.add_argument("--sign-cert", help="Authenticode certificate (.pfx) for signtool signing")
     pkg_windows.set_defaults(handler=command_package_windows)

@@ -443,7 +443,7 @@ def costly_options(source_root: Path) -> list[Option]:
     release = target / "release"
     build = source_root / "Build"
     debug = [target / "debug"]
-    package_suffixes = ("tar.gz", "msi", "AppImage")
+    package_suffixes = ("tar.gz", "exe", "msi", "AppImage")
     options = [
         Option("--debug", "the next cargo test, check or clippy compiles every crate again", debug),
         Option(
