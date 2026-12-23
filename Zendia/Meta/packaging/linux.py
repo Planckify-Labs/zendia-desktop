@@ -160,7 +160,7 @@ def read_zendia_version(zendia_root: Path) -> str:
             m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.MULTILINE)
             if m:
                 return m.group(1)
-    return "0.1.1"
+    raise RuntimeError(f"No version in {zendia_root / 'Cargo.toml'}")
 
 
 def normalize_arch() -> str:
