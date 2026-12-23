@@ -8,14 +8,17 @@
 
 use crate::ui::agent::agent_logo_element;
 use crate::ui::core_view::use_core;
+use crate::ui::downloads::fields::WellField;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{KeyLabel, Pill, TextField, focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::tile::{DETAIL_TILE_HEIGHT, Plate, detail_color, plate_color, plate_edge};
+use crate::ui::kit::{ControlTile, KeyLabel, TILE_RADIUS, focus_ring_border, use_interactive_feedback, use_vivid};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
-    ServiceStatusBanner, SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, section_heading,
-    settings_card, subsection_heading,
+    ServiceStatusBanner, SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, quiet_note,
+    section_heading, settings_card, settings_group_section, subsection_heading,
 };
-use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
+use crate::ui::settings::tiles::{SettingTile, state_tag, tile_grid, use_page_width};
+use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
 use crate::ui::vim::MascotPicker;
 use crate::ui::webchat::chat_site_logo;
 use freya::prelude::*;
@@ -35,8 +38,6 @@ pub struct VimSettingsGroup;
 impl Component for VimSettingsGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (vim_enabled, statusline, browser_settings, input_status) = {
             let model = core.model().read();
             (
@@ -76,11 +77,22 @@ impl Component for VimSettingsGroup {
 
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading(
                 "Vim Mode",
-                Some("Optional keyboard-driven browsing with modal navigation, explorer focus, hints, and which-key."),
+                Some("Browse from the keyboard, with modes, hints on links, and a list of keys as you type."),
             ))
+            .child(
+                ControlTile::switch("keyboard", "Vim mode", vim_enabled)
+                    .detail(if vim_enabled {
+                        "The keys below work beside the standard shortcuts"
+                    } else {
+                        "The keyboard works as in any other browser"
+                    })
+                    .on_press(move |()| {
+                        core_vim.invoke_or_log(Command::VimSetEnabled { enabled: !vim_enabled });
+                    }),
+            )
             .maybe_child(input_down.then(|| ServiceStatusBanner {
                 service: ServiceId::InputServer,
                 status: input_status.clone(),
@@ -90,128 +102,79 @@ impl Component for VimSettingsGroup {
                     });
                 }),
             }))
-            .child(settings_card(vec![
-                subsection_heading("Keyboard scheme", None),
-                SettingsToggleRow::new("Enable Vim mode", vim_enabled, move |next| {
-                    core_vim.invoke_or_log(Command::VimSetEnabled { enabled: next });
+            .child(settings_group_section(vec![
+                subsection_heading("Mode mascot", Some("It changes shape and colour with each mode.")),
+                MascotPicker::new(statusline.mascot, move |mascot| {
+                    core_mascot.invoke_or_log(Command::StatuslineSetMascot { mascot });
                 })
-                .description("Off by default so Zendia behaves like a standard browser until you turn it on.")
-                .key("vim-enabled")
                 .into_element(),
-                SettingsToggleRow::new("Show mode indicator", statusline.enabled, move |next| {
-                    core_sl_enabled.invoke_or_log(Command::StatuslineSetEnabled { enabled: next });
-                })
-                .description("Display Zendia's mode mascot and pending keys in the bottom corner when Vim mode is on.")
-                .key("vim-statusline-enabled")
-                .into_element(),
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(6.0, 4.0, 6.0, 4.0))
-                    .spacing(10.0)
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .spacing(2.0)
-                            .child(
-                                label()
-                                    .text("Mascot")
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
-                            .child(
-                                label()
-                                    .text(
-                                        "The character that shows the mode. It changes shape and colour with each one.",
-                                    )
-                                    .font_size(11.5)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
-                    )
-                    .child(MascotPicker::new(statusline.mascot, move |mascot| {
-                        core_mascot.invoke_or_log(Command::StatuslineSetMascot { mascot });
-                    }))
-                    .into_element(),
-                SettingsChoiceRow::new(
-                    "Mode indicator resting style",
-                    statusline.show.as_str(),
-                    vec![
-                        ("shrink".to_string(), "Shrink to badge when quiet".to_string()),
-                        ("always".to_string(), "Always visible".to_string()),
-                        ("never".to_string(), "Hide when quiet".to_string()),
-                    ],
-                    move |val: String| {
-                        if let Some(show) = StatuslineShow::parse(&val) {
-                            core_show.invoke_or_log(Command::StatuslineSetShow { show });
-                        }
-                    },
-                )
-                .description("Controls how the mascot and mode pill rest after key activity settles.")
-                .key("vim-statusline-show")
-                .into_element(),
-                settings_text_input_row(
-                    "Leader key",
-                    "Prefix token expanded by <leader> mappings (e.g. <Space>, , or \\).",
-                    leader_draft,
-                    "<Space>",
-                    palette,
-                    move |val| {
-                        core_leader.invoke_or_log(Command::SettingsSet {
-                            key: "vim.leader".to_string(),
-                            value: val,
-                        });
-                    },
-                ),
-                settings_text_input_row(
-                    "Sequence timeout (ms)",
-                    "Milliseconds an ambiguous prefix waits before settling (10–10000 ms).",
-                    timeout_draft,
-                    "300",
-                    palette,
-                    move |val| {
-                        core_timeout.invoke_or_log(Command::SettingsSet {
-                            key: "vim.timeoutlen".to_string(),
-                            value: val,
-                        });
-                    },
-                ),
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(4.0, 8.0, 2.0, 8.0))
-                    .child(
-                        label()
-                            .text(format!("User keymap overrides: {user_json_hint}"))
-                            .font_size(11.5)
-                            .font_family("monospace")
-                            .color(theme.color(ThemeRole::TextMuted)),
-                    )
-                    .into_element(),
-            ]))
-            .child(settings_card(vec![
-                subsection_heading(
-                    "Quick Reference",
-                    Some("Standard shortcuts remain available alongside vim mode."),
-                ),
-                rect()
-                    .width(Size::fill())
-                    .spacing(8.0)
-                    .child(shortcut_hint_row("Open Command Palette", "<C-k>"))
-                    .child(shortcut_hint_row("Open Settings", "<C-,>"))
-                    .child(shortcut_hint_row("Toggle Agent Panel", "<C-S-a>"))
-                    .child(shortcut_hint_row("Focus Sidebar Explorer (Vim)", "<C-A-e>"))
-                    .child(shortcut_hint_row("Enter Window Mode (Vim)", "<C-A-w>"))
-                    .into_element(),
-            ]))
-            .child(
-                label()
-                    .text(if vim_enabled {
-                        "Active profile: vim.toml (compiled keymap table in UI process)"
-                    } else {
-                        "Active profile: standard.toml (default browser shortcuts)"
+                settings_card(vec![
+                    SettingsToggleRow::new("Show it in the corner", statusline.enabled, move |next| {
+                        core_sl_enabled.invoke_or_log(Command::StatuslineSetEnabled { enabled: next });
                     })
-                    .font_size(theme.font_sizes.xs)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            )
+                    .description("With the keys you have typed so far, while Vim mode is on.")
+                    .key("vim-statusline-enabled")
+                    .into_element(),
+                    SettingsChoiceRow::new(
+                        "When you stop typing",
+                        statusline.show.as_str(),
+                        vec![
+                            ("shrink".to_string(), "Shrink".to_string()),
+                            ("always".to_string(), "Stay".to_string()),
+                            ("never".to_string(), "Hide".to_string()),
+                        ],
+                        move |val: String| {
+                            if let Some(show) = StatuslineShow::parse(&val) {
+                                core_show.invoke_or_log(Command::StatuslineSetShow { show });
+                            }
+                        },
+                    )
+                    .key("vim-statusline-show")
+                    .into_element(),
+                ]),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Keys", None),
+                settings_card(vec![
+                    settings_text_input_row(
+                        "Leader key",
+                        "What <leader> stands for, such as <Space> or a comma.",
+                        leader_draft,
+                        "<Space>",
+                        move |val| {
+                            core_leader.invoke_or_log(Command::SettingsSet {
+                                key: "vim.leader".to_string(),
+                                value: val,
+                            });
+                        },
+                    ),
+                    settings_text_input_row(
+                        "Wait for the next key",
+                        "In milliseconds, from 10 to 10000, when keys so far could mean two things.",
+                        timeout_draft,
+                        "300",
+                        move |val| {
+                            core_timeout.invoke_or_log(Command::SettingsSet {
+                                key: "vim.timeoutlen".to_string(),
+                                value: val,
+                            });
+                        },
+                    ),
+                    quiet_note(format!("Your own keys: {user_json_hint}")),
+                ]),
+                settings_card(vec![
+                    shortcut_hint_row("Command Palette", "<C-k>"),
+                    shortcut_hint_row("Settings", "<C-,>"),
+                    shortcut_hint_row("Agent panel", "<C-S-a>"),
+                    shortcut_hint_row("Explorer in the sidebar (Vim)", "<C-A-e>"),
+                    shortcut_hint_row("Window mode (Vim)", "<C-A-w>"),
+                ]),
+                quiet_note(if vim_enabled {
+                    "Vim's keys are in use, beside the standard shortcuts."
+                } else {
+                    "The standard shortcuts are in use."
+                }),
+            ]))
     }
 }
 
@@ -226,7 +189,8 @@ fn shortcut_hint_row(title: &str, keys: &str) -> Element {
         .child(
             label()
                 .text(title.to_string())
-                .font_size(12.5)
+                .font_size(13.0)
+                .font_weight(FontWeight::MEDIUM)
                 .color(theme.color(ThemeRole::Text)),
         )
         .child(KeyLabel::new(keys))
@@ -238,7 +202,6 @@ fn settings_text_input_row(
     description: &str,
     draft: State<String>,
     placeholder: &str,
-    palette: SettingsPalette,
     on_commit: impl Fn(String) + Clone + 'static,
 ) -> Element {
     let theme = use_theme();
@@ -259,15 +222,15 @@ fn settings_text_input_row(
                 .child(
                     label()
                         .text(title.to_string())
-                        .font_size(13.5)
+                        .font_size(13.0)
                         .font_weight(FontWeight::MEDIUM)
                         .color(theme.color(ThemeRole::Text)),
                 )
                 .child(
                     label()
                         .text(description.to_string())
-                        .font_size(12.0)
-                        .color(theme.color(ThemeRole::TextMuted)),
+                        .font_size(11.5)
+                        .color(detail_color(&theme)),
                 ),
         )
         .child(
@@ -276,36 +239,14 @@ fn settings_text_input_row(
                 .cross_align(Alignment::center())
                 .spacing(6.0)
                 .child(
-                    rect()
-                        .width(Size::px(124.0))
-                        .height(Size::px(32.0))
-                        .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                        .corner_radius(CornerRadius::new_all(7.0))
-                        .background(palette.input_bg)
-                        .border(
-                            Border::new()
-                                .width(1.0)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(palette.input_border),
-                        )
-                        .main_align(Alignment::center())
-                        .font_size(12.5)
-                        .child(
-                            TextField::new(draft)
-                                .placeholder(placeholder.to_string())
-                                .width(Size::fill())
-                                .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
-                                .background(Color::TRANSPARENT)
-                                .focus_background(Color::TRANSPARENT)
-                                .color(theme.color(ThemeRole::Text))
-                                .placeholder_color(theme.color(ThemeRole::TextMuted))
-                                .on_submit(move |_| {
-                                    let val = draft.peek().trim().to_string();
-                                    if !val.is_empty() {
-                                        commit_enter(val);
-                                    }
-                                }),
-                        ),
+                    WellField::new(draft, placeholder)
+                        .width(Size::px(130.0))
+                        .on_submit(move |_: String| {
+                            let val = draft.peek().trim().to_string();
+                            if !val.is_empty() {
+                                commit_enter(val);
+                            }
+                        }),
                 )
                 .child(SettingsButton::new("Apply", move |_| {
                     let val = draft.peek().trim().to_string();
@@ -341,13 +282,10 @@ impl Component for AgentsSettingsGroup {
         let core_agent_layout = core.clone();
         let core_agent_side = core.clone();
         let core_agents_layout = core.clone();
-        let core_steal = core.clone();
-        let core_loop = core.clone();
         let core_dictation = core.clone();
         let core_instr = core.clone();
         let agent_down = !matches!(agent_status, ServiceStatus::Running);
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
+        let width = use_page_width();
         let mut dict_key_draft = use_state(|| browser_settings.dictation_hold_key.clone());
         let mut last_dict_key = use_state(|| browser_settings.dictation_hold_key.clone());
         if *last_dict_key.peek() != browser_settings.dictation_hold_key {
@@ -377,10 +315,10 @@ impl Component for AgentsSettingsGroup {
 
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading(
                 "Agents",
-                Some("Configure your default AI agent, side panel dock layout, and task automation preferences."),
+                Some("Who answers by default, where the panels sit, and what agents may do on their own."),
             ))
             .maybe_child(agent_down.then(|| ServiceStatusBanner {
                 service: ServiceId::AgentServer,
@@ -391,130 +329,106 @@ impl Component for AgentsSettingsGroup {
                     });
                 }),
             }))
-            .child(settings_card(vec![
+            .child(settings_group_section(vec![
                 subsection_heading(
-                    "Default Agent",
-                    Some("API keys stay inside AgentServer and never reach the UI."),
+                    "Default agent",
+                    Some("API keys stay in AgentServer and never reach the window."),
                 ),
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::wrap())
-                    .spacing(10.0)
-                    .children(agent_cards)
+                tile_grid(width, agent_cards),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Where the panels sit", None),
+                settings_card(vec![
+                    SettingsChoiceRow::new(
+                        "Agent panel",
+                        panel_layout_str(agent_prefs.layout),
+                        vec![
+                            ("float".to_string(), "Float".to_string()),
+                            ("slide".to_string(), "Slide".to_string()),
+                            ("split".to_string(), "Split".to_string()),
+                        ],
+                        move |val: String| {
+                            core_agent_layout.invoke_or_log(Command::PanelSetLayout {
+                                panel_id: SidePanelId::new(AGENT_PANEL_ID),
+                                layout: parse_layout(&val),
+                            });
+                        },
+                    )
+                    .key("agent-panel-layout")
                     .into_element(),
+                    SettingsChoiceRow::new(
+                        "Agent panel's side",
+                        panel_side_str(agent_prefs.side),
+                        vec![
+                            ("left".to_string(), "Left".to_string()),
+                            ("right".to_string(), "Right".to_string()),
+                        ],
+                        move |val: String| {
+                            core_agent_side.invoke_or_log(Command::PanelSetSide {
+                                panel_id: SidePanelId::new(AGENT_PANEL_ID),
+                                side: parse_side(&val),
+                            });
+                        },
+                    )
+                    .key("agent-panel-side")
+                    .into_element(),
+                    SettingsChoiceRow::new(
+                        "List of agents",
+                        panel_layout_str(agents_prefs.layout),
+                        vec![
+                            ("float".to_string(), "Float".to_string()),
+                            ("slide".to_string(), "Slide".to_string()),
+                            ("split".to_string(), "Split".to_string()),
+                        ],
+                        move |val: String| {
+                            core_agents_layout.invoke_or_log(Command::PanelSetLayout {
+                                panel_id: SidePanelId::new(AGENTS_PANEL_ID),
+                                layout: parse_layout(&val),
+                            });
+                        },
+                    )
+                    .key("agents-panel-layout")
+                    .into_element(),
+                ]),
             ]))
-            .child(settings_card(vec![
-                subsection_heading(
-                    "Side Panel Dock",
-                    Some("Choose how Agent and Agents panels sit alongside web pages."),
+            .child(settings_group_section(vec![
+                subsection_heading("Work and dictation", None),
+                tile_grid(
+                    width,
+                    vec![
+                        SettingTile::new("agent.steal_focus", "pointer", "Follow the agent's tab")
+                            .detail("Off, agents work in their tabs and your own tab stays in front")
+                            .into_element(),
+                        SettingTile::new("agent.loop_enabled", "activity-log", "Keep at the work list")
+                            .detail("An agent goes on until every item on its list is done")
+                            .into_element(),
+                    ],
                 ),
-                SettingsChoiceRow::new(
-                    "Agent panel layout",
-                    panel_layout_str(agent_prefs.layout),
-                    vec![
-                        ("float".to_string(), "Float".to_string()),
-                        ("slide".to_string(), "Slide".to_string()),
-                        ("split".to_string(), "Split".to_string()),
-                    ],
-                    move |val: String| {
-                        core_agent_layout.invoke_or_log(Command::PanelSetLayout {
-                            panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                            layout: parse_layout(&val),
-                        });
+                ControlTile::new(
+                    "instructions",
+                    "Instructions",
+                    match instruction_count {
+                        0 => "None active".to_string(),
+                        count => format!("{count} active"),
                     },
                 )
-                .key("agent-panel-layout")
+                .detail("What every agent is told before it starts")
+                .on_press(move |()| {
+                    core_instr.invoke_or_log(Command::AgentOpenInstructions);
+                })
                 .into_element(),
-                SettingsChoiceRow::new(
-                    "Agent panel side",
-                    panel_side_str(agent_prefs.side),
-                    vec![
-                        ("left".to_string(), "Left".to_string()),
-                        ("right".to_string(), "Right".to_string()),
-                    ],
-                    move |val: String| {
-                        core_agent_side.invoke_or_log(Command::PanelSetSide {
-                            panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                            side: parse_side(&val),
-                        });
-                    },
-                )
-                .key("agent-panel-side")
-                .into_element(),
-                SettingsChoiceRow::new(
-                    "Agents roster layout",
-                    panel_layout_str(agents_prefs.layout),
-                    vec![
-                        ("float".to_string(), "Float".to_string()),
-                        ("slide".to_string(), "Slide".to_string()),
-                        ("split".to_string(), "Split".to_string()),
-                    ],
-                    move |val: String| {
-                        core_agents_layout.invoke_or_log(Command::PanelSetLayout {
-                            panel_id: SidePanelId::new(AGENTS_PANEL_ID),
-                            layout: parse_layout(&val),
-                        });
-                    },
-                )
-                .key("agents-panel-layout")
-                .into_element(),
-            ]))
-            .child(settings_card(vec![
-                subsection_heading("Automation & Instructions", None),
-                SettingsToggleRow::new(
-                    "Allow agents to focus tabs they drive",
-                    browser_settings.agent_steal_focus,
-                    move |next: bool| {
-                        core_steal.invoke_or_log(Command::SettingsSet {
-                            key: "agent.steal_focus".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description(
-                    "When off, background agent tasks stay in their tabs without interrupting your current tab.",
-                )
-                .key("agent-steal-focus")
-                .into_element(),
-                SettingsToggleRow::new(
-                    "Keep agents on their work list",
-                    browser_settings.agent_loop_enabled,
-                    move |next: bool| {
-                        core_loop.invoke_or_log(Command::SettingsSet {
-                            key: "agent.loop_enabled".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Prompt an agent to keep working until all items in its task list complete.")
-                .key("agent-loop")
-                .into_element(),
-                settings_text_input_row(
-                    "Hold-to-dictate key",
-                    "Hold anywhere in the browser window to open the Agent panel and dictate (e.g. <A-Space>).",
+                settings_card(vec![settings_text_input_row(
+                    "Hold to dictate",
+                    "Opens the Agent panel and listens while you hold it, such as <A-Space>.",
                     dict_key_draft,
                     "<A-Space>",
-                    palette,
                     move |val| {
                         core_dictation.invoke_or_log(Command::SettingsSet {
                             key: "agent.dictation_hold_key".to_string(),
                             value: val,
                         });
                     },
-                ),
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(4.0, 8.0, 2.0, 8.0))
-                    .direction(Direction::Horizontal)
-                    .child(
-                        SettingsButton::new(format!("Manage Instructions ({instruction_count} active)"), move |_| {
-                            core_instr.invoke_or_log(Command::AgentOpenInstructions);
-                        })
-                        .icon("instructions")
-                        .key("agent-instructions-btn"),
-                    )
-                    .into_element(),
+                )]),
             ]))
     }
 }
@@ -536,45 +450,46 @@ impl KeyExt for AgentSelectCard {
 impl Component for AgentSelectCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
+        let vivid = use_vivid();
         let feedback = use_interactive_feedback(true);
         let feedback_liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_select = self.on_select.clone();
-        let (r, g, b) = self.agent.accent_rgb;
-        let accent = Rgba::rgb(r, g, b).to_color();
-
-        let rest_bg = if self.selected {
-            palette.selected_pill_bg
-        } else {
-            Color::TRANSPARENT
-        };
-        let bg = feedback.background(rest_bg, palette.row_hover_bg, palette.selected_pill_bg);
+        let bg = feedback.background(
+            plate_color(&theme, Plate::Rest),
+            plate_color(&theme, Plate::Hover),
+            plate_color(&theme, Plate::Open),
+        );
         let border = focus_ring_border(
             focus() == Focus::Keyboard,
             &theme,
-            Border::new()
-                .width(if self.selected { 1.5 } else { 1.0 })
-                .alignment(BorderAlignment::Inner)
-                .fill(if self.selected { accent } else { palette.card_border }),
+            if self.selected {
+                Border::new()
+                    .width(2.5)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(vivid.on.to_color())
+            } else {
+                plate_edge(&theme)
+            },
         );
 
         feedback_liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift_in(Corners::Fixed(10.0), Gaps::new(12.0, 14.0, 12.0, 12.0)))
+                .child(feedback_liquid.lift_in(Corners::Fixed(TILE_RADIUS), Gaps::new(12.0, 14.0, 12.0, 12.0)))
                 .a11y_id(a11y_id)
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(format!("Select {} agent", self.agent.name))
-                .width(Size::px(280.0))
-                .height(Size::px(AGENT_CARD_HEIGHT))
+                .width(Size::flex(1.0))
+                .height(Size::px(DETAIL_TILE_HEIGHT))
                 .padding(Gaps::new(12.0, 14.0, 12.0, 12.0))
                 .direction(Direction::Horizontal)
+                .content(Content::Flex)
                 .cross_align(Alignment::center())
                 .spacing(12.0)
-                .corner_radius(CornerRadius::new_all(10.0))
+                .corner_radius(CornerRadius::new_all(TILE_RADIUS))
                 .background(bg)
                 .border(border)
                 .cursor(CursorIcon::Pointer)
@@ -594,11 +509,11 @@ impl Component for AgentSelectCard {
                 .child(
                     rect()
                         .width(Size::flex(1.0))
-                        .spacing(3.0)
+                        .spacing(1.0)
                         .child(
                             rect()
                                 .width(Size::fill())
-                                .height(Size::px(22.0))
+                                .height(Size::px(20.0))
                                 .direction(Direction::Horizontal)
                                 .content(Content::Flex)
                                 .cross_align(Alignment::center())
@@ -607,20 +522,23 @@ impl Component for AgentSelectCard {
                                     label()
                                         .width(Size::flex(1.0))
                                         .text(self.agent.name.clone())
-                                        .font_size(13.5)
+                                        .font_size(13.0)
                                         .font_weight(FontWeight::SEMI_BOLD)
                                         .color(theme.color(ThemeRole::Text))
                                         .max_lines(1)
                                         .text_overflow(TextOverflow::Ellipsis),
                                 )
-                                .maybe_child(self.selected.then(|| Pill::new("Default").tone(UiTone::Accent))),
+                                .maybe_child(
+                                    self.selected
+                                        .then(|| label().text("Default").font_size(12.0).color(detail_color(&theme))),
+                                ),
                         )
                         .child(
                             label()
                                 .width(Size::fill())
                                 .text(self.agent.description.clone())
-                                .font_size(12.0)
-                                .color(theme.color(ThemeRole::TextMuted))
+                                .font_size(11.5)
+                                .color(detail_color(&theme))
                                 .max_lines(2)
                                 .text_overflow(TextOverflow::Ellipsis),
                         ),
@@ -641,8 +559,6 @@ pub struct WebChatSettingsGroup;
 impl Component for WebChatSettingsGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let mut custom_name = use_state(String::new);
         let mut custom_url = use_state(String::new);
 
@@ -658,6 +574,18 @@ impl Component for WebChatSettingsGroup {
         let core_layout = core.clone();
         let core_side = core.clone();
         let core_add = core.clone();
+        let mut add_site = move || {
+            let url = custom_url.peek().trim().to_string();
+            let name = custom_name.peek().trim().to_string();
+            if url.is_empty() {
+                return;
+            }
+            let name = (!name.is_empty()).then_some(name);
+            if core_add.invoke_or_log(Command::WebChatAddSite { name, url }) {
+                custom_name.set(String::new());
+                custom_url.set(String::new());
+            }
+        };
 
         let site_rows: Vec<Element> = sites
             .iter()
@@ -687,159 +615,74 @@ impl Component for WebChatSettingsGroup {
 
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading(
                 "Web Chat",
-                Some("Configure the websites available in Zendia's web chat side panel."),
+                Some("Chat websites in a panel beside the page, signed in with your own cookies."),
             ))
-            .child(settings_card(vec![
-                subsection_heading("Side Panel Dock", None),
-                SettingsChoiceRow::new(
-                    "Web chat panel layout",
-                    panel_layout_str(prefs.layout),
-                    vec![
-                        ("float".to_string(), "Float".to_string()),
-                        ("slide".to_string(), "Slide".to_string()),
-                        ("split".to_string(), "Split".to_string()),
-                    ],
-                    move |val: String| {
-                        core_layout.invoke_or_log(Command::PanelSetLayout {
-                            panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
-                            layout: parse_layout(&val),
-                        });
-                    },
-                )
-                .key("webchat-layout")
-                .into_element(),
-                SettingsChoiceRow::new(
-                    "Web chat panel side",
-                    panel_side_str(prefs.side),
-                    vec![
-                        ("left".to_string(), "Left".to_string()),
-                        ("right".to_string(), "Right".to_string()),
-                    ],
-                    move |val: String| {
-                        core_side.invoke_or_log(Command::PanelSetSide {
-                            panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
-                            side: parse_side(&val),
-                        });
-                    },
-                )
-                .key("webchat-side")
-                .into_element(),
-            ]))
-            .child(settings_card(vec![
-                subsection_heading(
-                    "Configured Chat Sites",
-                    Some("Chat sites load as regular websites using your browser cookies."),
-                ),
-                rect()
-                    .width(Size::fill())
-                    .spacing(4.0)
-                    .children(site_rows)
-                    .into_element(),
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(10.0, 0.0, 2.0, 0.0))
-                    .spacing(8.0)
-                    .child(
-                        label()
-                            .text("Add custom chat site")
-                            .font_size(12.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(theme.color(ThemeRole::Text)),
+            .child(settings_group_section(vec![
+                subsection_heading("Where the panel sits", None),
+                settings_card(vec![
+                    SettingsChoiceRow::new(
+                        "Panel",
+                        panel_layout_str(prefs.layout),
+                        vec![
+                            ("float".to_string(), "Float".to_string()),
+                            ("slide".to_string(), "Slide".to_string()),
+                            ("split".to_string(), "Split".to_string()),
+                        ],
+                        move |val: String| {
+                            core_layout.invoke_or_log(Command::PanelSetLayout {
+                                panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
+                                layout: parse_layout(&val),
+                            });
+                        },
                     )
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .spacing(8.0)
-                            .child(
-                                rect()
-                                    .width(Size::px(150.0))
-                                    .height(Size::px(32.0))
-                                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                                    .corner_radius(CornerRadius::new_all(7.0))
-                                    .background(palette.input_bg)
-                                    .border(
-                                        Border::new()
-                                            .width(1.0)
-                                            .alignment(BorderAlignment::Inner)
-                                            .fill(palette.input_border),
-                                    )
-                                    .main_align(Alignment::center())
-                                    .child(
-                                        TextField::new(custom_name)
-                                            .placeholder("Name (optional)")
-                                            .width(Size::fill())
-                                            .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
-                                            .background(Color::TRANSPARENT)
-                                            .focus_background(Color::TRANSPARENT)
-                                            .color(theme.color(ThemeRole::Text))
-                                            .placeholder_color(theme.color(ThemeRole::TextMuted)),
-                                    ),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.0))
-                                    .height(Size::px(32.0))
-                                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                                    .corner_radius(CornerRadius::new_all(7.0))
-                                    .background(palette.input_bg)
-                                    .border(
-                                        Border::new()
-                                            .width(1.0)
-                                            .alignment(BorderAlignment::Inner)
-                                            .fill(palette.input_border),
-                                    )
-                                    .main_align(Alignment::center())
-                                    .child(
-                                        TextField::new(custom_url)
-                                            .placeholder("https://chat.example.org")
-                                            .width(Size::fill())
-                                            .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
-                                            .background(Color::TRANSPARENT)
-                                            .focus_background(Color::TRANSPARENT)
-                                            .color(theme.color(ThemeRole::Text))
-                                            .placeholder_color(theme.color(ThemeRole::TextMuted))
-                                            .on_submit({
-                                                let core_submit = core_add.clone();
-                                                move |raw_url: String| {
-                                                    let url = raw_url.trim().to_string();
-                                                    let name_raw = custom_name.peek().trim().to_string();
-                                                    if !url.is_empty() {
-                                                        let name = (!name_raw.is_empty()).then_some(name_raw);
-                                                        if core_submit
-                                                            .invoke_or_log(Command::WebChatAddSite { name, url })
-                                                        {
-                                                            custom_name.set(String::new());
-                                                            custom_url.set(String::new());
-                                                        }
-                                                    }
-                                                }
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                SettingsButton::new("Add", move |_| {
-                                    let url = custom_url.peek().trim().to_string();
-                                    let name_raw = custom_name.peek().trim().to_string();
-                                    if !url.is_empty() {
-                                        let name = (!name_raw.is_empty()).then_some(name_raw);
-                                        if core_add.invoke_or_log(Command::WebChatAddSite { name, url }) {
-                                            custom_name.set(String::new());
-                                            custom_url.set(String::new());
-                                        }
-                                    }
-                                })
+                    .key("webchat-layout")
+                    .into_element(),
+                    SettingsChoiceRow::new(
+                        "Side",
+                        panel_side_str(prefs.side),
+                        vec![
+                            ("left".to_string(), "Left".to_string()),
+                            ("right".to_string(), "Right".to_string()),
+                        ],
+                        move |val: String| {
+                            core_side.invoke_or_log(Command::PanelSetSide {
+                                panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
+                                side: parse_side(&val),
+                            });
+                        },
+                    )
+                    .key("webchat-side")
+                    .into_element(),
+                ]),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Chat sites", None),
+                settings_card(site_rows),
+                settings_card(vec![
+                    subsection_heading("Add a site", None),
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .child(WellField::new(custom_name, "Name (optional)").width(Size::px(150.0)))
+                        .child(WellField::new(custom_url, "https://chat.example.org").on_submit({
+                            let mut add = add_site.clone();
+                            move |_: String| add()
+                        }))
+                        .child(
+                            SettingsButton::new("Add", move |_| add_site())
                                 .icon("add")
                                 .primary(true)
                                 .key("add-webchat-btn"),
-                            ),
-                    )
-                    .into_element(),
+                        )
+                        .into_element(),
+                ]),
             ]))
     }
 }
@@ -869,8 +712,8 @@ impl Component for WebChatSiteRow {
 
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(7.0, 10.0, 7.0, 8.0))
-            .corner_radius(CornerRadius::new_all(8.0))
+            .padding(Gaps::new(7.0, 8.0, 7.0, 8.0))
+            .corner_radius(CornerRadius::new_all(13.0))
             .background(feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg))
             .direction(Direction::Horizontal)
             .content(Content::Flex)
@@ -907,16 +750,14 @@ impl Component for WebChatSiteRow {
                                             .font_weight(FontWeight::MEDIUM)
                                             .color(theme.color(ThemeRole::Text)),
                                     )
-                                    .maybe_child(self.active.then(|| Pill::new("Active").tone(UiTone::Accent)))
-                                    .maybe_child(
-                                        self.site.is_custom.then(|| Pill::new("Custom").tone(UiTone::Neutral)),
-                                    ),
+                                    .maybe_child(self.active.then(|| state_tag("Current", UiTone::Success)))
+                                    .maybe_child(self.site.is_custom.then(|| state_tag("Custom", UiTone::Neutral))),
                             )
                             .child(
                                 label()
                                     .text(self.site.url.clone())
                                     .font_size(11.5)
-                                    .color(theme.color(ThemeRole::TextMuted))
+                                    .color(detail_color(&theme))
                                     .max_lines(1)
                                     .text_overflow(TextOverflow::Ellipsis),
                             ),
@@ -944,13 +785,10 @@ impl Component for WebChatSiteRow {
     }
 }
 
-/// Fixed height of an agent card, so cards with one-line and two-line descriptions line up in the grid.
-const AGENT_CARD_HEIGHT: f32 = 76.0;
-
-/// Ink for single-colour brand marks (ChatGPT, Grok, custom sites) drawn on a brand tile.
+/// Ink for single-colour brand marks (ChatGPT, Grok, custom sites) drawn on a brand disc.
 const BRAND_TILE_INK: Color = Color::from_rgb(0x1f, 0x24, 0x30);
 
-/// A white rounded tile holding a brand logo. The tile stays white in the dark scheme too, like the agent badges, so
+/// A white disc holding a brand logo. The disc stays white in the dark scheme too, like the agent badges, so
 /// dark marks (Cursor, ChatGPT, Grok) keep their contrast and brand colours read the same everywhere.
 fn brand_tile(logo: Element, size: f32, scheme: ResolvedScheme) -> Element {
     let edge = match scheme {
@@ -960,7 +798,7 @@ fn brand_tile(logo: Element, size: f32, scheme: ResolvedScheme) -> Element {
     rect()
         .width(Size::px(size))
         .height(Size::px(size))
-        .corner_radius(CornerRadius::new_all((size * 0.27).round()))
+        .corner_radius(CornerRadius::new_all(size / 2.0))
         .background(Color::WHITE)
         .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(edge))
         .center()

@@ -7,17 +7,18 @@
 //! Live settings search results view (searching by title, description, section, and keywords).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, IconSize, Pill};
+use crate::ui::kit::tile::detail_color;
+use crate::ui::kit::{IconDisc, IconSize, Tile};
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, section_heading,
+    SettingsButton, SettingsChoiceRow, SettingsToggleRow, row_with_words, settings_card, settings_group_section,
 };
+use crate::ui::settings::tiles::{CARD_RADIUS, PageHead};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::settings::{
     SettingControl, SettingEntry, SettingsGroupId, command_for_setting_change, search_settings, setting_bool_value,
     setting_choice_value,
 };
-use zendia_module_api::ui::UiTone;
 
 #[derive(Clone, PartialEq)]
 pub struct SettingsSearchResults {
@@ -29,7 +30,6 @@ pub struct SettingsSearchResults {
 impl Component for SettingsSearchResults {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let results = search_settings(&self.query);
         let on_clear = self.on_clear.clone();
         let on_jump = self.on_jump_group.clone();
@@ -38,36 +38,36 @@ impl Component for SettingsSearchResults {
             return rect()
                 .width(Size::fill())
                 .spacing(16.0)
-                .child(section_heading("Search Results", None))
+                .child(PageHead::of_search(None))
                 .child(
-                    rect()
-                        .width(Size::fill())
+                    Tile::new()
+                        .radius(CARD_RADIUS)
                         .padding(Gaps::new(36.0, 24.0, 36.0, 24.0))
-                        .corner_radius(CornerRadius::new_all(12.0))
-                        .background(palette.card_bg)
-                        .border(
-                            Border::new()
-                                .width(1.0)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(palette.card_border),
-                        )
-                        .center()
-                        .spacing(10.0)
-                        .child(Icon::new("search").size(IconSize::Display(32)).duotone(true).role(ThemeRole::TextMuted))
+                        .spacing(12.0)
                         .child(
-                            label()
-                                .text(format!("No settings match \"{}\"", self.query.trim()))
-                                .font_size(15.0)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(theme.color(ThemeRole::Text)),
-                        )
-                        .child(
-                            label()
-                                .text("Try searching for \"layout\", \"compact\", \"pinned\", \"glance\", \"vim\", or \"extensions\".")
-                                .font_size(12.5)
-                                .color(theme.color(ThemeRole::TextMuted)),
-                        )
-                        .child(SettingsButton::new("Clear Search", move |_| on_clear.call(())).key("clear-search-btn")),
+                            rect()
+                                .width(Size::fill())
+                                .center()
+                                .spacing(10.0)
+                                .child(IconDisc::new("search").size(52.0).icon_size(IconSize::Large))
+                                .child(
+                                    label()
+                                        .text(format!("No settings match \"{}\"", self.query.trim()))
+                                        .font_size(15.0)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(theme.color(ThemeRole::Text)),
+                                )
+                                .child(
+                                    label()
+                                        .text("Try \"layout\", \"compact\", \"pinned\", \"glance\", \"vim\" or \"extensions\".")
+                                        .font_size(12.5)
+                                        .color(detail_color(&theme)),
+                                )
+                                .child(
+                                    SettingsButton::new("Clear Search", move |_| on_clear.call(()))
+                                        .key("clear-search-btn"),
+                                ),
+                        ),
                 );
         }
 
@@ -94,8 +94,8 @@ impl Component for SettingsSearchResults {
         rect()
             .width(Size::fill())
             .spacing(16.0)
-            .child(section_heading("Search Results", Some(&count_text)))
-            .child(rect().width(Size::fill()).spacing(10.0).children(cards))
+            .child(PageHead::of_search(Some(&count_text)))
+            .child(settings_group_section(cards))
     }
 }
 
@@ -116,7 +116,6 @@ impl Component for SearchResultCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let model = core.model().read().clone();
         let group = self.entry.group;
         let on_jump = self.on_jump_group.clone();
@@ -152,83 +151,49 @@ impl Component for SearchResultCard {
             SettingControl::Action { button_label } => {
                 let key = self.entry.key.clone();
                 let core_act = core.clone();
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .main_align(Alignment::SpaceBetween)
-                    .cross_align(Alignment::center())
-                    .spacing(12.0)
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(2.0)
-                            .child(
-                                label()
-                                    .text(self.entry.title.clone())
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
-                            .child(
-                                label()
-                                    .text(self.entry.description.clone())
-                                    .font_size(11.5)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
-                    )
-                    .child(
+                row_with_words(
+                    &self.entry.title,
+                    Some(&self.entry.description),
+                    vec![
                         SettingsButton::new(button_label.clone(), move |_| {
                             if let Some(cmd) = command_for_setting_change(&key, "") {
                                 core_act.invoke_or_log(cmd);
                             }
                         })
                         .primary(true)
-                        .key(format!("sr-act-{}", self.entry.key)),
-                    )
-                    .into_element()
+                        .key(format!("sr-act-{}", self.entry.key))
+                        .into_element(),
+                    ],
+                )
             }
         };
 
-        rect()
-            .width(Size::fill())
-            .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
-            .spacing(6.0)
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(palette.card_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(palette.card_border),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                    .direction(Direction::Horizontal)
-                    .main_align(Alignment::SpaceBetween)
-                    .cross_align(Alignment::center())
-                    .child(
-                        rect()
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(6.0)
-                            .child(Pill::new(group.label()).icon(group.icon()).tone(UiTone::Accent))
-                            .child(
-                                label()
-                                    .text(self.entry.section.clone())
-                                    .font_size(11.5)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
-                    )
-                    .child(
-                        SettingsButton::new(format!("Open {}", group.label()), move |_| on_jump.call(group))
-                            .key(format!("sr-jump-{}", self.entry.key)),
-                    ),
-            )
-            .child(control_el)
+        // Where it is, with the way there, and then the setting itself.
+        settings_card(vec![
+            rect()
+                .width(Size::fill())
+                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .spacing(9.0)
+                .child(IconDisc::new(group.icon()).size(26.0).icon_size(IconSize::Small))
+                .child(
+                    label()
+                        .width(Size::flex(1.0))
+                        .text(format!("{}, {}", group.label(), self.entry.section))
+                        .font_size(12.0)
+                        .max_lines(1)
+                        .text_overflow(TextOverflow::Ellipsis)
+                        .color(detail_color(&theme)),
+                )
+                .child(
+                    SettingsButton::new(format!("Open {}", group.label()), move |_| on_jump.call(group))
+                        .key(format!("sr-jump-{}", self.entry.key)),
+                )
+                .into_element(),
+            control_el,
+        ])
     }
 
     fn render_key(&self) -> DiffKey {

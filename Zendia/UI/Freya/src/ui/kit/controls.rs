@@ -11,6 +11,7 @@ use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icons::Icon;
 use crate::ui::kit::interactive::{mix_color, use_interactive_feedback};
 use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::tile::use_vivid;
 use crate::ui::kit::tooltip::KitTooltip;
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
@@ -514,7 +515,8 @@ impl Component for KitSwitch {
         let on_t = on.value().clamp(0.0, 1.0);
         let lifted = lift.value().clamp(0.0, 1.2);
         let track_off = theme.rgba(ThemeRole::Text).with_alpha(0.2).to_color();
-        let track_on = theme.color(ThemeRole::Accent);
+        // On is the green every control says it with (LiquidGlassEverywhere.md, "Control tiles").
+        let track_on = use_vivid().on.to_color();
         let track_bg = mix_color(track_off, track_on, on_t);
 
         // The thumb: white at rest; held, it grows and turns to clear glass, letting the track show through.

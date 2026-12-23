@@ -31,8 +31,8 @@ pub use region_picker::{
 pub use mascot::{MASCOT_FULL_SIZE, MASCOT_REST_SCALE, VimMascot, mascot_mode_color};
 pub use mascot_picker::MascotPicker;
 pub use statusline::{
-    STATUSLINE_CLEARANCE, STATUSLINE_CORNER_GAP, StatuslinePresence, VimStatusline, VimStatuslineState,
-    try_use_vim_statusline_state, use_provide_vim_statusline_state, vim_mode_backdrop_endpoints,
+    STATUSLINE_CLEARANCE, STATUSLINE_CORNER_GAP, StatuslineInput, StatuslinePresence, VimStatusline,
+    VimStatuslineState, try_use_vim_statusline_state, use_provide_vim_statusline_state, vim_mode_backdrop_endpoints,
 };
 pub use which_key::WhichKeyPopup;
 
@@ -115,6 +115,7 @@ impl Component for VimOverlayLayer {
                 force_ducked: self.force_ducked,
                 extra_panel_clearance: self.extra_panel_clearance,
                 static_preview: self.static_preview,
+                input: None,
                 key: DiffKey::None,
             })
             .child(WhichKeyPopup::new().static_preview(self.static_preview))

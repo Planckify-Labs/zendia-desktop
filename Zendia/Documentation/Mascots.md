@@ -20,6 +20,9 @@ They replaced the six-cell flower, of which only the letters are left (`mascot_d
   It frosts and bends the body and the page behind it, thickens over dark pages, and follows the transparency, Reduce
   Transparency and Increase Contrast settings. It is washed with the mode's colour and has no bright line around it.
 - The letters are the flower's own (`mascot_data.rs`), with a `w` drawn to match for window mode.
+- Settings has the same `VimStatusline`, over its page and not over its list of pages. That window handles its own keys, so
+  it says which mode and keys to show with `VimStatusline::input`. Don't draw a bare `VimMascot` in a corner: it would do
+  none of what is below.
 
 ## Movement
 
@@ -28,6 +31,8 @@ They replaced the six-cell flower, of which only the letters are left (`mascot_d
   seconds.
 - The glass circles every 8.5 seconds while an agent works, and the mascot hops when one finishes.
 - It dozes off after 90 seconds without a key or a pointer movement.
+- It is never in the way: it steps aside to the other corner of the page when the pointer reaches it, and ducks while the
+  page scrolls.
 - With Reduce Motion it changes pose at once and does none of the rest.
 
 At rest it asks for no frames, apart from a blink every few seconds. Keep it that way: an animation that never stops keeps

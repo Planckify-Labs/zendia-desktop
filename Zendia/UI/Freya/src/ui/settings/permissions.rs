@@ -8,15 +8,14 @@
 //! and Ladybird's `Permissions.json`), global default policies ("block new requests"), fullscreen holding, and Do Not
 //! Disturb.
 
-use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::Pressable;
-use crate::ui::kit::text_field::TextField;
-use crate::ui::kit::{Icon, IconSize};
+use crate::ui::core_view::use_core;
+use crate::ui::downloads::fields::WellField;
+use crate::ui::kit::{Segment, Segmented};
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsCheckboxRow, section_heading_with_action, settings_card, settings_group_section,
-    subsection_heading,
+    SettingsButton, action_row, field_line, quiet_note, section_heading_with_action, settings_card,
+    settings_group_section, subsection_heading,
 };
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::settings::tiles::{SettingTile, tile_grid, tile_row, use_page_width};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::settings::SettingsGroupId;
@@ -24,13 +23,6 @@ use zendia_browser_core::site_info::{PermissionState, SitePermissionKind};
 
 #[derive(Clone, PartialEq)]
 pub struct PermissionsGroup;
-
-fn set_bool(core: &CoreView, key: &str, value: bool) {
-    core.invoke_or_log(Command::SettingsSet {
-        key: key.to_string(),
-        value: value.to_string(),
-    });
-}
 
 #[derive(Clone, PartialEq)]
 struct SitePermissionEntry {
@@ -43,10 +35,10 @@ struct SitePermissionEntry {
 impl Component for PermissionsGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let width = use_page_width();
         let search = use_state(String::new);
 
-        let (settings, defaults, held_count, notification_sites, device_sites) = {
+        let (held_count, notification_sites, device_sites) = {
             let model = core.model().read();
             let mut notif_rows = Vec::new();
             let mut dev_rows = Vec::new();
@@ -86,13 +78,7 @@ impl Component for PermissionsGroup {
             notif_rows.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.origin.cmp(&b.origin)));
             dev_rows.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.kind.label().cmp(b.kind.label())));
 
-            (
-                model.settings.clone(),
-                model.permission_defaults,
-                model.held_web_notifications_count,
-                notif_rows,
-                dev_rows,
-            )
+            (model.held_web_notifications_count, notif_rows, dev_rows)
         };
 
         let query = search.read().trim().to_ascii_lowercase();
@@ -107,224 +93,135 @@ impl Component for PermissionsGroup {
             .collect();
 
         let reset_core = core.clone();
-        let toggle_setting = |key: &'static str| {
-            let core = core.clone();
-            move |next: bool| set_bool(&core, key, next)
-        };
-        let toggle_policy = |permission: SitePermissionKind| {
-            let core = core.clone();
-            move |block_new: bool| {
-                core.invoke_or_log(Command::SitePermissionPolicySet { permission, block_new });
-            }
-        };
-
         let flush_core = core.clone();
-        let dnd_banner = (held_count > 0).then(|| {
-            rect()
-                .width(Size::fill())
-                .padding(Gaps::new(8.0, 12.0, 8.0, 12.0))
-                .spacing(10.0)
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .cross_align(Alignment::Center)
-                .corner_radius(CornerRadius::new_all(10.0))
-                .background(theme.rgba(ThemeRole::Accent).with_alpha(0.12).to_color())
-                .child(
-                    Icon::new("do-not-disturb")
-                        .size(IconSize::Regular)
-                        .role(ThemeRole::Accent),
-                )
-                .child(
-                    label()
-                        .width(Size::flex(1.0))
-                        .text(if held_count == 1 {
-                            "1 website notification is currently held.".to_string()
-                        } else {
-                            format!("{held_count} website notifications are currently held.")
-                        })
-                        .font_size(12.5)
-                        .color(theme.color(ThemeRole::Text)),
-                )
-                .child(SettingsButton::new("Show held now", move |_| {
-                    flush_core.invoke_or_log(Command::NotificationsFlushHeld);
-                }))
-                .into_element()
+        let held = (held_count > 0).then(|| {
+            settings_card(vec![action_row(
+                "do-not-disturb",
+                true,
+                &if held_count == 1 {
+                    "1 notification is waiting".to_string()
+                } else {
+                    format!("{held_count} notifications are waiting")
+                },
+                Some("Kept back while you are in full screen or not to be disturbed."),
+                vec![
+                    SettingsButton::new("Show Now", move |_| {
+                        flush_core.invoke_or_log(Command::NotificationsFlushHeld);
+                    })
+                    .into_element(),
+                ],
+            )])
         });
 
-        let well = theme.rgba(ThemeRole::Text).with_alpha(0.07).to_color();
         let clear_notif_core = core.clone();
-        let notif_toolbar = rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::Center)
-            .spacing(10.0)
-            .child(
-                TextField::new(search)
-                    .placeholder("Search Website")
-                    .width(Size::flex(1.0))
-                    .background(well)
-                    .focus_background(well)
-                    .border(theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(), 1.0)
-                    .focus_border(theme.color(ThemeRole::Accent), 1.5)
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .padding(Gaps::new(6.0, 10.0, 6.0, 10.0)),
-            )
-            .maybe_child((!notification_sites.is_empty()).then(|| {
-                SettingsButton::new("Remove all websites", move |_| {
-                    clear_notif_core.invoke_or_log(Command::SitePermissionClearAll {
-                        permission: SitePermissionKind::Notifications,
-                    });
-                })
-                .danger(true)
-            }))
-            .into_element();
-
-        let notif_list: Element = if filtered_notif.is_empty() {
-            let msg = if notification_sites.is_empty() {
-                "No websites have saved notification permissions yet. Decisions made from prompts or the Site Data Panel appear here."
-            } else {
-                "No websites match your search."
-            };
-            rect()
-                .width(Size::fill())
-                .padding(Gaps::new(10.0, 4.0, 10.0, 4.0))
-                .child(
-                    label()
-                        .width(Size::fill())
-                        .text(msg)
-                        .font_size(12.5)
-                        .color(theme.color(ThemeRole::TextMuted)),
-                )
-                .into_element()
+        let mut notification_card: Vec<Element> = Vec::new();
+        if notification_sites.is_empty() {
+            notification_card.push(quiet_note(
+                "No website has an answer saved yet. Your answers to prompts and in the Site Data Panel show here.",
+            ));
         } else {
-            rect()
-                .width(Size::fill())
-                .spacing(6.0)
-                .children(filtered_notif.into_iter().map(|entry| {
-                    SitePermissionRow {
-                        entry,
-                        show_kind_badge: false,
-                    }
-                    .into_element()
-                }))
+            notification_card.push(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(2.0, 8.0, 4.0, 8.0))
+                    .child(field_line(vec![
+                        WellField::new(search, "Find a website").into_element(),
+                        SettingsButton::new("Remove All", move |_| {
+                            clear_notif_core.invoke_or_log(Command::SitePermissionClearAll {
+                                permission: SitePermissionKind::Notifications,
+                            });
+                        })
+                        .danger(true)
+                        .into_element(),
+                    ]))
+                    .into_element(),
+            );
+            if filtered_notif.is_empty() {
+                notification_card.push(quiet_note("No website matches."));
+            }
+            notification_card.extend(filtered_notif.into_iter().map(|entry| {
+                SitePermissionRow {
+                    entry,
+                    show_kind_badge: false,
+                }
                 .into_element()
-        };
-
-        let mut notif_card_children: Vec<Element> = vec![
-            SettingsCheckboxRow::new(
-                "Block new requests asking to allow notifications",
-                defaults.block_new_notifications,
-                toggle_policy(SitePermissionKind::Notifications),
-            )
-            .description("Sites you already allowed will still be able to send notifications.")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Hold website notifications while in full screen",
-                settings.notifications_hold_in_fullscreen,
-                toggle_setting("notifications.hold_in_fullscreen"),
-            )
-            .description("Deliver held notifications automatically after leaving full screen.")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Do Not Disturb",
-                settings.notifications_do_not_disturb,
-                toggle_setting("notifications.do_not_disturb"),
-            )
-            .description("Pause website notifications until you turn Do Not Disturb off.")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Require user interaction before showing notification prompts",
-                settings.notifications_require_user_interaction,
-                toggle_setting("notifications.require_user_interaction"),
-            )
-            .description("Quietly show a waiting icon in the address bar when a site asks without a click or keypress.")
-            .into_element(),
-        ];
-        if let Some(banner) = dnd_banner {
-            notif_card_children.push(banner);
+            }));
         }
-
-        let device_list: Element = if device_sites.is_empty() {
-            rect()
-                .width(Size::fill())
-                .padding(Gaps::new(8.0, 4.0, 8.0, 4.0))
-                .child(
-                    label()
-                        .width(Size::fill())
-                        .text("No websites have saved location, camera, or microphone permissions yet.")
-                        .font_size(12.5)
-                        .color(theme.color(ThemeRole::TextMuted)),
-                )
-                .into_element()
+        let device_card: Vec<Element> = if device_sites.is_empty() {
+            vec![quiet_note("No website has an answer saved yet.")]
         } else {
-            rect()
-                .width(Size::fill())
-                .spacing(6.0)
-                .children(device_sites.into_iter().map(|entry| {
+            device_sites
+                .into_iter()
+                .map(|entry| {
                     SitePermissionRow {
                         entry,
                         show_kind_badge: true,
                     }
                     .into_element()
-                }))
-                .into_element()
+                })
+                .collect()
         };
 
-        settings_group_section(vec![
-            section_heading_with_action(
-                "Privacy & Permissions",
-                Some("Control website notifications, location, camera, and microphone access across sites."),
+        let mut notifications = vec![
+            subsection_heading("Notifications", None),
+            tile_grid(
+                width,
+                vec![
+                    SettingTile::new("notifications.do_not_disturb", "do-not-disturb", "Do Not Disturb")
+                        .detail("Website notifications wait until you turn it off")
+                        .into_element(),
+                    SettingTile::new("notifications.hold_in_fullscreen", "fullscreen", "Wait in full screen")
+                        .detail("They come once you leave full screen")
+                        .into_element(),
+                    SettingTile::new(
+                        "permissions.notifications.block_new",
+                        "notifications-blocked",
+                        "Block new websites",
+                    )
+                    .detail("The ones you allowed keep notifying you")
+                    .into_element(),
+                    SettingTile::new(
+                        "notifications.require_user_interaction",
+                        "pointer",
+                        "Ask only after a click",
+                    )
+                    .detail("A website that asks by itself gets a quiet icon in the address bar")
+                    .into_element(),
+                ],
+            ),
+        ];
+        notifications.extend(held);
+        notifications.push(settings_card(notification_card));
+
+        rect()
+            .width(Size::fill())
+            .spacing(24.0)
+            .child(section_heading_with_action(
+                "Permissions",
+                Some("Which websites may notify you, and use your location, camera and microphone."),
                 Some(
-                    SettingsButton::new("Reset defaults", move |_| {
+                    SettingsButton::new("Reset", move |_| {
                         reset_core.invoke_or_log(Command::SettingsResetGroup {
                             group: SettingsGroupId::Permissions,
                         });
                     })
+                    .icon("reset")
                     .into_element(),
                 ),
-            ),
-            subsection_heading(
-                "Notifications",
-                Some(
-                    "Manage notification delivery, quiet prompts, and websites allowed or blocked from notifying you.",
+            ))
+            .child(settings_group_section(notifications))
+            .child(settings_group_section(vec![
+                subsection_heading(
+                    "Block for new websites",
+                    Some("They are refused without asking. Websites you allowed keep their access."),
                 ),
-            ),
-            settings_card(notif_card_children),
-            subsection_heading(
-                "Websites with Notification Permissions",
-                Some("Changes here stay in sync with the address bar Site Data Panel."),
-            ),
-            settings_card(vec![notif_toolbar, notif_list]),
-            subsection_heading(
-                "Location, Camera & Microphone",
-                Some("Choose default policies and manage remembered site decisions."),
-            ),
-            settings_card(vec![
-                SettingsCheckboxRow::new(
-                    "Block new requests asking to access your location",
-                    defaults.block_new_location,
-                    toggle_policy(SitePermissionKind::Location),
-                )
-                .description("Websites without a saved exception will be denied location access automatically.")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Block new requests asking to access your microphone",
-                    defaults.block_new_microphone,
-                    toggle_policy(SitePermissionKind::Microphone),
-                )
-                .description("Websites without a saved exception will be denied microphone access automatically.")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Block new requests asking to access your camera",
-                    defaults.block_new_camera,
-                    toggle_policy(SitePermissionKind::Camera),
-                )
-                .description("Websites without a saved exception will be denied camera access automatically.")
-                .into_element(),
-                device_list,
-            ]),
-        ])
+                tile_row(vec![
+                    SettingTile::new("permissions.location.block_new", "location", "Location").into_element(),
+                    SettingTile::new("permissions.camera.block_new", "camera", "Camera").into_element(),
+                    SettingTile::new("permissions.microphone.block_new", "microphone", "Microphone").into_element(),
+                ]),
+                settings_card(device_card),
+            ]))
     }
 }
 
@@ -337,138 +234,43 @@ struct SitePermissionRow {
 impl Component for SitePermissionRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-
-        let origin = self.entry.origin.clone();
         let kind = self.entry.kind;
-        let is_allowed = self.entry.state == PermissionState::Allow;
-
-        let allow_core = core.clone();
-        let allow_origin = origin.clone();
-        let block_core = core.clone();
-        let block_origin = origin.clone();
-        let remove_core = core.clone();
-        let remove_origin = origin;
-
-        let status_pill = |label_text: &'static str, selected: bool, danger: bool, on_press: EventHandler<()>| {
-            let bg = if selected {
-                if danger {
-                    theme.rgba(ThemeRole::Danger).with_alpha(0.20).to_color()
-                } else {
-                    theme.rgba(ThemeRole::Accent).with_alpha(0.20).to_color()
-                }
-            } else {
-                theme.rgba(ThemeRole::Text).with_alpha(0.07).to_color()
-            };
-            let fg = if selected {
-                if danger {
-                    theme.color(ThemeRole::Danger)
-                } else {
-                    theme.color(ThemeRole::Accent)
-                }
-            } else {
-                theme.color(ThemeRole::TextMuted)
-            };
-            Pressable::new(999.0).child(
-                rect()
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::Button)
-                    .height(Size::px(24.0))
-                    .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-                    .corner_radius(CornerRadius::new_all(999.0))
-                    .background(bg)
-                    .center()
-                    .cursor(CursorIcon::Pointer)
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        on_press.call(());
-                    })
-                    .child(
-                        label()
-                            .text(label_text)
-                            .font_size(11.5)
-                            .font_weight(if selected {
-                                FontWeight::SEMI_BOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .color(fg),
-                    ),
-            )
-        };
-
-        rect()
-            .width(Size::fill())
-            .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-            .spacing(10.0)
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::Center)
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(theme.rgba(ThemeRole::Text).with_alpha(0.05).to_color())
-            .child(Icon::new(kind.icon()).size(IconSize::Regular).role(if is_allowed {
-                ThemeRole::Accent
-            } else {
-                ThemeRole::TextMuted
-            }))
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .spacing(1.0)
-                    .child(
-                        label()
-                            .width(Size::fill())
-                            .text(self.entry.host.clone())
-                            .font_size(13.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .color(theme.color(ThemeRole::Text))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    )
-                    .child(
-                        label()
-                            .width(Size::fill())
-                            .text(if self.show_kind_badge {
-                                format!("{} \u{00b7} {}", kind.label(), self.entry.origin)
-                            } else {
-                                self.entry.origin.clone()
-                            })
-                            .font_size(11.0)
-                            .color(theme.color(ThemeRole::TextMuted))
-                            .max_lines(1)
-                            .text_overflow(TextOverflow::Ellipsis),
-                    ),
-            )
-            .child(status_pill(
-                "Allow",
-                is_allowed,
-                false,
-                EventHandler::new(move |_| {
-                    allow_core.invoke_or_log(Command::SitePermissionSet {
-                        origin: Some(allow_origin.clone()),
-                        permission: kind,
-                        state: PermissionState::Allow,
-                    });
-                }),
-            ))
-            .child(status_pill(
-                "Block",
-                !is_allowed,
-                true,
-                EventHandler::new(move |_| {
-                    block_core.invoke_or_log(Command::SitePermissionSet {
-                        origin: Some(block_origin.clone()),
-                        permission: kind,
-                        state: PermissionState::Block,
-                    });
-                }),
-            ))
-            .child(SettingsButton::new("Remove", move |_| {
-                remove_core.invoke_or_log(Command::SitePermissionSet {
-                    origin: Some(remove_origin.clone()),
+        let allowed = self.entry.state == PermissionState::Allow;
+        let set = {
+            let origin = self.entry.origin.clone();
+            move |state: PermissionState| {
+                core.invoke_or_log(Command::SitePermissionSet {
+                    origin: Some(origin.clone()),
                     permission: kind,
-                    state: PermissionState::Prompt,
+                    state,
                 });
-            }))
+            }
+        };
+        let choose = set.clone();
+        action_row(
+            kind.icon(),
+            allowed,
+            &self.entry.host,
+            Some(&if self.show_kind_badge {
+                format!("{} \u{00b7} {}", kind.label(), self.entry.origin)
+            } else {
+                self.entry.origin.clone()
+            }),
+            vec![
+                Segmented::new(
+                    vec![Segment::new("Allow", 62.0), Segment::new("Block", 62.0)],
+                    usize::from(!allowed),
+                    move |index: usize| {
+                        choose(if index == 0 {
+                            PermissionState::Allow
+                        } else {
+                            PermissionState::Block
+                        });
+                    },
+                )
+                .into_element(),
+                SettingsButton::new("Remove", move |_| set(PermissionState::Prompt)).into_element(),
+            ],
+        )
     }
 }

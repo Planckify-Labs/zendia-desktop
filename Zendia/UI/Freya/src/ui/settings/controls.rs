@@ -4,28 +4,30 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Shared native settings controls built with Zendia's theme and component kit, matching the fork's flat Zen
-//! preferences palette, checkboxes, inline dropdown `menulist`, and smooth interactive feedback.
+//! The rows and buttons settings pages are made of, on the control tiles of `kit::tile` (`LiquidGlassEverywhere.md`,
+//! "Settings"). A page's own tiles are in `settings::tiles`.
 
 use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::tile::{Plate, detail_color, plate_color, well_color};
 use crate::ui::kit::{
-    GlassPanel, Icon, IconSize, KitCheckbox, KitChip, KitSwitch, ListNavAction, ListNavConfig, Pill,
-    PopupHorizontalAlign, PopupPresence, TypeaheadState, anchor_popup_origin, classify_list_key, focus_ring_border,
-    use_interactive_feedback,
+    GlassPanel, Icon, IconDisc, IconSize, KitCheckbox, KitSwitch, ListNavAction, ListNavConfig, PopupHorizontalAlign,
+    PopupPresence, Segment, Segmented, TILE_GAP, Tile, TypeaheadState, anchor_popup_origin, classify_list_key,
+    focus_ring_border, use_interactive_feedback,
 };
 use crate::ui::liquid_glass::Corners;
+use crate::ui::settings::tiles::{CARD_RADIUS, ChoiceChip, PageHead, state_tag, use_page_width};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
 use zendia_browser_core::modules::{service_down_summary, service_label};
 use zendia_module_api::ui::UiTone;
 
-/// Surface and border colors matching Zen's flat `about:preferences` canvas (`#1c1b22` dark / `#ffffff` light).
+/// The settings' own surfaces. All but the canvas are washes, as the control tiles are: they lie on glass and on the
+/// opaque canvas alike.
 #[derive(Clone, Copy, Debug)]
 pub struct SettingsPalette {
     pub canvas_bg: Color,
-    pub sidebar_bg: Color,
     pub card_bg: Color,
     pub card_border: Color,
     pub input_bg: Color,
@@ -42,79 +44,49 @@ impl SettingsPalette {
         match scheme {
             ResolvedScheme::Dark => Self {
                 canvas_bg: Rgba::rgb(0x1c, 0x1b, 0x22).to_color(),
-                sidebar_bg: Rgba::rgb(0x1c, 0x1b, 0x22).to_color(),
-                card_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.035).to_color(),
-                card_border: Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color(),
-                input_bg: Rgba::rgb(0x16, 0x15, 0x1b).to_color(),
-                input_border: Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color(),
-                menulist_bg: Rgba::rgb(0x36, 0x36, 0x36).to_color(),
-                menulist_hover_bg: Rgba::rgb(0x44, 0x44, 0x48).to_color(),
-                row_hover_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.06).to_color(),
-                selected_pill_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color(),
-                divider: Rgba::from_rgb_alpha(255, 255, 255, 0.09).to_color(),
+                card_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.09).to_color(),
+                card_border: Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
+                input_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
+                input_border: Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
+                menulist_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.11).to_color(),
+                menulist_hover_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.18).to_color(),
+                row_hover_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.07).to_color(),
+                selected_pill_bg: Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color(),
+                divider: Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color(),
             },
             ResolvedScheme::Light => Self {
                 canvas_bg: Rgba::rgb(255, 255, 255).to_color(),
-                sidebar_bg: Rgba::rgb(255, 255, 255).to_color(),
-                card_bg: Rgba::rgb(0xf8, 0xf8, 0xfb).to_color(),
-                card_border: Rgba::from_rgb_alpha(20, 24, 40, 0.09).to_color(),
-                input_bg: Rgba::rgb(255, 255, 255).to_color(),
-                input_border: Rgba::from_rgb_alpha(20, 24, 40, 0.22).to_color(),
-                menulist_bg: Rgba::rgb(0xf1, 0xf1, 0xf1).to_color(),
-                menulist_hover_bg: Rgba::rgb(0xe5, 0xe5, 0xe8).to_color(),
+                card_bg: Rgba::from_rgb_alpha(20, 24, 40, 0.055).to_color(),
+                card_border: Rgba::from_rgb_alpha(255, 255, 255, 0.45).to_color(),
+                input_bg: Rgba::from_rgb_alpha(20, 24, 40, 0.08).to_color(),
+                input_border: Rgba::from_rgb_alpha(20, 24, 40, 0.06).to_color(),
+                menulist_bg: Rgba::from_rgb_alpha(20, 24, 40, 0.08).to_color(),
+                menulist_hover_bg: Rgba::from_rgb_alpha(20, 24, 40, 0.13).to_color(),
                 row_hover_bg: Rgba::from_rgb_alpha(20, 24, 40, 0.05).to_color(),
-                selected_pill_bg: Rgba::rgb(0xea, 0xea, 0xf0).to_color(),
+                selected_pill_bg: Rgba::from_rgb_alpha(20, 24, 40, 0.11).to_color(),
                 divider: Rgba::from_rgb_alpha(20, 24, 40, 0.09).to_color(),
             },
         }
     }
 }
 
-/// Large page/section heading matching Zen's settings hierarchy.
+/// The card a settings page opens with.
 pub fn section_heading(title: &str, subtitle: Option<&str>) -> Element {
     section_heading_with_action(title, subtitle, None)
 }
 
-/// Large page/section heading with an optional trailing action (e.g., `Reset defaults`).
+/// [`section_heading`] with an action in its corner, such as "Reset defaults".
 pub fn section_heading_with_action(title: &str, subtitle: Option<&str>, trailing: Option<Element>) -> Element {
-    let theme = use_theme();
-    rect()
-        .width(Size::fill())
-        .spacing(4.0)
-        .child(
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .main_align(Alignment::SpaceBetween)
-                .cross_align(Alignment::center())
-                .spacing(12.0)
-                .child(
-                    rect().width(Size::flex(1.0)).child(
-                        label()
-                            .text(title.to_string())
-                            .font_size(22.0)
-                            .font_weight(FontWeight::BOLD)
-                            .color(theme.color(ThemeRole::Text)),
-                    ),
-                )
-                .maybe_child(trailing),
-        )
-        .maybe_child(subtitle.map(|sub| {
-            label()
-                .text(sub.to_string())
-                .font_size(theme.font_sizes.md)
-                .color(theme.color(ThemeRole::TextMuted))
-        }))
-        .into_element()
+    PageHead::of_page(title, subtitle, trailing).into_element()
 }
 
-/// Secondary subsection heading inside a settings group.
+/// The name of a group of tiles, over them, or of what a card holds, at its top.
 pub fn subsection_heading(title: &str, description: Option<&str>) -> Element {
     let theme = use_theme();
     rect()
         .width(Size::fill())
-        .spacing(3.0)
+        .padding(Gaps::new(2.0, 8.0, 2.0, 8.0))
+        .spacing(2.0)
         .child(
             label()
                 .text(title.to_string())
@@ -126,50 +98,163 @@ pub fn subsection_heading(title: &str, description: Option<&str>) -> Element {
             label()
                 .text(desc.to_string())
                 .font_size(theme.font_sizes.sm)
-                .color(theme.color(ThemeRole::TextMuted))
+                .color(detail_color(&theme))
         }))
         .into_element()
 }
 
-/// Flat Zen preferences group section (no heavy outer box) separated cleanly on the unified settings canvas.
+/// A heading and the tiles or cards under it.
 pub fn settings_group_section(children: Vec<Element>) -> Element {
-    let theme = use_theme();
-    let palette = SettingsPalette::for_scheme(theme.scheme);
     rect()
         .width(Size::fill())
-        .spacing(10.0)
-        .child(
-            rect()
-                .width(Size::fill())
-                .height(Size::px(1.0))
-                .margin(Gaps::new(0.0, 0.0, 6.0, 0.0))
-                .background(palette.divider),
-        )
+        .spacing(TILE_GAP)
         .children(children)
         .into_element()
 }
 
-/// Rounded settings card grouping item lists (extensions, background services, search results).
+/// A card: one tile that holds rows, such as switches or a list.
 pub fn settings_card(children: Vec<Element>) -> Element {
-    let theme = use_theme();
-    let palette = SettingsPalette::for_scheme(theme.scheme);
-    rect()
-        .width(Size::fill())
-        .padding(Gaps::new(14.0, 16.0, 14.0, 16.0))
-        .spacing(12.0)
-        .corner_radius(CornerRadius::new_all(10.0))
-        .background(palette.card_bg)
-        .border(
-            Border::new()
-                .width(1.0)
-                .alignment(BorderAlignment::Inner)
-                .fill(palette.card_border),
-        )
+    Tile::new()
+        .radius(CARD_RADIUS)
+        .padding(Gaps::new(12.0, 10.0, 12.0, 10.0))
+        .spacing(6.0)
         .children(children)
         .into_element()
 }
 
-/// Native Zen checkbox preference row (`KitCheckbox` on leading edge, optional `24px` child indent).
+/// A row's name, and what it does under it.
+fn row_words(title: &str, description: Option<&str>) -> Element {
+    let theme = use_theme();
+    rect()
+        .width(Size::flex(1.0))
+        .spacing(2.0)
+        .child(
+            label()
+                .text(title.to_string())
+                .font_size(13.0)
+                .font_weight(FontWeight::MEDIUM)
+                .color(theme.color(ThemeRole::Text)),
+        )
+        .maybe_child(description.map(|text| {
+            label()
+                .text(text.to_string())
+                .font_size(11.5)
+                .color(detail_color(&theme))
+        }))
+        .into_element()
+}
+
+/// Something to do, or to know: a disc, what it is about, and its buttons at the end. The disc is lit while it is on.
+pub fn action_row(icon: &str, on: bool, title: &str, detail: Option<&str>, trailing: Vec<Element>) -> Element {
+    rect()
+        .width(Size::fill())
+        .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
+        .direction(Direction::Horizontal)
+        .content(Content::Flex)
+        .cross_align(Alignment::center())
+        .spacing(12.0)
+        .child(IconDisc::new(icon).size(36.0).on(on))
+        .child(row_words(title, detail))
+        .children(trailing)
+        .into_element()
+}
+
+/// [`action_row`] without a disc.
+pub fn row_with_words(title: &str, detail: Option<&str>, trailing: Vec<Element>) -> Element {
+    rect()
+        .width(Size::fill())
+        .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
+        .direction(Direction::Horizontal)
+        .content(Content::Flex)
+        .cross_align(Alignment::center())
+        .spacing(12.0)
+        .child(row_words(title, detail))
+        .children(trailing)
+        .into_element()
+}
+
+/// Something to know about the settings beside it, in quiet words.
+pub fn quiet_note(text: impl Into<String>) -> Element {
+    let theme = use_theme();
+    rect()
+        .width(Size::fill())
+        .padding(Gaps::new(2.0, 8.0, 2.0, 8.0))
+        .child(
+            label()
+                .text(text.into())
+                .font_size(11.5)
+                .line_height(1.35)
+                .color(detail_color(&theme)),
+        )
+        .into_element()
+}
+
+/// What a row opens, under its words.
+pub fn opened(children: Vec<Element>) -> Element {
+    rect()
+        .width(Size::fill())
+        .padding(Gaps::new(2.0, 8.0, 8.0, 56.0))
+        .spacing(6.0)
+        .children(children)
+        .into_element()
+}
+
+/// One website in a list, with its buttons.
+pub fn site_line(
+    theme: &crate::ui::theme::ResolvedTheme,
+    key: String,
+    name: String,
+    trailing: Vec<Element>,
+) -> Element {
+    rect()
+        .key(key)
+        .width(Size::fill())
+        .padding(Gaps::new(4.0, 4.0, 4.0, 14.0))
+        .corner_radius(CornerRadius::new_all(20.0))
+        .background(well_color(theme))
+        .direction(Direction::Horizontal)
+        .content(Content::Flex)
+        .cross_align(Alignment::center())
+        .spacing(8.0)
+        .child(
+            label()
+                .width(Size::flex(1.0))
+                .text(name)
+                .font_size(12.5)
+                .color(theme.color(ThemeRole::Text))
+                .max_lines(1)
+                .text_overflow(TextOverflow::Ellipsis),
+        )
+        .children(trailing)
+        .into_element()
+}
+
+/// A field and its buttons.
+pub fn field_line(children: Vec<Element>) -> Element {
+    rect()
+        .width(Size::fill())
+        .direction(Direction::Horizontal)
+        .content(Content::Flex)
+        .cross_align(Alignment::center())
+        .spacing(8.0)
+        .children(children)
+        .into_element()
+}
+
+/// "None", "1 website", "3 websites".
+pub fn websites(count: usize) -> String {
+    match count {
+        0 => "None".to_string(),
+        1 => "1 website".to_string(),
+        count => format!("{count} websites"),
+    }
+}
+
+/// The rounding of a row's highlight: what is left of the card's corner inside its padding.
+const ROW_RADIUS: f32 = 13.0;
+
+/// A row that is ticked or not, in a list of things to pick from. A setting that is on or off is a
+/// [`SettingsToggleRow`].
 #[derive(Clone, PartialEq)]
 pub struct SettingsCheckboxRow {
     pub title: String,
@@ -229,16 +314,14 @@ impl Component for SettingsCheckboxRow {
 
         let bg = feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg);
 
+        let padding = Gaps::new(6.0, 8.0, 6.0, if self.indent { 32.0 } else { 8.0 });
         feedback_liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift_in(
-                    Corners::Fixed(6.0),
-                    Gaps::new(5.0, 8.0, 5.0, if self.indent { 28.0 } else { 4.0 }),
-                ))
+                .child(feedback_liquid.lift_in(Corners::Fixed(ROW_RADIUS), padding))
                 .width(Size::fill())
-                .padding(Gaps::new(5.0, 8.0, 5.0, if self.indent { 28.0 } else { 4.0 }))
-                .corner_radius(CornerRadius::new_all(6.0))
+                .padding(padding)
+                .corner_radius(CornerRadius::new_all(ROW_RADIUS))
                 .background(bg)
                 .direction(Direction::Horizontal)
                 .content(Content::Flex)
@@ -275,12 +358,11 @@ impl Component for SettingsCheckboxRow {
                                 .font_weight(FontWeight::NORMAL)
                                 .color(theme.color(ThemeRole::Text)),
                         )
-                        .maybe_child(self.description.as_ref().map(|desc| {
-                            label()
-                                .text(desc.clone())
-                                .font_size(11.5)
-                                .color(theme.color(ThemeRole::TextMuted))
-                        })),
+                        .maybe_child(
+                            self.description
+                                .as_ref()
+                                .map(|desc| label().text(desc.clone()).font_size(11.5).color(detail_color(&theme))),
+                        ),
                 ),
             Some(feedback),
         )
@@ -295,6 +377,7 @@ impl Component for SettingsCheckboxRow {
 #[derive(Clone, PartialEq)]
 pub struct SettingsToggleRow {
     pub title: String,
+    pub icon: Option<&'static str>,
     pub description: Option<String>,
     pub checked: bool,
     pub indent: bool,
@@ -313,6 +396,7 @@ impl SettingsToggleRow {
     pub fn new(title: impl Into<String>, checked: bool, on_toggle: impl Into<EventHandler<bool>>) -> Self {
         Self {
             title: title.into(),
+            icon: None,
             description: None,
             checked,
             indent: false,
@@ -324,6 +408,12 @@ impl SettingsToggleRow {
 
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    /// A disc before its name, lit while it is on.
+    pub fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -351,16 +441,14 @@ impl Component for SettingsToggleRow {
 
         let bg = feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg);
 
+        let padding = Gaps::new(8.0, 8.0, 8.0, if self.indent { 32.0 } else { 8.0 });
         feedback_liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift_in(
-                    Corners::Fixed(8.0),
-                    Gaps::new(6.0, 8.0, 6.0, if self.indent { 28.0 } else { 8.0 }),
-                ))
+                .child(feedback_liquid.lift_in(Corners::Fixed(ROW_RADIUS), padding))
                 .width(Size::fill())
-                .padding(Gaps::new(6.0, 8.0, 6.0, if self.indent { 28.0 } else { 8.0 }))
-                .corner_radius(CornerRadius::new_all(8.0))
+                .padding(padding)
+                .corner_radius(CornerRadius::new_all(ROW_RADIUS))
                 .background(bg)
                 .direction(Direction::Horizontal)
                 .content(Content::Flex)
@@ -380,24 +468,8 @@ impl Component for SettingsToggleRow {
                         on_row_toggle.call(!checked);
                     }
                 })
-                .child(
-                    rect()
-                        .width(Size::flex(1.0))
-                        .spacing(2.0)
-                        .child(
-                            label()
-                                .text(self.title.clone())
-                                .font_size(13.0)
-                                .font_weight(FontWeight::MEDIUM)
-                                .color(theme.color(ThemeRole::Text)),
-                        )
-                        .maybe_child(self.description.as_ref().map(|desc| {
-                            label()
-                                .text(desc.clone())
-                                .font_size(11.5)
-                                .color(theme.color(ThemeRole::TextMuted))
-                        })),
-                )
+                .maybe_child(self.icon.map(|icon| IconDisc::new(icon).size(36.0).on(checked)))
+                .child(row_words(&self.title, self.description.as_deref()))
                 .child(
                     KitSwitch::new(checked)
                         .disabled(!enabled)
@@ -412,8 +484,7 @@ impl Component for SettingsToggleRow {
     }
 }
 
-/// Inline dropdown preference row matching Zen's `menulist` (`background: light-dark(#f1f1f1, #363636)`,
-/// `border-radius: 5px`, trailing chevron) with `PopupPresence` motion and `list_nav` keyboard navigation.
+/// A setting with many choices: its choice in a capsule with the `choose` mark, which opens the list of them.
 #[derive(Clone, PartialEq)]
 pub struct SettingsDropdownRow {
     pub title: String,
@@ -421,7 +492,7 @@ pub struct SettingsDropdownRow {
     pub selected_value: String,
     pub options: Vec<(String, String)>,
     pub on_select: EventHandler<String>,
-    /// The button's width, for a narrow column (the print dialog's); otherwise 220 to 320.
+    /// The capsule's width, for a narrow column (the print dialog's); otherwise as wide as its choice, up to 300.
     pub trigger_width: Option<f32>,
     key: DiffKey,
 }
@@ -488,8 +559,9 @@ impl Component for SettingsDropdownRow {
             .unwrap_or_else(|| self.selected_value.clone());
 
         let area_val = *trigger_area.read();
+        let window = *Platform::get().current_window().root_size.read();
         let popup_width = area_val.map(|a| a.width().max(260.0)).unwrap_or(280.0);
-        let popup_height = (self.options.len() as f32 * 34.0 + 16.0).min(280.0);
+        let popup_height = self.options.len() as f32 * 34.0 + 10.0;
         let origin = area_val
             .map(|a| {
                 let anchor = AnchorRect {
@@ -501,8 +573,8 @@ impl Component for SettingsDropdownRow {
                 anchor_popup_origin(
                     anchor,
                     (popup_width, popup_height),
-                    (1440.0, 900.0),
-                    PopupHorizontalAlign::Start,
+                    (window.width.max(320.0), window.height.max(240.0)),
+                    PopupHorizontalAlign::End,
                     4.0,
                     8.0,
                 )
@@ -558,14 +630,7 @@ impl Component for SettingsDropdownRow {
             palette.menulist_hover_bg,
             palette.menulist_hover_bg,
         );
-        let btn_border = focus_ring_border(
-            focus() == Focus::Keyboard || is_open,
-            &theme,
-            Border::new()
-                .width(1.0)
-                .alignment(BorderAlignment::Inner)
-                .fill(palette.card_border),
-        );
+        let btn_border = focus_ring_border(focus() == Focus::Keyboard || is_open, &theme, Border::new());
 
         let mut toggle_open = move || {
             let next = !*open.peek();
@@ -602,94 +667,73 @@ impl Component for SettingsDropdownRow {
 
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(6.0, 4.0, 6.0, 4.0))
+            .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
             .direction(Direction::Horizontal)
             .content(Content::Flex)
-            .main_align(Alignment::SpaceBetween)
             .cross_align(Alignment::center())
-            .spacing(16.0)
+            .child(row_words(&self.title, self.description.as_deref()))
+            // The gap is the button's own: a row's spacing would leave one after it too, for the list it opens.
             .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .spacing(2.0)
-                    .child(
-                        label()
-                            .text(self.title.clone())
-                            .font_size(13.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .maybe_child(self.description.as_ref().map(|desc| {
-                        label()
-                            .text(desc.clone())
-                            .font_size(11.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                    })),
-            )
-            .child(
-                rect()
-                    .on_sized(move |e: Event<SizedEventData>| trigger_area.set_if_modified(Some(e.area)))
-                    .child(
-                        feedback_liquid.attach(
-                            rect()
-                                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                                .child(feedback_liquid.lift_in(Corners::Fixed(5.0), Gaps::new(6.0, 10.0, 6.0, 12.0)))
-                                .a11y_id(a11y_id)
-                                .a11y_focusable(true)
-                                .a11y_role(AccessibilityRole::ComboBox)
-                                .a11y_alt(format!("{}: {}", self.title, current_label))
-                                .maybe(self.trigger_width.is_some(), |el| {
-                                    el.width(Size::px(self.trigger_width.unwrap_or_default()))
-                                })
-                                .min_width(Size::px(self.trigger_width.unwrap_or(220.0)))
-                                .max_width(Size::px(self.trigger_width.unwrap_or(320.0)))
-                                .min_height(Size::px(32.0))
-                                .padding(Gaps::new(6.0, 10.0, 6.0, 12.0))
-                                .corner_radius(CornerRadius::new_all(5.0))
-                                .background(btn_bg)
-                                .border(btn_border)
-                                .direction(Direction::Horizontal)
-                                .content(Content::Flex)
-                                .main_align(Alignment::SpaceBetween)
-                                .cross_align(Alignment::center())
-                                .spacing(10.0)
-                                .cursor(CursorIcon::Pointer)
-                                .on_pointer_over(feedback.on_pointer_over())
-                                .on_pointer_out(feedback.on_pointer_out())
-                                .on_press(move |e: Event<PressEventData>| {
-                                    e.stop_propagation();
-                                    toggle_open();
-                                })
-                                .on_key_down(move |e: Event<KeyboardEventData>| {
-                                    if !*open.peek()
-                                        && matches!(
-                                            e.key,
-                                            Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::ArrowUp)
-                                        )
-                                    {
+                rect().padding(Gaps::new(0.0, 0.0, 0.0, 16.0)).child(
+                    rect()
+                        .on_sized(move |e: Event<SizedEventData>| trigger_area.set_if_modified(Some(e.area)))
+                        .child(
+                            feedback_liquid.attach(
+                                rect()
+                                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                                    .child(feedback_liquid.lift_in(Corners::Capsule, Gaps::new(6.0, 11.0, 6.0, 14.0)))
+                                    .a11y_id(a11y_id)
+                                    .a11y_focusable(true)
+                                    .a11y_role(AccessibilityRole::ComboBox)
+                                    .a11y_alt(format!("{}: {}", self.title, current_label))
+                                    .maybe(self.trigger_width.is_some(), |el| {
+                                        el.width(Size::px(self.trigger_width.unwrap_or_default()))
+                                    })
+                                    .max_width(Size::px(self.trigger_width.unwrap_or(300.0)))
+                                    .height(Size::px(32.0))
+                                    .padding(Gaps::new(6.0, 11.0, 6.0, 14.0))
+                                    .corner_radius(CornerRadius::new_all(16.0))
+                                    .background(btn_bg)
+                                    .border(btn_border)
+                                    .direction(Direction::Horizontal)
+                                    .maybe(self.trigger_width.is_some(), |el| el.content(Content::Flex))
+                                    .cross_align(Alignment::center())
+                                    .spacing(8.0)
+                                    .cursor(CursorIcon::Pointer)
+                                    .on_pointer_over(feedback.on_pointer_over())
+                                    .on_pointer_out(feedback.on_pointer_out())
+                                    .on_press(move |e: Event<PressEventData>| {
                                         e.stop_propagation();
-                                        e.prevent_default();
-                                        toggle_key();
-                                    }
-                                })
-                                .child(
-                                    label()
-                                        .width(Size::flex(1.0))
-                                        .text(current_label)
-                                        .font_size(12.5)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .color(theme.color(ThemeRole::Text))
-                                        .max_lines(1)
-                                        .text_overflow(TextOverflow::Ellipsis),
-                                )
-                                .child(
-                                    Icon::new("chevron-down")
-                                        .size(IconSize::Regular)
-                                        .role(ThemeRole::TextMuted),
-                                ),
-                            Some(feedback),
+                                        toggle_open();
+                                    })
+                                    .on_key_down(move |e: Event<KeyboardEventData>| {
+                                        if !*open.peek()
+                                            && matches!(
+                                                e.key,
+                                                Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::ArrowUp)
+                                            )
+                                        {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            toggle_key();
+                                        }
+                                    })
+                                    .child(
+                                        label()
+                                            .maybe(self.trigger_width.is_some(), |el| el.width(Size::flex(1.0)))
+                                            .max_width(Size::px(self.trigger_width.unwrap_or(300.0) - 45.0))
+                                            .text(current_label)
+                                            .font_size(12.5)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .color(theme.color(ThemeRole::Text))
+                                            .max_lines(1)
+                                            .text_overflow(TextOverflow::Ellipsis),
+                                    )
+                                    .child(Icon::new("choose").size(IconSize::Small).role(ThemeRole::TextMuted)),
+                                Some(feedback),
+                            ),
                         ),
-                    ),
+                ),
             )
             .child(
                 PopupPresence::anchored(is_open, origin)
@@ -703,7 +747,7 @@ impl Component for SettingsDropdownRow {
                             .width(Size::px(popup_width))
                             .padding(Gaps::new_all(5.0))
                             .spacing(2.0)
-                            .corner_radius(10.0)
+                            .corner_radius(16.0)
                             .children(option_rows),
                     ),
             )
@@ -748,7 +792,7 @@ impl Component for SettingsDropdownOptionRow {
             .width(Size::fill())
             .min_height(Size::px(30.0))
             .padding(Gaps::new(5.0, 10.0, 5.0, 10.0))
-            .corner_radius(CornerRadius::new_all(6.0))
+            .corner_radius(CornerRadius::new_all(11.0))
             .background(bg)
             .direction(Direction::Horizontal)
             .content(Content::Flex)
@@ -790,7 +834,8 @@ impl Component for SettingsDropdownOptionRow {
     }
 }
 
-/// Interactive choice row rendering labeled options as selectable chips (compact and keyboard-accessible).
+/// One of a few: words in a capsule with a lens on the choice, beside the setting's name when they fit there, else
+/// under it. More than a row of them become chips.
 #[derive(Clone, PartialEq)]
 pub struct SettingsChoiceRow {
     pub title: String,
@@ -830,49 +875,88 @@ impl SettingsChoiceRow {
     }
 }
 
+/// How wide a choice's segment is: its words in 12px semi-bold, with room at each side.
+fn segment_width(label: &str) -> f32 {
+    (label.chars().count() as f32 * 6.9 + 26.0).max(58.0).round()
+}
+
 impl Component for SettingsChoiceRow {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
         let on_select = self.on_select.clone();
+        let room = use_page_width() - 40.0;
+        let segments: Vec<Segment> = self
+            .options
+            .iter()
+            .map(|(_, label)| Segment::new(label.clone(), segment_width(label)))
+            .collect();
+        let track: f32 = segments.iter().map(|segment| segment.width).sum::<f32>() + 6.0;
+        let words = row_words(&self.title, self.description.as_deref());
+        let row = rect().width(Size::fill()).padding(Gaps::new(6.0, 8.0, 6.0, 8.0));
 
-        rect()
-            .width(Size::fill())
-            .padding(Gaps::new(6.0, 4.0, 6.0, 4.0))
-            .spacing(8.0)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .spacing(2.0)
-                    .child(
-                        label()
-                            .text(self.title.clone())
-                            .font_size(13.0)
-                            .font_weight(FontWeight::MEDIUM)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .maybe_child(self.description.as_ref().map(|desc| {
-                        label()
-                            .text(desc.clone())
-                            .font_size(11.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                    })),
-            )
-            .child(
+        if track > room {
+            return row
+                .spacing(8.0)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .child(words),
+                )
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .content(Content::wrap_spacing(6.0))
+                        .spacing(6.0)
+                        .children(self.options.iter().map(|(value, label_text)| {
+                            let is_selected = *value == self.selected_value;
+                            let val_clone = value.clone();
+                            let handler = on_select.clone();
+                            ChoiceChip::new(label_text.clone(), is_selected, move |()| {
+                                handler.call(val_clone.clone())
+                            })
+                            .key(value.clone())
+                            .into_element()
+                        })),
+                );
+        }
+
+        let selected = self
+            .options
+            .iter()
+            .position(|(value, _)| *value == self.selected_value)
+            .unwrap_or(usize::MAX);
+        let values: Vec<String> = self.options.iter().map(|(value, _)| value.clone()).collect();
+        let segmented = Segmented::new(segments, selected, move |index: usize| {
+            if let Some(value) = values.get(index) {
+                on_select.call(value.clone());
+            }
+        });
+        let beside = track + 210.0 <= room;
+        row.direction(if beside {
+            Direction::Horizontal
+        } else {
+            Direction::Vertical
+        })
+        .content(Content::Flex)
+        .cross_align(if beside {
+            Alignment::center()
+        } else {
+            Alignment::start()
+        })
+        .spacing(if beside { 16.0 } else { 8.0 })
+        .maybe(beside, |row| row.child(words.clone()))
+        .maybe(!beside, |row| {
+            row.content(Content::Normal).child(
                 rect()
                     .width(Size::fill())
                     .direction(Direction::Horizontal)
-                    .content(Content::wrap())
-                    .spacing(6.0)
-                    .children(self.options.iter().map(|(value, label_text)| {
-                        let is_selected = *value == self.selected_value;
-                        let val_clone = value.clone();
-                        let handler = on_select.clone();
-                        KitChip::new(label_text.clone())
-                            .key(value.clone())
-                            .selected(is_selected)
-                            .on_press(move |_| handler.call(val_clone.clone()))
-                    })),
+                    .content(Content::Flex)
+                    .child(words),
             )
+        })
+        .child(segmented)
     }
 
     fn render_key(&self) -> DiffKey {
@@ -880,7 +964,7 @@ impl Component for SettingsChoiceRow {
     }
 }
 
-/// Compact clickable settings button styled to match Zen's action buttons (`Restart`, `New Space…`).
+/// An action beside a setting, as a capsule. The one that matters most is `primary`: the solid inverted pill.
 #[derive(Clone, PartialEq)]
 pub struct SettingsButton {
     pub label: String,
@@ -953,31 +1037,25 @@ impl Component for SettingsButton {
                 Color::TRANSPARENT,
             )
         } else if self.danger {
+            // Red words on the plate the others have: it is red all over only under the pointer.
             let danger = theme.rgba(ThemeRole::Danger);
             (
-                danger.with_alpha(0.14).to_color(),
-                danger.with_alpha(0.24).to_color(),
-                danger.with_alpha(0.32).to_color(),
+                plate_color(&theme, Plate::Rest),
+                danger.with_alpha(0.18).to_color(),
+                danger.with_alpha(0.28).to_color(),
                 theme.color(ThemeRole::Danger),
                 ThemeRole::Danger,
-                danger.with_alpha(0.38).to_color(),
+                Rgba::from_rgb_alpha(255, 255, 255, if theme.scheme.is_dark() { 0.10 } else { 0.45 }).to_color(),
             )
         } else {
-            let (r, h, p, b) = match theme.scheme {
-                ResolvedScheme::Dark => (
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color(),
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color(),
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.19).to_color(),
-                    Rgba::from_rgb_alpha(255, 255, 255, 0.12).to_color(),
-                ),
-                ResolvedScheme::Light => (
-                    Rgba::from_rgb_alpha(20, 24, 40, 0.06).to_color(),
-                    Rgba::from_rgb_alpha(20, 24, 40, 0.11).to_color(),
-                    Rgba::from_rgb_alpha(20, 24, 40, 0.16).to_color(),
-                    Rgba::from_rgb_alpha(20, 24, 40, 0.12).to_color(),
-                ),
-            };
-            (r, h, p, theme.color(ThemeRole::Text), ThemeRole::Text, b)
+            (
+                plate_color(&theme, Plate::Rest),
+                plate_color(&theme, Plate::Hover),
+                plate_color(&theme, Plate::Open),
+                theme.color(ThemeRole::Text),
+                ThemeRole::Text,
+                Rgba::from_rgb_alpha(255, 255, 255, if theme.scheme.is_dark() { 0.10 } else { 0.45 }).to_color(),
+            )
         };
 
         let bg = feedback.background(rest_bg, hover_bg, pressed_bg);
@@ -993,15 +1071,15 @@ impl Component for SettingsButton {
         feedback_liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift_in(Corners::Fixed(6.0), Gaps::new(0.0, 12.0, 0.0, 12.0)))
+                .child(feedback_liquid.lift_in(Corners::Capsule, Gaps::new(0.0, 14.0, 0.0, 14.0)))
                 .a11y_id(a11y_id)
                 .a11y_enabled(enabled)
                 .a11y_focusable(enabled)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(self.label.clone())
-                .height(Size::px(30.0))
-                .padding(Gaps::new(0.0, 12.0, 0.0, 12.0))
-                .corner_radius(CornerRadius::new_all(6.0))
+                .height(Size::px(32.0))
+                .padding(Gaps::new(0.0, 14.0, 0.0, if self.icon.is_some() { 11.0 } else { 14.0 }))
+                .corner_radius(CornerRadius::new_all(16.0))
                 .background(bg)
                 .border(border)
                 .opacity(if enabled { 1.0 } else { 0.45 })
@@ -1082,8 +1160,8 @@ impl Component for ServiceStatusBanner {
 
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(11.0, 14.0, 11.0, 14.0))
-            .corner_radius(CornerRadius::new_all(10.0))
+            .padding(Gaps::new(12.0, 14.0, 12.0, 14.0))
+            .corner_radius(CornerRadius::new_all(CARD_RADIUS))
             .background(theme.rgba(role).with_alpha(0.13).to_color())
             .border(
                 Border::new()
@@ -1120,14 +1198,9 @@ impl Component for ServiceStatusBanner {
                                             .font_weight(FontWeight::SEMI_BOLD)
                                             .color(theme.color(ThemeRole::Text)),
                                     )
-                                    .child(Pill::new(if is_restarting { "Restarting" } else { "Stopped" }).tone(tone)),
+                                    .child(state_tag(if is_restarting { "Restarting" } else { "Stopped" }, tone)),
                             )
-                            .child(
-                                label()
-                                    .text(detail)
-                                    .font_size(12.0)
-                                    .color(theme.color(ThemeRole::TextMuted)),
-                            ),
+                            .child(label().text(detail).font_size(12.0).color(detail_color(&theme))),
                     ),
             )
             .child(SettingsButton::new("Restart", move |_| on_restart.call(())).icon("reload"))

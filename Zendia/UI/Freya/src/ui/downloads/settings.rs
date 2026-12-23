@@ -8,12 +8,15 @@
 //! and which page downloads Zendia takes. The core owns every value; these pages keep only drafts being typed.
 
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::{FadeTransition, KitChip, KitSwitch, Pill, StaggeredRow, TextField};
+use crate::ui::downloads::fields::WellField;
+use crate::ui::kit::tile::{Plate, plate_color};
+use crate::ui::kit::{FadeTransition, KitSwitch, StaggeredRow};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsPalette, SettingsToggleRow, section_heading,
-    settings_card, subsection_heading,
+    SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsToggleRow, action_row, row_with_words,
+    section_heading, settings_card, subsection_heading,
 };
+use crate::ui::settings::tiles::{ChoiceChip, state_tag};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -164,9 +167,7 @@ impl Component for DownloadsSettingsGroup {
                 DownloadsTab::ALL
                     .into_iter()
                     .map(|candidate| {
-                        KitChip::new(candidate.label())
-                            .selected(candidate == current)
-                            .on_press(move |_| tab.set(candidate))
+                        ChoiceChip::new(candidate.label(), candidate == current, move |()| tab.set(candidate))
                             .key(format!("dl-tab-{}", candidate.id()))
                             .into_element()
                     })
@@ -197,7 +198,7 @@ impl Component for DownloadsSettingsGroup {
             .spacing(18.0)
             .child(section_heading(
                 "Downloads",
-                Some("How Zendia's download manager connects, which network it uses, and which downloads it takes."),
+                Some("Where files go, how downloads connect, and which ones Zendia takes over."),
             ))
             .child(chips)
             .child(
@@ -224,87 +225,22 @@ pub(super) fn text_row(
     draft: State<String>,
     placeholder: &str,
     masked: bool,
-    palette: SettingsPalette,
 ) -> Element {
-    let theme = use_theme();
-    rect()
-        .width(Size::fill())
-        .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
-        .direction(Direction::Horizontal)
-        .content(Content::Flex)
-        .cross_align(Alignment::center())
-        .spacing(12.0)
-        .child(
-            rect()
-                .width(Size::flex(1.0))
-                .spacing(2.0)
-                .child(
-                    label()
-                        .text(title.to_string())
-                        .font_size(13.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(theme.color(ThemeRole::Text)),
-                )
-                .maybe_child(description.map(|d| {
-                    label()
-                        .text(d.to_string())
-                        .font_size(11.5)
-                        .color(theme.color(ThemeRole::TextMuted))
-                })),
-        )
-        .child(text_input(draft, placeholder, masked, Size::px(260.0), palette))
-        .into_element()
+    row_with_words(
+        title,
+        description,
+        vec![text_input(draft, placeholder, masked, Size::px(260.0))],
+    )
 }
 
-pub(super) fn text_input(
-    draft: State<String>,
-    placeholder: &str,
-    masked: bool,
-    width: Size,
-    palette: SettingsPalette,
-) -> Element {
-    let theme = use_theme();
-    rect()
+pub(super) fn text_input(draft: State<String>, placeholder: &str, masked: bool, width: Size) -> Element {
+    WellField::new(draft, placeholder)
+        .masked(masked)
         .width(width)
-        .height(Size::px(32.0))
-        .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-        .corner_radius(CornerRadius::new_all(7.0))
-        .background(palette.input_bg)
-        .border(
-            Border::new()
-                .width(1.0)
-                .alignment(BorderAlignment::Inner)
-                .fill(palette.input_border),
-        )
-        .main_align(Alignment::center())
-        .font_size(12.5)
-        .child(
-            TextField::new(draft)
-                .placeholder(placeholder.to_string())
-                .masked(masked)
-                .width(Size::fill())
-                .padding(Gaps::new(0.0, 2.0, 0.0, 2.0))
-                .background(Color::TRANSPARENT)
-                .focus_background(Color::TRANSPARENT)
-                .color(theme.color(ThemeRole::Text))
-                .placeholder_color(theme.color(ThemeRole::TextMuted)),
-        )
         .into_element()
 }
 
-pub(super) fn note(text: impl Into<String>) -> Element {
-    let theme = use_theme();
-    rect()
-        .width(Size::fill())
-        .padding(Gaps::new(2.0, 8.0, 2.0, 8.0))
-        .child(
-            label()
-                .text(text.into())
-                .font_size(11.5)
-                .color(theme.color(ThemeRole::TextMuted)),
-        )
-        .into_element()
-}
+pub(super) use crate::ui::settings::controls::quiet_note as note;
 
 pub(super) fn buttons_row(buttons: Vec<Element>) -> Element {
     rect()
@@ -342,7 +278,7 @@ fn test_result(outcome: Option<&NetworkTestOutcome>) -> Element {
         .direction(Direction::Horizontal)
         .cross_align(Alignment::center())
         .spacing(8.0)
-        .child(Pill::new(title).tone(tone))
+        .child(state_tag(title, tone))
         .maybe_child((!o.running).then(|| {
             label()
                 .text(o.detail.clone())
@@ -431,10 +367,10 @@ impl Component for ConnectionPage {
                                     .text_overflow(TextOverflow::Ellipsis)
                                     .color(theme.color(ThemeRole::Text)),
                             )
-                            .child(Pill::new(format!(
-                                "{limit} connection{}",
-                                if *limit == 1 { "" } else { "s" }
-                            )))
+                            .child(state_tag(
+                                format!("{limit} connection{}", if *limit == 1 { "" } else { "s" }),
+                                UiTone::Neutral,
+                            ))
                             .child(
                                 label()
                                     .text(format_expiry(*expires))
@@ -639,7 +575,6 @@ impl Component for ProxyDnsPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (network, status) = {
             let model = core.model().read();
             (model.download_prefs.network.clone(), model.download_network.clone())
@@ -808,15 +743,14 @@ impl Component for ProxyDnsPage {
                     )
                     .key("dl-proxy-type"),
                 )
-                .child(text_row("Server", None, host, "127.0.0.1", false, palette))
-                .child(text_row("Port", None, port, "1080", false, palette))
+                .child(text_row("Server", None, host, "127.0.0.1", false))
+                .child(text_row("Port", None, port, "1080", false))
                 .child(text_row(
                     "User name",
                     Some("Leave empty when the proxy has no login."),
                     user,
                     "",
                     false,
-                    palette,
                 ))
                 .child(text_row(
                     "Password",
@@ -828,7 +762,6 @@ impl Component for ProxyDnsPage {
                         ""
                     },
                     true,
-                    palette,
                 ))
                 .child(text_row(
                     "No proxy for",
@@ -836,7 +769,6 @@ impl Component for ProxyDnsPage {
                     no_proxy,
                     "localhost, .lan",
                     false,
-                    palette,
                 ))
                 .child(
                     SettingsToggleRow::new(
@@ -867,7 +799,6 @@ impl Component for ProxyDnsPage {
                     pac_url,
                     "http://wpad/wpad.dat",
                     false,
-                    palette,
                 ))
                 .child(buttons_row(vec![
                     SettingsButton::new("Save script address", move |_| {
@@ -889,7 +820,6 @@ impl Component for ProxyDnsPage {
                 doh_url,
                 "https://dns.example/dns-query",
                 false,
-                palette,
             ),
             "dot" => rect()
                 .width(Size::fill())
@@ -899,7 +829,6 @@ impl Component for ProxyDnsPage {
                     dot_servers,
                     "9.9.9.9",
                     false,
-                    palette,
                 ))
                 .child(text_row(
                     "Server name",
@@ -907,7 +836,6 @@ impl Component for ProxyDnsPage {
                     dot_name,
                     "dns.quad9.net",
                     false,
-                    palette,
                 ))
                 .into_element(),
             "tcp" => text_row(
@@ -916,9 +844,8 @@ impl Component for ProxyDnsPage {
                 tcp_servers,
                 "192.168.1.1, 10.0.0.1:5353",
                 false,
-                palette,
             ),
-            "nextdns" => text_row("NextDNS configuration ID", None, nextdns_id, "abc123", false, palette),
+            "nextdns" => text_row("NextDNS configuration ID", None, nextdns_id, "abc123", false),
             _ => rect().into_element(),
         };
         let has_custom_fields = matches!(dns_key, "doh" | "dot" | "tcp" | "nextdns");
@@ -958,13 +885,7 @@ impl Component for ProxyDnsPage {
                             .font_size(13.0)
                             .color(theme.color(ThemeRole::Text)),
                     )
-                    .child(text_input(
-                        proxy_target,
-                        "https://example.com/",
-                        false,
-                        Size::px(220.0),
-                        palette,
-                    ))
+                    .child(text_input(proxy_target, "https://example.com/", false, Size::px(220.0)))
                     .child(SettingsButton::new("Test proxy", move |_| {
                         core_test_proxy.invoke_or_log(Command::DownloadNetworkTest {
                             dns: false,
@@ -1090,7 +1011,7 @@ impl Component for ProxyDnsPage {
                             .font_size(13.0)
                             .color(theme.color(ThemeRole::Text)),
                     )
-                    .child(text_input(dns_target, "example.com", false, Size::px(220.0), palette))
+                    .child(text_input(dns_target, "example.com", false, Size::px(220.0)))
                     .child(SettingsButton::new("Test DNS", move |_| {
                         core_test_dns.invoke_or_log(Command::DownloadNetworkTest {
                             dns: true,
@@ -1110,7 +1031,6 @@ impl Component for AdapterPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (network, status): (NetworkConfigSpec, DownloadNetworkStatus) = {
             let model = core.model().read();
             (model.download_prefs.network.clone(), model.download_network.clone())
@@ -1128,7 +1048,6 @@ impl Component for AdapterPage {
             "Use the system's route, whatever it is.",
             None,
             selected.is_none(),
-            palette,
             {
                 let core = core.clone();
                 let net = network.clone();
@@ -1159,7 +1078,6 @@ impl Component for AdapterPage {
                 if addresses.is_empty() { "No address" } else { &addresses },
                 Some(adapter.is_up),
                 selected.as_deref() == Some(adapter.name.as_str()),
-                palette,
                 move || {
                     let mut n = net_pick.clone();
                     n.bound_interface = Some(name.clone());
@@ -1175,7 +1093,6 @@ impl Component for AdapterPage {
                 "Not connected",
                 Some(false),
                 true,
-                palette,
                 || {},
             ));
         }
@@ -1187,12 +1104,12 @@ impl Component for AdapterPage {
             rect()
                 .width(Size::fill())
                 .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
-                .corner_radius(CornerRadius::new_all(8.0))
+                .corner_radius(CornerRadius::new_all(18.0))
                 .background(theme.color(ThemeRole::Danger).with_a(36))
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::center())
                 .spacing(8.0)
-                .child(Pill::new("Paused").tone(UiTone::Danger))
+                .child(state_tag("Paused", UiTone::Danger))
                 .child(
                     label()
                         .text(
@@ -1253,81 +1170,40 @@ fn adapter_row(
     detail: &str,
     up: Option<bool>,
     selected: bool,
-    palette: SettingsPalette,
     on_pick: impl Fn() + 'static,
 ) -> Element {
     let theme = use_theme();
-    let accent = theme.color(ThemeRole::Accent);
-    let ring = if selected {
-        accent
-    } else {
-        theme.color(ThemeRole::Border)
-    };
+    let tag = up.map(|is_up| {
+        if is_up {
+            state_tag("Up", UiTone::Success)
+        } else {
+            state_tag("Down", UiTone::Danger)
+        }
+    });
     StaggeredRow::new(index)
         .animate_on_mount(true)
         .key(format!("dl-adapter-{title}"))
         .child(
-            crate::ui::kit::PressWrap::new(Corners::Fixed(8.0))
+            crate::ui::kit::PressWrap::new(Corners::Fixed(13.0))
                 .width(Size::fill())
                 // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
                 .child(
                     rect()
                         .width(Size::fill())
-                        .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-                        .corner_radius(CornerRadius::new_all(8.0))
+                        .corner_radius(CornerRadius::new_all(13.0))
                         .background(if selected {
-                            palette.selected_pill_bg
+                            plate_color(&theme, Plate::Hover)
                         } else {
                             Color::TRANSPARENT
                         })
-                        .direction(Direction::Horizontal)
-                        .content(Content::Flex)
-                        .cross_align(Alignment::center())
-                        .spacing(10.0)
                         .on_press(move |_| on_pick())
-                        .child(
-                            rect()
-                                .width(Size::px(16.0))
-                                .height(Size::px(16.0))
-                                .corner_radius(CornerRadius::new_all(8.0))
-                                .border(Border::new().width(1.5).alignment(BorderAlignment::Inner).fill(ring))
-                                .main_align(Alignment::center())
-                                .cross_align(Alignment::center())
-                                .maybe_child(selected.then(|| {
-                                    rect()
-                                        .width(Size::px(8.0))
-                                        .height(Size::px(8.0))
-                                        .corner_radius(CornerRadius::new_all(4.0))
-                                        .background(accent)
-                                })),
-                        )
-                        .child(
-                            rect()
-                                .width(Size::flex(1.0))
-                                .spacing(2.0)
-                                .child(
-                                    label()
-                                        .text(title.to_string())
-                                        .font_size(13.0)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .color(theme.color(ThemeRole::Text)),
-                                )
-                                .child(
-                                    label()
-                                        .text(detail.to_string())
-                                        .font_size(11.5)
-                                        .max_lines(1)
-                                        .text_overflow(TextOverflow::Ellipsis)
-                                        .color(theme.color(ThemeRole::TextMuted)),
-                                ),
-                        )
-                        .maybe_child(up.map(|is_up| {
-                            if is_up {
-                                Pill::new("Up").tone(UiTone::Success)
-                            } else {
-                                Pill::new("Down").tone(UiTone::Danger)
-                            }
-                        })),
+                        .child(action_row(
+                            if up.is_none() { "globe" } else { "local-network" },
+                            selected,
+                            title,
+                            Some(detail),
+                            tag.into_iter().collect(),
+                        )),
                 ),
         )
         .into_element()
@@ -1390,7 +1266,6 @@ impl Component for SiteRulesPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (rules, adapters) = {
             let model = core.model().read();
             (
@@ -1447,21 +1322,22 @@ impl Component for SiteRulesPage {
                         rect()
                             .width(Size::fill())
                             .padding(Gaps::new(8.0, 8.0, 8.0, 8.0))
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .spacing(10.0)
-                            .child(KitSwitch::new(rule.enabled).on_toggle(move |next: bool| {
-                                let mut r = rule_toggle.clone();
-                                r.enabled = next;
-                                core_toggle.invoke_or_log(Command::DownloadSiteRuleSave { rule: Box::new(r) });
-                            }))
+                            .spacing(4.0)
                             .child(
                                 rect()
-                                    .width(Size::flex(1.0))
-                                    .spacing(4.0)
+                                    .width(Size::fill())
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::center())
+                                    .spacing(10.0)
+                                    .child(KitSwitch::new(rule.enabled).on_toggle(move |next: bool| {
+                                        let mut r = rule_toggle.clone();
+                                        r.enabled = next;
+                                        core_toggle.invoke_or_log(Command::DownloadSiteRuleSave { rule: Box::new(r) });
+                                    }))
                                     .child(
                                         label()
+                                            .width(Size::flex(1.0))
                                             .text(rule.pattern.clone())
                                             .font_size(13.0)
                                             .font_weight(FontWeight::MEDIUM)
@@ -1473,24 +1349,31 @@ impl Component for SiteRulesPage {
                                                 ThemeRole::TextMuted
                                             })),
                                     )
+                                    .child(SettingsButton::new("Edit", move |_| {
+                                        open_editor(Some(rule_edit.clone()))
+                                    }))
                                     .child(
-                                        rect().direction(Direction::Horizontal).spacing(4.0).children(
-                                            badges
-                                                .into_iter()
-                                                .map(|b| Pill::new(b).into_element())
-                                                .collect::<Vec<_>>(),
-                                        ),
+                                        SettingsButton::new("Delete", move |_| {
+                                            core_remove.invoke_or_log(Command::DownloadSiteRuleRemove { id });
+                                        })
+                                        .danger(true),
                                     ),
                             )
-                            .child(SettingsButton::new("Edit", move |_| {
-                                open_editor(Some(rule_edit.clone()))
-                            }))
-                            .child(
-                                SettingsButton::new("Delete", move |_| {
-                                    core_remove.invoke_or_log(Command::DownloadSiteRuleRemove { id });
-                                })
-                                .danger(true),
-                            ),
+                            // Under the name, past the switch, on as many lines as they take.
+                            .maybe_child((!badges.is_empty()).then(|| {
+                                rect()
+                                    .width(Size::fill())
+                                    .padding(Gaps::new(0.0, 0.0, 0.0, 48.0))
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::wrap_spacing(4.0))
+                                    .spacing(4.0)
+                                    .children(
+                                        badges
+                                            .into_iter()
+                                            .map(|b| state_tag(b, UiTone::Neutral))
+                                            .collect::<Vec<_>>(),
+                                    )
+                            })),
                     )
                     .into_element()
             })
@@ -1542,10 +1425,8 @@ impl Component for SiteRulesPage {
                 Some("example.com covers its subdomains; *.example.com only them; a full address with * matches addresses."),
                 pattern,
                 "example.com",
-                false,
-                palette,
-            ),
-            text_row("User-Agent", Some("Empty sends the browser's own."), user_agent, "", false, palette),
+                false),
+            text_row("User-Agent", Some("Empty sends the browser's own."), user_agent, "", false),
             rect()
                 .width(Size::fill())
                 .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
@@ -1558,25 +1439,9 @@ impl Component for SiteRulesPage {
                         .color(theme.color(ThemeRole::Text)),
                 )
                 .child(
-                    rect()
-                        .width(Size::fill())
-                        .height(Size::px(72.0))
-                        .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
-                        .corner_radius(CornerRadius::new_all(7.0))
-                        .background(palette.input_bg)
-                        .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(palette.input_border))
-                        .font_size(12.5)
-                        .child(
-                            TextField::new(headers)
-                                .multiline(true)
-                                .placeholder("Authorization: Bearer …")
-                                .width(Size::fill())
-                                .height(Size::fill())
-                                .background(Color::TRANSPARENT)
-                                .focus_background(Color::TRANSPARENT)
-                                .color(theme.color(ThemeRole::Text))
-                                .placeholder_color(theme.color(ThemeRole::TextMuted)),
-                        ),
+                    WellField::new(headers, "Authorization: Bearer …")
+                        .lines(72.0)
+                        .width(Size::fill()),
                 )
                 .into_element(),
             SettingsDropdownRow::new("Connections", connections.read().clone(), connection_options, move |v: String| {
@@ -1590,9 +1455,7 @@ impl Component for SiteRulesPage {
                 Some("socks5://host:port, http://host:port, direct for none, or empty for the global proxy."),
                 proxy,
                 "",
-                false,
-                palette,
-            ),
+                false),
             SettingsDropdownRow::new("Network adapter", adapter.read().clone(), adapter_options, move |v: String| {
                 adapter.set(v)
             })
@@ -1643,7 +1506,6 @@ impl Component for SiteLoginsPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (logins, location) = {
             let model = core.model().read();
             (
@@ -1702,9 +1564,9 @@ impl Component for SiteLoginsPage {
                                     ),
                             )
                             .child(if login.has_password {
-                                Pill::new("Password saved").tone(UiTone::Success)
+                                state_tag("Password saved", UiTone::Success)
                             } else {
-                                Pill::new("No password")
+                                state_tag("No password", UiTone::Neutral)
                             })
                             .child(SettingsButton::new("Edit", move |_| open_editor(Some(edit.clone()))))
                             .child(
@@ -1761,9 +1623,8 @@ impl Component for SiteLoginsPage {
                     pattern,
                     "files.example.org",
                     false,
-                    palette,
                 ),
-                text_row("User name", None, username, "", false, palette),
+                text_row("User name", None, username, "", false),
                 text_row(
                     "Password",
                     Some("Sent only to matching sites, and only for the download that needs it."),
@@ -1774,7 +1635,6 @@ impl Component for SiteLoginsPage {
                         ""
                     },
                     true,
-                    palette,
                 ),
                 buttons_row(vec![
                     SettingsButton::new("Cancel", move |_| editing.set(None)).into_element(),
@@ -1837,8 +1697,6 @@ struct CapturePage;
 impl Component for CapturePage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (capture, glance_alt) = {
             let model = core.model().read();
             (
@@ -1920,7 +1778,6 @@ impl Component for CapturePage {
                     always,
                     "pdf, svg",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Never take",
@@ -1928,7 +1785,6 @@ impl Component for CapturePage {
                     never,
                     "exe, msi",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Never from these sites",
@@ -1936,7 +1792,6 @@ impl Component for CapturePage {
                     sites,
                     "intranet.example",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Smallest file to take (MB)",
@@ -1944,7 +1799,6 @@ impl Component for CapturePage {
                     min_mb,
                     "",
                     false,
-                    palette,
                 ),
                 buttons_row(vec![
                     SettingsButton::new("Save", move |_| {

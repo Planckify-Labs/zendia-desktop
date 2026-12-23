@@ -7,9 +7,7 @@
 
 use super::settings::{buttons_row, note, text_row};
 use crate::ui::core_view::use_core;
-use crate::ui::settings::controls::{
-    SettingsButton, SettingsPalette, SettingsToggleRow, settings_card, subsection_heading,
-};
+use crate::ui::settings::controls::{SettingsButton, SettingsToggleRow, settings_card, subsection_heading};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -22,7 +20,6 @@ impl Component for AutomationPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (prefs, running) = {
             let m = core.model().read();
             (m.download_prefs.outside.clone(), m.aria2.clone())
@@ -107,15 +104,13 @@ impl Component for AutomationPage {
                     .into_element(),
                 ];
                 v.extend(rpc_rows);
-                v.push(text_row("Port", None, port, "6800", false, palette));
+                v.push(text_row("Port", None, port, "6800", false));
                 v.push(text_row(
                     "Web pages allowed",
                     Some("Origins of web front ends allowed to call it, separated by spaces (like https://ariang.example). Pages from elsewhere are refused."),
                     origins,
                     "",
-                    false,
-                    palette,
-                ));
+                    false));
                 v.push(buttons_row(vec![SettingsButton::new("Save", move |_| {
                     let port = port.peek().trim().parse().unwrap_or(p3.aria2_port);
                     let origins = origins.peek().split_whitespace().map(str::to_string).collect();

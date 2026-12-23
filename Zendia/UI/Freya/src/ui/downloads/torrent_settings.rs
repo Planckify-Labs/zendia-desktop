@@ -7,11 +7,11 @@
 
 use super::settings::{buttons_row, note, split_list, text_row};
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{FadeTransition, KitSwitch, Pill, StaggeredRow};
+use crate::ui::kit::{FadeTransition, KitSwitch, StaggeredRow};
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsPalette, SettingsToggleRow, settings_card,
-    subsection_heading,
+    SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsToggleRow, settings_card, subsection_heading,
 };
+use crate::ui::settings::tiles::state_tag;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -49,7 +49,6 @@ impl Component for TorrentsPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (settings, session) = {
             let model = core.model().read();
             (model.download_prefs.torrents.clone(), model.torrent_session.clone())
@@ -109,9 +108,9 @@ impl Component for TorrentsPage {
             .cross_align(Alignment::center())
             .spacing(8.0)
             .child(if session.running {
-                Pill::new("Running").tone(UiTone::Success)
+                state_tag("Running", UiTone::Success)
             } else {
-                Pill::new("Stopped").tone(UiTone::Warning)
+                state_tag("Stopped", UiTone::Warning)
             })
             .child(
                 label()
@@ -155,7 +154,6 @@ impl Component for TorrentsPage {
                     port,
                     "Any",
                     false,
-                    palette,
                 ),
                 buttons_row(vec![
                     SettingsButton::new("Save port", move |_| {
@@ -227,7 +225,6 @@ impl Component for TorrentsPage {
                     down,
                     "Unlimited",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Upload limit (KB/s)",
@@ -235,7 +232,6 @@ impl Component for TorrentsPage {
                     up,
                     "Unlimited",
                     false,
-                    palette,
                 ),
                 buttons_row(vec![
                     SettingsButton::new("Save", move |_| {
@@ -256,7 +252,6 @@ impl Component for TorrentsPage {
                     ratio,
                     "No limit",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Stop after (minutes)",
@@ -264,7 +259,6 @@ impl Component for TorrentsPage {
                     seed_mins,
                     "No limit",
                     false,
-                    palette,
                 ),
                 buttons_row(vec![
                     SettingsButton::new("Save", move |_| {
@@ -339,7 +333,6 @@ impl Component for TorrentsPage {
                     trackers,
                     "udp://tracker.example:1337/announce",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Public tracker list",
@@ -347,7 +340,6 @@ impl Component for TorrentsPage {
                     public_url,
                     "https://…/trackers.txt",
                     false,
-                    palette,
                 ),
                 buttons_row(vec![
                     SettingsButton::new("Fetch again", move |_| {
@@ -372,7 +364,6 @@ impl Component for TorrentsPage {
                     blocklist_url,
                     "https://…/blocklist.p2p.gz",
                     false,
-                    palette,
                 ),
                 note(if session.blocklist_ranges > 0 {
                     format!("{} address ranges are blocked now.", session.blocklist_ranges)
@@ -403,7 +394,6 @@ impl Component for FeedsPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let rss = core.model().read().rss.clone();
         let now = current_unix_seconds();
         let mut new_url = use_state(String::new);
@@ -446,9 +436,11 @@ impl Component for FeedsPage {
                 let (c_toggle, c_refresh, c_remove) = (core.clone(), core.clone(), core.clone());
                 let toggled = feed.clone();
                 let state = match (&feed.last_error, feed.last_fetch_unix) {
-                    (Some(_), _) => Pill::new("Failed").tone(UiTone::Danger),
-                    (None, Some(t)) => Pill::new(format!("{} items · {}", feed.items.len(), ago(now, t))),
-                    (None, None) => Pill::new("Not fetched yet"),
+                    (Some(_), _) => state_tag("Failed", UiTone::Danger),
+                    (None, Some(t)) => {
+                        state_tag(format!("{} items, {}", feed.items.len(), ago(now, t)), UiTone::Neutral)
+                    }
+                    (None, None) => state_tag("Not fetched yet", UiTone::Neutral),
                 };
                 StaggeredRow::new(i)
                     .animate_on_mount(true)
@@ -555,7 +547,7 @@ impl Component for FeedsPage {
                                                 .color(theme.color(ThemeRole::Text)),
                                         ),
                                     )
-                                    .maybe_child(taken.then(|| Pill::new("Taken by a rule").tone(UiTone::Success)))
+                                    .maybe_child(taken.then(|| state_tag("Taken by a rule", UiTone::Success)))
                                     .child(
                                         SettingsButton::new("Download", move |_| {
                                             core_take.invoke_or_log(Command::DownloadRssTake {
@@ -623,7 +615,7 @@ impl Component for FeedsPage {
                                         rect().direction(Direction::Horizontal).spacing(4.0).children(
                                             badges
                                                 .into_iter()
-                                                .map(|b| Pill::new(b).into_element())
+                                                .map(|b| state_tag(b, UiTone::Neutral))
                                                 .collect::<Vec<_>>(),
                                         ),
                                     ),
@@ -687,14 +679,13 @@ impl Component for FeedsPage {
                     },
                     None,
                 ),
-                text_row("Name", None, rule_name, "My show", false, palette),
+                text_row("Name", None, rule_name, "My show", false),
                 text_row(
                     "Title has",
                     Some("Every word must appear; a|b takes either, * any text."),
                     must,
                     "some show 1080p",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Title does not have",
@@ -702,7 +693,6 @@ impl Component for FeedsPage {
                     must_not,
                     "cam hdts",
                     false,
-                    palette,
                 ),
                 text_row(
                     "Episodes",
@@ -710,7 +700,6 @@ impl Component for FeedsPage {
                     episodes,
                     "Any",
                     false,
-                    palette,
                 ),
                 SettingsToggleRow::new("Take each episode once", *smart.read(), move |next: bool| {
                     smart.set(next)
@@ -729,7 +718,6 @@ impl Component for FeedsPage {
                     folder,
                     "~/Downloads/TV",
                     false,
-                    palette,
                 ),
                 SettingsToggleRow::new("Add paused", *add_paused.read(), move |next: bool| add_paused.set(next))
                     .key("rss-paused")
@@ -772,14 +760,7 @@ impl Component for FeedsPage {
                 if no_feeds {
                     v.push(note("No feeds yet."));
                 }
-                v.push(text_row(
-                    "Add a feed",
-                    None,
-                    new_url,
-                    "https://example.org/rss",
-                    false,
-                    palette,
-                ));
+                v.push(text_row("Add a feed", None, new_url, "https://example.org/rss", false));
                 v.push(buttons_row(vec![
                     SettingsButton::new("Add feed", move |_| {
                         let url = new_url.peek().trim().to_string();

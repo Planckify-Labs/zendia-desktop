@@ -7,9 +7,8 @@
 
 use super::settings::{buttons_row, note, text_row};
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::KitChip;
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, settings_card, subsection_heading,
+    SettingsButton, SettingsChoiceRow, SettingsToggleRow, settings_card, subsection_heading,
 };
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -29,7 +28,6 @@ impl Component for HelpersPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (helpers, prefs) = {
             let m = core.model().read();
             (m.helpers.clone(), m.download_prefs.video.clone())
@@ -73,14 +71,13 @@ impl Component for HelpersPage {
                         "Install"
                     };
                     Some(
-                        KitChip::new(label_text)
-                            .on_press(move |_| {
-                                c_inst.invoke_or_log(Command::DownloadHelpersInstall {
-                                    name: name.clone(),
-                                    version: latest.clone(),
-                                });
-                            })
-                            .into_element(),
+                        SettingsButton::new(label_text, move |_| {
+                            c_inst.invoke_or_log(Command::DownloadHelpersInstall {
+                                name: name.clone(),
+                                version: latest.clone(),
+                            });
+                        })
+                        .into_element(),
                     )
                 } else {
                     None
@@ -129,11 +126,10 @@ impl Component for HelpersPage {
                             })),
                     )
                     .maybe_child(h.previous.clone().map(|prev| {
-                        KitChip::new(format!("Back to {prev}"))
-                            .on_press(move |_| {
-                                c_back.invoke_or_log(Command::DownloadHelpersRollBack { name: name2.clone() });
-                            })
-                            .into_element()
+                        SettingsButton::new(format!("Back to {prev}"), move |_| {
+                            c_back.invoke_or_log(Command::DownloadHelpersRollBack { name: name2.clone() });
+                        })
+                        .into_element()
                     }))
                     .maybe_child(action)
                     .into_element()
@@ -195,9 +191,7 @@ impl Component for HelpersPage {
                     } else {
                         "/usr/local/bin/yt-dlp"
                     },
-                    false,
-                    palette,
-                ),
+                    false),
                 buttons_row(vec![
                     SettingsButton::new("Use it", move |_| {
                         let path = own_draft.peek().trim().to_string();
@@ -244,8 +238,6 @@ pub(super) struct VideoPage;
 impl Component for VideoPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let prefs = core.model().read().download_prefs.video.clone();
         let o = prefs.defaults.clone();
         let mut output = use_state(String::new);
@@ -303,7 +295,7 @@ impl Component for VideoPage {
                 toggle("Download subtitles", o.subtitles.write, "s-write", |o, v| o.subtitles.write = v),
                 toggle("Also automatic captions", o.subtitles.write_auto, "s-auto", |o, v| o.subtitles.write_auto = v),
                 toggle("Embed them in the video", o.subtitles.embed, "s-embed", |o, v| o.subtitles.embed = v),
-                text_row("Languages", Some("Comma separated, like en,de or all"), sub_langs, "en", false, palette),
+                text_row("Languages", Some("Comma separated, like en,de or all"), sub_langs, "en", false),
             ]))
             .child(settings_card(vec![
                 subsection_heading("Post-processing", None),
@@ -320,9 +312,9 @@ impl Component for VideoPage {
             ]))
             .child(settings_card(vec![
                 subsection_heading("Download and files", None),
-                text_row("File name", Some("yt-dlp's output template, like %(title)s [%(id)s].%(ext)s. Empty: the title alone."), output, "%(title)s.%(ext)s", false, palette),
-                text_row("Speed limit", Some("Like 2M; empty for none"), rate, "", false, palette),
-                text_row("Fragments at once", Some("For HLS and DASH"), fragments, "4", false, palette),
+                text_row("File name", Some("yt-dlp's output template, like %(title)s [%(id)s].%(ext)s. Empty: the title alone."), output, "%(title)s.%(ext)s", false),
+                text_row("Speed limit", Some("Like 2M; empty for none"), rate, "", false),
+                text_row("Fragments at once", Some("For HLS and DASH"), fragments, "4", false),
                 toggle("Record live streams from their start", o.general.live_from_start, "g-live", |o, v| o.general.live_from_start = v),
                 toggle("Write the description", o.filesystem.write_description, "fs-desc", |o, v| o.filesystem.write_description = v),
                 toggle("Write the info JSON", o.filesystem.write_info_json, "fs-json", |o, v| o.filesystem.write_info_json = v),

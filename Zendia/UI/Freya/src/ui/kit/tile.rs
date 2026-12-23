@@ -37,6 +37,13 @@ pub const TILE_GAP: f32 = 8.0;
 pub const CONTROL_TILE_HEIGHT: f32 = 54.0;
 /// A [`ControlTile`]'s height, standing up.
 pub const STACKED_TILE_HEIGHT: f32 = 96.0;
+/// The ink of small words that explain something: between text and muted text, as they are read, not glanced at.
+pub fn detail_color(theme: &ResolvedTheme) -> Color {
+    mix_color(theme.color(ThemeRole::TextMuted), theme.color(ThemeRole::Text), 0.3)
+}
+
+/// A [`ControlTile`]'s height with a [`ControlTile::detail`].
+pub const DETAIL_TILE_HEIGHT: f32 = 78.0;
 
 /// Zendia's colours as fills (`fill_roles`): full strength in both schemes, with the ink that reads on them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,10 +232,12 @@ pub enum DiscTone {
 }
 
 /// The motion an icon plays once as what it stands for comes on.
-fn enable_event(icon: &str) -> IconEvent {
+pub(crate) fn enable_event(icon: &str) -> IconEvent {
     match icon {
         "notifications" => IconEvent::Swing,
-        "sound" | "trim" | "chapters" | "cover-art" | "skip-sponsors" | "activity-log" | "open-file" | "file-check" => {
+        "sound" | "trim" | "chapters" | "cover-art" | "skip-sponsors" | "activity-log" | "open-file" | "file-check"
+        | "tint" | "blur" | "transparency" | "adaptive-glass" | "frame-rate" | "swipe" | "pinch" | "edge-hover"
+        | "flash-toolbar" | "slide-sidebar" | "recent-tabs" | "new-tab-top" | "video-out" | "harmony" | "texture" => {
             IconEvent::Enable
         }
         _ => IconEvent::Bounce,
@@ -367,6 +376,8 @@ pub struct ControlTile {
     switch: bool,
     disabled: bool,
     stacked: bool,
+    detail: Option<String>,
+    picture: Option<Element>,
     width: Size,
     on_press: Option<EventHandler<()>>,
     key: DiffKey,
@@ -391,6 +402,8 @@ impl ControlTile {
             switch: false,
             disabled: false,
             stacked: false,
+            detail: None,
+            picture: None,
             width: Size::flex(1.0),
             on_press: None,
             key: DiffKey::None,
@@ -430,6 +443,18 @@ impl ControlTile {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// A picture where the disc would be, such as an agent's logo.
+    pub fn picture(mut self, picture: impl IntoElement) -> Self {
+        self.picture = Some(picture.into_element());
+        self
+    }
+
+    /// Two lines that say what it does, under its name; the value moves to the name's other end.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -480,32 +505,56 @@ impl Component for ControlTile {
         } else {
             Gaps::new(0.0, 12.0, 0.0, 9.0)
         };
-        let words = rect()
-            .width(if self.stacked { Size::fill() } else { Size::flex(1.0) })
-            .spacing(1.0)
-            .child(
-                label()
-                    .width(Size::fill())
-                    .text(self.title.clone())
-                    .font_size(13.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .color(theme.color(ThemeRole::Text)),
-            )
-            .child(
-                label()
-                    .width(Size::fill())
-                    .text(self.value.clone())
-                    .font_size(12.0)
-                    .max_lines(1)
-                    .text_overflow(TextOverflow::Ellipsis)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            );
-        let disc = IconDisc::new(self.icon.clone())
-            .size(if self.stacked { 34.0 } else { 36.0 })
-            .tone(self.tone)
-            .active(self.active);
+        let name = |width: Size| {
+            label()
+                .width(width)
+                .text(self.title.clone())
+                .font_size(13.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .max_lines(1)
+                .text_overflow(TextOverflow::Ellipsis)
+                .color(theme.color(ThemeRole::Text))
+        };
+        let quiet = |width: Size, text: String, size: f32, lines: usize, colour: Color| {
+            label()
+                .width(width)
+                .text(text)
+                .font_size(size)
+                .max_lines(lines)
+                .text_overflow(TextOverflow::Ellipsis)
+                .color(colour)
+        };
+        let muted = theme.color(ThemeRole::TextMuted);
+        let words = rect().width(if self.stacked { Size::fill() } else { Size::flex(1.0) });
+        let words = match &self.detail {
+            Some(detail) => words
+                .spacing(3.0)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .spacing(8.0)
+                        .child(name(Size::flex(1.0)))
+                        .child(quiet(Size::auto(), self.value.clone(), 12.0, 1, detail_color(&theme))),
+                )
+                .child(quiet(Size::fill(), detail.clone(), 11.5, 2, detail_color(&theme))),
+            None => words.spacing(1.0).child(name(Size::fill())).child(quiet(
+                Size::fill(),
+                self.value.clone(),
+                12.0,
+                1,
+                muted,
+            )),
+        };
+        let disc = self.picture.clone().unwrap_or_else(|| {
+            IconDisc::new(self.icon.clone())
+                .size(if self.stacked { 34.0 } else { 36.0 })
+                .tone(self.tone)
+                .active(self.active)
+                .into_element()
+        });
         let mark = self
             .opens
             .then(|| Icon::new("choose").size(IconSize::Small).role(ThemeRole::TextMuted));
@@ -549,6 +598,8 @@ impl Component for ControlTile {
                 .width(self.width.clone())
                 .height(Size::px(if self.stacked {
                     STACKED_TILE_HEIGHT
+                } else if self.detail.is_some() {
+                    DETAIL_TILE_HEIGHT
                 } else {
                     CONTROL_TILE_HEIGHT
                 }))

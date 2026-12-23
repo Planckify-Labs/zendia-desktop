@@ -28,13 +28,17 @@ pub struct Pickable {
     pub detail: String,
 }
 
+/// How tall a tile is in a row, and in a list ([`PickTiles::list_below`]).
+const ROW_HEIGHT: f32 = 84.0;
+const LIST_HEIGHT: f32 = 54.0;
+
 /// A row of tiles of which one is chosen: green glides to the choice.
 #[derive(Clone, PartialEq)]
 pub struct PickTiles {
     items: Vec<Pickable>,
     selected: Option<usize>,
     width: f32,
-    height: f32,
+    list: bool,
     on_select: EventHandler<usize>,
 }
 
@@ -50,45 +54,70 @@ impl PickTiles {
             items,
             selected,
             width,
-            height: 84.0,
+            list: false,
             on_select: on_select.into(),
         }
+    }
+
+    /// Puts the tiles one under the other, with their icons beside the words, where each would be narrower than
+    /// `width` in a row.
+    pub fn list_below(mut self, width: f32) -> Self {
+        self.list = self.each() < width;
+        self
+    }
+
+    /// The width of a tile in a row.
+    fn each(&self) -> f32 {
+        let count = self.items.len().max(1) as f32;
+        ((self.width - TILE_GAP * (count - 1.0)) / count).max(1.0)
     }
 }
 
 impl Component for PickTiles {
     fn render(&self) -> impl IntoElement {
         let vivid = use_vivid();
-        let count = self.items.len().max(1) as f32;
-        let each = ((self.width - TILE_GAP * (count - 1.0)) / count).max(1.0);
+        let list = self.list;
+        let (width, height) = if list {
+            (self.width, LIST_HEIGHT)
+        } else {
+            (self.each(), ROW_HEIGHT)
+        };
+        let along = if list { height } else { width };
         let target = self
             .selected
             .filter(|index| *index < self.items.len())
-            .map(|index| (index as f32 * (each + TILE_GAP), each));
+            .map(|index| (index as f32 * (along + TILE_GAP), along));
+        let plate = SelectionPlate::new(target, vivid.on.to_color())
+            .corner_radius(TILE_RADIUS)
+            .inset(0.0);
+        let rows = if list { self.items.len() as f32 } else { 1.0 };
         rect()
             .a11y_role(AccessibilityRole::RadioGroup)
             .width(Size::px(self.width))
-            .height(Size::px(self.height))
+            .height(Size::px(rows * (height + TILE_GAP) - TILE_GAP))
+            .child(if list { plate } else { plate.horizontal() })
             .child(
-                SelectionPlate::new(target, vivid.on.to_color())
-                    .horizontal()
-                    .corner_radius(TILE_RADIUS)
-                    .inset(0.0),
+                rect()
+                    .direction(if list {
+                        Direction::Vertical
+                    } else {
+                        Direction::Horizontal
+                    })
+                    .spacing(TILE_GAP)
+                    .children(self.items.iter().enumerate().map(|(index, item)| {
+                        let on_select = self.on_select.clone();
+                        PickTile {
+                            item: item.clone(),
+                            selected: self.selected == Some(index),
+                            width,
+                            height,
+                            list,
+                            on_press: EventHandler::new(move |()| on_select.call(index)),
+                            key: DiffKey::from(&item.label),
+                        }
+                        .into_element()
+                    })),
             )
-            .child(rect().direction(Direction::Horizontal).spacing(TILE_GAP).children(
-                self.items.iter().enumerate().map(|(index, item)| {
-                    let on_select = self.on_select.clone();
-                    PickTile {
-                        item: item.clone(),
-                        selected: self.selected == Some(index),
-                        width: each,
-                        height: self.height,
-                        on_press: EventHandler::new(move |()| on_select.call(index)),
-                        key: DiffKey::from(&item.label),
-                    }
-                    .into_element()
-                }),
-            ))
     }
 }
 
@@ -98,6 +127,7 @@ struct PickTile {
     selected: bool,
     width: f32,
     height: f32,
+    list: bool,
     on_press: EventHandler<()>,
     key: DiffKey,
 }
@@ -126,7 +156,12 @@ impl Component for PickTile {
             Color::from_argb(26, 255, 255, 255),
             t,
         );
-        let padding = Gaps::new(11.0, 4.0, 10.0, 4.0);
+        let list = self.list;
+        let padding = if list {
+            Gaps::new(6.0, 14.0, 6.0, 16.0)
+        } else {
+            Gaps::new(11.0, 4.0, 10.0, 4.0)
+        };
         let on_press = self.on_press.clone();
         liquid.attach(
             rect()
@@ -149,8 +184,18 @@ impl Component for PickTile {
                         plate_edge(&theme)
                     },
                 ))
-                .main_align(Alignment::SpaceBetween)
+                .direction(if list {
+                    Direction::Horizontal
+                } else {
+                    Direction::Vertical
+                })
+                .main_align(if list {
+                    Alignment::Start
+                } else {
+                    Alignment::SpaceBetween
+                })
                 .cross_align(Alignment::center())
+                .spacing(if list { 14.0 } else { 0.0 })
                 .cursor(CursorIcon::Pointer)
                 .on_pointer_over(feedback.on_pointer_over())
                 .on_pointer_out(feedback.on_pointer_out())
@@ -161,7 +206,7 @@ impl Component for PickTile {
                 .child(Icon::new(self.item.icon.clone()).size(IconSize::Large).color(text))
                 .child(
                     rect()
-                        .cross_align(Alignment::center())
+                        .cross_align(if list { Alignment::Start } else { Alignment::center() })
                         .child(
                             label()
                                 .text(self.item.label.clone())

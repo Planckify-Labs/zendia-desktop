@@ -7,23 +7,27 @@
 //! WebExtensions, the Widevine module, and Background Service health settings group.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, IconSize, KitSwitch, Pill, Spinner, use_interactive_feedback};
+use crate::ui::downloads::fields::WellField;
+use crate::ui::kit::tile::{Plate, detail_color, plate_color, well_color};
+use crate::ui::kit::{ControlTile, Icon, IconSize, KitSwitch, Spinner};
 use crate::ui::onboarding::logos::brand_logo_element;
 use crate::ui::settings::controls::{
-    ServiceStatusBanner, SettingsButton, SettingsCheckboxRow, SettingsDropdownRow, SettingsPalette, SettingsToggleRow,
-    section_heading, settings_card, subsection_heading,
+    ServiceStatusBanner, SettingsButton, SettingsDropdownRow, SettingsToggleRow, action_row, field_line,
+    section_heading, settings_card, settings_group_section, subsection_heading,
 };
-use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
+use crate::ui::settings::tiles::{state_tag, tile_row};
+use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::drm::{self, WidevineActivation, WidevineInstallStatus};
 use zendia_browser_core::model::{ServiceId, ServiceStatus};
 use zendia_browser_core::modules::{
-    ExtensionInfo, MANAGED_SERVICES, service_description, service_down_summary, service_label, service_status_in,
-    service_status_label,
+    ExtensionId, ExtensionInfo, MANAGED_SERVICES, service_description, service_down_summary, service_label,
+    service_status_in, service_status_label,
 };
 use zendia_module_api::ui::UiTone;
 
-/// Content Decryption Module section in Settings → Extensions (matches Firefox/old Zendia's about:addons Plugins).
+/// The module that plays protected video and audio (Firefox and the old Zendia show it under about:addons, Plugins).
 #[derive(Clone, PartialEq)]
 pub struct WidevineSection;
 
@@ -36,142 +40,65 @@ impl Component for WidevineSection {
             (model.settings.drm_enabled, model.drm.widevine.clone())
         };
 
-        let text_fg = theme.color(ThemeRole::Text);
-        let muted_fg = theme.color(ThemeRole::TextMuted);
-        let accent_fg = theme.color(ThemeRole::Accent);
-
         let is_busy = matches!(
             widevine.status,
-            zendia_browser_core::drm::WidevineInstallStatus::Checking
-                | zendia_browser_core::drm::WidevineInstallStatus::Downloading
+            WidevineInstallStatus::Checking | WidevineInstallStatus::Downloading
         );
-
-        let (pill_label, pill_tone) = if !widevine.compiled_in {
-            ("Unavailable".to_string(), UiTone::Neutral)
-        } else if !drm_enabled || widevine.activation == zendia_browser_core::drm::WidevineActivation::NeverActivate {
-            ("Disabled".to_string(), UiTone::Neutral)
-        } else {
-            match &widevine.status {
-                zendia_browser_core::drm::WidevineInstallStatus::Installed => ("Active".to_string(), UiTone::Success),
-                zendia_browser_core::drm::WidevineInstallStatus::Checking => ("Checking…".to_string(), UiTone::Warning),
-                zendia_browser_core::drm::WidevineInstallStatus::Downloading => {
-                    ("Installing…".to_string(), UiTone::Warning)
-                }
-                zendia_browser_core::drm::WidevineInstallStatus::NotInstalled => {
-                    ("Ready on demand".to_string(), UiTone::Neutral)
-                }
-                zendia_browser_core::drm::WidevineInstallStatus::Error(_) => ("Error".to_string(), UiTone::Danger),
-            }
+        let allowed = drm_enabled && widevine.activation != WidevineActivation::NeverActivate;
+        let (state, tone) = match &widevine.status {
+            _ if !widevine.compiled_in => ("Unavailable", UiTone::Neutral),
+            _ if !allowed => ("Off", UiTone::Neutral),
+            WidevineInstallStatus::Installed => ("Ready", UiTone::Success),
+            WidevineInstallStatus::Checking => ("Checking\u{2026}", UiTone::Warning),
+            WidevineInstallStatus::Downloading => ("Installing\u{2026}", UiTone::Warning),
+            WidevineInstallStatus::NotInstalled => ("Installs when needed", UiTone::Neutral),
+            WidevineInstallStatus::Error(_) => ("Failed", UiTone::Danger),
         };
-
-        let version_text = widevine
-            .installed_version
-            .clone()
-            .unwrap_or_else(|| "Not installed".to_string());
-        let updated_text = zendia_browser_core::drm::format_last_updated(widevine.last_updated_epoch_secs);
-
-        let error_text = match &widevine.status {
-            zendia_browser_core::drm::WidevineInstallStatus::Error(msg) => Some(msg.clone()),
-            _ => None,
+        let version = match &widevine.installed_version {
+            Some(version) => format!(
+                "Version {version}, updated {}.",
+                drm::format_last_updated(widevine.last_updated_epoch_secs)
+            ),
+            None => "Not on this computer yet.".to_string(),
         };
 
         let core_activation = core.clone();
         let core_auto_update = core.clone();
         let core_check = core.clone();
+        let activations = [WidevineActivation::AlwaysActivate, WidevineActivation::NeverActivate]
+            .map(|activation| (activation.as_str().to_string(), activation.label().to_string()));
 
-        let activation_options = vec![
-            (
-                zendia_browser_core::drm::WidevineActivation::AlwaysActivate
-                    .as_str()
-                    .to_string(),
-                zendia_browser_core::drm::WidevineActivation::AlwaysActivate
-                    .label()
-                    .to_string(),
+        let mut rows: Vec<Element> = vec![
+            action_row(
+                "drm",
+                allowed && widevine.status == WidevineInstallStatus::Installed,
+                drm::WIDEVINE_NAME,
+                Some(drm::WIDEVINE_DESCRIPTION),
+                vec![state_tag(state, tone)],
             ),
-            (
-                zendia_browser_core::drm::WidevineActivation::NeverActivate
-                    .as_str()
-                    .to_string(),
-                zendia_browser_core::drm::WidevineActivation::NeverActivate
-                    .label()
-                    .to_string(),
-            ),
-        ];
-
-        let mut card_children: Vec<Element> = vec![
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .cross_align(Alignment::center())
-                .spacing(10.0)
-                .child(Icon::new("drm").size(IconSize::Large).role(ThemeRole::Accent))
-                .child(
-                    rect()
-                        .width(Size::flex(1.0))
-                        .spacing(2.0)
-                        .child(
-                            label()
-                                .text(zendia_browser_core::drm::WIDEVINE_NAME)
-                                .font_size(14.0)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(text_fg),
-                        )
-                        .child(
-                            label()
-                                .text(zendia_browser_core::drm::WIDEVINE_DESCRIPTION)
-                                .font_size(12.0)
-                                .color(muted_fg),
-                        ),
-                )
-                .child(Pill::new(pill_label).tone(pill_tone))
-                .into_element(),
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .content(Content::wrap())
-                .spacing(16.0)
-                .padding(Gaps::new(2.0, 4.0, 2.0, 4.0))
-                .child(
-                    label()
-                        .text(format!("Version: {version_text}"))
-                        .font_size(12.0)
-                        .color(muted_fg),
-                )
-                .child(
-                    label()
-                        .text(format!("Last Updated: {updated_text}"))
-                        .font_size(12.0)
-                        .color(muted_fg),
-                )
-                .into_element(),
             SettingsDropdownRow::new(
-                "Activation",
+                "When a website asks for it",
                 widevine.activation.as_str().to_string(),
-                activation_options,
+                activations.to_vec(),
                 move |raw: String| {
-                    if let Some(activation) = zendia_browser_core::drm::WidevineActivation::parse(&raw) {
+                    if let Some(activation) = WidevineActivation::parse(&raw) {
                         core_activation.invoke_or_log(Command::DrmSetActivation { activation });
                     }
                 },
             )
-            .description("Control whether sites are allowed to activate Widevine DRM.")
             .key("widevine-activation")
             .into_element(),
-            SettingsCheckboxRow::new("Allow automatic updates", widevine.auto_update, move |next: bool| {
+            SettingsToggleRow::new("Update it automatically", widevine.auto_update, move |next: bool| {
                 core_auto_update.invoke_or_log(Command::DrmSetAutoUpdate { enabled: next });
             })
             .key("widevine-auto-update")
             .into_element(),
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .spacing(10.0)
-                .child(
+            SettingsLine::new(
+                version,
+                vec![
                     SettingsButton::new(
                         if is_busy {
-                            "Checking for updates…"
+                            "Checking for updates\u{2026}"
                         } else {
                             "Check for updates"
                         },
@@ -181,43 +108,89 @@ impl Component for WidevineSection {
                     )
                     .icon("update")
                     .disabled(is_busy || !widevine.compiled_in)
-                    .key("widevine-check-updates"),
-                )
-                .maybe_child(is_busy.then(|| Spinner::new(14.0, accent_fg)))
-                .into_element(),
+                    .key("widevine-check-updates")
+                    .into_element(),
+                ],
+            )
+            .busy(is_busy)
+            .into_element(),
         ];
-
-        if let Some(err) = error_text {
-            card_children.push(
+        if let WidevineInstallStatus::Error(message) = &widevine.status {
+            rows.push(
                 label()
-                    .text(format!("Last update error: {err}"))
+                    .width(Size::fill())
+                    .margin(Gaps::new(0.0, 8.0, 4.0, 8.0))
+                    .text(format!("Last update error: {message}"))
                     .font_size(12.0)
                     .color(theme.color(ThemeRole::Danger))
                     .into_element(),
             );
         }
 
-        rect()
-            .width(Size::fill())
-            .spacing(12.0)
-            .child(subsection_heading(
-                "Content Decryption Modules",
-                Some("Sandboxed media decryption modules used for DRM-protected audio and video."),
-            ))
-            .child(settings_card(card_children))
+        settings_group_section(vec![
+            subsection_heading(
+                "Protected video and audio",
+                Some("Films and music that are encrypted play through a module of their own, in a sandbox."),
+            ),
+            settings_card(rows),
+        ])
     }
 }
 
-/// Extensions & Services group: WebExtensions cards (with toolbar pin switch) + Widevine card + Background Services table with live
-/// Cycle State & Restart actions.
+/// A quiet fact at the start of a line, and what can be done about it at the end.
+#[derive(Clone, PartialEq)]
+struct SettingsLine {
+    text: String,
+    busy: bool,
+    trailing: Vec<Element>,
+}
+
+impl SettingsLine {
+    fn new(text: impl Into<String>, trailing: Vec<Element>) -> Self {
+        Self {
+            text: text.into(),
+            busy: false,
+            trailing,
+        }
+    }
+
+    fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+}
+
+impl Component for SettingsLine {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let muted = detail_color(&theme);
+        rect()
+            .width(Size::fill())
+            .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .cross_align(Alignment::center())
+            .spacing(10.0)
+            .child(
+                label()
+                    .width(Size::flex(1.0))
+                    .text(self.text.clone())
+                    .font_size(12.0)
+                    .color(muted),
+            )
+            .children(self.trailing.clone())
+            .maybe_child(self.busy.then(|| Spinner::new(14.0, muted)))
+    }
+}
+
+/// The page: uBlock Origin, each extension with its switches, the module for protected media, and the processes behind
+/// Zendia's own features.
 #[derive(Clone, PartialEq)]
 pub struct ExtensionsAndServicesGroup;
 
 impl Component for ExtensionsAndServicesGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let mut install_path = use_state(String::new);
         let (extensions, services, shield_enabled) = {
             let model = core.model().read();
@@ -228,94 +201,77 @@ impl Component for ExtensionsAndServicesGroup {
         let ext_status = service_status_in(&services, ServiceId::ExtensionServer);
         let ext_down = !matches!(ext_status, ServiceStatus::Running);
         let core_restart_ext = core.clone();
-        let core_install = core.clone();
-        let core_install_submit = core.clone();
+        let install = move |raw: String| {
+            let path = raw.trim().to_string();
+            if !path.is_empty() {
+                core.invoke_or_log(Command::ExtensionInstallPath { path });
+                install_path.set(String::new());
+            }
+        };
+        let mut install_button = install.clone();
 
-        let ext_cards: Vec<Element> = extensions
-            .iter()
-            .map(|ext| {
-                ExtensionCard {
-                    extension: ext.clone(),
-                    service_status: ext_status.clone(),
-                    key: DiffKey::from(&ext.id.0),
-                }
-                .into_element()
-            })
-            .collect();
+        let mut installed: Vec<Element> = vec![subsection_heading("Installed", None)];
+        installed.extend(extensions.iter().map(|ext| {
+            ExtensionCard {
+                extension: ext.clone(),
+                service_status: ext_status.clone(),
+                key: DiffKey::from(&ext.id.0),
+            }
+            .into_element()
+        }));
+        if extensions.is_empty() {
+            installed.push(settings_card(vec![action_row(
+                "extension",
+                false,
+                "No extensions yet",
+                Some("Get one from the Chrome Web Store or Firefox Add-ons, or load a file below."),
+                Vec::new(),
+            )]));
+        }
+        installed.push(settings_card(vec![
+            subsection_heading(
+                "Load from this computer",
+                Some("An unpacked folder, or a .crx, .xpi or .zip package."),
+            ),
+            rect()
+                .width(Size::fill())
+                .padding(Gaps::new(0.0, 8.0, 4.0, 8.0))
+                .child(field_line(vec![
+                    WellField::new(install_path, "Path to the folder or package")
+                        .width(Size::flex(1.0))
+                        .on_submit(install)
+                        .into_element(),
+                    SettingsButton::new("Load", move |_| {
+                        let path = install_path.peek().clone();
+                        install_button(path);
+                    })
+                    .icon("add")
+                    .primary(true)
+                    .disabled(ext_down)
+                    .key("load-extension-path")
+                    .into_element(),
+                ]))
+                .into_element(),
+        ]));
 
         let service_rows: Vec<Element> = MANAGED_SERVICES
             .iter()
-            .copied()
             .map(|service| {
-                let status = service_status_in(&services, service);
                 ServiceRow {
-                    service,
-                    status,
-                    key: DiffKey::from(&service_label(service)),
+                    service: *service,
+                    status: service_status_in(&services, *service),
+                    key: DiffKey::from(&service_label(*service)),
                 }
                 .into_element()
             })
             .collect();
 
-        let install_bar = rect()
-            .width(Size::fill())
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(8.0)
-            .child(
-                crate::ui::kit::TextField::new(install_path)
-                    .placeholder("Path to unpacked extension folder or .crx / .xpi / .zip package")
-                    .width(Size::flex(1.0))
-                    .padding(Gaps::new(7.0, 10.0, 7.0, 10.0))
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .background(palette.menulist_bg)
-                    .focus_background(palette.menulist_bg)
-                    .border(palette.card_border, 1.0)
-                    .focus_border(theme.color(ThemeRole::Accent), 1.0)
-                    .on_submit(move |raw: String| {
-                        let trimmed = raw.trim().to_string();
-                        if !trimmed.is_empty() {
-                            core_install_submit.invoke_or_log(Command::ExtensionInstallPath { path: trimmed });
-                            install_path.set(String::new());
-                        }
-                    }),
-            )
-            .child(
-                SettingsButton::new("Load Extension", move |_| {
-                    let trimmed = install_path.peek().trim().to_string();
-                    if !trimmed.is_empty() {
-                        core_install.invoke_or_log(Command::ExtensionInstallPath { path: trimmed });
-                        install_path.set(String::new());
-                    }
-                })
-                .icon("add")
-                .disabled(ext_down)
-                .key("load-extension-path"),
-            );
-
-        let ext_list: Element = if ext_cards.is_empty() {
-            settings_card(vec![
-                label()
-                    .text("No WebExtensions installed. Load an unpacked folder or .crx/.xpi package above, or install from the Chrome Web Store or Firefox Add-ons.")
-                    .font_size(12.5)
-                    .color(theme.color(ThemeRole::TextMuted))
-                    .into_element(),
-            ])
-        } else {
-            rect()
-                .width(Size::fill())
-                .spacing(12.0)
-                .children(ext_cards)
-                .into_element()
-        };
-
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading(
-                "Extensions",
-                Some("WebExtensions run in ExtensionServer and contribute ordinary toolbar buttons and site panel tiles."),
+                "Extensions & Services",
+                Some("What extensions may do and where, and the processes behind Zendia's features."),
             ))
             .maybe_child(ext_down.then(|| ServiceStatusBanner {
                 service: ServiceId::ExtensionServer,
@@ -326,28 +282,27 @@ impl Component for ExtensionsAndServicesGroup {
                     });
                 }),
             }))
-            .child(settings_card(vec![
-                // `shield.set_enabled`, the old Zendia's `zendia.ublock.enabled`: on installs uBlock Origin from
-                // addons.mozilla.org, off removes it.
-                SettingsToggleRow::new(
-                    "Shield",
-                    shield_enabled,
-                    EventHandler::new(move |next: bool| {
-                        core_shield.invoke_or_log(Command::ShieldSetEnabled { enabled: next });
-                    }),
-                )
-                .description("Block ads and trackers with uBlock Origin, installed from Firefox Add-ons")
-                .key("shield-toggle")
-                .into_element(),
+            // `shield.set_enabled`, the old Zendia's `zendia.ublock.enabled`: on installs uBlock Origin from
+            // addons.mozilla.org, off removes it.
+            .child(tile_row(vec![
+                ControlTile::switch("filter", "Zendia Shield", shield_enabled)
+                    .detail("Blocks ads and trackers with uBlock Origin, from Firefox Add-ons")
+                    .on_press(move |()| {
+                        core_shield.invoke_or_log(Command::ShieldSetEnabled {
+                            enabled: !shield_enabled,
+                        });
+                    })
+                    .into_element(),
             ]))
-            .child(install_bar)
-            .child(ext_list)
+            .child(settings_group_section(installed))
             .child(WidevineSection)
-            .child(section_heading(
-                "Background Services",
-                Some("Each Zendia feature runs in its own sandboxed process. Cycle a service to inspect its service-down state."),
-            ))
-            .child(settings_card(service_rows))
+            .child(settings_group_section(vec![
+                subsection_heading(
+                    "Background services",
+                    Some("Each runs in a sandbox of its own, so one that stops never takes the browser with it."),
+                ),
+                settings_card(service_rows),
+            ]))
     }
 }
 
@@ -368,69 +323,37 @@ impl Component for ExtensionCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let paused = !matches!(self.service_status, ServiceStatus::Running);
         let sites_state = try_consume_context::<crate::ui::extensions::sites::ExtensionSitesState>();
 
-        let (status_label, status_tone) = if !self.extension.enabled {
-            ("Disabled", UiTone::Neutral)
+        let ext = &self.extension;
+        let (status_label, status_tone) = if !ext.enabled {
+            ("Off", UiTone::Neutral)
         } else if paused {
             ("Paused", UiTone::Warning)
         } else {
-            ("Active", UiTone::Success)
+            ("On", UiTone::Success)
+        };
+        let muted = detail_color(&theme);
+        let text = theme.color(ThemeRole::Text);
+
+        let invoke = |command: fn(ExtensionId) -> Command| {
+            let core = core.clone();
+            let id = ext.id.clone();
+            move |_: ()| {
+                core.invoke_or_log(command(id.clone()));
+            }
+        };
+        let set = |command: fn(ExtensionId, bool) -> Command| {
+            let core = core.clone();
+            let id = ext.id.clone();
+            move |next: bool| {
+                core.invoke_or_log(command(id.clone(), next));
+            }
         };
 
-        let eid_en = self.extension.id.clone();
-        let eid_pin = self.extension.id.clone();
-        let eid_act = self.extension.id.clone();
-        let eid_opt = self.extension.id.clone();
-        let eid_reload = self.extension.id.clone();
-        let eid_remove = self.extension.id.clone();
-        let core_en = core.clone();
-        let core_pin = core.clone();
-        let core_private = core.clone();
-        let eid_private = self.extension.id.clone();
-        let core_act = core.clone();
-        let core_opt = core.clone();
-        let core_reload = core.clone();
-        let core_remove = core.clone();
-
-        let ext = &self.extension;
         let (api_permissions, site_access) = split_permissions(&ext.permissions);
-        let muted = theme.color(ThemeRole::TextMuted);
-        let chip_bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(16, 255, 255, 255),
-            ResolvedScheme::Light => Color::from_argb(12, 0, 0, 0),
-        };
-        let chips = |items: Vec<String>| -> Element {
-            rect()
-                .width(Size::fill())
-                .direction(Direction::Horizontal)
-                .content(Content::wrap())
-                .spacing(6.0)
-                .children(
-                    items
-                        .into_iter()
-                        .map(|text| {
-                            rect()
-                                .padding(Gaps::new(3.0, 8.0, 3.0, 8.0))
-                                .margin(Gaps::new(0.0, 0.0, 6.0, 0.0))
-                                .corner_radius(CornerRadius::new_all(6.0))
-                                .background(chip_bg)
-                                .child(
-                                    label()
-                                        .text(text)
-                                        .font_size(11.5)
-                                        .max_lines(1)
-                                        .color(theme.color(ThemeRole::Text)),
-                                )
-                                .into_element()
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .into_element()
-        };
-        let field = |title: &str, body: Element| -> Element {
+        let chips = |title: &str, items: Vec<String>| -> Element {
             rect()
                 .width(Size::fill())
                 .spacing(6.0)
@@ -438,17 +361,25 @@ impl Component for ExtensionCard {
                     label()
                         .text(title.to_string())
                         .font_size(11.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .color(muted),
                 )
-                .child(body)
-                .into_element()
-        };
-        let divider = || {
-            rect()
-                .width(Size::fill())
-                .height(Size::px(1.0))
-                .background(palette.divider)
+                .child(
+                    rect()
+                        .width(Size::fill())
+                        .direction(Direction::Horizontal)
+                        .content(Content::wrap())
+                        .spacing(6.0)
+                        .children(items.into_iter().map(|item| {
+                            rect()
+                                .padding(Gaps::new(3.0, 9.0, 3.0, 9.0))
+                                .margin(Gaps::new(0.0, 0.0, 6.0, 0.0))
+                                .corner_radius(CornerRadius::new_all(11.0))
+                                .background(well_color(&theme))
+                                .child(label().text(item).font_size(11.5).max_lines(1).color(text))
+                                .into_element()
+                        })),
+                )
                 .into_element()
         };
 
@@ -460,257 +391,192 @@ impl Component for ExtensionCard {
                     .size(IconSize::fit(13.0))
                     .role(ThemeRole::TextMuted)
                     .into_element(),
-                "Loaded from a file or folder",
+                "Loaded from this computer",
             ),
         };
 
-        let icon_tile_bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(18, 255, 255, 255),
-            ResolvedScheme::Light => Color::WHITE,
-        };
-
-        rect()
+        let head = rect()
             .width(Size::fill())
-            .padding(Gaps::new(16.0, 16.0, 12.0, 16.0))
-            .spacing(14.0)
-            .corner_radius(CornerRadius::new_all(10.0))
-            .background(palette.card_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(if paused {
-                        theme.rgba(ThemeRole::Warning).with_alpha(0.45).to_color()
-                    } else {
-                        palette.card_border
-                    }),
-            )
-            // Header: icon, name and status, where it came from, what it does; the on/off switch on the right.
+            .padding(Gaps::new(6.0, 8.0, 2.0, 8.0))
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .spacing(12.0)
             .child(
                 rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .spacing(14.0)
-                    .child(
-                        rect()
-                            .width(Size::px(40.0))
-                            .height(Size::px(40.0))
-                            .corner_radius(CornerRadius::new_all(10.0))
-                            .background(icon_tile_bg)
-                            .border(
-                                Border::new()
-                                    .width(1.0)
-                                    .alignment(BorderAlignment::Inner)
-                                    .fill(palette.card_border),
-                            )
-                            .opacity(if ext.enabled { 1.0 } else { 0.55 })
-                            .center()
-                            .child(crate::ui::extensions::ExtensionIconView::new(
-                                format!("settings-ext-{}", ext.id.as_str()),
-                                ext.icon.clone(),
-                                ext.icon_data.clone(),
-                                24.0,
-                                if paused { ThemeRole::Warning } else { ThemeRole::Accent },
-                            )),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(4.0)
-                            .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .height(Size::px(24.0))
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(8.0)
-                                    .child(
-                                        label()
-                                            .text(ext.name.clone())
-                                            .font_size(14.5)
-                                            .font_weight(FontWeight::SEMI_BOLD)
-                                            .max_lines(1)
-                                            .text_overflow(TextOverflow::Ellipsis)
-                                            .color(theme.color(ThemeRole::Text)),
-                                    )
-                                    .child(Pill::new(status_label).tone(status_tone)),
-                            )
-                            .child(
-                                rect()
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(6.0)
-                                    .child(source_mark)
-                                    .child(label().text(source_text).font_size(12.0).color(muted))
-                                    .child(label().text("\u{00b7}").font_size(12.0).color(muted))
-                                    .child(
-                                        label()
-                                            .text(format!("Version {}", ext.version))
-                                            .font_size(12.0)
-                                            .color(muted),
-                                    ),
-                            )
-                            .maybe_child((!ext.description.trim().is_empty()).then(|| {
-                                label()
-                                    .width(Size::fill())
-                                    .margin(Gaps::new(2.0, 0.0, 0.0, 0.0))
-                                    .text(ext.description.clone())
-                                    .font_size(12.5)
-                                    .max_lines(2)
-                                    .text_overflow(TextOverflow::Ellipsis)
-                                    .color(theme.color(ThemeRole::Text))
-                            })),
-                    )
-                    .child(rect().height(Size::px(24.0)).main_align(Alignment::center()).child(
-                        KitSwitch::new(ext.enabled).on_toggle(move |next| {
-                            core_en.invoke_or_log(Command::ExtensionSetEnabled {
-                                extension_id: eid_en.clone(),
-                                enabled: next,
-                            });
-                        }),
+                    .width(Size::px(42.0))
+                    .height(Size::px(42.0))
+                    .corner_radius(CornerRadius::new_all(21.0))
+                    .background(plate_color(&theme, Plate::Open))
+                    .opacity(if ext.enabled { 1.0 } else { 0.55 })
+                    .center()
+                    .child(crate::ui::extensions::ExtensionIconView::new(
+                        format!("settings-ext-{}", ext.id.as_str()),
+                        ext.icon.clone(),
+                        ext.icon_data.clone(),
+                        24.0,
+                        if paused { ThemeRole::Warning } else { ThemeRole::Text },
                     )),
             )
-            .maybe_child((!api_permissions.is_empty() || !site_access.is_empty()).then(|| {
-                rect()
-                    .width(Size::fill())
-                    // The chips' own bottom margin (wrapped rows need it) would add to the card's gap.
-                    .padding(Gaps::new(0.0, 0.0, 0.0, 54.0))
-                    .margin(Gaps::new(0.0, 0.0, -6.0, 0.0))
-                    .spacing(4.0)
-                    .maybe_child((!api_permissions.is_empty()).then(|| field("Permissions", chips(api_permissions))))
-                    .maybe_child((!site_access.is_empty()).then(|| field("Asked to run on", chips(site_access))))
-                    .into_element()
-            }))
-            .child(divider())
             .child(
                 rect()
-                    .width(Size::fill())
-                    .margin(Gaps::new(-6.0, -8.0, -6.0, -8.0))
-                    .maybe_child(ext.uses_websites.then(|| {
-                        let id = ext.id.clone();
+                    .width(Size::flex(1.0))
+                    .spacing(3.0)
+                    .child(
                         rect()
                             .width(Size::fill())
+                            .height(Size::px(22.0))
                             .direction(Direction::Horizontal)
-                            .content(Content::Flex)
                             .cross_align(Alignment::center())
-                            .spacing(12.0)
-                            .padding(Gaps::new_all(8.0))
+                            .spacing(8.0)
                             .child(
-                                rect()
-                                    .width(Size::flex(1.0))
-                                    .spacing(2.0)
-                                    .child(
-                                        label()
-                                            .text("Websites")
-                                            .font_size(13.0)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .color(theme.color(ThemeRole::Text)),
-                                    )
-                                    .child(
-                                        label()
-                                            .width(Size::fill())
-                                            .text(ext.site_rules.sentence())
-                                            .font_size(11.5)
-                                            .max_lines(2)
-                                            .text_overflow(TextOverflow::Ellipsis)
-                                            .color(muted),
-                                    ),
+                                label()
+                                    .text(ext.name.clone())
+                                    .font_size(14.5)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis)
+                                    .color(text),
                             )
-                            .child(
-                                SettingsButton::new("Choose\u{2026}", move |_| {
-                                    if let Some(sites) = sites_state {
-                                        let mut open = sites.0;
-                                        open.set(Some(id.clone()));
-                                    }
-                                })
-                                .icon("globe")
-                                .key("ext-websites"),
-                            )
-                            .into_element()
-                    }))
-                    .child(
-                        SettingsToggleRow::new("Pin button to browser toolbar", ext.pinned_to_toolbar, move |next| {
-                            core_pin.invoke_or_log(Command::ExtensionSetToolbarPinned {
-                                extension_id: eid_pin.clone(),
-                                pinned: next,
-                            });
-                        })
-                        .disabled(!ext.enabled)
-                        .key("pin-ext-toolbar"),
+                            .child(state_tag(status_label, status_tone)),
                     )
-                    .child({
-                        // Firefox's "Run in Private Windows": without it the extension does not see private windows,
-                        // their tabs or their requests, and runs nothing in them.
-                        let row = SettingsToggleRow::new(
-                            "Run in private windows",
-                            ext.private_allowed && ext.can_run_in_private,
-                            move |next| {
-                                core_private.invoke_or_log(Command::ExtensionSetPrivateAllowed {
-                                    extension_id: eid_private.clone(),
-                                    allowed: next,
-                                });
-                            },
-                        )
-                        .disabled(!ext.can_run_in_private)
-                        .key("ext-run-in-private");
-                        if ext.can_run_in_private {
-                            row.description("It can see what you do in private windows")
-                        } else {
-                            row.description("This extension does not run in private windows")
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .child(source_mark)
+                            .child(
+                                label()
+                                    .text(format!("{source_text}, version {}", ext.version))
+                                    .font_size(12.0)
+                                    .color(muted),
+                            ),
+                    )
+                    .maybe_child((!ext.description.trim().is_empty()).then(|| {
+                        label()
+                            .width(Size::fill())
+                            .margin(Gaps::new(3.0, 0.0, 0.0, 0.0))
+                            .text(ext.description.clone())
+                            .font_size(12.5)
+                            .max_lines(2)
+                            .text_overflow(TextOverflow::Ellipsis)
+                            .color(text)
+                    }))
+                    .maybe_child((!api_permissions.is_empty() || !site_access.is_empty()).then(|| {
+                        rect()
+                            .width(Size::fill())
+                            // The chips' own bottom margin (wrapped rows need it) would add to the card's gap.
+                            .margin(Gaps::new(7.0, 0.0, -6.0, 0.0))
+                            .spacing(4.0)
+                            .maybe_child((!api_permissions.is_empty()).then(|| chips("It may use", api_permissions)))
+                            .maybe_child((!site_access.is_empty()).then(|| chips("Asked to run on", site_access)))
+                    })),
+            )
+            .child(rect().height(Size::px(24.0)).main_align(Alignment::center()).child(
+                KitSwitch::new(ext.enabled).on_toggle(set(|extension_id, enabled| Command::ExtensionSetEnabled {
+                    extension_id,
+                    enabled,
+                })),
+            ))
+            .into_element();
+
+        let mut rows = vec![head];
+        if ext.uses_websites {
+            let id = ext.id.clone();
+            rows.push(action_row(
+                "globe",
+                false,
+                "Websites",
+                Some(&ext.site_rules.sentence()),
+                vec![
+                    SettingsButton::new("Choose\u{2026}", move |_| {
+                        if let Some(sites) = sites_state {
+                            let mut open = sites.0;
+                            open.set(Some(id.clone()));
                         }
-                    }),
+                    })
+                    .key("ext-websites")
+                    .into_element(),
+                ],
+            ));
+        }
+        rows.push(
+            SettingsToggleRow::new(
+                "Button in the toolbar",
+                ext.pinned_to_toolbar,
+                set(|extension_id, pinned| Command::ExtensionSetToolbarPinned { extension_id, pinned }),
             )
-            .child(divider())
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .child(
-                        SettingsButton::new("Trigger Action", move |_| {
-                            core_act.invoke_or_log(Command::ExtensionInvokeAction {
-                                extension_id: eid_act.clone(),
-                            });
-                        })
-                        .icon("run")
-                        .disabled(!ext.enabled || paused)
-                        .key("ext-trigger-action"),
-                    )
-                    .maybe_child(ext.options_url.is_some().then(|| {
-                        SettingsButton::new("Options", move |_| {
-                            core_opt.invoke_or_log(Command::ExtensionOpenOptions {
-                                extension_id: eid_opt.clone(),
-                            });
-                        })
-                        .icon("sliders")
-                        .disabled(!ext.enabled || paused)
-                        .key("ext-open-options")
-                    }))
-                    .child(
-                        SettingsButton::new("Reload", move |_| {
-                            core_reload.invoke_or_log(Command::ExtensionReload {
-                                extension_id: eid_reload.clone(),
-                            });
-                        })
-                        .icon("reload")
-                        .disabled(paused)
-                        .key("ext-reload"),
-                    )
-                    .child(rect().width(Size::flex(1.0)))
-                    .child(
-                        SettingsButton::new("Remove", move |_| {
-                            core_remove.invoke_or_log(Command::ExtensionRemove {
-                                extension_id: eid_remove.clone(),
-                            });
-                        })
-                        .icon("delete")
-                        .danger(true)
-                        .key("ext-remove"),
-                    ),
+            .icon("pin")
+            .disabled(!ext.enabled)
+            .key("pin-ext-toolbar")
+            .into_element(),
+        );
+        rows.push(
+            // Firefox's "Run in Private Windows": without it the extension does not see private windows, their tabs or
+            // their requests, and runs nothing in them.
+            SettingsToggleRow::new(
+                "Run in private windows",
+                ext.private_allowed && ext.can_run_in_private,
+                set(|extension_id, allowed| Command::ExtensionSetPrivateAllowed { extension_id, allowed }),
             )
+            .icon("private-window")
+            .description(if ext.can_run_in_private {
+                "It can see what you do in private windows"
+            } else {
+                "This extension does not run in private windows"
+            })
+            .disabled(!ext.can_run_in_private)
+            .key("ext-run-in-private")
+            .into_element(),
+        );
+        rows.push(
+            rect()
+                .width(Size::fill())
+                .padding(Gaps::new(4.0, 8.0, 4.0, 8.0))
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .spacing(8.0)
+                .child(
+                    SettingsButton::new(
+                        "Press its button",
+                        invoke(|extension_id| Command::ExtensionInvokeAction { extension_id }),
+                    )
+                    .icon("run")
+                    .disabled(!ext.enabled || paused)
+                    .key("ext-trigger-action"),
+                )
+                .maybe_child(ext.options_url.is_some().then(|| {
+                    SettingsButton::new(
+                        "Options",
+                        invoke(|extension_id| Command::ExtensionOpenOptions { extension_id }),
+                    )
+                    .icon("sliders")
+                    .disabled(!ext.enabled || paused)
+                    .key("ext-open-options")
+                }))
+                .child(
+                    SettingsButton::new(
+                        "Reload",
+                        invoke(|extension_id| Command::ExtensionReload { extension_id }),
+                    )
+                    .icon("reload")
+                    .disabled(paused)
+                    .key("ext-reload"),
+                )
+                .child(rect().width(Size::flex(1.0)))
+                .child(
+                    SettingsButton::new(
+                        "Remove",
+                        invoke(|extension_id| Command::ExtensionRemove { extension_id }),
+                    )
+                    .icon("delete")
+                    .danger(true)
+                    .key("ext-remove"),
+                )
+                .into_element(),
+        );
+        settings_card(rows)
     }
 
     fn render_key(&self) -> DiffKey {
@@ -763,10 +629,7 @@ impl KeyExt for ServiceRow {
 impl Component for ServiceRow {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
-        let feedback = use_interactive_feedback(true);
-
+        let service = self.service;
         let is_running = matches!(self.status, ServiceStatus::Running);
         let tone = match self.status {
             ServiceStatus::Running => UiTone::Success,
@@ -774,77 +637,53 @@ impl Component for ServiceRow {
             ServiceStatus::Stopped { .. } => UiTone::Danger,
         };
         let detail = match &self.status {
-            ServiceStatus::Running => service_description(self.service).to_string(),
-            ServiceStatus::Stopped { reason: Some(r) } => r.clone(),
-            _ => service_down_summary(self.service).to_string(),
+            ServiceStatus::Running => service_description(service).to_string(),
+            ServiceStatus::Stopped { reason: Some(reason) } => reason.clone(),
+            _ => service_down_summary(service).to_string(),
         };
-
-        let svc_cycle = self.service;
-        let svc_restart = self.service;
         let core_cycle = core.clone();
-        let core_restart = core.clone();
 
-        rect()
-            .width(Size::fill())
-            .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg))
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .main_align(Alignment::SpaceBetween)
-            .cross_align(Alignment::center())
-            .spacing(12.0)
-            .on_pointer_over(feedback.on_pointer_over())
-            .on_pointer_out(feedback.on_pointer_out())
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .spacing(2.0)
-                    .child(
-                        rect()
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(8.0)
-                            .child(
-                                label()
-                                    .text(service_label(self.service))
-                                    .font_size(13.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
-                            .child(Pill::new(service_status_label(&self.status)).tone(tone)),
-                    )
-                    .child(
-                        label()
-                            .text(detail)
-                            .font_size(12.0)
-                            .color(theme.color(ThemeRole::TextMuted)),
-                    ),
-            )
-            .child(
-                rect()
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .child(
-                        SettingsButton::new("Cycle State", move |_| {
-                            core_cycle.invoke_or_log(Command::ServiceCycleState { service: svc_cycle });
-                        })
-                        .key("cycle-svc"),
-                    )
-                    .maybe_child((!is_running).then(|| {
-                        SettingsButton::new("Restart", move |_| {
-                            core_restart.invoke_or_log(Command::ServiceRestart { service: svc_restart });
-                        })
-                        .icon("reload")
-                        .primary(true)
-                        .key("restart-svc")
-                    })),
-            )
+        let mut trailing = vec![
+            state_tag(service_status_label(&self.status), tone),
+            SettingsButton::new("Cycle state", move |_| {
+                core_cycle.invoke_or_log(Command::ServiceCycleState { service });
+            })
+            .key("cycle-svc")
+            .into_element(),
+        ];
+        if !is_running {
+            trailing.push(
+                SettingsButton::new("Restart", move |_| {
+                    core.invoke_or_log(Command::ServiceRestart { service });
+                })
+                .icon("reload")
+                .primary(true)
+                .key("restart-svc")
+                .into_element(),
+            );
+        }
+        action_row(
+            service_icon(service),
+            is_running,
+            service_label(service),
+            Some(&detail),
+            trailing,
+        )
     }
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+/// The icon of what a service does.
+fn service_icon(service: ServiceId) -> &'static str {
+    match service {
+        ServiceId::Hub => "system-process",
+        ServiceId::InputServer => "keyboard",
+        ServiceId::AgentServer => "agent",
+        ServiceId::ExtensionServer => "extension",
+        ServiceId::SyncServer => "sync",
     }
 }
 

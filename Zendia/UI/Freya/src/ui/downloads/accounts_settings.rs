@@ -7,10 +7,9 @@
 
 use super::settings::{buttons_row, note, text_row};
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::{KitChip, Spinner};
-use crate::ui::settings::controls::{
-    SettingsButton, SettingsPalette, SettingsToggleRow, settings_card, subsection_heading,
-};
+use crate::ui::kit::Spinner;
+use crate::ui::settings::controls::{SettingsButton, SettingsToggleRow, settings_card, subsection_heading};
+use crate::ui::settings::tiles::ChoiceChip;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -47,7 +46,6 @@ impl Component for AccountsPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let mut token = use_state(String::new);
         let login = use_state(String::new);
         let mut password = use_state(String::new);
@@ -125,20 +123,18 @@ impl Component for AccountsPage {
                             })),
                     )
                     .maybe_child((i > 0).then(|| {
-                        KitChip::new("Up")
-                            .on_press(move |_| {
-                                c_up.invoke_or_log(Command::DownloadAccountsMove { id, up: true });
-                            })
-                            .into_element()
+                        SettingsButton::new("Up", move |_| {
+                            c_up.invoke_or_log(Command::DownloadAccountsMove { id, up: true });
+                        })
+                        .into_element()
                     }))
                     .maybe_child((i + 1 < count).then(|| {
-                        KitChip::new("Down")
-                            .on_press(move |_| {
-                                c_down.invoke_or_log(Command::DownloadAccountsMove { id, up: false });
-                            })
-                            .into_element()
+                        SettingsButton::new("Down", move |_| {
+                            c_down.invoke_or_log(Command::DownloadAccountsMove { id, up: false });
+                        })
+                        .into_element()
                     }))
-                    .child(KitChip::new("Remove").on_press(move |_| {
+                    .child(SettingsButton::new("Remove", move |_| {
                         c_rm.invoke_or_log(Command::DownloadAccountsRemove { id });
                     }))
                     .into_element()
@@ -148,12 +144,10 @@ impl Component for AccountsPage {
             .iter()
             .map(|(id, name, _)| {
                 let (c, id) = (core.clone(), id.to_string());
-                KitChip::new(*name)
-                    .selected(sign_in.as_ref().is_some_and(|s| s.service == id))
-                    .on_press(move |_| {
-                        c.invoke_or_log(Command::DownloadAccountsChoose { service: id.clone() });
-                    })
-                    .into_element()
+                ChoiceChip::new(*name, sign_in.as_ref().is_some_and(|s| s.service == id), move |()| {
+                    c.invoke_or_log(Command::DownloadAccountsChoose { service: id.clone() });
+                })
+                .into_element()
             })
             .collect();
         // The sign-in sheet.
@@ -186,8 +180,8 @@ impl Component for AccountsPage {
                         rows.push(note("Or paste your API token:"));
                     }
                     if way == SignInWay::Password {
-                        rows.push(text_row("User name", None, login, "", false, palette));
-                        rows.push(text_row("Password", None, password, "", true, palette));
+                        rows.push(text_row("User name", None, login, "", false));
+                        rows.push(text_row("Password", None, password, "", true));
                         let (c, sv) = (core.clone(), service.clone());
                         rows.push(buttons_row(vec![
                             SettingsButton::new("Sign in", move |_| {
@@ -208,9 +202,7 @@ impl Component for AccountsPage {
                         None,
                         token,
                         "",
-                        true,
-                        palette,
-                    ));
+                        true));
                     let (c_find, page) = (core.clone(), token_page(&service));
                     let (c_use, sv) = (core.clone(), service.clone());
                     rows.push(buttons_row(vec![

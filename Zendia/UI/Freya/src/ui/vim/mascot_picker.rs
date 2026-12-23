@@ -10,7 +10,8 @@
 //! use the same one.
 
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::tile::{Plate, detail_color, plate_color, plate_edge, use_vivid};
+use crate::ui::kit::{TILE_GAP, focus_ring_border, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use crate::ui::vim::mascot::VimMascot;
@@ -19,7 +20,7 @@ use zendia_browser_core::input_state::Mascot;
 use zendia_browser_core::model::InputMode;
 
 const PORTRAIT_SIZE: f32 = 92.0;
-const CARD_RADIUS: f32 = 14.0;
+const CARD_RADIUS: f32 = 20.0;
 
 /// A row of one card per mascot.
 #[derive(Clone, PartialEq)]
@@ -43,7 +44,7 @@ impl Component for MascotPicker {
             .width(Size::fill())
             .direction(Direction::Horizontal)
             .content(Content::Flex)
-            .spacing(10.0)
+            .spacing(TILE_GAP)
             .a11y_role(AccessibilityRole::RadioGroup)
             .a11y_alt("Mascot")
             .children(Mascot::ALL.into_iter().map(|mascot| {
@@ -75,25 +76,24 @@ impl Component for MascotCard {
         let mascot = self.mascot;
         let selected = self.selected;
         let on_select = self.on_select.clone();
-        let text = theme.rgba(ThemeRole::Text);
         let padding = Gaps::new(12.0, 12.0, 14.0, 12.0);
 
         let background = feedback.background(
-            text.with_alpha(0.04).to_color(),
-            text.with_alpha(0.07).to_color(),
-            text.with_alpha(0.1).to_color(),
+            plate_color(&theme, Plate::Rest),
+            plate_color(&theme, Plate::Hover),
+            plate_color(&theme, Plate::Open),
         );
         let border = focus_ring_border(
             focus() == Focus::Keyboard,
             &theme,
-            Border::new()
-                .width(if selected { 2.0 } else { 1.0 })
-                .alignment(BorderAlignment::Inner)
-                .fill(if selected {
-                    theme.color(ThemeRole::Accent)
-                } else {
-                    text.with_alpha(0.1).to_color()
-                }),
+            if selected {
+                Border::new()
+                    .width(2.5)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(use_vivid().on.to_color())
+            } else {
+                plate_edge(&theme)
+            },
         );
 
         let card = rect()
@@ -148,7 +148,7 @@ impl Component for MascotCard {
                     .text(mascot.description())
                     .font_size(11.5)
                     .text_align(TextAlign::Center)
-                    .color(theme.color(ThemeRole::TextMuted)),
+                    .color(detail_color(&theme)),
             );
         liquid.attach(card, Some(feedback))
     }

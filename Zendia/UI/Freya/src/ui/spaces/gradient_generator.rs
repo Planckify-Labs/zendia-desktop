@@ -4,31 +4,47 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Gradient generator popup (`#PanelUI-zen-gradient-generator`): dotted color pad with draggable dots (add, move,
-//! remove), Auto/Light/Dark scheme toggles, paged preset swatches, interpolated sine-wave opacity slider, and rotary
-//! texture dial with live window preview.
+//! The space colour picker (`#PanelUI-zen-gradient-generator`), on control tiles (`LiquidGlassEverywhere.md`, "The
+//! space colour picker"):
+//!
+//! - the wheel: every colour a dot can have, painted where the dot has it, with light and dark at its left and what can
+//!   be done with the dots at its right;
+//! - ready-made colours, a page at a time;
+//! - the texture, and two sliders for how strong the colour and the texture are.
+//!
+//! What is changed shows on the window as it changes.
 
 use crate::ui::chrome::menus::state::clamp_popup_origin;
-use crate::ui::core_view::use_core;
-use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, TextField};
-use crate::ui::spaces::state::{SpaceEditingState, try_use_space_editing_state};
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
-use freya::animation::*;
-use freya::engine::prelude::{
-    Canvas, Paint, PaintCap, PaintJoin, PaintStyle, PathBuilder, RRect, Rect as SkRect, SkColor, SkPoint,
+use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::downloads::fields::WellField;
+use crate::ui::kit::animated_icon::{AnimatedIcon, IconAnimation, IconEvent};
+use crate::ui::kit::liquid::use_liquid_press;
+use crate::ui::kit::reveal::Reveal;
+use crate::ui::kit::tile::{Plate, plate_color, plate_edge, well_color};
+use crate::ui::kit::{
+    CapsuleButton, FillSlider, Icon, IconSize, KitTooltip, TILE_GAP, TILE_RADIUS, Tile, focus_ring_border,
+    surface_glass, use_interactive_feedback, use_vivid,
 };
+use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::motion::tokens as feel;
+use crate::ui::liquid_glass::skia::image_from_premul;
+use crate::ui::liquid_glass::spring::use_spring_spec;
+use crate::ui::liquid_glass::use_glass_appearance;
+use crate::ui::spaces::state::{SpaceEditingState, try_use_space_editing_state};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
+use freya::animation::*;
+use freya::engine::prelude::{Canvas, Paint, PaintStyle, PathBuilder, Rect as SkRect, SkColor, SkPoint};
 use freya::prelude::*;
-use std::cell::Cell;
-use std::f32::consts::PI;
+use skia_safe::{FilterMode, Image, Matrix, MipmapMode, SamplingOptions, TileMode};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
-use zendia_browser_core::agent::{cos_f32, sin_f32};
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::model::SpaceId;
+use zendia_browser_core::model::{SpaceId, ThemeScheme};
 use zendia_browser_core::space_appearance::{
-    GRADIENT_PRESET_PAGES, GradientDot, GradientPreset, MAX_GRADIENT_DOTS, MAX_GRADIENT_OPACITY, MIN_GRADIENT_OPACITY,
-    PAD_COORD_SIZE, SpaceAppearance, SpaceColorScheme, TEXTURE_DIAL_STEPS, TextureKind, layer_intensity,
-    texture_amount_from_dial_point, wave_slider_points,
+    DEFAULT_TEXTURE_AMOUNT, DotColorMode, GRADIENT_PRESET_PAGES, GradientDot, GradientPreset, MAX_GRADIENT_DOTS,
+    MAX_GRADIENT_OPACITY, MIN_GRADIENT_OPACITY, PAD_COORD_SIZE, SpaceAppearance, SpaceColorScheme, TEXTURE_STEPS,
+    TextureKind, color_from_pad_position, layer_intensity,
 };
 
 /// Parses a `#RGB` or `#RRGGBB` hex string into `(r, g, b)` (`GRD-03`).
@@ -49,11 +65,138 @@ pub fn parse_custom_hex_color(raw: &str) -> Option<(u8, u8, u8)> {
     }
 }
 
-/// Panel width matching Zen's `--panel-width: 364px`.
+/// Zen's `--panel-width`.
 pub const GRADIENT_PANEL_WIDTH: f32 = 364.0;
 const PANEL_PADDING: f32 = 10.0;
-const PAD_DISPLAY_SIZE: f32 = GRADIENT_PANEL_WIDTH - PANEL_PADDING * 2.0; // 344px
-const DIAL_SIZE: f32 = 76.0;
+const INNER_WIDTH: f32 = GRADIENT_PANEL_WIDTH - PANEL_PADDING * 2.0;
+/// The panel's height until it has been measured.
+const PANEL_HEIGHT: f32 = 526.0;
+/// Across the colour wheel. A dot's place in it is `PAD_COORD_SIZE` across.
+const WHEEL: f32 = 216.0;
+const WHEEL_SCALE: f32 = WHEEL / PAD_COORD_SIZE;
+const WHEEL_BUTTON: f32 = 34.0;
+const SWATCH: f32 = 28.0;
+const SAMPLE: f32 = 40.0;
+const SLIDER: (f32, f32) = (74.0, 128.0);
+/// Under a slider: the gap to its name, and the name.
+const SLIDER_NAME: f32 = 20.0;
+/// How many settings the strength of the colour has, 0% and 100% among them.
+const STRENGTH_STEPS: usize = 21;
+/// How far an arrow key moves a dot.
+const DOT_STEP: f32 = 6.0;
+
+/// What is being given colours: a space, or the one being made, which has them as a draft.
+#[derive(Clone, PartialEq)]
+struct Target {
+    core: CoreView,
+    space_id: Option<SpaceId>,
+    draft: Option<State<SpaceAppearance>>,
+}
+
+impl Target {
+    /// Takes `next` in a draft, or else sends `command`.
+    fn change(&self, next: SpaceAppearance, command: impl FnOnce(Option<SpaceId>) -> Command) {
+        if let Some(mut draft) = self.draft {
+            draft.set(next);
+        } else {
+            self.core.invoke_or_log(command(self.space_id));
+        }
+    }
+
+    fn set(&self, next: SpaceAppearance) {
+        self.change(next.clone(), |space_id| Command::SpaceAppearanceSet {
+            space_id,
+            appearance: next,
+        });
+    }
+
+    fn set_scheme(&self, now: &SpaceAppearance, scheme: SpaceColorScheme) {
+        let mut next = now.clone();
+        next.scheme = scheme;
+        self.change(next, |space_id| Command::SpaceAppearanceSetScheme { space_id, scheme });
+        if self.draft.is_some() {
+            self.core.invoke_or_log(Command::ThemeSet {
+                scheme: Some(scheme.to_theme_scheme()),
+                overrides: None,
+            });
+        }
+    }
+
+    fn cycle_harmony(&self, now: &SpaceAppearance) {
+        let mut next = now.clone();
+        next.cycle_harmony();
+        self.change(next, |space_id| Command::SpaceAppearanceCycleHarmony { space_id });
+    }
+
+    fn apply_preset(&self, now: &SpaceAppearance, page: usize, index: usize) {
+        let Some(mut next) = SpaceAppearance::from_preset(page, index) else {
+            return;
+        };
+        next.opacity = now.opacity;
+        next.texture_kind = now.texture_kind;
+        next.texture_amount = now.texture_amount;
+        next.scheme = now.scheme;
+        next.profile = now.profile.clone();
+        self.change(next, |space_id| Command::SpaceAppearanceApplyPreset {
+            space_id,
+            page,
+            index,
+        });
+    }
+
+    fn set_opacity(&self, now: &SpaceAppearance, opacity: f32) {
+        let opacity = opacity.clamp(MIN_GRADIENT_OPACITY, MAX_GRADIENT_OPACITY);
+        let mut next = now.clone();
+        next.set_opacity(opacity);
+        self.change(next, |space_id| Command::SpaceAppearanceSetOpacity {
+            space_id,
+            opacity,
+        });
+    }
+
+    /// Sets how much texture there is. The first of it is grain.
+    fn set_texture_amount(&self, now: &SpaceAppearance, amount: f32) {
+        let kind = match now.texture_kind {
+            TextureKind::None if amount > 0.0 => TextureKind::Grain,
+            kind => kind,
+        };
+        let mut next = now.clone();
+        next.set_texture(kind, amount);
+        self.texture(next);
+    }
+
+    /// Puts a texture on, as strong as the one before it.
+    fn set_texture_kind(&self, now: &SpaceAppearance, kind: TextureKind) {
+        self.texture(with_texture(now, kind));
+    }
+
+    fn cycle_texture(&self, now: &SpaceAppearance, forward: bool) {
+        let mut next = now.clone();
+        next.cycle_texture(forward);
+        self.texture(next);
+    }
+
+    fn texture(&self, next: SpaceAppearance) {
+        let (kind, amount) = (next.texture_kind, next.texture_amount);
+        self.change(next, |space_id| Command::SpaceAppearanceSetTexture {
+            space_id,
+            kind,
+            amount,
+        });
+    }
+}
+
+/// `now` with another texture on. One that comes on after none is strong enough to see.
+fn with_texture(now: &SpaceAppearance, kind: TextureKind) -> SpaceAppearance {
+    let amount = if now.texture_amount > 0.0 {
+        now.texture_amount
+    } else {
+        DEFAULT_TEXTURE_AMOUNT
+    };
+    let mut next = now.clone();
+    next.set_texture(kind, amount);
+    next
+}
 
 /// Window-root overlay rendering [`GradientGeneratorCard`] when `SpaceEditingState::theme_picker_open` is true.
 #[derive(Clone, PartialEq)]
@@ -63,6 +206,8 @@ impl Component for GradientGeneratorOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let editing = try_use_space_editing_state();
+        // It grows with the custom colours, and moves up where there is no room for them.
+        let mut height = use_state(|| PANEL_HEIGHT);
         let is_open = editing.is_some_and(|s| *s.theme_picker_open.read());
 
         if !is_open {
@@ -86,7 +231,7 @@ impl Component for GradientGeneratorOverlay {
 
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(400.0), root_size.height.max(540.0));
-        let (x, y) = clamp_popup_origin(anchor, (GRADIENT_PANEL_WIDTH, 496.0), window_size, 12.0);
+        let (x, y) = clamp_popup_origin(anchor, (GRADIENT_PANEL_WIDTH, *height.read()), window_size, 12.0);
 
         let esc_core = core.clone();
         let scrim_core = core.clone();
@@ -114,6 +259,12 @@ impl Component for GradientGeneratorOverlay {
             .child(
                 rect()
                     .position(Position::new_global().left(x).top(y))
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        let measured = e.area.height();
+                        if measured > 0.0 && (*height.peek() - measured).abs() > 0.5 {
+                            height.set(measured);
+                        }
+                    })
                     .child(GradientGeneratorCard {
                         appearance,
                         space_id: resolved_space_id,
@@ -126,7 +277,7 @@ impl Component for GradientGeneratorOverlay {
     }
 }
 
-/// Self-contained gradient generator panel rendered both inside [`GradientGeneratorOverlay`] and inline in the gallery.
+/// The panel itself, in [`GradientGeneratorOverlay`] and in the gallery.
 #[derive(Clone, PartialEq)]
 pub struct GradientGeneratorCard {
     pub appearance: SpaceAppearance,
@@ -157,242 +308,216 @@ impl GradientGeneratorCard {
 impl Component for GradientGeneratorCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let mut pad_area = use_state(|| (0.0f32, 0.0f32, PAD_DISPLAY_SIZE, PAD_DISPLAY_SIZE));
-        let mut dragging_primary = use_state(|| false);
-        let mut wave_area = use_state(|| (0.0f32, 0.0f32, 220.0f32, 44.0f32));
-        let mut dragging_wave = use_state(|| false);
-        let mut wave_hovered = use_state(|| false);
-        let mut dial_area = use_state(|| (0.0f32, 0.0f32, DIAL_SIZE, DIAL_SIZE));
-        let mut dragging_dial = use_state(|| false);
-        let mut dial_dragged = use_state(|| false);
-        let mut dial_hovered = use_state(|| false);
-        let mut local_page = use_state(|| 0usize);
-        let mut custom_hex_draft = use_state(String::new);
-        let mut custom_colors = use_state(Vec::<(u8, u8, u8)>::new);
-        let mut show_custom_hex = use_state(|| false);
-        let custom_hex_a11y = use_hook(AccessibilityId::new_unique);
+        let draft = self
+            .editing
+            .filter(|_| self.for_draft)
+            .map(|editing| editing.draft_appearance);
+        // The tiles are a component of their own, so they read the ink of the glass they lie on.
+        surface_glass(TILE_RADIUS + PANEL_PADDING).child(PickerTiles {
+            appearance: self.appearance.clone(),
+            target: Target {
+                core,
+                space_id: self.space_id,
+                draft,
+            },
+            shared_page: self.editing.map(|editing| editing.preset_page),
+        })
+    }
 
-        // GRD-05: Wave thumb hover scale (1.0 -> 1.1 over 500ms) and texture dial handle hover length (10px -> 14px).
-        let wave_thumb_anim =
-            use_animation_with_dependencies(&(wave_hovered() || dragging_wave()), move |conf, active| {
-                conf.on_creation(OnCreation::Finish);
-                conf.on_change(OnChange::Rerun);
-                let (from, to) = if *active { (1.0, 1.1) } else { (1.1, 1.0) };
-                AnimNum::new(from, to)
-                    .duration(Duration::from_millis(500))
-                    .ease(Ease::Out)
-                    .function(Function::Quad)
-            });
-        let dial_handle_anim =
-            use_animation_with_dependencies(&(dial_hovered() || dragging_dial()), move |conf, active| {
-                conf.on_creation(OnCreation::Finish);
-                conf.on_change(OnChange::Rerun);
-                let (from, to) = if *active { (10.0, 14.0) } else { (14.0, 10.0) };
-                AnimNum::new(from, to)
-                    .duration(Duration::from_millis(100))
-                    .ease(Ease::Out)
-                    .function(Function::Quad)
-            });
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
 
-        let appearance = self.appearance.clone();
-        let space_id = self.space_id;
-        let for_draft = self.for_draft;
-        let editing = self.editing;
+/// What the panel holds.
+#[derive(Clone, PartialEq)]
+struct PickerTiles {
+    appearance: SpaceAppearance,
+    target: Target,
+    /// The page of ready-made colours, where it outlives the panel.
+    shared_page: Option<State<usize>>,
+}
 
-        let active_page = editing
-            .map(|e| *e.preset_page.read())
-            .unwrap_or_else(|| *local_page.read())
-            .min(GRADIENT_PRESET_PAGES.len().saturating_sub(1));
+impl Component for PickerTiles {
+    fn render(&self) -> impl IntoElement {
+        let mut custom_open = use_state(|| false);
+        let own_page = use_state(|| 0usize);
 
-        let commit_appearance = {
-            let core = core.clone();
-            move |next: SpaceAppearance| {
-                if for_draft && let Some(ed) = editing {
-                    let mut draft = ed.draft_appearance;
-                    draft.set(next);
-                } else {
-                    core.invoke_or_log(Command::SpaceAppearanceSet {
-                        space_id,
-                        appearance: next,
-                    });
-                }
-            }
-        };
+        let now = &self.appearance;
+        let target = &self.target;
+        let dots = now.dots.len();
 
-        let is_dark = theme.scheme == ResolvedScheme::Dark;
-        let (_panel_bg, _panel_border, pad_bg, dot_grid_sk, text_color, muted_icon) = if is_dark {
-            (
-                Color::from_rgb(30, 30, 32),
-                Rgba::from_rgb_alpha(255, 255, 255, 0.12).to_color(),
-                Color::from_rgb(38, 38, 41),
-                SkColor::from_argb(26, 255, 255, 255),
-                Color::from_argb(240, 255, 255, 255),
-                Color::from_argb(175, 255, 255, 255),
-            )
-        } else {
-            (
-                Color::from_rgb(242, 242, 244),
-                Rgba::from_rgb_alpha(0, 0, 0, 0.14).to_color(),
-                Color::from_rgb(225, 225, 228),
-                SkColor::from_argb(36, 0, 0, 0),
-                Color::from_argb(235, 20, 22, 28),
-                Color::from_argb(170, 20, 22, 28),
-            )
-        };
-
-        let current_scheme_btn = match appearance.scheme {
-            SpaceColorScheme::Auto => {
-                // Show the active resolved scheme highlight when window is explicitly light/dark or Auto when System.
-                match core.model().read().theme.scheme {
-                    zendia_browser_core::model::ThemeScheme::System => SpaceColorScheme::Auto,
-                    zendia_browser_core::model::ThemeScheme::Light => SpaceColorScheme::Light,
-                    zendia_browser_core::model::ThemeScheme::Dark => SpaceColorScheme::Dark,
-                }
-            }
+        // The scheme in use, where the space follows the window's.
+        let scheme = match now.scheme {
+            SpaceColorScheme::Auto => match target.core.model().read().theme.scheme {
+                ThemeScheme::System => SpaceColorScheme::Auto,
+                ThemeScheme::Light => SpaceColorScheme::Light,
+                ThemeScheme::Dark => SpaceColorScheme::Dark,
+            },
             explicit => explicit,
         };
-
-        let dot_grid_cb = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_pad_dot_grid(canvas, ctx.size.width, ctx.size.height, dot_grid_sk);
-            }
-        });
-
-        // Scheme toggle bar (Auto / Light / Dark) at top of color pad.
-        let scheme_bar = rect()
-            .position(Position::new_absolute().top(14.0).left(0.0))
-            .width(Size::percent(100.0))
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::center())
-            .spacing(6.0)
-            .children(SpaceColorScheme::ALL.into_iter().map(|scheme_opt| {
-                let icon = match scheme_opt {
+        let schemes = SpaceColorScheme::ALL.into_iter().map(|option| {
+            let (target, now) = (target.clone(), now.clone());
+            WheelButton {
+                icon: match option {
                     SpaceColorScheme::Auto => "auto-appearance",
                     SpaceColorScheme::Light => "light",
                     SpaceColorScheme::Dark => "dark",
-                };
-                let scheme_core = core.clone();
-                let scheme_app = appearance.clone();
-                let commit = commit_appearance.clone();
-                PadActionButton {
-                    icon: icon.to_string(),
-                    alt: format!("{} color scheme", scheme_opt.label()),
-                    active: current_scheme_btn == scheme_opt,
-                    disabled: false,
-                    custom_harmony_icon: false,
-                    on_press: EventHandler::new(move |_| {
-                        if for_draft {
-                            let mut next = scheme_app.clone();
-                            next.scheme = scheme_opt;
-                            commit(next);
-                            scheme_core.invoke_or_log(Command::ThemeSet {
-                                scheme: Some(scheme_opt.to_theme_scheme()),
-                                overrides: None,
-                            });
-                        } else {
-                            scheme_core.invoke_or_log(Command::SpaceAppearanceSetScheme {
-                                space_id,
-                                scheme: scheme_opt,
-                            });
-                        }
-                    }),
-                    key: DiffKey::from(&scheme_opt.as_str()),
-                }
-                .into_element()
-            }));
-
-        // Color action bar (+, -, harmony) at bottom of color pad.
-        let dot_count = appearance.dots.len();
-        let add_app = appearance.clone();
-        let add_commit = commit_appearance.clone();
-        let remove_app = appearance.clone();
-        let remove_commit = commit_appearance.clone();
-        let harmony_app = appearance.clone();
-        let harmony_commit = commit_appearance.clone();
-        let harmony_core = core.clone();
-
-        let actions_bar = rect()
-            .position(Position::new_absolute().bottom(12.0).left(0.0))
-            .width(Size::percent(100.0))
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::center())
-            .spacing(6.0)
-            .child(PadActionButton {
-                icon: "add".to_string(),
-                alt: "Add color dot".to_string(),
-                active: false,
-                disabled: dot_count == 0 || dot_count >= MAX_GRADIENT_DOTS,
-                custom_harmony_icon: false,
-                on_press: EventHandler::new(move |_| {
-                    let mut next = add_app.clone();
-                    next.add_dot(None);
-                    add_commit(next);
-                }),
-                key: DiffKey::from(&"grad-add"),
-            })
-            .child(PadActionButton {
-                icon: "zoom-out".to_string(),
-                alt: "Remove color dot".to_string(),
-                active: false,
-                disabled: dot_count == 0,
-                custom_harmony_icon: false,
-                on_press: EventHandler::new(move |_| {
-                    let mut next = remove_app.clone();
-                    next.remove_dot(None);
-                    remove_commit(next);
-                }),
-                key: DiffKey::from(&"grad-remove"),
-            })
-            .child(PadActionButton {
-                icon: "palette".to_string(),
-                alt: format!("Cycle color harmony ({})", appearance.harmony.label()),
-                active: false,
-                disabled: dot_count < 2,
-                custom_harmony_icon: true,
-                on_press: EventHandler::new(move |_| {
-                    if for_draft {
-                        let mut next = harmony_app.clone();
-                        next.cycle_harmony();
-                        harmony_commit(next);
-                    } else {
-                        harmony_core.invoke_or_log(Command::SpaceAppearanceCycleHarmony { space_id });
-                    }
-                }),
-                key: DiffKey::from(&"grad-harmony"),
-            })
-            .child(PadActionButton {
-                icon: "code".to_string(),
-                alt: "Toggle custom hex color input".to_string(),
-                active: show_custom_hex(),
+                },
+                name: format!("{} color scheme", option.label()),
+                chosen: Some(scheme == option),
                 disabled: false,
-                custom_harmony_icon: false,
-                on_press: EventHandler::new(move |_| {
-                    let next = !*show_custom_hex.peek();
-                    show_custom_hex.set(next);
-                }),
-                key: DiffKey::from(&"grad-custom-hex"),
-            });
+                on_press: EventHandler::new(move |_| target.set_scheme(&now, option)),
+            }
+            .into_element()
+        });
 
-        // Dots placed on the color pad.
-        let is_dragging_primary = dragging_primary();
-        let dot_elements: Vec<Element> = appearance
+        let edit = |change: fn(&mut SpaceAppearance)| {
+            let (target, now) = (target.clone(), now.clone());
+            EventHandler::new(move |_| {
+                let mut next = now.clone();
+                change(&mut next);
+                target.set(next);
+            })
+        };
+        let harmony = {
+            let (target, now) = (target.clone(), now.clone());
+            EventHandler::new(move |_| target.cycle_harmony(&now))
+        };
+        let actions = [
+            WheelButton {
+                icon: "add-color",
+                name: "Add color dot".to_string(),
+                chosen: None,
+                disabled: dots == 0 || dots >= MAX_GRADIENT_DOTS,
+                on_press: edit(|next| next.add_dot(None)),
+            },
+            WheelButton {
+                icon: "remove-color",
+                name: "Remove color dot".to_string(),
+                chosen: None,
+                disabled: dots == 0,
+                on_press: edit(|next| next.remove_dot(None)),
+            },
+            WheelButton {
+                icon: "harmony",
+                name: format!("Cycle color harmony ({})", now.harmony.label()),
+                chosen: None,
+                disabled: dots < 2,
+                on_press: harmony,
+            },
+            WheelButton {
+                icon: "code",
+                name: "Toggle custom hex color input".to_string(),
+                chosen: Some(custom_open()),
+                disabled: false,
+                on_press: EventHandler::new(move |_| custom_open.toggle()),
+            },
+        ];
+        let column = |buttons: Vec<Element>| {
+            rect()
+                .width(Size::flex(1.0))
+                .height(Size::px(WHEEL))
+                .center()
+                .spacing(12.0)
+                .children(buttons)
+        };
+
+        rect()
+            .a11y_role(AccessibilityRole::Dialog)
+            .a11y_alt("Space theme gradient generator")
+            .width(Size::px(GRADIENT_PANEL_WIDTH))
+            .padding(Gaps::new_all(PANEL_PADDING))
+            .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .spacing(TILE_GAP)
+                    .child(
+                        Tile::new().padding(Gaps::new(14.0, 0.0, 14.0, 0.0)).child(
+                            rect()
+                                .width(Size::fill())
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .child(column(schemes.collect()))
+                                .child(ColourWheel {
+                                    appearance: now.clone(),
+                                    target: target.clone(),
+                                })
+                                .child(column(actions.map(IntoElement::into_element).to_vec())),
+                        ),
+                    )
+                    .child(Presets {
+                        appearance: now.clone(),
+                        target: target.clone(),
+                        page: self.shared_page.unwrap_or(own_page),
+                    })
+                    .child(Strengths {
+                        appearance: now.clone(),
+                        target: target.clone(),
+                    }),
+            )
+            // Under the rest, with its gap: it has no height while it is closed.
+            .child(
+                Reveal::new(custom_open()).child(
+                    rect()
+                        .width(Size::px(INNER_WIDTH))
+                        .padding(Gaps::new(TILE_GAP, 0.0, 0.0, 0.0))
+                        .child(CustomColours {
+                            appearance: now.clone(),
+                            target: target.clone(),
+                        }),
+                ),
+            )
+    }
+}
+
+/// The wheel of every colour a dot can have, and the dots. A press puts the first dot there, or moves it there.
+#[derive(Clone, PartialEq)]
+struct ColourWheel {
+    appearance: SpaceAppearance,
+    target: Target,
+}
+
+impl Component for ColourWheel {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let mut origin = use_state(|| (0.0f32, 0.0f32));
+        let mut dragging = use_state(|| false);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+
+        // The colours are those of the first dot: a preset may keep to one lightness, or to greys.
+        let (mode, lightness) = self
+            .appearance
+            .dots
+            .first()
+            .map_or((DotColorMode::Standard, 50.0), |dot| (dot.mode, dot.lightness));
+        let wheel = use_wheel_image(mode, lightness);
+        let painter = RenderCallback::new(move |ctx| {
+            if let (RenderTarget::Background { canvas, .. }, Some(wheel)) = (&mut ctx.target, &wheel) {
+                paint_wheel(canvas, ctx.size.width, wheel);
+            }
+        });
+
+        let is_dragging = dragging();
+        let dots: Vec<Element> = self
+            .appearance
             .dots
             .iter()
             .map(|dot| {
-                let remove_dot_app = appearance.clone();
-                let remove_dot_commit = commit_appearance.clone();
-                let dot_id = dot.id;
+                let (target, now, id) = (self.target.clone(), self.appearance.clone(), dot.id);
                 PadColorDot {
                     dot: dot.clone(),
-                    is_dragging: is_dragging_primary && dot.is_primary,
-                    on_drag_start: EventHandler::new(move |_| {
-                        dragging_primary.set(true);
+                    is_dragging: is_dragging && dot.is_primary,
+                    on_drag_start: EventHandler::new(move |()| {
+                        a11y_id.request_focus();
+                        dragging.set(true);
                     }),
                     on_remove: EventHandler::new(move |_| {
-                        let mut next = remove_dot_app.clone();
-                        next.remove_dot(Some(dot_id));
-                        remove_dot_commit(next);
+                        let mut next = now.clone();
+                        next.remove_dot(Some(id));
+                        target.set(next);
                     }),
                     key: DiffKey::from(&dot.id),
                 }
@@ -400,69 +525,75 @@ impl Component for GradientGeneratorCard {
             })
             .collect();
 
-        let pad_click_app = appearance.clone();
-        let pad_click_commit = commit_appearance.clone();
-        let pad_move_app = appearance.clone();
-        let pad_move_commit = commit_appearance.clone();
+        // From the pointer to where a dot is kept.
+        let place = move |e: &Event<PointerEventData>| {
+            let (left, top) = *origin.peek();
+            (
+                (e.global_location().x as f32 - left) / WHEEL_SCALE,
+                (e.global_location().y as f32 - top) / WHEEL_SCALE,
+            )
+        };
+        let put = {
+            let (target, now) = (self.target.clone(), self.appearance.clone());
+            move |x: f32, y: f32| {
+                let mut next = now.clone();
+                if next.dots.is_empty() {
+                    next.add_dot(Some((x, y)));
+                } else {
+                    next.move_primary_dot(x, y);
+                }
+                target.set(next);
+            }
+        };
+        let put_moved = put.clone();
+        let put_key = put.clone();
+        let primary = self.appearance.dots.first().map(|dot| (dot.x, dot.y));
 
-        let color_pad = rect()
+        rect()
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
             .a11y_role(AccessibilityRole::Group)
             .a11y_alt("Gradient color pad")
-            .width(Size::px(PAD_DISPLAY_SIZE))
-            .height(Size::px(PAD_DISPLAY_SIZE))
-            .corner_radius(CornerRadius::new_all(4.0))
-            .overflow(Overflow::Clip)
-            .background(pad_bg)
+            .width(Size::px(WHEEL))
+            .height(Size::px(WHEEL))
+            .corner_radius(CornerRadius::new_all(WHEEL / 2.0))
+            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
             .on_sized(move |e: Event<SizedEventData>| {
-                let next = (
-                    e.area.min_x(),
-                    e.area.min_y(),
-                    e.area.width().max(1.0),
-                    e.area.height().max(1.0),
-                );
-                if *pad_area.peek() != next {
-                    pad_area.set(next);
-                }
+                origin.set_if_modified((e.area.min_x(), e.area.min_y()));
             })
             .on_pointer_down(move |e: Event<PointerEventData>| {
                 if e.button() != Some(MouseButton::Left) {
                     return;
                 }
                 e.stop_propagation();
-                let (x0, y0, w, h) = *pad_area.peek();
-                let local_x = (e.global_location().x as f32 - x0).clamp(0.0, w);
-                let local_y = (e.global_location().y as f32 - y0).clamp(0.0, h);
-                // Ignore clicks on the top/bottom button strips.
-                if local_y < 48.0 || local_y > h - 46.0 {
+                let (x, y) = place(&e);
+                let middle = PAD_COORD_SIZE / 2.0;
+                if (x - middle).hypot(y - middle) > middle {
                     return;
                 }
-                let coord_x = (local_x / w) * PAD_COORD_SIZE;
-                let coord_y = (local_y / h) * PAD_COORD_SIZE;
-                let mut next = pad_click_app.clone();
-                if next.dots.is_empty() {
-                    next.add_dot(Some((coord_x, coord_y)));
-                } else {
-                    next.move_primary_dot(coord_x, coord_y);
-                }
-                pad_click_commit(next);
-                dragging_primary.set(true);
+                // The arrow keys go on from here.
+                a11y_id.request_focus();
+                put(x, y);
+                dragging.set(true);
             })
             .on_global_pointer_move(move |e: Event<PointerEventData>| {
-                if !*dragging_primary.peek() {
-                    return;
+                if *dragging.peek() {
+                    let (x, y) = place(&e);
+                    put_moved(x, y);
                 }
-                let (x0, y0, w, h) = *pad_area.peek();
-                let local_x = (e.global_location().x as f32 - x0).clamp(0.0, w);
-                let local_y = (e.global_location().y as f32 - y0).clamp(0.0, h);
-                let coord_x = (local_x / w) * PAD_COORD_SIZE;
-                let coord_y = (local_y / h) * PAD_COORD_SIZE;
-                let mut next = pad_move_app.clone();
-                next.move_primary_dot(coord_x, coord_y);
-                pad_move_commit(next);
             })
-            .on_global_pointer_up(move |_| {
-                if *dragging_primary.peek() {
-                    dragging_primary.set(false);
+            .on_global_pointer_up(move |_| dragging.set_if_modified(false))
+            .on_key_down(move |e: Event<KeyboardEventData>| {
+                let (across, down) = match e.key {
+                    Key::Named(NamedKey::ArrowLeft) => (-DOT_STEP, 0.0),
+                    Key::Named(NamedKey::ArrowRight) => (DOT_STEP, 0.0),
+                    Key::Named(NamedKey::ArrowUp) => (0.0, -DOT_STEP),
+                    Key::Named(NamedKey::ArrowDown) => (0.0, DOT_STEP),
+                    _ => return,
+                };
+                e.stop_propagation();
+                if let Some((x, y)) = primary {
+                    put_key(x + across, y + down);
                 }
             })
             .child(
@@ -470,596 +601,469 @@ impl Component for GradientGeneratorCard {
                     .position(Position::new_absolute().left(0.0).top(0.0))
                     .width(Size::percent(100.0))
                     .height(Size::percent(100.0))
-                    .background(Fill::Callback(dot_grid_cb)),
+                    .background(Fill::Callback(painter)),
             )
-            .maybe_child(appearance.dots.is_empty().then(|| {
+            .children(dots)
+            .maybe_child(self.appearance.dots.is_empty().then(|| {
+                // A plate of its own: the words would not read on every colour of the wheel.
                 rect()
                     .position(Position::new_absolute().left(0.0).top(0.0))
+                    .interactive(false)
                     .width(Size::percent(100.0))
                     .height(Size::percent(100.0))
                     .center()
                     .child(
-                        label()
-                            .text("Click to add a color")
-                            .font_size(13.0)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(text_color),
+                        rect()
+                            .padding(Gaps::new(7.0, 13.0, 7.0, 13.0))
+                            .corner_radius(CornerRadius::new_all(16.0))
+                            .background(Color::from_argb(190, 18, 20, 28))
+                            .child(
+                                label()
+                                    .text("Click to add a color")
+                                    .font_size(12.5)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .max_lines(1)
+                                    .color(Color::WHITE),
+                            ),
                     )
             }))
-            .children(dot_elements)
-            .child(scheme_bar)
-            .child(actions_bar);
+    }
+}
 
-        // Preset color swatches row with < and > arrows.
-        let page_count = GRADIENT_PRESET_PAGES.len();
-        let current_presets = GRADIENT_PRESET_PAGES[active_page].presets;
+/// The wheel's picture, painted again only when its colours are other ones.
+fn use_wheel_image(mode: DotColorMode, lightness: f32) -> Option<Image> {
+    type Painted = Option<((DotColorMode, i32), Option<Image>)>;
+    let painted = use_hook(|| Rc::new(RefCell::new(None::<((DotColorMode, i32), Option<Image>)>)));
+    // Only one of the ways to colour a dot keeps to a lightness.
+    let fixed = match mode {
+        DotColorMode::ExplicitLightness => lightness.round() as i32,
+        _ => 0,
+    };
+    let mut painted: std::cell::RefMut<'_, Painted> = painted.borrow_mut();
+    match painted.as_ref() {
+        Some((of, image)) if *of == (mode, fixed) => image.clone(),
+        _ => {
+            let side = WHEEL as usize;
+            let image = image_from_premul(side, side, &wheel_pixels(side, mode, fixed as f32));
+            *painted = Some(((mode, fixed), image.clone()));
+            image
+        }
+    }
+}
 
-        let prev_disabled = active_page == 0;
-        let next_disabled = active_page + 1 >= page_count;
+/// `side` by `side` pixels, each the colour a dot has there.
+fn wheel_pixels(side: usize, mode: DotColorMode, lightness: f32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(side * side * 4);
+    for row in 0..side {
+        for column in 0..side {
+            let ((r, g, b), _) =
+                color_from_pad_position(column as f32 + 0.5, row as f32 + 0.5, side as f32, mode, lightness);
+            pixels.extend([r, g, b, 255]);
+        }
+    }
+    pixels
+}
 
-        let swatches_row = rect()
-            .width(Size::px(PAD_DISPLAY_SIZE))
-            .height(Size::px(32.0))
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .on_wheel(move |e: Event<WheelEventData>| {
-                // GRD-02: Scroll-wheel / horizontal swipe over preset swatches cycles preset pages.
-                let delta = if e.delta_x.abs() >= e.delta_y.abs() {
-                    e.delta_x
-                } else {
-                    e.delta_y
-                };
-                if delta.abs() < 0.15 {
-                    return;
-                }
-                e.stop_propagation();
-                let next = if delta < 0.0 {
-                    (active_page + 1).min(page_count.saturating_sub(1))
-                } else {
-                    active_page.saturating_sub(1)
-                };
-                if next != active_page {
-                    if let Some(ed) = editing {
-                        let mut p = ed.preset_page;
-                        p.set(next);
-                    } else {
-                        local_page.set(next);
-                    }
-                }
-            })
-            .child(PageArrowButton {
-                is_left: true,
-                disabled: prev_disabled,
-                color: muted_icon,
-                on_press: EventHandler::new(move |_| {
-                    if active_page > 0 {
-                        let next = active_page - 1;
-                        if let Some(ed) = editing {
-                            let mut p = ed.preset_page;
-                            p.set(next);
-                        } else {
-                            local_page.set(next);
-                        }
-                    }
-                }),
-                key: DiffKey::from(&"preset-prev"),
-            })
-            .child(
-                rect()
-                    .width(Size::flex(1.0))
-                    .padding(Gaps::new(0.0, 4.0, 0.0, 4.0))
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .main_align(Alignment::SpaceBetween)
-                    .children(current_presets.iter().enumerate().map(|(idx, preset)| {
-                        let is_selected = appearance.preset == Some((active_page, idx));
-                        let preset_core = core.clone();
-                        let preset_app = appearance.clone();
-                        let preset_commit = commit_appearance.clone();
-                        PresetSwatch {
-                            preset: *preset,
-                            selected: is_selected,
-                            page: active_page,
-                            index: idx,
-                            on_press: EventHandler::new(move |_| {
-                                if for_draft {
-                                    if let Some(mut next) = SpaceAppearance::from_preset(active_page, idx) {
-                                        next.opacity = preset_app.opacity;
-                                        next.texture_kind = preset_app.texture_kind;
-                                        next.texture_amount = preset_app.texture_amount;
-                                        next.scheme = preset_app.scheme;
-                                        next.profile = preset_app.profile.clone();
-                                        preset_commit(next);
-                                    }
-                                } else {
-                                    preset_core.invoke_or_log(Command::SpaceAppearanceApplyPreset {
-                                        space_id,
-                                        page: active_page,
-                                        index: idx,
-                                    });
-                                }
-                            }),
-                            key: DiffKey::from(&(active_page * 32 + idx)),
-                        }
-                        .into_element()
-                    })),
-            )
-            .child(PageArrowButton {
-                is_left: false,
-                disabled: next_disabled,
-                color: muted_icon,
-                on_press: EventHandler::new(move |_| {
-                    if active_page + 1 < page_count {
-                        let next = active_page + 1;
-                        if let Some(ed) = editing {
-                            let mut p = ed.preset_page;
-                            p.set(next);
-                        } else {
-                            local_page.set(next);
-                        }
-                    }
-                }),
-                key: DiffKey::from(&"preset-next"),
-            });
+/// Ready-made colours, a page at a time. The wheel of a mouse, or a swipe, turns the pages.
+#[derive(Clone, PartialEq)]
+struct Presets {
+    appearance: SpaceAppearance,
+    target: Target,
+    page: State<usize>,
+}
 
-        // Wave opacity slider (left) + Texture rotary dial (right).
-        let is_default_empty = appearance.dots.is_empty();
-        let wave_intensity = if is_default_empty {
-            1.0
-        } else {
-            layer_intensity(appearance.opacity)
-        };
-        let thumb_scale = wave_thumb_anim.get().value();
-        let wave_cb = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_wave_slider(
-                    canvas,
-                    ctx.size.width,
-                    ctx.size.height,
-                    wave_intensity,
-                    is_dark,
-                    !is_default_empty,
-                    thumb_scale,
-                );
+impl Component for Presets {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let reduce_motion = use_glass_appearance().reduce_motion;
+        let mut page = self.page;
+        let last = GRADIENT_PRESET_PAGES.len() - 1;
+        let shown = (*page.read()).min(last);
+
+        // A new page comes in from the side it was on.
+        let mut slide = use_spring_spec(0.0, feel::MOVE);
+        let mut before = use_state(|| shown);
+        if *before.peek() != shown {
+            let from = if shown > *before.peek() { 1.0 } else { -1.0 };
+            before.set(shown);
+            if !reduce_motion {
+                slide.set(from * 26.0, true, None);
+                slide.set(0.0, false, None);
             }
-        });
+        }
 
-        let commit_opacity = {
-            let core = core.clone();
-            let app = appearance.clone();
-            let commit = commit_appearance.clone();
-            move |opacity: f32| {
-                let clamped = opacity.clamp(MIN_GRADIENT_OPACITY, MAX_GRADIENT_OPACITY);
-                if for_draft {
-                    let mut next = app.clone();
-                    next.set_opacity(clamped);
-                    commit(next);
-                } else {
-                    core.invoke_or_log(Command::SpaceAppearanceSetOpacity {
-                        space_id,
-                        opacity: clamped,
-                    });
-                }
-            }
-        };
-        let key_opacity = commit_opacity.clone();
-        let current_opacity = appearance.opacity;
-        let update_opacity_from_x = move |global_x: f32| {
-            let (x0, _, w, _) = *wave_area.peek();
-            let frac = ((global_x - x0 - 10.0) / (w - 20.0).max(1.0)).clamp(0.0, 1.0);
-            let opacity = MIN_GRADIENT_OPACITY + frac * (MAX_GRADIENT_OPACITY - MIN_GRADIENT_OPACITY);
-            commit_opacity(opacity);
-        };
-        let wave_down = update_opacity_from_x.clone();
-        let wave_move = update_opacity_from_x;
-
-        let wave_slider = rect()
-            .a11y_focusable(!is_default_empty)
-            .a11y_role(AccessibilityRole::Slider)
-            .a11y_alt("Gradient opacity")
-            .width(Size::flex(1.0))
-            .height(Size::px(50.0))
-            .background(Fill::Callback(wave_cb))
-            .cursor(if is_default_empty {
-                CursorIcon::Default
+        let mut turn = move |forward: bool| {
+            let now = (*page.peek()).min(last);
+            page.set_if_modified(if forward {
+                (now + 1).min(last)
             } else {
-                CursorIcon::Pointer
-            })
-            .on_sized(move |e: Event<SizedEventData>| {
-                let next = (
-                    e.area.min_x(),
-                    e.area.min_y(),
-                    e.area.width().max(1.0),
-                    e.area.height().max(1.0),
-                );
-                if *wave_area.peek() != next {
-                    wave_area.set(next);
-                }
-            })
-            .on_pointer_over(move |_| wave_hovered.set_if_modified(true))
-            .on_pointer_out(move |_| wave_hovered.set_if_modified(false))
-            .on_pointer_down(move |e: Event<PointerEventData>| {
-                if is_default_empty || e.button() != Some(MouseButton::Left) {
-                    return;
-                }
-                e.stop_propagation();
-                dragging_wave.set(true);
-                wave_down(e.global_location().x as f32);
-            })
-            .on_global_pointer_move(move |e: Event<PointerEventData>| {
-                if *dragging_wave.peek() {
-                    wave_move(e.global_location().x as f32);
-                }
-            })
-            .on_global_pointer_up(move |_| {
-                if *dragging_wave.peek() {
-                    dragging_wave.set(false);
-                }
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                if is_default_empty {
-                    return;
-                }
-                // GRD-04: Keyboard Arrow/Home/End control on Wave Slider.
-                let next = match e.key {
-                    Key::Named(NamedKey::ArrowRight) | Key::Named(NamedKey::ArrowUp) => Some(current_opacity + 0.05),
-                    Key::Named(NamedKey::ArrowLeft) | Key::Named(NamedKey::ArrowDown) => Some(current_opacity - 0.05),
-                    Key::Named(NamedKey::Home) => Some(MIN_GRADIENT_OPACITY),
-                    Key::Named(NamedKey::End) => Some(MAX_GRADIENT_OPACITY),
-                    _ => None,
-                };
-                if let Some(op) = next {
-                    e.stop_propagation();
-                    key_opacity(op);
-                }
+                now.saturating_sub(1)
             });
-
-        let tex_kind = appearance.texture_kind;
-        let tex_amount = appearance.texture_amount;
-        let handle_len = dial_handle_anim.get().value();
-        let dial_cb = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_texture_dial(
-                    canvas,
-                    ctx.size.width,
-                    ctx.size.height,
-                    tex_kind,
-                    tex_amount,
-                    is_dark,
-                    handle_len,
-                );
-            }
-        });
-
-        let dial_move_core = core.clone();
-        let dial_move_app = appearance.clone();
-        let dial_move_commit = commit_appearance.clone();
-        let dial_click_core = core.clone();
-        let dial_click_app = appearance.clone();
-        let dial_click_commit = commit_appearance.clone();
-        let dial_wheel_core = core.clone();
-        let dial_wheel_app = appearance.clone();
-        let dial_wheel_commit = commit_appearance.clone();
-        let dial_key_core = core.clone();
-        let dial_key_app = appearance.clone();
-        let dial_key_commit = commit_appearance.clone();
-
-        let texture_dial = rect()
-            .a11y_focusable(true)
-            .a11y_role(AccessibilityRole::Slider)
-            .a11y_alt(format!(
-                "Texture style {} at {}%",
-                tex_kind.label(),
-                (tex_amount * 100.0).round() as u32
-            ))
-            .width(Size::px(DIAL_SIZE))
-            .height(Size::px(DIAL_SIZE))
-            .background(Fill::Callback(dial_cb))
-            .cursor(CursorIcon::Pointer)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let next = (
-                    e.area.min_x(),
-                    e.area.min_y(),
-                    e.area.width().max(1.0),
-                    e.area.height().max(1.0),
-                );
-                if *dial_area.peek() != next {
-                    dial_area.set(next);
-                }
-            })
-            .on_pointer_over(move |_| dial_hovered.set_if_modified(true))
-            .on_pointer_out(move |_| dial_hovered.set_if_modified(false))
-            .on_pointer_down(move |e: Event<PointerEventData>| {
-                if e.button() != Some(MouseButton::Left) {
-                    return;
-                }
-                e.stop_propagation();
-                dragging_dial.set(true);
-                dial_dragged.set(false);
-            })
-            .on_global_pointer_move(move |e: Event<PointerEventData>| {
-                if !*dragging_dial.peek() {
-                    return;
-                }
-                dial_dragged.set_if_modified(true);
-                let (x0, y0, w, h) = *dial_area.peek();
-                let dx = e.global_location().x as f32 - (x0 + w * 0.5);
-                let dy = e.global_location().y as f32 - (y0 + h * 0.5);
-                let amount = texture_amount_from_dial_point(dx, dy);
-                let kind = if amount > 0.0 && tex_kind == TextureKind::None {
-                    TextureKind::Grain
-                } else {
-                    tex_kind
-                };
-                if for_draft {
-                    let mut next = dial_move_app.clone();
-                    next.set_texture(kind, amount);
-                    dial_move_commit(next);
-                } else {
-                    dial_move_core.invoke_or_log(Command::SpaceAppearanceSetTexture { space_id, kind, amount });
-                }
-            })
-            .on_global_pointer_up(move |_| {
-                if *dragging_dial.peek() {
-                    let was_drag = *dial_dragged.peek();
-                    dragging_dial.set(false);
-                    dial_dragged.set(false);
-                    if !was_drag {
-                        let mut next = dial_click_app.clone();
-                        next.cycle_texture(true);
-                        if for_draft {
-                            dial_click_commit(next);
-                        } else {
-                            dial_click_core.invoke_or_log(Command::SpaceAppearanceSetTexture {
-                                space_id,
-                                kind: next.texture_kind,
-                                amount: next.texture_amount,
-                            });
-                        }
-                    }
-                }
-            })
-            .on_wheel(move |e: Event<WheelEventData>| {
-                // GRD-02: Horizontal wheel cycles TextureKind; vertical wheel steps texture amount by ±1/16.
-                e.stop_propagation();
-                let mut next = dial_wheel_app.clone();
-                if e.delta_x.abs() >= e.delta_y.abs() && e.delta_x.abs() >= 0.15 {
-                    next.cycle_texture(e.delta_x < 0.0);
-                } else if e.delta_y.abs() >= 0.15 {
-                    let step = 1.0 / TEXTURE_DIAL_STEPS as f32;
-                    let next_amt = (next.texture_amount + if e.delta_y > 0.0 { step } else { -step }).clamp(0.0, 1.0);
-                    let kind = if next_amt > 0.0 && next.texture_kind == TextureKind::None {
-                        TextureKind::Grain
-                    } else {
-                        next.texture_kind
-                    };
-                    next.set_texture(kind, next_amt);
-                } else {
-                    return;
-                }
-                if for_draft {
-                    dial_wheel_commit(next);
-                } else {
-                    dial_wheel_core.invoke_or_log(Command::SpaceAppearanceSetTexture {
-                        space_id,
-                        kind: next.texture_kind,
-                        amount: next.texture_amount,
-                    });
-                }
-            })
-            .on_key_down(move |e: Event<KeyboardEventData>| {
-                // GRD-04: Keyboard Arrow/Home/End/Space/Enter control on Texture Dial.
-                let step = 1.0 / TEXTURE_DIAL_STEPS as f32;
-                let mut next = dial_key_app.clone();
-                let handled = match &e.key {
-                    Key::Named(NamedKey::ArrowRight) | Key::Named(NamedKey::ArrowUp) => {
-                        let amt = (next.texture_amount + step).clamp(0.0, 1.0);
-                        let kind = if amt > 0.0 && next.texture_kind == TextureKind::None {
-                            TextureKind::Grain
-                        } else {
-                            next.texture_kind
-                        };
-                        next.set_texture(kind, amt);
-                        true
-                    }
-                    Key::Named(NamedKey::ArrowLeft) | Key::Named(NamedKey::ArrowDown) => {
-                        let amt = (next.texture_amount - step).clamp(0.0, 1.0);
-                        next.set_texture(next.texture_kind, amt);
-                        true
-                    }
-                    Key::Named(NamedKey::Home) => {
-                        next.set_texture(next.texture_kind, 0.0);
-                        true
-                    }
-                    Key::Named(NamedKey::End) => {
-                        let kind = if next.texture_kind == TextureKind::None {
-                            TextureKind::Grain
-                        } else {
-                            next.texture_kind
-                        };
-                        next.set_texture(kind, 1.0);
-                        true
-                    }
-                    Key::Named(NamedKey::Enter) => {
-                        next.cycle_texture(true);
-                        true
-                    }
-                    Key::Character(ch) if ch == " " => {
-                        next.cycle_texture(true);
-                        true
-                    }
-                    _ => false,
-                };
-                if handled {
-                    e.stop_propagation();
-                    if for_draft {
-                        dial_key_commit(next);
-                    } else {
-                        dial_key_core.invoke_or_log(Command::SpaceAppearanceSetTexture {
-                            space_id,
-                            kind: next.texture_kind,
-                            amount: next.texture_amount,
-                        });
-                    }
-                }
-            });
-
-        // GRD-03: Custom hex color input + removable custom color swatch chips.
-        let custom_apply_app = appearance.clone();
-        let custom_apply_commit = commit_appearance.clone();
-        let add_custom_color = move || {
-            let raw = custom_hex_draft.peek().clone();
-            let Some(rgb) = parse_custom_hex_color(&raw) else {
-                return;
-            };
-            let mut list = custom_colors.peek().clone();
-            if !list.contains(&rgb) {
-                list.push(rgb);
-                custom_colors.set(list);
-            }
-            custom_hex_draft.set(String::new());
-            let mut next = custom_apply_app.clone();
-            if next.dots.is_empty() {
-                next.add_dot(Some((180.0, 140.0)));
-            }
-            if let Some(first) = next.dots.first_mut() {
-                first.rgb = rgb;
-            }
-            custom_apply_commit(next);
         };
-        let mut add_on_submit = add_custom_color.clone();
-        let mut add_on_press = add_custom_color;
+        let mut turn_back = turn;
+        let mut turn_wheel = turn;
 
-        let custom_chips = custom_colors.read().clone();
-        let custom_color_section = rect()
-            .width(Size::px(PAD_DISPLAY_SIZE))
-            .spacing(6.0)
+        Tile::new()
+            .padding(Gaps::new(8.0, 12.0, 12.0, 12.0))
+            .spacing(8.0)
             .child(
                 rect()
                     .width(Size::fill())
-                    .height(Size::px(30.0))
-                    .padding(Gaps::new(0.0, 4.0, 0.0, 8.0))
-                    .spacing(6.0)
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
-                    .corner_radius(CornerRadius::new_all(7.0))
-                    .background(pad_bg)
+                    .spacing(4.0)
                     .child(
-                        TextField::new(custom_hex_draft)
-                            .a11y_id(custom_hex_a11y)
-                            .placeholder("Custom hex (#RRGGBB)")
+                        label()
                             .width(Size::flex(1.0))
-                            .color(text_color)
-                            .placeholder_color(muted_icon)
-                            .on_submit(move |_| add_on_submit()),
+                            .text(GRADIENT_PRESET_PAGES[shown].label)
+                            .font_size(13.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
+                            .color(theme.color(ThemeRole::Text)),
                     )
                     .child(
                         rect()
-                            .a11y_role(AccessibilityRole::Button)
-                            .a11y_alt("Add custom color")
-                            .width(Size::px(22.0))
-                            .height(Size::px(22.0))
-                            .corner_radius(CornerRadius::new_all(5.0))
-                            .background(if parse_custom_hex_color(&custom_hex_draft.read()).is_some() {
-                                theme.color(ThemeRole::Accent)
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .center()
-                            .cursor(CursorIcon::Pointer)
-                            .on_press(move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                add_on_press();
-                            })
-                            .child(Icon::new("add").size(IconSize::Regular).role(ThemeRole::Text)),
+                            .direction(Direction::Horizontal)
+                            .spacing(4.0)
+                            .padding(Gaps::new(0.0, 6.0, 0.0, 0.0))
+                            .children((0..=last).map(|index| {
+                                rect()
+                                    .width(Size::px(5.0))
+                                    .height(Size::px(5.0))
+                                    .corner_radius(CornerRadius::new_all(2.5))
+                                    .background(
+                                        theme
+                                            .rgba(ThemeRole::Text)
+                                            .with_alpha(if index == shown { 0.9 } else { 0.25 })
+                                            .to_color(),
+                                    )
+                                    .into_element()
+                            })),
+                    )
+                    .child(PageButton {
+                        forward: false,
+                        disabled: shown == 0,
+                        on_press: EventHandler::new(move |_| turn_back(false)),
+                    })
+                    .child(PageButton {
+                        forward: true,
+                        disabled: shown == last,
+                        on_press: EventHandler::new(move |_| turn(true)),
+                    }),
+            )
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(SWATCH))
+                    .offset_x(slide.value())
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .main_align(Alignment::SpaceBetween)
+                    .on_wheel(move |e: Event<WheelEventData>| {
+                        // GRD-02: the wheel or a sideways swipe over the swatches turns the page.
+                        let delta = if e.delta_x.abs() >= e.delta_y.abs() {
+                            e.delta_x
+                        } else {
+                            e.delta_y
+                        };
+                        if delta.abs() >= 0.15 {
+                            e.stop_propagation();
+                            turn_wheel(delta < 0.0);
+                        }
+                    })
+                    .children(
+                        GRADIENT_PRESET_PAGES[shown]
+                            .presets
+                            .iter()
+                            .enumerate()
+                            .map(|(index, preset)| {
+                                let (target, now) = (self.target.clone(), self.appearance.clone());
+                                PresetSwatch {
+                                    preset: *preset,
+                                    selected: now.preset == Some((shown, index)),
+                                    page: shown,
+                                    index,
+                                    on_press: EventHandler::new(move |_| target.apply_preset(&now, shown, index)),
+                                    key: DiffKey::from(&(shown * 32 + index)),
+                                }
+                                .into_element()
+                            }),
                     ),
             )
-            .maybe_child((!custom_chips.is_empty()).then(|| {
+    }
+}
+
+/// The texture to choose, and the sliders of how strong the colour and the texture are.
+#[derive(Clone, PartialEq)]
+struct Strengths {
+    appearance: SpaceAppearance,
+    target: Target,
+}
+
+impl Component for Strengths {
+    fn render(&self) -> impl IntoElement {
+        let now = &self.appearance;
+        let no_colour = now.dots.is_empty();
+
+        let share = |index: usize| index as f32 / (STRENGTH_STEPS - 1) as f32;
+        let strength = (layer_intensity(now.opacity) * (STRENGTH_STEPS - 1) as f32).round() as usize;
+        let set_strength = {
+            let (target, now) = (self.target.clone(), now.clone());
+            move |index: usize| {
+                let range = MAX_GRADIENT_OPACITY - MIN_GRADIENT_OPACITY;
+                target.set_opacity(&now, MIN_GRADIENT_OPACITY + range * share(index));
+            }
+        };
+        let wheel_strength = set_strength.clone();
+
+        let texture = (now.texture_amount * TEXTURE_STEPS as f32).round() as usize;
+        let set_texture = {
+            let (target, now) = (self.target.clone(), now.clone());
+            move |index: usize| target.set_texture_amount(&now, index as f32 / TEXTURE_STEPS as f32)
+        };
+        // GRD-02: over the textures, a swipe goes through them and the wheel sets how strong the texture is.
+        let wheel_texture = {
+            let (target, now, set_texture) = (self.target.clone(), now.clone(), set_texture.clone());
+            move |e: Event<WheelEventData>| {
+                e.stop_propagation();
+                if e.delta_x.abs() >= e.delta_y.abs() && e.delta_x.abs() >= 0.15 {
+                    target.cycle_texture(&now, e.delta_x < 0.0);
+                } else if let Some(index) = stepped(texture, TEXTURE_STEPS, e.delta_y) {
+                    set_texture(index);
+                }
+            }
+        };
+
+        // With none of it, no texture is on, whichever was last.
+        let shown_texture = if now.texture_amount > 0.0 {
+            now.texture_kind
+        } else {
+            TextureKind::None
+        };
+        let samples: Vec<Element> = TextureKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let (target, now) = (self.target.clone(), now.clone());
+                TextureSample {
+                    kind,
+                    chosen: shown_texture == kind,
+                    on_press: EventHandler::new(move |_| target.set_texture_kind(&now, kind)),
+                }
+                .into_element()
+            })
+            .collect();
+        let row = |samples: &[Element]| {
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .main_align(Alignment::center())
+                .children(samples.to_vec())
+                .into_element()
+        };
+
+        rect()
+            .width(Size::fill())
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .spacing(TILE_GAP)
+            .child(
+                Tile::new()
+                    .width(Size::flex(1.0))
+                    .height(Size::px(SLIDER.1 + SLIDER_NAME))
+                    .padding(Gaps::new_all(8.0))
+                    .child(
+                        rect()
+                            .a11y_role(AccessibilityRole::RadioGroup)
+                            .a11y_alt("Texture")
+                            .width(Size::fill())
+                            .height(Size::fill())
+                            .center()
+                            .spacing(8.0)
+                            .on_wheel(wheel_texture.clone())
+                            .child(row(&samples[..3]))
+                            .child(row(&samples[3..])),
+                    ),
+            )
+            .child(
+                rect()
+                    .on_wheel(move |e: Event<WheelEventData>| {
+                        e.stop_propagation();
+                        if let Some(index) = stepped(strength, STRENGTH_STEPS - 1, e.delta_y).filter(|_| !no_colour) {
+                            wheel_strength(index);
+                        }
+                    })
+                    .child(
+                        FillSlider::new(
+                            "tint",
+                            "Strength",
+                            (0..STRENGTH_STEPS)
+                                .map(|index| format!("{}%", (share(index) * 100.0).round()))
+                                .collect(),
+                            strength,
+                            set_strength,
+                        )
+                        .live(true)
+                        .disabled(no_colour)
+                        .size(SLIDER.0, SLIDER.1),
+                    ),
+            )
+            .child(
+                rect().on_wheel(wheel_texture).child(
+                    FillSlider::new(
+                        "texture",
+                        "Texture",
+                        (0..=TEXTURE_STEPS)
+                            .map(|index| match index {
+                                0 => "Off".to_string(),
+                                _ => format!("{}%", (index as f32 / TEXTURE_STEPS as f32 * 100.0).round()),
+                            })
+                            .collect(),
+                        texture,
+                        set_texture,
+                    )
+                    .live(true)
+                    .size(SLIDER.0, SLIDER.1),
+                ),
+            )
+    }
+}
+
+/// One step up or down from `index` for a turn of the mouse's wheel, unless it is at the end already.
+fn stepped(index: usize, last: usize, delta: f64) -> Option<usize> {
+    if delta.abs() < 0.15 {
+        return None;
+    }
+    let next = if delta > 0.0 {
+        (index + 1).min(last)
+    } else {
+        index.saturating_sub(1)
+    };
+    (next != index).then_some(next)
+}
+
+/// GRD-03: a colour by its hex code, and the ones typed before, to use again or remove.
+#[derive(Clone, PartialEq)]
+struct CustomColours {
+    appearance: SpaceAppearance,
+    target: Target,
+}
+
+impl Component for CustomColours {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let mut draft = use_state(String::new);
+        let mut colours = use_state(Vec::<(u8, u8, u8)>::new);
+
+        // The first dot takes the colour, in the middle of the wheel's upper half if there is none yet.
+        let apply = {
+            let (target, now) = (self.target.clone(), self.appearance.clone());
+            move |rgb: (u8, u8, u8)| {
+                let mut next = now.clone();
+                if next.dots.is_empty() {
+                    next.add_dot(Some((180.0, 140.0)));
+                }
+                if let Some(first) = next.dots.first_mut() {
+                    first.rgb = rgb;
+                }
+                target.set(next);
+            }
+        };
+        let add = {
+            let apply = apply.clone();
+            move || {
+                let Some(rgb) = parse_custom_hex_color(&draft.peek()) else {
+                    return;
+                };
+                if !colours.peek().contains(&rgb) {
+                    colours.write().push(rgb);
+                }
+                draft.set(String::new());
+                apply(rgb);
+            }
+        };
+        let mut add_typed = add.clone();
+        let mut add_pressed = add;
+
+        Tile::new()
+            .padding(Gaps::new_all(8.0))
+            .spacing(8.0)
+            .child(
                 rect()
                     .width(Size::fill())
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::center())
+                    .spacing(8.0)
+                    .child(
+                        WellField::new(draft, "Custom hex (#RRGGBB)")
+                            .focused()
+                            .on_submit(move |_| add_typed()),
+                    )
+                    .child(
+                        CapsuleButton::new("Add", move |_| add_pressed())
+                            .icon("add")
+                            .height(32.0)
+                            .primary(true)
+                            .disabled(parse_custom_hex_color(&draft.read()).is_none()),
+                    ),
+            )
+            .maybe_child((!colours.read().is_empty()).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .direction(Direction::Horizontal)
+                    .content(Content::wrap_spacing(6.0))
                     .spacing(6.0)
-                    .children(custom_chips.into_iter().enumerate().map(|(idx, rgb)| {
-                        let apply_app = appearance.clone();
-                        let apply_commit = commit_appearance.clone();
-                        let hex_str = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
+                    .children(colours.read().iter().map(|&rgb| {
+                        let apply = apply.clone();
+                        let hex = format!("#{:02X}{:02X}{:02X}", rgb.0, rgb.1, rgb.2);
                         rect()
-                            .key(format!("custom-{idx}-{hex_str}"))
-                            .padding(Gaps::new(3.0, 6.0, 3.0, 5.0))
-                            .spacing(5.0)
+                            .key(hex.clone())
+                            .a11y_focusable(true)
+                            .a11y_role(AccessibilityRole::Button)
+                            .a11y_alt(format!("Use {hex}"))
+                            .height(Size::px(28.0))
+                            .padding(Gaps::new(0.0, 6.0, 0.0, 7.0))
+                            .spacing(6.0)
                             .direction(Direction::Horizontal)
                             .cross_align(Alignment::center())
-                            .corner_radius(CornerRadius::new_all(6.0))
-                            .background(pad_bg)
+                            .corner_radius(CornerRadius::new_all(14.0))
+                            .background(well_color(&theme))
                             .cursor(CursorIcon::Pointer)
                             .on_press(move |e: Event<PressEventData>| {
                                 e.stop_propagation();
-                                let mut next = apply_app.clone();
-                                if next.dots.is_empty() {
-                                    next.add_dot(Some((180.0, 140.0)));
-                                }
-                                if let Some(first) = next.dots.first_mut() {
-                                    first.rgb = rgb;
-                                }
-                                apply_commit(next);
+                                apply(rgb);
                             })
                             .child(
                                 rect()
-                                    .width(Size::px(12.0))
-                                    .height(Size::px(12.0))
-                                    .corner_radius(CornerRadius::new_all(3.0))
-                                    .background(Color::from_rgb(rgb.0, rgb.1, rgb.2)),
+                                    .width(Size::px(15.0))
+                                    .height(Size::px(15.0))
+                                    .corner_radius(CornerRadius::new_all(7.5))
+                                    .background(Color::from_rgb(rgb.0, rgb.1, rgb.2))
+                                    .border(
+                                        Border::new()
+                                            .width(1.5)
+                                            .alignment(BorderAlignment::Inner)
+                                            .fill(Color::WHITE),
+                                    ),
                             )
-                            .child(label().text(hex_str).font_size(11.0).color(text_color))
+                            .child(label().text(hex).font_size(11.5).color(theme.color(ThemeRole::Text)))
                             .child(
                                 rect()
+                                    .a11y_focusable(true)
                                     .a11y_role(AccessibilityRole::Button)
                                     .a11y_alt("Remove custom color")
-                                    .width(Size::px(14.0))
-                                    .height(Size::px(14.0))
+                                    .width(Size::px(18.0))
+                                    .height(Size::px(18.0))
                                     .center()
                                     .on_press(move |e: Event<PressEventData>| {
                                         e.stop_propagation();
-                                        let mut next_list = custom_colors.peek().clone();
-                                        next_list.retain(|c| *c != rgb);
-                                        custom_colors.set(next_list);
+                                        colours.write().retain(|colour| *colour != rgb);
                                     })
                                     .child(Icon::new("close").size(IconSize::Small).role(ThemeRole::TextMuted)),
                             )
                             .into_element()
                     }))
-            }));
-
-        let controls_row = rect()
-            .width(Size::px(PAD_DISPLAY_SIZE))
-            .padding(Gaps::new(2.0, 6.0, 2.0, 6.0))
-            .direction(Direction::Horizontal)
-            .content(Content::Flex)
-            .cross_align(Alignment::center())
-            .spacing(14.0)
-            .child(wave_slider)
-            .child(texture_dial);
-
-        surface_glass(14.0).child(
-            rect()
-                .a11y_role(AccessibilityRole::Dialog)
-                .a11y_alt("Space theme gradient generator")
-                .width(Size::px(GRADIENT_PANEL_WIDTH))
-                .padding(Gaps::new_all(PANEL_PADDING))
-                .spacing(10.0)
-                .corner_radius(CornerRadius::new_all(8.0))
-                .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
-                .child(color_pad)
-                .child(swatches_row)
-                .child(controls_row)
-                .maybe_child(show_custom_hex().then_some(custom_color_section)),
-        )
-    }
-
-    fn render_key(&self) -> DiffKey {
-        self.key.clone().or(self.default_key())
+            }))
     }
 }
 
@@ -1093,100 +1097,200 @@ impl Component for SpaceTextureOverlay {
     }
 }
 
+/// A round button beside the wheel. It is green while it is the choice, or what it opens is open.
 #[derive(Clone, PartialEq)]
-struct PadActionButton {
-    icon: String,
-    alt: String,
-    active: bool,
+struct WheelButton {
+    icon: &'static str,
+    name: String,
+    chosen: Option<bool>,
     disabled: bool,
-    custom_harmony_icon: bool,
     on_press: EventHandler<()>,
-    key: DiffKey,
 }
 
-impl KeyExt for PadActionButton {
-    fn key_mut(&mut self) -> &mut DiffKey {
-        &mut self.key
-    }
-}
-
-impl Component for PadActionButton {
+impl Component for WheelButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let mut hovered = use_state(|| false);
-        let is_dark = theme.scheme == ResolvedScheme::Dark;
-        let disabled = self.disabled;
+        let vivid = use_vivid();
+        let enabled = !self.disabled;
+        let feedback = use_interactive_feedback(enabled);
+        let liquid = use_liquid_press(enabled);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+        let mut presses = use_state(|| 0u64);
+        let chosen = self.chosen == Some(true);
+        let (background, ink) = if chosen {
+            let green = vivid.on;
+            (
+                feedback.background(
+                    green.to_color(),
+                    green.with_alpha(0.9).to_color(),
+                    green.with_alpha(0.8).to_color(),
+                ),
+                vivid.ink.to_color(),
+            )
+        } else {
+            (
+                feedback.background(
+                    well_color(&theme),
+                    plate_color(&theme, Plate::Hover),
+                    plate_color(&theme, Plate::Open),
+                ),
+                theme.color(ThemeRole::Text),
+            )
+        };
         let on_press = self.on_press.clone();
-
-        let bg = if self.active {
-            if is_dark {
-                Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color()
-            } else {
-                Rgba::from_rgb_alpha(0, 0, 0, 0.12).to_color()
-            }
-        } else if hovered() && !disabled {
-            if is_dark {
-                Rgba::from_rgb_alpha(255, 255, 255, 0.10).to_color()
-            } else {
-                Rgba::from_rgb_alpha(0, 0, 0, 0.08).to_color()
-            }
-        } else {
-            Color::TRANSPARENT
-        };
-
-        let icon_sk = if is_dark {
-            SkColor::from_argb(if disabled { 110 } else { 230 }, 255, 255, 255)
-        } else {
-            SkColor::from_argb(if disabled { 95 } else { 195 }, 20, 22, 28)
-        };
-
-        let glyph: Element = if self.custom_harmony_icon {
-            let cb = RenderCallback::new(move |ctx| {
-                if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                    paint_harmony_icon(canvas, ctx.size.width, ctx.size.height, icon_sk);
-                }
-            });
-            rect()
-                .width(Size::px(16.0))
-                .height(Size::px(16.0))
-                .background(Fill::Callback(cb))
-                .into_element()
-        } else {
-            Icon::new(self.icon.clone())
-                .size(IconSize::Regular)
-                .role(ThemeRole::Text)
-                .into_element()
-        };
-
-        rect()
-            .a11y_focusable(!disabled)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(self.alt.clone())
-            .width(Size::px(30.0))
-            .height(Size::px(30.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(bg)
-            .opacity(if disabled { 0.45 } else { 1.0 })
-            .center()
-            .cursor(if disabled {
-                CursorIcon::Default
-            } else {
-                CursorIcon::Pointer
-            })
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                if !disabled {
-                    on_press.call(());
-                }
-            })
-            .child(glyph)
+        KitTooltip::new(self.name.clone()).beside(false).child(
+            liquid.attach(
+                rect()
+                    // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                    .child(liquid.lift(Corners::Capsule))
+                    .a11y_id(a11y_id)
+                    .a11y_enabled(enabled)
+                    .a11y_focusable(enabled)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(self.name.clone())
+                    .width(Size::px(WHEEL_BUTTON))
+                    .height(Size::px(WHEEL_BUTTON))
+                    .corner_radius(CornerRadius::new_all(WHEEL_BUTTON / 2.0))
+                    .background(background)
+                    .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+                    .opacity(if enabled { 1.0 } else { 0.4 })
+                    .center()
+                    .cursor(if enabled {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Default
+                    })
+                    .on_pointer_over(feedback.on_pointer_over())
+                    .on_pointer_out(feedback.on_pointer_out())
+                    .on_press(move |e: Event<PressEventData>| {
+                        e.stop_propagation();
+                        if enabled {
+                            *presses.write() += 1;
+                            on_press.call(());
+                        }
+                    })
+                    .on_key_down(|e: Event<KeyboardEventData>| {
+                        // Freya turns these into a press; what is around the button must not take them too.
+                        if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+                            e.stop_propagation();
+                        }
+                    })
+                    .child(
+                        AnimatedIcon::new(self.icon)
+                            .size(IconSize::Regular)
+                            .color(ink)
+                            .animation(IconAnimation::Event {
+                                trigger: *presses.read(),
+                                event: IconEvent::Enable,
+                            }),
+                    ),
+                Some(feedback),
+            ),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
-        self.key.clone().or(self.default_key())
+        DiffKey::from(&self.icon)
+    }
+}
+
+/// A texture as a disc with it on, over its name.
+#[derive(Clone, PartialEq)]
+struct TextureSample {
+    kind: TextureKind,
+    chosen: bool,
+    on_press: EventHandler<()>,
+}
+
+impl Component for TextureSample {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let vivid = use_vivid();
+        let feedback = use_interactive_feedback(true);
+        let liquid = use_liquid_press(true);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+        let kind = self.kind;
+        let dark = theme.scheme == ResolvedScheme::Dark;
+        let painter = RenderCallback::new(move |ctx| {
+            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
+                paint_texture_sample(canvas, ctx.size.width, kind, dark);
+            }
+        });
+        let border = if self.chosen {
+            Border::new()
+                .width(2.5)
+                .alignment(BorderAlignment::Inner)
+                .fill(vivid.on.to_color())
+        } else {
+            plate_edge(&theme)
+        };
+        let on_press = self.on_press.clone();
+        rect()
+            .width(Size::px(52.0))
+            .cross_align(Alignment::center())
+            .spacing(3.0)
+            .child(
+                liquid.attach(
+                    rect()
+                        // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                        .child(liquid.lift(Corners::Capsule))
+                        .a11y_id(a11y_id)
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::RadioButton)
+                        .a11y_alt(format!(
+                            "{} texture{}",
+                            kind.label(),
+                            if self.chosen { " (selected)" } else { "" }
+                        ))
+                        .width(Size::px(SAMPLE))
+                        .height(Size::px(SAMPLE))
+                        .corner_radius(CornerRadius::new_all(SAMPLE / 2.0))
+                        .background(feedback.background(
+                            well_color(&theme),
+                            plate_color(&theme, Plate::Hover),
+                            plate_color(&theme, Plate::Open),
+                        ))
+                        .border(focus_ring_border(focus() == Focus::Keyboard, &theme, border))
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(feedback.on_pointer_over())
+                        .on_pointer_out(feedback.on_pointer_out())
+                        .on_press(move |e: Event<PressEventData>| {
+                            e.stop_propagation();
+                            on_press.call(());
+                        })
+                        .on_key_down(|e: Event<KeyboardEventData>| {
+                            if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+                                e.stop_propagation();
+                            }
+                        })
+                        .child(
+                            rect()
+                                .interactive(false)
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .background(Fill::Callback(painter)),
+                        ),
+                    Some(feedback),
+                ),
+            )
+            .child(
+                label()
+                    .text(kind.label())
+                    .font_size(10.5)
+                    .font_weight(FontWeight::MEDIUM)
+                    .max_lines(1)
+                    .color(theme.color(if self.chosen {
+                        ThemeRole::Text
+                    } else {
+                        ThemeRole::TextMuted
+                    })),
+            )
+    }
+
+    fn render_key(&self) -> DiffKey {
+        DiffKey::from(&self.kind.as_str())
     }
 }
 
@@ -1208,11 +1312,11 @@ impl KeyExt for PadColorDot {
 impl Component for PadColorDot {
     fn render(&self) -> impl IntoElement {
         let mut hovered = use_state(|| false);
-        let size = if self.dot.is_primary { 38.0 } else { 22.0 };
-        let border_w = if self.dot.is_primary { 5.5 } else { 3.0 };
-        let scale = PAD_DISPLAY_SIZE / PAD_COORD_SIZE;
-        let target_left = (self.dot.x * scale - size * 0.5).clamp(4.0, PAD_DISPLAY_SIZE - size - 4.0);
-        let target_top = (self.dot.y * scale - size * 0.5).clamp(4.0, PAD_DISPLAY_SIZE - size - 4.0);
+        let size = if self.dot.is_primary { 32.0 } else { 20.0 };
+        let border_w = if self.dot.is_primary { 4.5 } else { 3.0 };
+        // Over the very colour it has, also at the wheel's edge.
+        let target_left = self.dot.x * WHEEL_SCALE - size * 0.5;
+        let target_top = self.dot.y * WHEEL_SCALE - size * 0.5;
         let is_primary = self.dot.is_primary;
         let is_dragging = self.is_dragging;
         let on_drag_start = self.on_drag_start.clone();
@@ -1272,6 +1376,8 @@ impl Component for PadColorDot {
         last_scale.set(cur_scale);
 
         rect()
+            // NB: Over the wheel, and over the buttons beside it when at its edge.
+            .layer(Layer::Relative(1))
             .position(Position::new_absolute().left(cur_left).top(cur_top))
             .width(Size::px(size))
             .height(Size::px(size))
@@ -1333,7 +1439,7 @@ impl KeyExt for PresetSwatch {
 
 impl Component for PresetSwatch {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let vivid = use_vivid();
         let mut hovered = use_state(|| false);
         let mut pressed = use_state(|| false);
         let preset = self.preset;
@@ -1368,26 +1474,26 @@ impl Component for PresetSwatch {
         });
 
         let ring_color = if self.selected {
-            theme.color(ThemeRole::Accent)
+            vivid.on.to_color()
         } else if hovered() {
-            Color::from_argb(180, 255, 255, 255)
+            Color::from_argb(200, 255, 255, 255)
         } else {
-            Color::from_argb(40, 0, 0, 0)
+            Color::from_argb(110, 255, 255, 255)
         };
 
         rect()
             .a11y_focusable(true)
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt(format!("Color preset page {} item {}", self.page + 1, self.index + 1))
-            .width(Size::px(26.0))
-            .height(Size::px(26.0))
+            .width(Size::px(SWATCH))
+            .height(Size::px(SWATCH))
             .scale(cur_scale)
             .corner_radius(CornerRadius::new_all(999.0))
             .overflow(Overflow::Clip)
             .background(Fill::Callback(swatch_cb))
             .border(
                 Border::new()
-                    .width(if self.selected { 2.0 } else { 1.0 })
+                    .width(if self.selected { 3.0 } else { 1.0 })
                     .alignment(BorderAlignment::Inner)
                     .fill(ring_color),
             )
@@ -1410,143 +1516,96 @@ impl Component for PresetSwatch {
     }
 }
 
+/// Turns the page of ready-made colours.
 #[derive(Clone, PartialEq)]
-struct PageArrowButton {
-    is_left: bool,
+struct PageButton {
+    forward: bool,
     disabled: bool,
-    color: Color,
     on_press: EventHandler<()>,
-    key: DiffKey,
 }
 
-impl KeyExt for PageArrowButton {
-    fn key_mut(&mut self) -> &mut DiffKey {
-        &mut self.key
-    }
-}
-
-impl Component for PageArrowButton {
+impl Component for PageButton {
     fn render(&self) -> impl IntoElement {
-        let mut hovered = use_state(|| false);
-        let disabled = self.disabled;
-        let is_left = self.is_left;
-        let sk_color = SkColor::from_argb(
-            if disabled { 75 } else { self.color.a() },
-            self.color.r(),
-            self.color.g(),
-            self.color.b(),
-        );
+        let theme = use_theme();
+        let enabled = !self.disabled;
+        let feedback = use_interactive_feedback(enabled);
+        let liquid = use_liquid_press(enabled);
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
         let on_press = self.on_press.clone();
-
-        let cb = RenderCallback::new(move |ctx| {
-            if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
-                paint_chevron(canvas, ctx.size.width, ctx.size.height, is_left, sk_color);
-            }
-        });
-
-        rect()
-            .a11y_focusable(!disabled)
-            .a11y_role(AccessibilityRole::Button)
-            .a11y_alt(if is_left {
-                "Previous preset page"
-            } else {
-                "Next preset page"
-            })
-            .width(Size::px(24.0))
-            .height(Size::px(28.0))
-            .corner_radius(CornerRadius::new_all(6.0))
-            .background(if hovered() && !disabled {
-                Color::from_argb(24, 128, 128, 128)
-            } else {
-                Color::TRANSPARENT
-            })
-            .center()
-            .cursor(if disabled {
-                CursorIcon::Default
-            } else {
-                CursorIcon::Pointer
-            })
-            .on_pointer_over(move |_| hovered.set_if_modified(true))
-            .on_pointer_out(move |_| hovered.set_if_modified(false))
-            .on_press(move |e: Event<PressEventData>| {
-                e.stop_propagation();
-                if !disabled {
-                    on_press.call(());
-                }
-            })
-            .child(
-                rect()
-                    .width(Size::px(12.0))
-                    .height(Size::px(12.0))
-                    .background(Fill::Callback(cb)),
-            )
+        liquid.attach(
+            rect()
+                // Lifts into glass while pressed (LiquidGlassEverywhere.md).
+                .child(liquid.lift(Corners::Capsule))
+                .a11y_id(a11y_id)
+                .a11y_enabled(enabled)
+                .a11y_focusable(enabled)
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_alt(if self.forward {
+                    "Next preset page"
+                } else {
+                    "Previous preset page"
+                })
+                .width(Size::px(26.0))
+                .height(Size::px(26.0))
+                .corner_radius(CornerRadius::new_all(13.0))
+                .background(feedback.background(
+                    well_color(&theme),
+                    plate_color(&theme, Plate::Hover),
+                    plate_color(&theme, Plate::Open),
+                ))
+                .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+                .opacity(if enabled { 1.0 } else { 0.4 })
+                .center()
+                .cursor(if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |e: Event<PressEventData>| {
+                    e.stop_propagation();
+                    if enabled {
+                        on_press.call(());
+                    }
+                })
+                .on_key_down(|e: Event<KeyboardEventData>| {
+                    if e.key == Key::Named(NamedKey::Enter) || matches!(&e.key, Key::Character(c) if c == " ") {
+                        e.stop_propagation();
+                    }
+                })
+                .child(
+                    Icon::new(if self.forward { "chevron-right" } else { "chevron-left" })
+                        .size(IconSize::Small)
+                        .role(ThemeRole::Text),
+                ),
+            Some(feedback),
+        )
     }
 
     fn render_key(&self) -> DiffKey {
-        self.key.clone().or(self.default_key())
+        DiffKey::from(&self.forward)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Native Skia painters for pad dot grid, preset swatches, wave slider, dial,
-// harmony icon, and backdrop grain overlay
-// ---------------------------------------------------------------------------
-
-fn paint_pad_dot_grid(canvas: &Canvas, width: f32, height: f32, color: SkColor) {
+/// The wheel's picture in a circle `side` across, with a light rim that parts it from the tile.
+fn paint_wheel(canvas: &Canvas, side: f32, wheel: &Image) {
+    let middle = SkPoint::new(side * 0.5, side * 0.5);
+    let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::None);
+    let mut matrix = Matrix::new_identity();
+    matrix.set_scale((side / wheel.width() as f32, side / wheel.height() as f32), None);
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Fill);
-    paint.set_color(color);
+    paint.set_shader(wheel.to_shader((TileMode::Clamp, TileMode::Clamp), sampling, &matrix));
+    canvas.draw_circle(middle, side * 0.5, &paint);
 
-    let step = 6.0;
-    let mut y = 4.0;
-    while y < height {
-        let mut x = 4.0;
-        while x < width {
-            canvas.draw_circle(SkPoint::new(x, y), 1.0, &paint);
-            x += step;
-        }
-        y += step;
-    }
-}
-
-fn paint_harmony_icon(canvas: &Canvas, width: f32, height: f32, color: SkColor) {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Stroke);
-    paint.set_stroke_width(1.3);
-    paint.set_color(color);
-
-    let cx = width * 0.5;
-    let cy = height * 0.5;
-    let r = 2.6;
-    canvas.draw_circle(SkPoint::new(cx, cy - 3.6), r, &paint);
-    canvas.draw_circle(SkPoint::new(cx - 3.4, cy + 2.6), r, &paint);
-    canvas.draw_circle(SkPoint::new(cx + 3.4, cy + 2.6), r, &paint);
-}
-
-fn paint_chevron(canvas: &Canvas, width: f32, height: f32, is_left: bool, color: SkColor) {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true);
-    paint.set_style(PaintStyle::Stroke);
-    paint.set_stroke_width(1.6);
-    paint.set_stroke_cap(PaintCap::Round);
-    paint.set_stroke_join(PaintJoin::Round);
-    paint.set_color(color);
-
-    let cx = width * 0.5;
-    let cy = height * 0.5;
-    let mut pb = PathBuilder::new();
-    if is_left {
-        pb.move_to(SkPoint::new(cx + 2.5, cy - 4.5));
-        pb.line_to(SkPoint::new(cx - 2.5, cy));
-        pb.line_to(SkPoint::new(cx + 2.5, cy + 4.5));
-    } else {
-        pb.move_to(SkPoint::new(cx - 2.5, cy - 4.5));
-        pb.line_to(SkPoint::new(cx + 2.5, cy));
-        pb.line_to(SkPoint::new(cx - 2.5, cy + 4.5));
-    }
-    canvas.draw_path(&pb.detach(), &paint);
+    let mut rim = Paint::default();
+    rim.set_anti_alias(true);
+    rim.set_style(PaintStyle::Stroke);
+    rim.set_stroke_width(1.0);
+    rim.set_color(SkColor::from_argb(60, 0, 0, 0));
+    canvas.draw_circle(middle, side * 0.5 - 0.5, &rim);
 }
 
 fn paint_preset_swatch(canvas: &Canvas, width: f32, height: f32, preset: GradientPreset) {
@@ -1570,219 +1629,39 @@ fn paint_preset_swatch(canvas: &Canvas, width: f32, height: f32, preset: Gradien
     }
 }
 
-fn paint_wave_slider(
-    canvas: &Canvas,
-    width: f32,
-    height: f32,
-    intensity: f32,
-    is_dark: bool,
-    show_thumb: bool,
-    thumb_scale: f32,
-) {
-    let pad_x = 10.0;
-    let track_w = (width - pad_x * 2.0).max(10.0);
-    let cy = height * 0.5;
-
-    // Rounded pill track behind the sine wave.
-    let mut track_paint = Paint::default();
-    track_paint.set_anti_alias(true);
-    track_paint.set_style(PaintStyle::Fill);
-    track_paint.set_color(if is_dark {
-        SkColor::from_argb(26, 255, 255, 255)
-    } else {
-        SkColor::from_argb(26, 0, 0, 0)
-    });
-    let track_h = 14.0;
-    let track_rr = RRect::new_rect_xy(
-        SkRect::from_xywh(pad_x, cy - track_h * 0.5, track_w, track_h),
-        track_h * 0.5,
-        track_h * 0.5,
-    );
-    canvas.draw_rrect(track_rr, &track_paint);
-
-    // Sine wave path split at `split_x` into active (left) and muted (right) segments.
-    let pts = wave_slider_points(intensity, track_w, height, 96);
-    let split_x = pad_x + track_w * intensity.clamp(0.0, 1.0);
-
-    let active_color = if !show_thumb {
-        if is_dark {
-            SkColor::from_argb(128, 161, 161, 161)
-        } else {
-            SkColor::from_argb(128, 90, 90, 90)
-        }
-    } else if is_dark {
-        SkColor::from_argb(225, 195, 195, 200)
-    } else {
-        SkColor::from_argb(225, 86, 86, 92)
+/// A texture as it looks on a disc `side` across.
+fn paint_texture_sample(canvas: &Canvas, side: f32, kind: TextureKind, is_dark: bool) {
+    let step = match kind {
+        TextureKind::None => return,
+        TextureKind::Grain => 2.2,
+        TextureKind::Sand => 3.0,
+        TextureKind::Denim => 2.6,
+        TextureKind::Tweed => 3.4,
     };
-    let muted_color = if is_dark {
-        SkColor::from_argb(95, 161, 161, 161)
-    } else {
-        SkColor::from_argb(85, 77, 77, 77)
-    };
-
-    let mut wave_paint = Paint::default();
-    wave_paint.set_anti_alias(true);
-    wave_paint.set_style(PaintStyle::Stroke);
-    wave_paint.set_stroke_width(3.4);
-    wave_paint.set_stroke_cap(PaintCap::Round);
-    wave_paint.set_stroke_join(PaintJoin::Round);
-
-    // Draw muted full wave first, then clip and paint active portion on the left of the thumb.
-    let mut pb = PathBuilder::new();
-    for (idx, (x, y)) in pts.iter().enumerate() {
-        let pt = SkPoint::new(pad_x + *x, *y);
-        if idx == 0 {
-            pb.move_to(pt);
-        } else {
-            pb.line_to(pt);
-        }
-    }
-    let path = pb.detach();
-    wave_paint.set_color(muted_color);
-    canvas.draw_path(&path, &wave_paint);
-
+    let radius = side * 0.5 - 3.5;
+    let middle = side * 0.5;
     let save = canvas.save();
-    canvas.clip_rect(SkRect::from_xywh(0.0, 0.0, split_x, height), None, false);
-    wave_paint.set_color(active_color);
-    canvas.draw_path(&path, &wave_paint);
-    canvas.restore_to_count(save);
+    let mut circle = PathBuilder::new();
+    circle.add_circle(SkPoint::new(middle, middle), radius, None);
+    canvas.clip_path(&circle.detach(), None, true);
 
-    if show_thumb {
-        let thumb_w = (7.0 + intensity.clamp(0.0, 1.0) * 4.0) * thumb_scale;
-        let thumb_h = (22.0 + intensity.clamp(0.0, 1.0) * 8.0) * thumb_scale;
-        let mut thumb_paint = Paint::default();
-        thumb_paint.set_anti_alias(true);
-        thumb_paint.set_style(PaintStyle::Fill);
-        thumb_paint.set_color(if is_dark {
-            SkColor::from_rgb(245, 245, 248)
-        } else {
-            SkColor::from_rgb(24, 24, 28)
-        });
-        let thumb_rr = RRect::new_rect_xy(
-            SkRect::from_xywh(split_x - thumb_w * 0.5, cy - thumb_h * 0.5, thumb_w, thumb_h),
-            thumb_w * 0.5,
-            thumb_w * 0.5,
-        );
-        canvas.draw_rrect(thumb_rr, &thumb_paint);
-    }
-}
-
-fn paint_texture_dial(
-    canvas: &Canvas,
-    width: f32,
-    height: f32,
-    kind: TextureKind,
-    amount: f32,
-    is_dark: bool,
-    handle_len: f32,
-) {
-    let cx = width * 0.5;
-    let cy = height * 0.5;
-    let outer_r = (width.min(height) * 0.5) - 5.0;
-    let face_r = outer_r * 0.64;
-
-    // 16 perimeter detent dots.
-    let mut dot_paint = Paint::default();
-    dot_paint.set_anti_alias(true);
-    dot_paint.set_style(PaintStyle::Fill);
-
-    for i in 0..TEXTURE_DIAL_STEPS {
-        let frac = i as f32 / TEXTURE_DIAL_STEPS as f32;
-        let angle = frac * 2.0 * PI - PI * 0.5;
-        let px = cx + outer_r * cos_f32(angle);
-        let py = cy + outer_r * sin_f32(angle);
-        let lit = amount > 0.0 && frac <= amount + 0.001;
-        dot_paint.set_color(if is_dark {
-            SkColor::from_argb(if lit { 210 } else { 68 }, 255, 255, 255)
-        } else {
-            SkColor::from_argb(if lit { 185 } else { 58 }, 0, 0, 0)
-        });
-        canvas.draw_circle(SkPoint::new(px, py), 1.8, &dot_paint);
-    }
-
-    // Inner circular dial face.
-    let mut face_paint = Paint::default();
-    face_paint.set_anti_alias(true);
-    face_paint.set_style(PaintStyle::Fill);
-    face_paint.set_color(if is_dark {
-        SkColor::from_argb(38, 255, 255, 255)
-    } else {
-        SkColor::from_argb(28, 0, 0, 0)
-    });
-    canvas.draw_circle(SkPoint::new(cx, cy), face_r, &face_paint);
-
-    // Procedural speckled texture inside the dial face (matches the grain preview in gradient-generator-open-light.png).
-    if kind != TextureKind::None {
-        let save = canvas.save();
-        let mut clip_pb = PathBuilder::new();
-        clip_pb.add_circle(SkPoint::new(cx, cy), face_r, None);
-        canvas.clip_path(&clip_pb.detach(), None, true);
-
-        let grain_alpha = ((if is_dark { 36.0 } else { 52.0 }) * amount.max(0.45)).round() as u8;
-        let mut grain_paint = Paint::default();
-        grain_paint.set_style(PaintStyle::Fill);
-        let step = match kind {
-            TextureKind::Grain => 2.2,
-            TextureKind::Sand => 3.0,
-            TextureKind::Denim => 2.6,
-            TextureKind::Tweed => 3.4,
-            TextureKind::None => 4.0,
-        };
-        let mut row = 0u32;
-        let mut py = cy - face_r;
-        while py <= cy + face_r {
-            let mut col = 0u32;
-            let mut px = cx - face_r;
-            while px <= cx + face_r {
-                let hash = (row.wrapping_mul(374_761_393) ^ col.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
-                let bright = (hash >> 24) & 1 == 0;
-                if !(hash >> 16).is_multiple_of(3) {
-                    grain_paint.set_color(if bright {
-                        SkColor::from_argb(grain_alpha, 255, 255, 255)
-                    } else {
-                        SkColor::from_argb(grain_alpha, 0, 0, 0)
-                    });
-                    canvas.draw_rect(SkRect::from_xywh(px, py, 1.4, 1.4), &grain_paint);
-                }
-                px += step;
-                col += 1;
+    let alpha = if is_dark { 60 } else { 84 };
+    let mut speck = Paint::default();
+    speck.set_style(PaintStyle::Fill);
+    let count = (radius * 2.0 / step).ceil() as u32;
+    for row in 0..=count {
+        for column in 0..=count {
+            let hash = (row.wrapping_mul(374_761_393) ^ column.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
+            if (hash >> 16).is_multiple_of(3) {
+                continue;
             }
-            py += step;
-            row += 1;
+            let shade = if (hash >> 24) & 1 == 0 { 255 } else { 0 };
+            speck.set_color(SkColor::from_argb(alpha, shade, shade, shade));
+            let left = middle - radius + column as f32 * step;
+            let top = middle - radius + row as f32 * step;
+            canvas.draw_rect(SkRect::from_xywh(left, top, 1.4, 1.4), &speck);
         }
-        canvas.restore_to_count(save);
     }
-
-    // Dial face 1px ring border.
-    let mut ring_paint = Paint::default();
-    ring_paint.set_anti_alias(true);
-    ring_paint.set_style(PaintStyle::Stroke);
-    ring_paint.set_stroke_width(1.0);
-    ring_paint.set_color(if is_dark {
-        SkColor::from_argb(48, 255, 255, 255)
-    } else {
-        SkColor::from_argb(44, 0, 0, 0)
-    });
-    canvas.draw_circle(SkPoint::new(cx, cy), face_r, &ring_paint);
-
-    // Rotary indicator handle bar along the perimeter.
-    let angle = amount * 2.0 * PI - PI * 0.5;
-    let hx = cx + outer_r * cos_f32(angle);
-    let hy = cy + outer_r * sin_f32(angle);
-    let save = canvas.save();
-    canvas.translate((hx, hy));
-    canvas.rotate(angle.to_degrees() + 90.0, None);
-    let mut handle_paint = Paint::default();
-    handle_paint.set_anti_alias(true);
-    handle_paint.set_style(PaintStyle::Fill);
-    handle_paint.set_color(if is_dark {
-        SkColor::from_rgb(209, 209, 209)
-    } else {
-        SkColor::from_rgb(117, 117, 117)
-    });
-    let rr = RRect::new_rect_xy(SkRect::from_xywh(-2.6, -handle_len * 0.5, 5.2, handle_len), 2.0, 2.0);
-    canvas.draw_rrect(rr, &handle_paint);
     canvas.restore_to_count(save);
 }
 
@@ -1836,5 +1715,49 @@ mod tests {
         assert_eq!(parse_custom_hex_color("#ff8040"), Some((255, 128, 64)));
         assert_eq!(parse_custom_hex_color("0f8"), Some((0, 255, 136)));
         assert_eq!(parse_custom_hex_color("not-a-color"), None);
+    }
+
+    #[test]
+    fn the_wheel_shows_the_colour_a_dot_gets_where_it_is_put() {
+        let side = 90;
+        let pixels = wheel_pixels(side, DotColorMode::Standard, 50.0);
+        assert_eq!(pixels.len(), side * side * 4);
+        for (column, row) in [(70, 30), (20, 45), (45, 80)] {
+            let mut appearance = SpaceAppearance::empty();
+            let scale = PAD_COORD_SIZE / side as f32;
+            appearance.add_dot(Some(((column as f32 + 0.5) * scale, (row as f32 + 0.5) * scale)));
+            let (r, g, b) = appearance.dots[0].rgb;
+            let at = (row * side + column) * 4;
+            for (painted, given) in pixels[at..at + 3].iter().zip([r, g, b]) {
+                assert!(
+                    painted.abs_diff(given) <= 6,
+                    "{column}, {row}: {painted} is not {given}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_texture_that_is_pressed_shows_even_if_it_was_the_last_one() {
+        let mut now = SpaceAppearance::empty();
+        now.set_texture(TextureKind::Grain, 0.0);
+        assert_eq!(
+            with_texture(&now, TextureKind::Grain).texture_amount,
+            DEFAULT_TEXTURE_AMOUNT
+        );
+
+        now.set_texture(TextureKind::Grain, 0.25);
+        let sand = with_texture(&now, TextureKind::Sand);
+        assert_eq!((sand.texture_kind, sand.texture_amount), (TextureKind::Sand, 0.25));
+        assert_eq!(with_texture(&now, TextureKind::None).texture_amount, 0.0);
+    }
+
+    #[test]
+    fn a_turn_of_the_wheel_is_one_step_and_stops_at_the_ends() {
+        assert_eq!(stepped(4, 16, 1.0), Some(5));
+        assert_eq!(stepped(4, 16, -1.0), Some(3));
+        assert_eq!(stepped(16, 16, 1.0), None);
+        assert_eq!(stepped(0, 16, -1.0), None);
+        assert_eq!(stepped(4, 16, 0.05), None);
     }
 }

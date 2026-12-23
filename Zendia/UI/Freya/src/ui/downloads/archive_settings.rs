@@ -7,9 +7,8 @@
 use super::settings::{buttons_row, note, text_row};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, settings_card, subsection_heading,
+    SettingsButton, SettingsChoiceRow, SettingsToggleRow, settings_card, subsection_heading,
 };
-use crate::ui::theme::use_theme;
 use freya::prelude::*;
 use std::path::PathBuf;
 use zendia_browser_core::commands::Command;
@@ -39,8 +38,6 @@ pub(super) struct ArchivesPage;
 impl Component for ArchivesPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let (prefs, saved) = {
             let model = core.model().read();
             (
@@ -143,7 +140,6 @@ impl Component for ArchivesPage {
                     max_gb,
                     "no limit",
                     false,
-                    palette,
                 ),
                 text_row(
                     "7-Zip program",
@@ -152,18 +148,14 @@ impl Component for ArchivesPage {
                         None => "7-Zip was not found: install it (7zz, 7z or 7za) or give its path.",
                     }),
                     seven_zip,
-                    &found
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| {
-                            if cfg!(target_os = "windows") {
-                                r"C:\Program Files\7-Zip\7z.exe".into()
-                            } else {
-                                "/usr/bin/7z".into()
-                            }
-                        }),
+                    &found.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| {
+                        if cfg!(target_os = "windows") {
+                            r"C:\Program Files\7-Zip\7z.exe".into()
+                        } else {
+                            "/usr/bin/7z".into()
+                        }
+                    }),
                     false,
-                    palette,
                 ),
                 buttons_row(vec![
                     SettingsButton::new("Save", move |_| {
@@ -185,7 +177,7 @@ impl Component for ArchivesPage {
                     1 => "1 password saved in the secret store.".to_string(),
                     n => format!("{n} passwords saved in the secret store."),
                 }),
-                text_row("Add a password", None, new_password, "password", true, palette),
+                text_row("Add a password", None, new_password, "password", true),
                 buttons_row(vec![
                     SettingsButton::new("Forget all", move |_| {
                         c_forget.invoke_or_log(Command::DownloadArchiveForgetPasswords);

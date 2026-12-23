@@ -7,11 +7,12 @@
 //! Tab Management, Spaces, and Glance settings groups.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, IconSize, Pill, SpaceIcon, use_interactive_feedback};
+use crate::ui::kit::{ControlTile, IconSize, SpaceIcon, TILE_GAP, use_interactive_feedback};
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsCheckboxRow, SettingsDropdownRow, SettingsPalette, section_heading,
+    SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsPalette, section_heading,
     section_heading_with_action, settings_card, settings_group_section, subsection_heading,
 };
+use crate::ui::settings::tiles::{SettingTile, state_tag, tile_grid, use_page_width};
 use crate::ui::theme::{Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -27,18 +28,8 @@ pub struct TabManagementGroup;
 impl Component for TabManagementGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let width = use_page_width();
         let settings = core.model().read().settings.clone();
-
-        let toggle_cmd = |key: &'static str| {
-            let core = core.clone();
-            move |next: bool| {
-                core.invoke_or_log(Command::SettingsSet {
-                    key: key.to_string(),
-                    value: next.to_string(),
-                });
-            }
-        };
 
         let close_core = core.clone();
         let reset_core = core.clone();
@@ -47,151 +38,133 @@ impl Component for TabManagementGroup {
             .map(|opt| (opt.as_str().to_string(), opt.label().to_string()))
             .collect();
 
-        let mut workspace_items: Vec<Element> = vec![
-            subsection_heading("General settings for workspaces", None),
-            SettingsCheckboxRow::new(
-                "Sync only pinned tabs in workspaces",
-                settings.sync_only_pinned_tabs,
-                toggle_cmd("workspaces.sync_only_pinned_tabs"),
-            )
-            .key("ws-sync-pinned")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Hide the default container indicator in the tab bar",
-                settings.hide_default_container_indicator,
-                toggle_cmd("workspaces.hide_default_container_indicator"),
-            )
-            .key("ws-hide-container")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Switch to workspace where container is set as default when opening container tabs",
-                settings.force_container_workspace,
-                toggle_cmd("workspaces.force_container_workspace"),
-            )
-            .key("ws-force-container")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Close tab and switch to its owner tab (or most recently used tab) when going back with no history",
-                settings.close_on_back_with_no_history,
-                toggle_cmd("tabs.close_on_back_with_no_history"),
-            )
-            .key("tabs-close-back")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Ctrl+Tab switches between your two most recent tabs",
-                settings.ctrl_tab_switches_recent,
-                toggle_cmd("tabs.ctrl_tab_switches_recent"),
-            )
-            .key("tabs-switch-recent")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Ignore Pending tabs when cycling with Ctrl+Tab",
-                settings.ctrl_tab_ignore_pending_tabs,
-                toggle_cmd("tabs.ctrl_tab_ignore_pending"),
-            )
-            .key("tabs-ignore-pending")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Ctrl+Tab cycles within Essential or Workspace tabs only",
-                settings.ctrl_tab_cycle_by_attribute,
-                toggle_cmd("tabs.ctrl_tab_cycle_by_attribute"),
-            )
-            .key("tabs-cycle-attr")
-            .into_element(),
-        ];
-
-        if settings.ctrl_tab_cycle_by_attribute {
-            workspace_items.push(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(6.0, 10.0, 6.0, 10.0))
-                    .margin(Gaps::new(0.0, 0.0, 2.0, 28.0))
-                    .corner_radius(CornerRadius::new_all(6.0))
-                    .background(theme.rgba(ThemeRole::Warning).with_alpha(0.12).to_color())
-                    .border(
-                        Border::new()
-                            .width(1.0)
-                            .alignment(BorderAlignment::Inner)
-                            .fill(theme.rgba(ThemeRole::Warning).with_alpha(0.35).to_color()),
-                    )
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::center())
-                    .spacing(8.0)
-                    .child(Icon::new("warning").size(IconSize::Regular).role(ThemeRole::Warning))
-                    .child(
-                        label()
-                            .width(Size::flex(1.0))
-                            .text("Ctrl+Tab will only cycle through tabs in the same group (Essentials or current Workspace).")
-                            .font_size(12.0)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .into_element(),
-            );
-        }
-
-        workspace_items.push(
-            SettingsCheckboxRow::new(
-                "When closing a tab, switch to the most recently used tab instead of the next tab",
-                settings.select_recently_used_on_close,
-                toggle_cmd("tabs.select_recently_used_on_close"),
-            )
-            .key("tabs-mru-close")
-            .into_element(),
-        );
+        let tile =
+            |setting, icon, title, detail: &str| SettingTile::new(setting, icon, title).detail(detail).into_element();
 
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading_with_action(
-                "Workspaces",
-                Some("With workspaces, you can have multiple browsing sessions at once!"),
+                "Tab Management",
+                Some("How tabs belong to spaces, what Ctrl+Tab goes through, and what pinned tabs do."),
                 Some(
-                    SettingsButton::new("Reset defaults", move |_| {
+                    SettingsButton::new("Reset", move |_| {
                         reset_core.invoke_or_log(Command::SettingsResetGroup {
                             group: SettingsGroupId::TabManagement,
                         });
                     })
-                    .icon("reload")
+                    .icon("reset")
                     .key("reset-tab-mgmt")
                     .into_element(),
                 ),
             ))
-            .child(settings_group_section(workspace_items))
-            .child(section_heading(
-                "Pinned Tabs",
-                Some("Manage additional behavior of pinned tabs and essentials."),
-            ))
             .child(settings_group_section(vec![
-                subsection_heading("General settings for pinned tabs", None),
-                SettingsCheckboxRow::new(
-                    "Restore pinned tabs to their originally pinned URL on startup",
-                    settings.restore_pinned_tabs_on_startup,
-                    toggle_cmd("pinned.restore_url_on_startup"),
-                )
-                .key("pinned-restore")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Enable container-specific essentials",
-                    settings.separate_essentials_per_container,
-                    toggle_cmd("pinned.separate_essentials"),
-                )
-                .key("pinned-essentials")
-                .into_element(),
-                SettingsDropdownRow::new(
-                    "Close Tab Shortcut Behavior",
-                    settings.pinned_tab_close_behavior.as_str(),
-                    close_options,
-                    move |val: String| {
-                        close_core.invoke_or_log(Command::SettingsSet {
-                            key: "pinned.close_shortcut_behavior".to_string(),
-                            value: val,
-                        });
-                    },
-                )
-                .description("Choose what happens when you press Ctrl+W on a pinned tab.")
-                .key("pinned-close-behavior")
-                .into_element(),
+                subsection_heading("Ctrl+Tab", None),
+                tile_grid(
+                    width,
+                    vec![
+                        tile(
+                            "tabs.ctrl_tab_switches_recent",
+                            "recent-tabs",
+                            "Last two tabs",
+                            "Switches between the two tabs you used last",
+                        ),
+                        tile(
+                            "tabs.ctrl_tab_ignore_pending",
+                            "sleeping-tab",
+                            "Skip pending tabs",
+                            "Passes over tabs that have not loaded yet",
+                        ),
+                        tile(
+                            "tabs.ctrl_tab_cycle_by_attribute",
+                            "tabs",
+                            "Stay in the group",
+                            "Goes through the Essentials only, or this space's tabs only",
+                        ),
+                    ],
+                ),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Closing a tab", None),
+                tile_grid(
+                    width,
+                    vec![
+                        tile(
+                            "tabs.select_recently_used_on_close",
+                            "history",
+                            "Show the last used tab",
+                            "The tab you used before comes back, not the next one in the list",
+                        ),
+                        tile(
+                            "tabs.close_on_back_with_no_history",
+                            "back",
+                            "Back closes the tab",
+                            "With nothing to go back to, it closes and shows the tab that opened it",
+                        ),
+                    ],
+                ),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Spaces and containers", None),
+                tile_grid(
+                    width,
+                    vec![
+                        tile(
+                            "workspaces.force_container_workspace",
+                            "space-routing",
+                            "Follow the container",
+                            "A container's tab opens in the space that has it as its default",
+                        ),
+                        tile(
+                            "workspaces.hide_default_container_indicator",
+                            "container",
+                            "Hide the default mark",
+                            "No mark in the tab bar for the default container",
+                        ),
+                        tile(
+                            "workspaces.sync_only_pinned_tabs",
+                            "sync",
+                            "Sync pinned tabs only",
+                            "Other tabs of a space stay on this device",
+                        ),
+                    ],
+                ),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Pinned tabs and Essentials", None),
+                tile_grid(
+                    width,
+                    vec![
+                        tile(
+                            "pinned.restore_url_on_startup",
+                            "pin",
+                            "Restore at startup",
+                            "Pinned tabs go back to the page they were pinned at",
+                        ),
+                        tile(
+                            "pinned.separate_essentials",
+                            "essentials",
+                            "Essentials per container",
+                            "Each container keeps Essentials of its own",
+                        ),
+                    ],
+                ),
+                settings_card(vec![
+                    SettingsDropdownRow::new(
+                        "Ctrl+W on a pinned tab",
+                        settings.pinned_tab_close_behavior.as_str(),
+                        close_options,
+                        move |val: String| {
+                            close_core.invoke_or_log(Command::SettingsSet {
+                                key: "pinned.close_shortcut_behavior".to_string(),
+                                value: val,
+                            });
+                        },
+                    )
+                    .description("What the close shortcut does there.")
+                    .key("pinned-close-behavior")
+                    .into_element(),
+                ]),
             ]))
     }
 }
@@ -203,18 +176,15 @@ pub struct SpacesGroup;
 impl Component for SpacesGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let (spaces, active_space, continue_where_left_off, routing_rules_count) = {
+        let (spaces, active_space, routing_rules_count) = {
             let model = core.model().read();
             (
                 model.spaces.clone(),
                 model.active_space,
-                model.settings.continue_where_left_off,
                 model.space_routing.rules.len(),
             )
         };
 
-        let core_continue = core.clone();
         let core_create = core.clone();
         let core_routing = core.clone();
 
@@ -237,60 +207,55 @@ impl Component for SpacesGroup {
 
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading(
                 "Spaces",
-                Some("Organize tabs, pinned items, and themes into separate browsing spaces."),
+                Some("Tabs, pinned items and colours, kept apart. A space's colours and icon are in its header in the sidebar."),
             ))
             .child(settings_group_section(vec![
-                subsection_heading("Startup & Spaces", None),
-                SettingsCheckboxRow::new(
-                    "Continue where you left off",
-                    continue_where_left_off,
-                    move |next: bool| {
-                        core_continue.invoke_or_log(Command::SettingsSet {
-                            key: "spaces.continue_where_left_off".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Restore open spaces and tabs from your previous session when Zendia starts.")
-                .key("spaces-continue")
-                .into_element(),
+                subsection_heading("Your spaces", None),
+                settings_card(space_rows),
                 rect()
                     .width(Size::fill())
-                    .padding(Gaps::new(4.0, 8.0, 2.0, 8.0))
                     .direction(Direction::Horizontal)
-                    .spacing(10.0)
+                    .spacing(TILE_GAP)
                     .child(
-                        SettingsButton::new("Create New Space…", move |_| {
+                        SettingsButton::new("New Space…", move |_| {
                             core_create.invoke_or_log(Command::SpaceCreateFormOpen);
                         })
                         .icon("add")
                         .primary(true)
                         .key("create-space-btn"),
                     )
-                    .child(
-                        SettingsButton::new(format!("Space Routing ({routing_rules_count} rules)"), move |_| {
+                    .into_element(),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Startup and routing", None),
+                tile_grid(
+                    use_page_width(),
+                    vec![
+                        SettingTile::new("spaces.continue_where_left_off", "restart", "Continue where you left off")
+                            .detail("Your spaces and tabs come back when Zendia starts")
+                            .into_element(),
+                        ControlTile::new(
+                            "space-routing",
+                            "Space routing",
+                            match routing_rules_count {
+                                0 => "No rules".to_string(),
+                                1 => "1 rule".to_string(),
+                                count => format!("{count} rules"),
+                            },
+                        )
+                        .detail("Websites that always open in a space of your choice")
+                        .on_press(move |()| {
                             core_routing.invoke_or_log(Command::LibraryOpen {
                                 section: Some(LibrarySection::SpaceRouting),
                             });
                         })
-                        .icon("space-routing")
-                        .key("space-routing-btn"),
-                    )
-                    .into_element(),
+                        .into_element(),
+                    ],
+                ),
             ]))
-            .child(settings_card(vec![
-                subsection_heading("Your Spaces", Some("Switch spaces or manage them in the Library.")),
-                rect().width(Size::fill()).spacing(6.0).children(space_rows).into_element(),
-            ]))
-            .child(
-                label()
-                    .text("Tip: Edit space gradients and icons from the sidebar space header or the Library's Spaces section.")
-                    .font_size(theme.font_sizes.xs)
-                    .color(theme.color(ThemeRole::TextMuted)),
-            )
     }
 }
 
@@ -314,18 +279,24 @@ impl Component for SpaceSummaryRow {
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let feedback = use_interactive_feedback(true);
         let on_switch = self.on_switch.clone();
-        let dot_color = self
+        let dot = self
             .space
             .gradient
             .stops
             .first()
-            .map(|(r, g, b)| Rgba::rgb(*r, *g, *b).to_color())
-            .unwrap_or_else(|| theme.color(ThemeRole::Accent));
+            .map_or_else(|| theme.rgba(ThemeRole::Accent), |(r, g, b)| Rgba::rgb(*r, *g, *b));
+        let dot_color = dot.to_color();
+        let light = 0.299 * f32::from(dot.r) + 0.587 * f32::from(dot.g) + 0.114 * f32::from(dot.b);
+        let on_dot = if light > 150.0 {
+            Color::from_rgb(0x1f, 0x24, 0x30)
+        } else {
+            Color::WHITE
+        };
 
         rect()
             .width(Size::fill())
-            .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-            .corner_radius(CornerRadius::new_all(8.0))
+            .padding(Gaps::new(7.0, 8.0, 7.0, 8.0))
+            .corner_radius(CornerRadius::new_all(13.0))
             .background(feedback.background(Color::TRANSPARENT, palette.row_hover_bg, palette.row_hover_bg))
             .direction(Direction::Horizontal)
             .content(Content::Flex)
@@ -340,21 +311,23 @@ impl Component for SpaceSummaryRow {
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(10.0)
+                    // The space's own colour, with its icon in it.
                     .child(
                         rect()
-                            .width(Size::px(12.0))
-                            .height(Size::px(12.0))
-                            .corner_radius(CornerRadius::new_all(999.0))
-                            .background(dot_color),
-                    )
-                    .child(
-                        SpaceIcon::new(if self.space.icon.is_empty() {
-                            "layers".to_string()
-                        } else {
-                            self.space.icon.clone()
-                        })
-                        .size(IconSize::Regular)
-                        .role(ThemeRole::Text),
+                            .width(Size::px(32.0))
+                            .height(Size::px(32.0))
+                            .corner_radius(CornerRadius::new_all(16.0))
+                            .background(dot_color)
+                            .center()
+                            .child(
+                                SpaceIcon::new(if self.space.icon.is_empty() {
+                                    "layers".to_string()
+                                } else {
+                                    self.space.icon.clone()
+                                })
+                                .size(IconSize::Regular)
+                                .color(on_dot),
+                            ),
                     )
                     .child(
                         label()
@@ -363,7 +336,7 @@ impl Component for SpaceSummaryRow {
                             .font_weight(FontWeight::MEDIUM)
                             .color(theme.color(ThemeRole::Text)),
                     )
-                    .maybe_child(self.active.then(|| Pill::new("Active").tone(UiTone::Accent))),
+                    .maybe_child(self.active.then(|| state_tag("Current", UiTone::Success))),
             )
             .maybe_child(
                 (!self.active).then(|| SettingsButton::new("Switch", move |_| on_switch.call(())).key("sw-btn")),
@@ -384,7 +357,6 @@ impl Component for GlanceGroup {
         let core = use_core();
         let settings = core.model().read().settings.clone();
 
-        let core_enable = core.clone();
         let core_trigger = core.clone();
         let core_reset = core.clone();
         let trigger_options: Vec<(String, String)> = GlanceTrigger::ALL
@@ -394,46 +366,41 @@ impl Component for GlanceGroup {
 
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading_with_action(
                 "Glance",
-                Some("Get a quick overview of your links without opening them in a new tab."),
+                Some("Look at a link in a card over the page, without opening a tab."),
                 Some(
-                    SettingsButton::new("Reset defaults", move |_| {
+                    SettingsButton::new("Reset", move |_| {
                         core_reset.invoke_or_log(Command::SettingsResetGroup {
                             group: SettingsGroupId::Glance,
                         });
                     })
-                    .icon("reload")
+                    .icon("reset")
                     .key("reset-glance")
                     .into_element(),
                 ),
             ))
             .child(settings_group_section(vec![
-                subsection_heading("General settings for Glance", None),
-                SettingsCheckboxRow::new("Enable Glance", settings.glance_enabled, move |next: bool| {
-                    core_enable.invoke_or_log(Command::SettingsSet {
-                        key: "glance.enabled".to_string(),
-                        value: next.to_string(),
-                    });
-                })
-                .description("Preview clicked links in a centered card over the current page.")
-                .key("glance-enabled")
-                .into_element(),
-                SettingsDropdownRow::new(
-                    "Trigger method",
-                    settings.glance_trigger.as_str(),
-                    trigger_options,
-                    move |val: String| {
-                        core_trigger.invoke_or_log(Command::SettingsSet {
-                            key: "glance.trigger".to_string(),
-                            value: val,
-                        });
-                    },
-                )
-                .description("Hold this modifier key while clicking a link to preview it in Glance.")
-                .key("glance-trigger")
-                .into_element(),
+                SettingTile::new("glance.enabled", "glance", "Glance")
+                    .detail("A click with the key below held opens the link in a card")
+                    .into_element(),
+                settings_card(vec![
+                    SettingsChoiceRow::new(
+                        "Key to hold",
+                        settings.glance_trigger.as_str(),
+                        trigger_options,
+                        move |val: String| {
+                            core_trigger.invoke_or_log(Command::SettingsSet {
+                                key: "glance.trigger".to_string(),
+                                value: val,
+                            });
+                        },
+                    )
+                    .description("Hold it while you click a link.")
+                    .key("glance-trigger")
+                    .into_element(),
+                ]),
             ]))
     }
 }

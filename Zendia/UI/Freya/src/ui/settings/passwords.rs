@@ -8,10 +8,12 @@
 //! (sites set to Never save), the primary password, and autofill of addresses, cards and form history.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::text_field::TextField;
+use crate::ui::downloads::fields::WellField;
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsCheckboxRow, section_heading_with_action, settings_group_section, subsection_heading,
+    SettingsButton, action_row, quiet_note, section_heading_with_action, settings_card, settings_group_section,
+    site_line, subsection_heading,
 };
+use crate::ui::settings::tiles::{SettingTile, tile_grid, use_page_width};
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -20,26 +22,19 @@ use zendia_browser_core::settings::SettingsGroupId;
 #[derive(Clone, PartialEq)]
 pub struct PasswordsGroup;
 
-fn set(core: &crate::ui::core_view::CoreView, key: &str, value: bool) {
-    core.invoke_or_log(Command::SettingsSet {
-        key: key.to_string(),
-        value: value.to_string(),
-    });
-}
-
 impl Component for PasswordsGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let width = use_page_width();
         let mut primary_form = use_state(|| false);
         let current = use_state(String::new);
         let new_password = use_state(String::new);
         let confirm = use_state(String::new);
         let message = use_state(|| None::<(bool, String)>);
-        let (settings, never_save, has_primary, locked, count) = {
+        let (never_save, has_primary, locked, count) = {
             let model = core.model().read();
             (
-                model.settings.clone(),
                 model.logins_never_save.clone(),
                 model.logins_have_primary_password,
                 model.logins_locked,
@@ -47,25 +42,11 @@ impl Component for PasswordsGroup {
             )
         };
 
-        let toggle = |key: &'static str| {
-            let core = core.clone();
-            move |next: bool| set(&core, key, next)
-        };
         let reset_core = core.clone();
         let open_core = core.clone();
 
-        let well = theme.rgba(ThemeRole::Text).with_alpha(0.07).to_color();
         let input = |state: State<String>, placeholder: &'static str| {
-            TextField::new(state)
-                .masked(true)
-                .placeholder(placeholder)
-                .width(Size::px(260.0))
-                .background(well)
-                .focus_background(well)
-                .border(theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(), 1.0)
-                .focus_border(theme.color(ThemeRole::Accent), 1.5)
-                .corner_radius(CornerRadius::new_all(8.0))
-                .padding(Gaps::new(6.0, 10.0, 6.0, 10.0))
+            WellField::new(state, placeholder).masked(true).width(Size::px(260.0))
         };
 
         let primary_core = core.clone();
@@ -122,14 +103,33 @@ impl Component for PasswordsGroup {
         };
 
         let primary_rows: Vec<Element> = {
-            let mut rows = vec![subsection_heading(
+            let mut rows = vec![action_row(
+                "lock",
+                has_primary,
                 "Primary password",
-                Some("Lock your saved logins with a password that is asked for before they fill."),
+                Some(if locked {
+                    "Your saved logins are locked."
+                } else if has_primary {
+                    "Asked for before your saved logins fill in."
+                } else {
+                    "One password that locks all the others."
+                }),
+                if locked || *primary_form.read() {
+                    Vec::new()
+                } else {
+                    vec![
+                        SettingsButton::new(if has_primary { "Change…" } else { "Set…" }, move |_| {
+                            primary_form.set(true);
+                        })
+                        .into_element(),
+                    ]
+                },
             )];
             if locked {
                 let submit = unlock.clone();
                 rows.push(
                     rect()
+                        .padding(Gaps::new(2.0, 8.0, 6.0, 56.0))
                         .direction(Direction::Horizontal)
                         .spacing(8.0)
                         .cross_align(Alignment::Center)
@@ -140,7 +140,7 @@ impl Component for PasswordsGroup {
             } else if *primary_form.read() {
                 let change = submit_primary.clone();
                 let remove = submit_primary.clone();
-                let mut form = rect().spacing(8.0);
+                let mut form = rect().padding(Gaps::new(2.0, 8.0, 6.0, 56.0)).spacing(8.0);
                 if has_primary {
                     form = form.child(input(current, "Current password"));
                 }
@@ -158,156 +158,143 @@ impl Component for PasswordsGroup {
                             .child(SettingsButton::new("Save", move |_| change(false)).primary(true)),
                     );
                 rows.push(form.into_element());
-            } else {
-                rows.push(
-                    SettingsButton::new(
-                        if has_primary {
-                            "Change Primary Password…"
-                        } else {
-                            "Set a Primary Password…"
-                        },
-                        move |_| primary_form.set(true),
-                    )
-                    .into_element(),
-                );
             }
             if let Some((ok, text)) = message.read().clone() {
                 rows.push(
-                    label()
-                        .text(text)
-                        .font_size(12.0)
-                        .color(theme.color(if ok { ThemeRole::Success } else { ThemeRole::Danger }))
+                    rect()
+                        .padding(Gaps::new(0.0, 8.0, 4.0, 56.0))
+                        .child(label().text(text).font_size(12.0).color(theme.color(if ok {
+                            ThemeRole::Success
+                        } else {
+                            ThemeRole::Danger
+                        })))
                         .into_element(),
                 );
             }
             rows
         };
 
-        let mut exception_rows: Vec<Element> = vec![subsection_heading(
-            "Exceptions",
-            Some("Zendia never offers to save passwords on these sites."),
+        let mut exception_rows: Vec<Element> = vec![action_row(
+            "block",
+            false,
+            "Never saved",
+            Some(if never_save.is_empty() {
+                "Websites where you choose Never show here."
+            } else {
+                "Zendia does not offer to save passwords on these websites."
+            }),
+            Vec::new(),
         )];
-        if never_save.is_empty() {
-            exception_rows.push(
-                label()
-                    .text("No sites are set to Never save.")
-                    .font_size(12.5)
-                    .color(theme.color(ThemeRole::TextMuted))
-                    .into_element(),
-            );
-        }
         for origin in never_save {
             let core = core.clone();
             let remove = origin.clone();
-            exception_rows.push(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::Center)
-                    .child(
-                        label()
-                            .width(Size::flex(1.0))
-                            .text(origin)
-                            .font_size(13.0)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .child(SettingsButton::new("Remove", move |_| {
+            exception_rows.push(site_line(
+                &theme,
+                format!("never-{origin}"),
+                origin,
+                vec![
+                    SettingsButton::new("Remove", move |_| {
                         core.invoke_or_log(Command::LoginNeverSaveRemove { origin: remove.clone() });
-                    }))
+                    })
                     .into_element(),
-            );
+                ],
+            ));
         }
 
+        let tile =
+            |setting, icon, title, detail: &str| SettingTile::new(setting, icon, title).detail(detail).into_element();
         rect()
             .width(Size::fill())
-            .spacing(22.0)
+            .spacing(24.0)
             .child(section_heading_with_action(
                 "Passwords and Autofill",
-                Some("Saved logins, generated passwords, addresses, payment cards and form history."),
+                Some("What Zendia remembers and fills in for you."),
                 Some(
-                    SettingsButton::new("Reset defaults", move |_| {
+                    SettingsButton::new("Reset", move |_| {
                         reset_core.invoke_or_log(Command::SettingsResetGroup {
                             group: SettingsGroupId::Passwords,
                         });
                     })
+                    .icon("reset")
                     .into_element(),
                 ),
             ))
             .child(settings_group_section(vec![
-                subsection_heading("Logins and passwords", None),
-                SettingsCheckboxRow::new(
-                    "Ask to save passwords",
-                    settings.passwords_remember,
-                    toggle("passwords.remember"),
-                )
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Fill usernames and passwords automatically",
-                    settings.passwords_autofill,
-                    toggle("passwords.autofill"),
-                )
-                .indent(true)
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Suggest and generate strong passwords",
-                    settings.passwords_generate,
-                    toggle("passwords.generate"),
-                )
-                .indent(true)
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Show alerts about passwords for breached websites",
-                    settings.passwords_breach_alerts,
-                    toggle("passwords.breach_alerts"),
-                )
-                .indent(true)
-                .into_element(),
-                rect()
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::Center)
-                    .spacing(10.0)
-                    .child(
+                subsection_heading("Logins", None),
+                settings_card(vec![action_row(
+                    "key",
+                    false,
+                    &match count {
+                        0 => "No saved logins".to_string(),
+                        1 => "1 saved login".to_string(),
+                        n => format!("{n} saved logins"),
+                    },
+                    Some("To look up, change or remove."),
+                    vec![
                         SettingsButton::new("Saved Passwords…", move |_| {
                             open_core.invoke_or_log(Command::PasswordsOpen);
                         })
-                        .icon("passwords"),
-                    )
-                    .child(
-                        label()
-                            .text(match count {
-                                0 => "No saved logins".to_string(),
-                                1 => "1 saved login".to_string(),
-                                n => format!("{n} saved logins"),
-                            })
-                            .font_size(12.5)
-                            .color(theme.color(ThemeRole::TextMuted)),
-                    )
-                    .into_element(),
+                        .into_element(),
+                    ],
+                )]),
+                tile_grid(
+                    width,
+                    vec![
+                        tile(
+                            "passwords.remember",
+                            "save",
+                            "Ask to save",
+                            "After you sign in somewhere new",
+                        ),
+                        tile(
+                            "passwords.autofill",
+                            "text-cursor",
+                            "Fill in by itself",
+                            "Usernames and passwords, where you have been before",
+                        ),
+                        tile(
+                            "passwords.generate",
+                            "sparkles",
+                            "Suggest strong passwords",
+                            "Long ones, made for each website",
+                        ),
+                        tile(
+                            "passwords.breach_alerts",
+                            "warning",
+                            "Warn about breaches",
+                            "When a website you use has lost passwords",
+                        ),
+                    ],
+                ),
+                settings_card(primary_rows),
+                settings_card(exception_rows),
             ]))
-            .child(settings_group_section(exception_rows))
             .child(PasskeysSection)
-            .child(settings_group_section(primary_rows))
             .child(settings_group_section(vec![
-                subsection_heading("Autofill", None),
-                SettingsCheckboxRow::new(
-                    "Save and fill addresses",
-                    settings.autofill_addresses,
-                    toggle("autofill.addresses"),
-                )
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Save and fill payment methods",
-                    settings.autofill_cards,
-                    toggle("autofill.cards"),
-                )
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Remember search and form history",
-                    settings.form_history,
-                    toggle("privacy.form_history"),
-                )
-                .into_element(),
+                subsection_heading("Forms", None),
+                tile_grid(
+                    width,
+                    vec![
+                        tile(
+                            "autofill.addresses",
+                            "address-card",
+                            "Addresses",
+                            "Save them, and fill them in",
+                        ),
+                        tile(
+                            "autofill.cards",
+                            "payment-card",
+                            "Payment cards",
+                            "Save them, and fill them in",
+                        ),
+                        tile(
+                            "privacy.form_history",
+                            "history",
+                            "What you typed before",
+                            "Offered again in search fields and forms",
+                        ),
+                    ],
+                ),
             ]))
     }
 }
@@ -325,36 +312,37 @@ impl Component for PasskeysSection {
         let load_core = core.clone();
         use_hook(move || load_core.invoke_or_log(Command::PasskeysLoad));
         let list = core.model().read().stored_passkeys.clone().unwrap_or_default();
-        let muted = |text: &str| {
-            label()
-                .text(text.to_string())
-                .font_size(12.5)
-                .color(theme.color(ThemeRole::TextMuted))
-                .into_element()
-        };
-        let mut rows = vec![subsection_heading(
-            "Passkeys",
-            Some("Passkeys sign you in without a password. Zendia keeps them in your keyring, behind their PIN."),
+        let retry = core.clone();
+        let mut rows: Vec<Element> = vec![action_row(
+            "passkey",
+            false,
+            &match list.passkeys.len() {
+                0 => "No passkeys saved".to_string(),
+                1 => "1 passkey".to_string(),
+                n => format!("{n} passkeys"),
+            },
+            Some("They sign you in without a password. Zendia keeps them in your keyring, behind their PIN."),
+            if list.failed {
+                vec![
+                    SettingsButton::new("Try Again", move |_| {
+                        retry.invoke_or_log(Command::PasskeysLoad);
+                    })
+                    .into_element(),
+                ]
+            } else {
+                Vec::new()
+            },
         )];
         if list.loading && list.passkeys.is_empty() {
-            rows.push(muted("Reading your passkeys\u{2026}"));
+            rows.push(quiet_note("Reading your passkeys\u{2026}"));
         } else if list.failed {
-            let retry = core.clone();
-            rows.push(muted(
+            rows.push(quiet_note(
                 "Zendia could not read your passkeys. The keyring that keeps them can be locked.",
             ));
-            rows.push(
-                SettingsButton::new("Try Again", move |_| {
-                    retry.invoke_or_log(Command::PasskeysLoad);
-                })
-                .into_element(),
-            );
         } else if !list.available && !list.loading {
-            rows.push(muted(
+            rows.push(quiet_note(
                 "This system has no keyring (Secret Service) for Zendia to keep passkeys in.",
             ));
-        } else if list.passkeys.is_empty() {
-            rows.push(muted("No passkeys saved."));
         }
         if list.remove_failed {
             rows.push(
@@ -369,51 +357,29 @@ impl Component for PasskeysSection {
             let remove_core = core.clone();
             let id = passkey.id.clone();
             let dates = passkey.dates();
-            rows.push(
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .cross_align(Alignment::Center)
-                    .spacing(10.0)
-                    .child(
-                        crate::ui::kit::Icon::new("passkey")
-                            .size(crate::ui::kit::IconSize::Regular)
-                            .role(ThemeRole::TextMuted),
-                    )
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(2.0)
-                            .child(
-                                label()
-                                    .width(Size::fill())
-                                    .max_lines(1)
-                                    .text_overflow(TextOverflow::Ellipsis)
-                                    .text(if passkey.account.is_empty() {
-                                        passkey.site.clone()
-                                    } else {
-                                        format!("{} \u{2014} {}", passkey.site, passkey.account)
-                                    })
-                                    .font_size(13.0)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
-                            .maybe_child((!dates.is_empty()).then(|| {
-                                label()
-                                    .text(dates)
-                                    .font_size(11.5)
-                                    .color(theme.color(ThemeRole::TextMuted))
-                            })),
-                    )
-                    .child(
-                        SettingsButton::new("Remove", move |_| {
-                            remove_core.invoke_or_log(Command::PasskeyRemove { id: id.clone() });
-                        })
-                        .danger(true),
-                    )
+            let name = if passkey.account.is_empty() {
+                passkey.site.clone()
+            } else {
+                format!("{}, {}", passkey.site, passkey.account)
+            };
+            let name = if dates.is_empty() {
+                name
+            } else {
+                format!("{name} \u{00b7} {dates}")
+            };
+            rows.push(site_line(
+                &theme,
+                format!("passkey-{}", passkey.id),
+                name,
+                vec![
+                    SettingsButton::new("Remove", move |_| {
+                        remove_core.invoke_or_log(Command::PasskeyRemove { id: id.clone() });
+                    })
+                    .danger(true)
                     .into_element(),
-            );
+                ],
+            ));
         }
-        settings_group_section(rows)
+        settings_group_section(vec![subsection_heading("Passkeys", None), settings_card(rows)])
     }
 }

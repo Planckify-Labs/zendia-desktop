@@ -5,14 +5,14 @@
 //! Settings -> Downloads -> General (duplicates, the clipboard, notifications, the taskbar, the speed limit, where a
 //! file came from), Categories (file types and their folders) and When finished (what happens after a download).
 
+use super::fields::category_face;
 use super::settings::{buttons_row, note, split_list, text_row};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::StaggeredRow;
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsPalette, SettingsToggleRow, settings_card,
+    SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsToggleRow, action_row, settings_card,
     subsection_heading,
 };
-use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::downloads::add::GeneralPrefs;
@@ -184,8 +184,6 @@ pub(super) struct CategoriesPage;
 impl Component for CategoriesPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let general = core.model().read().download_prefs.general.clone();
         let mut editing = use_state(|| None::<String>);
         let mut name = use_state(String::new);
@@ -223,36 +221,13 @@ impl Component for CategoriesPage {
                 StaggeredRow::new(i)
                     .animate_on_mount(true)
                     .key(format!("cat-{}", c.id))
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(7.0, 8.0, 7.0, 8.0))
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .spacing(10.0)
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.0))
-                                    .spacing(2.0)
-                                    .child(
-                                        label()
-                                            .text(c.name.clone())
-                                            .font_size(13.0)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .color(theme.color(ThemeRole::Text)),
-                                    )
-                                    .child(
-                                        label()
-                                            .text(format!("{summary}{goes_to}"))
-                                            .font_size(11.0)
-                                            .max_lines(1)
-                                            .text_overflow(TextOverflow::Ellipsis)
-                                            .color(theme.color(ThemeRole::TextMuted)),
-                                    ),
-                            )
-                            .child(SettingsButton::new("Edit", move |_| open_editor(edit.clone()))),
-                    )
+                    .child(action_row(
+                        category_face(&general.categories, &c.id).1,
+                        false,
+                        &c.name,
+                        Some(&format!("{summary}{goes_to}")),
+                        vec![SettingsButton::new("Edit", move |_| open_editor(edit.clone())).into_element()],
+                    ))
                     .into_element()
             })
             .collect();
@@ -335,23 +310,19 @@ impl Component for CategoriesPage {
             .maybe_child(editor_id.map(|id| {
                 settings_card(vec![
                     subsection_heading(if id.is_empty() { "New category" } else { "Edit category" }, None),
-                    text_row("Name", None, name, "Disk images", false, palette),
+                    text_row("Name", None, name, "Disk images", false),
                     text_row(
                         "File types",
                         Some("Extensions, comma-separated."),
                         exts,
                         "iso, img",
-                        false,
-                        palette,
-                    ),
+                        false),
                     text_row(
                         "Folder",
                         Some("Absolute, or inside the downloads folder (Music). Empty: a folder named after the category when downloads are sorted into folders, else the downloads folder."),
                         folder,
                         "",
-                        false,
-                        palette,
-                    ),
+                        false),
                     buttons_row({
                         let mut b = Vec::new();
                         if removable {
@@ -383,8 +354,6 @@ pub(super) struct FinishingPage;
 impl Component for FinishingPage {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
         let general = core.model().read().download_prefs.general.clone();
         let f = general.finish_defaults.clone();
         let mut command = use_state(String::new);
@@ -442,9 +411,7 @@ impl Component for FinishingPage {
                 } else {
                     "/usr/bin/clamscan {file}"
                 },
-                false,
-                palette,
-            ),
+                false),
             buttons_row(vec![
                 SettingsButton::new("Save program", move |_| {
                     let mut g = g_cmd.clone();

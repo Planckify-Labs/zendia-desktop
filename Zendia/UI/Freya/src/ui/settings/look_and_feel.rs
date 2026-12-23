@@ -4,764 +4,504 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Look and Feel settings group: Browser Layout preview cards, vertical tabs, compact mode, window dragging, and theme.
+//! Settings → Look and Feel: the browser's layout as pictures of it, the colour scheme, the glass with its two tall
+//! sliders, compact mode, tabs, the touchpad, and media.
 
-use crate::ui::core_view::use_core;
+use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{KitSlider, focus_ring_border, use_interactive_feedback};
-use crate::ui::liquid_glass::Corners;
-use crate::ui::settings::controls::{
-    SettingsButton, SettingsCheckboxRow, SettingsChoiceRow, SettingsToggleRow, section_heading,
-    section_heading_with_action, settings_group_section, subsection_heading,
+use crate::ui::kit::tile::{DETAIL_TILE_HEIGHT, Plate, detail_color, plate_color, plate_edge};
+use crate::ui::kit::{
+    FillSlider, IconDisc, IconSize, TILE_GAP, focus_ring_border, mix_color, use_interactive_feedback, use_vivid,
 };
+use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::spring::{EASE, use_transition};
+use crate::ui::settings::controls::{
+    SettingsButton, SettingsChoiceRow, section_heading_with_action, settings_card, settings_group_section,
+    subsection_heading,
+};
+use crate::ui::settings::tiles::{CARD_RADIUS, PickSetting, SettingTile, tile_grid, tile_row, use_page_width};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{CompactHide, SidebarSide, ThemeScheme, ToolbarLayout};
 use zendia_browser_core::settings::SettingsGroupId;
 
+/// The glass sliders rest on every this many percent.
+const GLASS_STEP: usize = 5;
+/// The most a glass slider goes to: tint in percent of the whole, blur in percent of its usual strength.
+const MOST_TINT: usize = 100;
+const MOST_BLUR: usize = 200;
+
 #[derive(Clone, PartialEq)]
 pub struct LookAndFeelGroup;
+
+/// A glass slider: the setting `key`, in steps up to `most` percent.
+fn glass_slider(
+    core: &CoreView,
+    key: &'static str,
+    icon: &'static str,
+    title: &'static str,
+    percent: usize,
+    most: usize,
+    disabled: bool,
+) -> Element {
+    let core = core.clone();
+    let step = GLASS_STEP * most / 100;
+    FillSlider::new(
+        icon,
+        title,
+        (0..=most / step).map(|index| format!("{}%", index * step)).collect(),
+        (percent + step / 2) / step,
+        move |index: usize| {
+            core.invoke_or_log(Command::SettingsSet {
+                key: key.to_string(),
+                value: (index * step).to_string(),
+            });
+        },
+    )
+    // The glass changes under the hand.
+    .live(true)
+    .disabled(disabled)
+    // As tall as the two rows of tiles beside it, with its name under it.
+    .size(78.0, 2.0 * DETAIL_TILE_HEIGHT + TILE_GAP - 20.0)
+    .key(key)
+    .into_element()
+}
 
 impl Component for LookAndFeelGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let (layout, browser_settings, theme_settings) = {
+        let width = use_page_width();
+        let (layout, settings, theme_settings) = {
             let model = core.model().read();
             (model.layout.clone(), model.settings.clone(), model.theme.clone())
         };
+        // Either of these fixes the glass at a near-opaque coat.
+        let glass_fixed = settings.glass_reduce_transparency || settings.glass_increase_contrast;
 
-        let glass_sliders_overridden =
-            browser_settings.glass_reduce_transparency || browser_settings.glass_increase_contrast;
+        let reset_core = core.clone();
+        let head = section_heading_with_action(
+            "Look and Feel",
+            Some("Where tabs and toolbars go, light or dark, and how the glass looks."),
+            Some(
+                SettingsButton::new("Reset", move |_| {
+                    reset_core.invoke_or_log(Command::SettingsResetGroup {
+                        group: SettingsGroupId::LookAndFeel,
+                    });
+                })
+                .icon("reset")
+                .key("reset-look-and-feel")
+                .into_element(),
+            ),
+        );
 
-        let core_single = core.clone();
-        let core_multi = core.clone();
-        let core_collapsed = core.clone();
-        let core_side = core.clone();
-        let core_newtab = core.clone();
-        let core_newtab_top = core.clone();
-        let core_compact = core.clone();
-        let core_compact_hide = core.clone();
-        let core_flash = core.clone();
-        let core_hover = core.clone();
-        let core_animate = core.clone();
-        let core_toast = core.clone();
-        let core_fs_autohide = core.clone();
-        let core_swipe_nav = core.clone();
-        let core_pinch_zoom = core.clone();
-        let core_drag = core.clone();
-        let core_fps = core.clone();
-        let core_media_controls = core.clone();
-        let core_media_hw_keys = core.clone();
-        let core_pip_toggle = core.clone();
-        let core_pip_auto = core.clone();
-        let core_pip_respect = core.clone();
-        let core_motion = core.clone();
-        let core_scheme = core.clone();
-        let core_glass_tinting = core.clone();
-        let core_glass_blur = core.clone();
-        let core_glass_adaptive = core.clone();
-        let core_glass_reduce_trans = core.clone();
-        let core_glass_contrast = core.clone();
-        let core_glass_motion = core.clone();
-        let core_reset = core.clone();
+        let pictures = [
+            (ToolbarLayout::Single, "Sidebar only", "layout-single"),
+            (ToolbarLayout::Multiple, "Sidebar and toolbar", "layout-multiple"),
+            (ToolbarLayout::Collapsed, "Collapsed sidebar", "layout-collapsed"),
+        ]
+        .into_iter()
+        .map(|(option, title, key)| {
+            let core = core.clone();
+            LayoutPicture {
+                layout: option,
+                side: layout.sidebar_side,
+                title,
+                selected: layout.toolbar_layout == option,
+                on_press: EventHandler::new(move |()| {
+                    core.invoke_or_log(Command::LayoutSetToolbarLayout { layout: option });
+                }),
+                key: DiffKey::from(&key),
+            }
+            .into_element()
+        })
+        .collect();
+        let side_core = core.clone();
+        let side = SettingsChoiceRow::new(
+            "Sidebar position",
+            match layout.sidebar_side {
+                SidebarSide::Left => "left",
+                SidebarSide::Right => "right",
+            },
+            vec![
+                ("left".to_string(), "Left".to_string()),
+                ("right".to_string(), "Right".to_string()),
+            ],
+            move |value: String| {
+                side_core.invoke_or_log(Command::SidebarSetSide {
+                    side: if value == "right" {
+                        SidebarSide::Right
+                    } else {
+                        SidebarSide::Left
+                    },
+                });
+            },
+        )
+        .key("sidebar-side")
+        .into_element();
 
-        let scheme_str = match theme_settings.scheme {
-            ThemeScheme::System => "system",
-            ThemeScheme::Light => "light",
-            ThemeScheme::Dark => "dark",
+        let scheme_core = core.clone();
+        let scheme = PickSetting {
+            options: vec![
+                (
+                    "system".into(),
+                    "auto-appearance",
+                    "System".into(),
+                    "As the desktop".into(),
+                ),
+                ("light".into(), "light", "Light".into(), "Tokyonight Day".into()),
+                ("dark".into(), "dark", "Dark".into(), "Tokyonight Moon".into()),
+            ],
+            selected: match theme_settings.scheme {
+                ThemeScheme::System => "system",
+                ThemeScheme::Light => "light",
+                ThemeScheme::Dark => "dark",
+            }
+            .to_string(),
+            on_select: EventHandler::new(move |value: String| {
+                scheme_core.invoke_or_log(Command::ThemeSet {
+                    scheme: Some(match value.as_str() {
+                        "light" => ThemeScheme::Light,
+                        "dark" => ThemeScheme::Dark,
+                        _ => ThemeScheme::System,
+                    }),
+                    overrides: None,
+                });
+            }),
         };
-        let side_str = match layout.sidebar_side {
-            SidebarSide::Left => "left",
-            SidebarSide::Right => "right",
+
+        let sliders = [
+            glass_slider(
+                &core,
+                "glass.tinting",
+                "tint",
+                "Tint",
+                usize::from(settings.glass_tinting_percent),
+                MOST_TINT,
+                glass_fixed,
+            ),
+            glass_slider(
+                &core,
+                "glass.blur",
+                "blur",
+                "Blur",
+                usize::from(settings.glass_blur_percent),
+                MOST_BLUR,
+                glass_fixed,
+            ),
+        ];
+        let glass_tiles = vec![
+            SettingTile::new("glass.adaptive", "adaptive-glass", "Adaptive")
+                .detail("Bars and menus turn light or dark with the page behind them")
+                .into_element(),
+            SettingTile::new("glass.reduce_transparency", "transparency", "Less transparency")
+                .detail("Glass becomes a nearly solid, frosted coat")
+                .into_element(),
+            SettingTile::new("glass.increase_contrast", "contrast-more", "More contrast")
+                .detail("Stronger text and crisp edges round every control")
+                .into_element(),
+            SettingTile::new("glass.reduce_motion", "motion-off", "Less motion")
+                .detail("Plain fades instead of springs and stretching")
+                .into_element(),
+        ];
+        let glass = if width >= 560.0 {
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .spacing(TILE_GAP)
+                .children(sliders)
+                .child(rect().width(Size::flex(1.0)).child(tile_grid(width, glass_tiles)))
+                .into_element()
+        } else {
+            rect()
+                .width(Size::fill())
+                .spacing(TILE_GAP)
+                .child(
+                    rect()
+                        .direction(Direction::Horizontal)
+                        .spacing(TILE_GAP)
+                        .children(sliders),
+                )
+                .child(tile_grid(width, glass_tiles))
+                .into_element()
+        };
+
+        let compact = layout.compact_mode;
+        let hide_core = core.clone();
+        let hides = PickSetting {
+            options: vec![
+                ("both".into(), "hide-both", "Both".into(), "Only the page".into()),
+                (
+                    "sidebar".into(),
+                    "hide-tab-bar",
+                    "Tab bar".into(),
+                    "Toolbar stays".into(),
+                ),
+                ("toolbar".into(), "hide-top-bar", "Top bar".into(), "Tabs stay".into()),
+            ],
+            selected: layout.compact_hide.as_str().to_string(),
+            on_select: EventHandler::new(move |value: String| {
+                if let Some(hide) = CompactHide::parse(&value) {
+                    hide_core.invoke_or_log(Command::LayoutSetCompactHide { hide });
+                }
+            }),
         };
 
         rect()
             .width(Size::fill())
-            .spacing(22.0)
-            .child(section_heading_with_action(
-                "Sidebar and tabs layout",
-                Some("Configure how toolbars, vertical tabs, compact mode, and theme colors appear."),
-                Some(
-                    SettingsButton::new("Reset defaults", move |_| {
-                        core_reset.invoke_or_log(Command::SettingsResetGroup {
-                            group: SettingsGroupId::LookAndFeel,
-                        });
-                    })
-                    .icon("reload")
-                    .key("reset-look-and-feel")
-                    .into_element(),
-                ),
-            ))
+            .spacing(24.0)
+            .child(head)
+            .child(settings_group_section(vec![
+                subsection_heading("Layout", None),
+                tile_row(pictures),
+                settings_card(vec![side]),
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Colour scheme", None),
+                scheme.into_element(),
+            ]))
             .child(
                 rect()
                     .width(Size::fill())
-                    .spacing(12.0)
-                    .child(subsection_heading(
-                        "Browser Layout",
-                        Some("Choose the layout that suits you best"),
-                    ))
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::wrap())
-                            .spacing(20.0)
-                            .child(LayoutPreviewCard {
-                                layout: ToolbarLayout::Single,
-                                title: "Only Sidebar",
-                                selected: layout.toolbar_layout == ToolbarLayout::Single,
-                                on_press: EventHandler::new(move |_| {
-                                    core_single.invoke_or_log(Command::LayoutSetToolbarLayout {
-                                        layout: ToolbarLayout::Single,
-                                    });
-                                }),
-                                key: DiffKey::from(&"layout-single"),
-                            })
-                            .child(LayoutPreviewCard {
-                                layout: ToolbarLayout::Multiple,
-                                title: "Sidebar and Top Toolbar",
-                                selected: layout.toolbar_layout == ToolbarLayout::Multiple,
-                                on_press: EventHandler::new(move |_| {
-                                    core_multi.invoke_or_log(Command::LayoutSetToolbarLayout {
-                                        layout: ToolbarLayout::Multiple,
-                                    });
-                                }),
-                                key: DiffKey::from(&"layout-multiple"),
-                            })
-                            .child(LayoutPreviewCard {
-                                layout: ToolbarLayout::Collapsed,
-                                title: "Collapsed Sidebar",
-                                selected: layout.toolbar_layout == ToolbarLayout::Collapsed,
-                                on_press: EventHandler::new(move |_| {
-                                    core_collapsed.invoke_or_log(Command::LayoutSetToolbarLayout {
-                                        layout: ToolbarLayout::Collapsed,
-                                    });
-                                }),
-                                key: DiffKey::from(&"layout-collapsed"),
-                            }),
-                    ),
+                    .spacing(TILE_GAP)
+                    .child(subsection_heading("Liquid Glass", None))
+                    .child(glass)
+                    .maybe_child(glass_fixed.then(|| {
+                        rect().padding(Gaps::new(0.0, 8.0, 0.0, 8.0)).child(
+                            label()
+                                .text("Tint and blur are fixed while Less transparency or More contrast is on.")
+                                .font_size(11.5)
+                                .color(detail_color(&theme)),
+                        )
+                    })),
             )
             .child(settings_group_section(vec![
-                subsection_heading("Vertical Tabs", Some("Manage your tabs in a vertical layout")),
-                SettingsChoiceRow::new(
-                    "Sidebar position",
-                    side_str,
+                subsection_heading("Tabs and motion", None),
+                tile_grid(
+                    width,
                     vec![
-                        ("left".to_string(), "Left side".to_string()),
-                        ("right".to_string(), "Right side".to_string()),
+                        SettingTile::new("tabs.show_newtab_vertical", "new-tab", "New tab button")
+                            .detail("A button for a new tab in the list of tabs")
+                            .into_element(),
+                        SettingTile::new("tabs.newtab_button_top", "new-tab-top", "Button at the top")
+                            .detail("The new tab button goes over the tabs, not under them")
+                            .disabled(!settings.show_new_tab_on_tab_list)
+                            .into_element(),
+                        SettingTile::new("layout.tab_switch_motion", "motion", "Animate switching")
+                            .detail("The page moves as you go from tab to tab")
+                            .into_element(),
+                        SettingTile::new("display.limit_60fps", "frame-rate", "Limit to 60 fps")
+                            .detail("Saves power on a display that is faster, such as 144 Hz")
+                            .into_element(),
                     ],
-                    move |val: String| {
-                        let side = if val == "right" {
-                            SidebarSide::Right
-                        } else {
-                            SidebarSide::Left
-                        };
-                        core_side.invoke_or_log(Command::SidebarSetSide { side });
-                    },
-                )
-                .key("sidebar-side")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Show New Tab Button on Tab List",
-                    browser_settings.show_new_tab_on_tab_list,
-                    move |next: bool| {
-                        core_newtab.invoke_or_log(Command::SettingsSet {
-                            key: "tabs.show_newtab_vertical".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("show-newtab")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Move the new tab button to the top",
-                    browser_settings.new_tab_button_top,
-                    move |next: bool| {
-                        core_newtab_top.invoke_or_log(Command::SettingsSet {
-                            key: "tabs.newtab_button_top".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .indent(true)
-                .disabled(!browser_settings.show_new_tab_on_tab_list)
-                .key("newtab-top")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Animate page transition when switching tabs",
-                    layout.tab_switch_motion,
-                    move |next| {
-                        core_motion.invoke_or_log(Command::LayoutSetTabSwitchMotion { enabled: next });
-                    },
-                )
-                .key("tab-motion")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Limit to 60 frames per second",
-                    browser_settings.limit_frame_rate_60,
-                    move |next: bool| {
-                        core_fps.invoke_or_log(Command::SettingsSet {
-                            key: "display.limit_60fps".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description(
-                    "Scrolling and animations follow your display's refresh rate, such as 100 or 144 Hz. Limit them \
-                     to 60 to save power.",
-                )
-                .key("limit-60fps")
-                .into_element(),
-            ]))
-            .child(section_heading("Theme Settings", None))
-            .child(settings_group_section(vec![
-                subsection_heading(
-                    "Tokyonight Appearance",
-                    Some("Switch between system appearance, Dark (Tokyonight Moon), and Light (Tokyonight Day)."),
                 ),
-                SettingsChoiceRow::new(
-                    "Color scheme",
-                    scheme_str,
+            ]))
+            .child(settings_group_section(vec![
+                subsection_heading("Compact mode", Some("The bars tuck away and the page has the window.")),
+                tile_row(vec![
+                    SettingTile::new("layout.compact_mode", "compact-mode", "Compact mode").into_element(),
+                    SettingTile::new("fullscreen.autohide", "fullscreen", "Hide in full screen").into_element(),
+                ]),
+                hides.into_element(),
+                tile_grid(
+                    width,
                     vec![
-                        ("system".to_string(), "System".to_string()),
-                        ("dark".to_string(), "Dark".to_string()),
-                        ("light".to_string(), "Light".to_string()),
+                        SettingTile::new("compact.show_on_hover", "edge-hover", "Show on hover")
+                            .detail("Bars come back when the pointer nears the window's edge")
+                            .disabled(!compact)
+                            .into_element(),
+                        SettingTile::new("compact.toolbar_flash_popup", "flash-toolbar", "Show on tab change")
+                            .detail("The toolbar shows for a moment as you switch or open tabs")
+                            .disabled(!compact)
+                            .into_element(),
+                        SettingTile::new("compact.animate_sidebar", "slide-sidebar", "Slide the sidebar")
+                            .detail("The sidebar slides into view instead of appearing")
+                            .disabled(!compact)
+                            .into_element(),
+                        SettingTile::new(
+                            "compact.show_background_tab_toast",
+                            "background-tab",
+                            "Say when a tab opens",
+                        )
+                        .detail("A short notice when a tab opens behind this one")
+                        .disabled(!compact)
+                        .into_element(),
                     ],
-                    move |val: String| {
-                        let scheme = match val.as_str() {
-                            "light" => ThemeScheme::Light,
-                            "dark" => ThemeScheme::Dark,
-                            _ => ThemeScheme::System,
-                        };
-                        core_scheme.invoke_or_log(Command::ThemeSet {
-                            scheme: Some(scheme),
-                            overrides: None,
-                        });
-                    },
-                )
-                .key("theme-scheme")
-                .into_element(),
-            ]))
-            .child(settings_group_section(vec![
-                subsection_heading(
-                    "Liquid Glass",
-                    Some("Tune transparency, frost blur, adaptive backdrop probing, and accessibility for Liquid Glass surfaces."),
                 ),
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(4.0, 4.0, 6.0, 4.0))
-                    .spacing(6.0)
-                    .child(
-                        rect()
-                            .width(Size::fill())
-                            .direction(Direction::Horizontal)
-                            .content(Content::Flex)
-                            .cross_align(Alignment::center())
-                            .main_align(Alignment::SpaceBetween)
-                            .spacing(16.0)
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.0))
-                                    .spacing(4.0)
-                                    .child(
-                                        label()
-                                            .text(format!(
-                                                "Glass tinting · {}% (Clear → Tinted)",
-                                                browser_settings.glass_tinting_percent
-                                            ))
-                                            .font_size(12.5)
-                                            .color(if glass_sliders_overridden {
-                                                theme.color(ThemeRole::TextMuted)
-                                            } else {
-                                                theme.color(ThemeRole::Text)
-                                            }),
-                                    )
-                                    .child(
-                                        KitSlider::new(browser_settings.glass_tinting())
-                                            .range(0.0, 1.0)
-                                            .step(Some(0.05))
-                                            .disabled(glass_sliders_overridden)
-                                            .width(Size::fill())
-                                            .key("glass-tinting-slider")
-                                            .on_change(move |val: f32| {
-                                                let pct = (val.clamp(0.0, 1.0) * 100.0).round() as u8;
-                                                core_glass_tinting.invoke_or_log(Command::SettingsSet {
-                                                    key: "glass.tinting".to_string(),
-                                                    value: pct.to_string(),
-                                                });
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                rect()
-                                    .width(Size::flex(1.0))
-                                    .spacing(4.0)
-                                    .child(
-                                        label()
-                                            .text(format!("Glass blur · {}%", browser_settings.glass_blur_percent))
-                                            .font_size(12.5)
-                                            .color(if glass_sliders_overridden {
-                                                theme.color(ThemeRole::TextMuted)
-                                            } else {
-                                                theme.color(ThemeRole::Text)
-                                            }),
-                                    )
-                                    .child(
-                                        KitSlider::new(browser_settings.glass_blur_scale())
-                                            .range(0.0, 2.0)
-                                            .step(Some(0.1))
-                                            .disabled(glass_sliders_overridden)
-                                            .width(Size::fill())
-                                            .key("glass-blur-slider")
-                                            .on_change(move |val: f32| {
-                                                let pct = (val.clamp(0.0, 2.0) * 100.0).round() as u16;
-                                                core_glass_blur.invoke_or_log(Command::SettingsSet {
-                                                    key: "glass.blur".to_string(),
-                                                    value: pct.to_string(),
-                                                });
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .maybe_child(glass_sliders_overridden.then(|| {
-                        label()
-                            .text(
-                                "Locked to a near-opaque frosted coat while Reduce transparency or Increase contrast \
-                                 is on.",
-                            )
-                            .font_size(11.5)
-                            .color(theme.color(ThemeRole::TextMuted))
-                    }))
-                    .into_element(),
-                SettingsToggleRow::new(
-                    "Adaptive floating glass",
-                    browser_settings.glass_adaptive,
-                    move |next: bool| {
-                        core_glass_adaptive.invoke_or_log(Command::SettingsSet {
-                            key: "glass.adaptive".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Adapt floating glass bars, buttons, and menus to light or dark page content behind them.")
-                .key("glass-adaptive")
-                .into_element(),
-                SettingsToggleRow::new(
-                    "Reduce transparency",
-                    browser_settings.glass_reduce_transparency,
-                    move |next: bool| {
-                        core_glass_reduce_trans.invoke_or_log(Command::SettingsSet {
-                            key: "glass.reduce_transparency".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Use frostier, near-opaque glass coats across windows and floating surfaces.")
-                .key("glass-reduce-transparency")
-                .into_element(),
-                SettingsToggleRow::new(
-                    "Increase contrast",
-                    browser_settings.glass_increase_contrast,
-                    move |next: bool| {
-                        core_glass_contrast.invoke_or_log(Command::SettingsSet {
-                            key: "glass.increase_contrast".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Raise APCA ink contrast targets and add crisp borders around glass controls.")
-                .key("glass-increase-contrast")
-                .into_element(),
-                SettingsToggleRow::new(
-                    "Reduce glass motion",
-                    browser_settings.glass_reduce_motion,
-                    move |next: bool| {
-                        core_glass_motion.invoke_or_log(Command::SettingsSet {
-                            key: "glass.reduce_motion".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Replace spring flex and gel overshoot on glass controls with plain fades.")
-                .key("glass-reduce-motion")
-                .into_element(),
             ]))
             .child(settings_group_section(vec![
-                subsection_heading("Show in compact view", Some("Only show the toolbars you use!")),
-                SettingsCheckboxRow::new("Enable Zendia's compact mode", layout.compact_mode, move |next| {
-                    core_compact.invoke_or_log(Command::LayoutSetCompactMode { enabled: next });
-                })
-                .key("compact-enabled")
-                .into_element(),
-                SettingsChoiceRow::new(
-                    "Compact mode hides",
-                    layout.compact_hide.as_str(),
+                subsection_heading("Touchpad and window", None),
+                tile_grid(
+                    width,
                     vec![
-                        ("both".to_string(), "Hide Both".to_string()),
-                        ("sidebar".to_string(), "Hide Tab Bar".to_string()),
-                        ("toolbar".to_string(), "Hide Top Bar".to_string()),
+                        SettingTile::new("gestures.swipe_navigation", "swipe", "Swipe to go back")
+                            .detail("Two fingers sideways, when the page can't scroll that way")
+                            .into_element(),
+                        SettingTile::new("gestures.pinch_zoom", "pinch", "Pinch to zoom")
+                            .detail("Hold Shift while pinching to go back to 100%")
+                            .into_element(),
+                        SettingTile::new("window.drag_from_content", "move", "Drag by the page")
+                            .detail("Empty space at the top of a website moves the window, as a title bar does")
+                            .into_element(),
                     ],
-                    move |val: String| {
-                        if let Some(hide) = CompactHide::parse(&val) {
-                            core_compact_hide.invoke_or_log(Command::LayoutSetCompactHide { hide });
-                        }
-                    },
-                )
-                .key("compact-hide")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Briefly make the toolbar popup when switching or opening new tabs in compact mode",
-                    browser_settings.compact_toolbar_flash_popup,
-                    move |next: bool| {
-                        core_flash.invoke_or_log(Command::SettingsSet {
-                            key: "compact.toolbar_flash_popup".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .indent(true)
-                .key("compact-flash")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Show hidden toolbars when hovering near the window edge",
-                    browser_settings.compact_show_on_hover,
-                    move |next: bool| {
-                        core_hover.invoke_or_log(Command::SettingsSet {
-                            key: "compact.show_on_hover".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .indent(true)
-                .key("compact-hover")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Animate sidebar reveal in compact mode",
-                    browser_settings.compact_animate_sidebar,
-                    move |next: bool| {
-                        core_animate.invoke_or_log(Command::SettingsSet {
-                            key: "compact.animate_sidebar".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .indent(true)
-                .key("compact-animate")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Show notification toast when opening a tab in the background",
-                    browser_settings.compact_show_background_tab_toast,
-                    move |next: bool| {
-                        core_toast.invoke_or_log(Command::SettingsSet {
-                            key: "compact.show_background_tab_toast".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .indent(true)
-                .key("compact-toast")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Hide toolbars in full screen",
-                    browser_settings.fullscreen_autohide,
-                    move |next: bool| {
-                        core_fs_autohide.invoke_or_log(Command::SettingsSet {
-                            key: "fullscreen.autohide".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("fullscreen-autohide")
-                .into_element(),
+                ),
             ]))
             .child(settings_group_section(vec![
-                subsection_heading(
-                    "Touchpad Gestures",
-                    Some("Navigate history and zoom pages directly from your touchpad."),
+                subsection_heading("Media", None),
+                tile_grid(
+                    width,
+                    vec![
+                        SettingTile::new("media.controls_enabled", "media", "Controls in the sidebar")
+                            .detail("Play, pause and skip what plays in another tab")
+                            .into_element(),
+                        SettingTile::new("media.hardware_keys_enabled", "media-keys", "Media keys")
+                            .detail("Your keyboard, headset and desktop control playback")
+                            .into_element(),
+                        SettingTile::new("pip.video_toggle_enabled", "picture-in-picture", "Picture-in-Picture")
+                            .detail("A button on videos that floats them over other windows")
+                            .into_element(),
+                        SettingTile::new("pip.enable_when_switching_tabs", "video-out", "Float by itself")
+                            .detail("A playing video floats when you go to another tab")
+                            .into_element(),
+                        SettingTile::new("pip.respect_disable_pip", "globe", "Let sites refuse it")
+                            .detail("No floating where a website has turned Picture-in-Picture off")
+                            .into_element(),
+                    ],
                 ),
-                SettingsToggleRow::new(
-                    "Swipe to go back and forward",
-                    browser_settings.touchpad_swipe_navigation,
-                    move |next: bool| {
-                        core_swipe_nav.invoke_or_log(Command::SettingsSet {
-                            key: "gestures.swipe_navigation".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Swipe horizontally with two fingers when the page is at its scroll edge.")
-                .key("gestures-swipe-nav")
-                .into_element(),
-                SettingsToggleRow::new(
-                    "Pinch to zoom",
-                    browser_settings.touchpad_pinch_zoom,
-                    move |next: bool| {
-                        core_pinch_zoom.invoke_or_log(Command::SettingsSet {
-                            key: "gestures.pinch_zoom".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .description("Pinch with two fingers to zoom pages smoothly; hold Shift while pinching to reset zoom.")
-                .key("gestures-pinch-zoom")
-                .into_element(),
-            ]))
-            .child(settings_group_section(vec![
-                subsection_heading(
-                    "Window dragging",
-                    Some("Move the window by dragging empty space at the top of websites, just like the titlebar."),
-                ),
-                SettingsCheckboxRow::new(
-                    "Allow dragging the window from web pages",
-                    browser_settings.window_drag_from_content,
-                    move |next: bool| {
-                        core_drag.invoke_or_log(Command::SettingsSet {
-                            key: "window.drag_from_content".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("window-drag")
-                .into_element(),
-            ]))
-            .child(section_heading("Media & Picture-in-Picture", None))
-            .child(settings_group_section(vec![
-                subsection_heading(
-                    "Media Controls",
-                    Some("Control background audio and video playback from the sidebar and system media keys."),
-                ),
-                SettingsCheckboxRow::new(
-                    "Show media controls in the sidebar",
-                    browser_settings.media_controls_enabled,
-                    move |next: bool| {
-                        core_media_controls.invoke_or_log(Command::SettingsSet {
-                            key: "media.controls_enabled".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("media-controls-enabled")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Control media via keyboard, headset, or virtual interface",
-                    browser_settings.media_hardware_keys_enabled,
-                    move |next: bool| {
-                        core_media_hw_keys.invoke_or_log(Command::SettingsSet {
-                            key: "media.hardware_keys_enabled".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("media-hardware-keys-enabled")
-                .into_element(),
-                subsection_heading(
-                    "Picture-in-Picture",
-                    Some("Pop videos out into an always-on-top floating window while browsing other tabs."),
-                ),
-                SettingsCheckboxRow::new(
-                    "Enable Picture-in-Picture video controls",
-                    browser_settings.pip_video_toggle_enabled,
-                    move |next: bool| {
-                        core_pip_toggle.invoke_or_log(Command::SettingsSet {
-                            key: "pip.video_toggle_enabled".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("pip-video-toggle-enabled")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Enable Picture-in-Picture automatically when switching tabs",
-                    browser_settings.pip_enable_when_switching_tabs,
-                    move |next: bool| {
-                        core_pip_auto.invoke_or_log(Command::SettingsSet {
-                            key: "pip.enable_when_switching_tabs".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("pip-auto-tab-switch")
-                .into_element(),
-                SettingsCheckboxRow::new(
-                    "Respect sites' disablePictureInPicture attribute",
-                    browser_settings.pip_respect_disable_pip,
-                    move |next: bool| {
-                        core_pip_respect.invoke_or_log(Command::SettingsSet {
-                            key: "pip.respect_disable_pip".to_string(),
-                            value: next.to_string(),
-                        });
-                    },
-                )
-                .key("pip-respect-disable-pip")
-                .into_element(),
             ]))
     }
 }
 
-/// Visual layout picker card matching Zen's three Browser Layout preview tiles (`250px` wide, `4px` selected border,
-/// `3px` label gap, bold title, no `"Active"` pill badge).
+/// The narrowest page on which the pictures of the layouts have their names on one line.
+const NARROW_PICTURES: f32 = 470.0;
+/// How tall the picture of a layout is.
+const PICTURE_HEIGHT: f32 = 118.0;
+
+/// A browser layout as a small picture of it, with the sidebar on the side it is on. The chosen one has a green ring
+/// and a lit tick.
 #[derive(Clone, PartialEq)]
-struct LayoutPreviewCard {
+struct LayoutPicture {
     layout: ToolbarLayout,
+    side: SidebarSide,
     title: &'static str,
     selected: bool,
     on_press: EventHandler<()>,
     key: DiffKey,
 }
 
-impl KeyExt for LayoutPreviewCard {
-    fn key_mut(&mut self) -> &mut DiffKey {
-        &mut self.key
-    }
-}
-
-impl Component for LayoutPreviewCard {
+impl Component for LayoutPicture {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let vivid = use_vivid();
         let feedback = use_interactive_feedback(true);
-        let feedback_liquid = use_liquid_press(true);
+        let liquid = use_liquid_press(true);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_press = self.on_press.clone();
+        let target = if self.selected { 1.0 } else { 0.0 };
+        let mut chosen = use_transition(target);
+        if chosen.target() != target {
+            chosen.set(target, 0.2, EASE);
+        }
+        // Too narrow for a name on one line: it takes as many as it needs, and the ring alone marks the choice.
+        let narrow = use_page_width() < NARROW_PICTURES;
 
-        let backdrop = LinearGradient::new()
-            .angle(135.0)
-            .stop((Rgba::rgb(214, 118, 168).to_color(), 0.0))
-            .stop((Rgba::rgb(138, 92, 184).to_color(), 52.0))
-            .stop((Rgba::rgb(68, 86, 168).to_color(), 100.0));
-
-        let chrome_bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::rgb(34, 37, 54).to_color(),
-            ResolvedScheme::Light => Rgba::rgb(236, 238, 246).to_color(),
+        let (chrome, page, pill) = match theme.scheme {
+            ResolvedScheme::Dark => (
+                Rgba::rgb(44, 48, 70).to_color(),
+                Rgba::rgb(24, 26, 38).to_color(),
+                Rgba::from_rgb_alpha(255, 255, 255, 0.20).to_color(),
+            ),
+            ResolvedScheme::Light => (
+                Rgba::rgb(228, 231, 242).to_color(),
+                Rgba::rgb(255, 255, 255).to_color(),
+                Rgba::from_rgb_alpha(20, 24, 42, 0.16).to_color(),
+            ),
         };
-        let page_bg = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::rgb(22, 24, 36).to_color(),
-            ResolvedScheme::Light => Rgba::rgb(255, 255, 255).to_color(),
-        };
-        let pill_col = match theme.scheme {
-            ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.16).to_color(),
-            ResolvedScheme::Light => Rgba::from_rgb_alpha(20, 24, 42, 0.12).to_color(),
-        };
-        let active_pill = theme.rgba(ThemeRole::Accent).with_alpha(0.75).to_color();
-
-        let has_top = !matches!(self.layout, ToolbarLayout::Single);
-        let collapsed = matches!(self.layout, ToolbarLayout::Collapsed);
-        let sb_width = if collapsed { 24.0 } else { 76.0 };
-
-        let mini_top_bar = has_top.then(|| {
+        let bar = move |width: Size, height: f32, colour: Color| {
             rect()
-                .width(Size::fill())
-                .height(Size::px(18.0))
-                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::center())
-                .spacing(6.0)
-                .child(
-                    rect()
-                        .width(Size::px(12.0))
-                        .height(Size::px(6.0))
-                        .corner_radius(CornerRadius::new_all(3.0))
-                        .background(pill_col),
-                )
-                .child(
-                    rect()
-                        .width(Size::px(80.0))
-                        .height(Size::px(9.0))
-                        .corner_radius(CornerRadius::new_all(4.0))
-                        .background(pill_col),
-                )
-        });
-
-        let mini_sidebar = rect()
-            .width(Size::px(sb_width))
-            .height(Size::fill())
-            .padding(Gaps::new(6.0, 5.0, 6.0, 5.0))
-            .spacing(5.0)
-            .maybe_child((!has_top).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(11.0))
-                    .corner_radius(CornerRadius::new_all(4.0))
-                    .background(pill_col)
-            }))
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(10.0))
-                    .corner_radius(CornerRadius::new_all(4.0))
-                    .background(active_pill),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(9.0))
-                    .corner_radius(CornerRadius::new_all(4.0))
-                    .background(pill_col),
-            )
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(9.0))
-                    .corner_radius(CornerRadius::new_all(4.0))
-                    .background(pill_col),
-            );
-
-        let mini_browser = rect()
-            .position(Position::new_absolute().left(32.0).top(24.0))
-            .width(Size::px(220.0))
-            .height(Size::px(128.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .overflow(Overflow::Clip)
-            .background(chrome_bg)
-            .shadow(Shadow::new().y(4.0).blur(14.0).color(Color::from_argb(95, 0, 0, 0)))
-            .maybe_child(mini_top_bar)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .padding(Gaps::new(if has_top { 0.0 } else { 4.0 }, 5.0, 5.0, 4.0))
-                    .spacing(4.0)
-                    .child(mini_sidebar)
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .height(Size::fill())
-                            .corner_radius(CornerRadius::new_all(5.0))
-                            .background(page_bg),
-                    ),
-            );
-
-        // Matches `#zenLayoutList .zenThemeMarketplaceItem` (`border: 4px solid transparent`, active `4px solid accent`).
-        let tile_border_col = if self.selected {
-            theme.color(ThemeRole::Accent)
-        } else if feedback.is_hovered() {
-            theme.rgba(ThemeRole::Accent).with_alpha(0.35).to_color()
-        } else {
-            Color::TRANSPARENT
+                .width(width)
+                .height(Size::px(height))
+                .corner_radius(CornerRadius::new_all(height / 2.0))
+                .background(colour)
         };
-        let tile_border = focus_ring_border(
-            focus() == Focus::Keyboard && !self.selected,
-            &theme,
-            Border::new()
-                .width(4.0)
-                .alignment(BorderAlignment::Inner)
-                .fill(tile_border_col),
-        );
+        let has_top = self.layout != ToolbarLayout::Single;
+        let sidebar_width = if self.layout == ToolbarLayout::Collapsed {
+            12.0
+        } else {
+            46.0
+        };
+        let sidebar = rect()
+            .width(Size::px(sidebar_width))
+            .height(Size::fill())
+            .padding(Gaps::new(3.0, 0.0, 0.0, 0.0))
+            .spacing(5.0)
+            .maybe_child((!has_top).then(|| bar(Size::fill(), 9.0, pill)))
+            .child(bar(Size::fill(), 9.0, vivid.on.to_color()))
+            .child(bar(Size::fill(), 9.0, pill))
+            .child(bar(Size::fill(), 9.0, pill));
+        let content = rect()
+            .width(Size::flex(1.0))
+            .height(Size::fill())
+            .corner_radius(CornerRadius::new_all(7.0))
+            .background(page);
+        let body = rect()
+            .width(Size::fill())
+            .height(Size::flex(1.0))
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .spacing(6.0);
+        let body = match self.side {
+            SidebarSide::Left => body.child(sidebar).child(content),
+            SidebarSide::Right => body.child(content).child(sidebar),
+        };
+        let browser = rect()
+            .width(Size::fill())
+            .height(Size::px(PICTURE_HEIGHT))
+            .corner_radius(CornerRadius::new_all(CARD_RADIUS - 9.0))
+            .background(chrome)
+            .padding(Gaps::new_all(6.0))
+            .spacing(6.0)
+            .content(Content::Flex)
+            .maybe_child(has_top.then(|| {
+                rect()
+                    .width(Size::fill())
+                    .height(Size::px(9.0))
+                    .direction(Direction::Horizontal)
+                    .spacing(5.0)
+                    .child(bar(Size::px(14.0), 9.0, pill))
+                    .child(bar(Size::percent(55.0), 9.0, pill))
+            }))
+            .child(body);
 
-        feedback_liquid.attach(
+        let t = chosen.value();
+        let rest = plate_color(&theme, Plate::Rest);
+        let ring = Border::new()
+            .width(2.5)
+            .alignment(BorderAlignment::Inner)
+            .fill(mix_color(Color::TRANSPARENT, vivid.on.to_color(), t));
+        let edge = if t > 0.0 { ring } else { plate_edge(&theme) };
+        let padding = Gaps::new(9.0, 9.0, 10.0, 9.0);
+        liquid.attach(
             rect()
                 // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                .child(feedback_liquid.lift(Corners::Fixed(10.0)))
+                .child(liquid.lift_in(Corners::Fixed(CARD_RADIUS), padding))
                 .a11y_id(a11y_id)
                 .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::Button)
+                .a11y_role(AccessibilityRole::RadioButton)
                 .a11y_alt(format!("Browser layout: {}", self.title))
-                .width(Size::px(250.0))
-                .spacing(3.0)
+                .width(Size::flex(1.0))
+                .padding(padding)
+                .spacing(9.0)
+                .corner_radius(CornerRadius::new_all(CARD_RADIUS))
+                .background(feedback.background(
+                    rest,
+                    plate_color(&theme, Plate::Hover),
+                    plate_color(&theme, Plate::Open),
+                ))
+                .border(focus_ring_border(focus() == Focus::Keyboard, &theme, edge))
                 .cursor(CursorIcon::Pointer)
                 .on_pointer_over(feedback.on_pointer_over())
                 .on_pointer_out(feedback.on_pointer_out())
@@ -771,38 +511,39 @@ impl Component for LayoutPreviewCard {
                         e.stop_propagation();
                     }
                 })
-                .child(
-                    rect()
-                        .width(Size::px(250.0))
-                        .height(Size::px(146.0))
-                        .corner_radius(CornerRadius::new_all(10.0))
-                        .overflow(Overflow::Clip)
-                        .background(backdrop)
-                        .border(tile_border)
-                        .child(mini_browser),
-                )
+                .child(browser)
                 .child(
                     rect()
                         .width(Size::fill())
-                        .padding(Gaps::new(3.0, 2.0, 0.0, 2.0))
+                        .padding(Gaps::new(0.0, 2.0, 0.0, 4.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
                         .cross_align(Alignment::center())
+                        .spacing(6.0)
                         .child(
                             label()
+                                .width(Size::flex(1.0))
                                 .text(self.title)
-                                .font_size(13.0)
+                                .font_size(if narrow { 11.5 } else { 13.0 })
                                 .font_weight(FontWeight::SEMI_BOLD)
-                                .color(if self.selected {
-                                    theme.color(ThemeRole::Accent)
-                                } else {
-                                    theme.color(ThemeRole::Text)
-                                }),
-                        ),
+                                .max_lines(if narrow { 3 } else { 1 })
+                                .text_align(if narrow { TextAlign::Center } else { TextAlign::Start })
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(theme.color(ThemeRole::Text)),
+                        )
+                        .maybe_child((!narrow).then(|| {
+                            // Holds its place, so choosing a layout moves nothing.
+                            rect().width(Size::px(20.0)).height(Size::px(20.0)).maybe_child(
+                                self.selected
+                                    .then(|| IconDisc::new("check").size(20.0).icon_size(IconSize::Small).on(true)),
+                            )
+                        })),
                 ),
             Some(feedback),
         )
     }
 
     fn render_key(&self) -> DiffKey {
-        self.key.clone().or(self.default_key())
+        self.key.clone()
     }
 }

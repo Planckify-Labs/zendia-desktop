@@ -15,7 +15,6 @@ use crate::agent::{cos_f32, sin_f32};
 use crate::commands::{ArgumentSchema, ArgumentType, Command, CommandDescriptor, CommandError};
 use crate::model::{SpaceGradient, SpaceId, ThemeScheme};
 use serde::{Deserialize, Serialize};
-use std::f32::consts::PI;
 
 #[allow(clippy::disallowed_methods)]
 mod math {
@@ -48,8 +47,8 @@ pub const MAX_GRADIENT_OPACITY: f32 = 0.80;
 pub const DEFAULT_GRADIENT_OPACITY: f32 = 0.50;
 /// Default texture strength when cycling away from [`TextureKind::None`] (`10 / 16`).
 pub const DEFAULT_TEXTURE_AMOUNT: f32 = 0.625;
-/// Number of discrete detents around the texture rotary dial.
-pub const TEXTURE_DIAL_STEPS: usize = 16;
+/// How many steps the strength of a texture has above none.
+pub const TEXTURE_STEPS: usize = 16;
 
 const MIN_LAYER_ALPHA: f32 = 0.20;
 const MAX_LAYER_ALPHA: f32 = 0.88;
@@ -1199,42 +1198,13 @@ pub fn compute_gradient(appearance: &SpaceAppearance, is_dark: bool) -> Resolved
     }
 }
 
-/// Quantizes a raw `[0.0, 1.0]` texture dial value into 16 discrete detents (`0/16 .. 15/16`).
+/// The nearest of the texture slider's settings to `raw`: sixteenths, from none (`0.0`) to all of it (`1.0`).
 pub fn quantize_texture_amount(raw: f32) -> f32 {
     if !raw.is_finite() {
         return 0.0;
     }
-    let steps = TEXTURE_DIAL_STEPS as f32;
-    let q = (raw.clamp(0.0, 1.0) * steps).round() / steps;
-    if q >= 1.0 { 0.0 } else { q }
-}
-
-/// Converts a pointer angle relative to the center of the texture dial into a quantized `0.0..1.0` value.
-pub fn texture_amount_from_dial_point(dx: f32, dy: f32) -> f32 {
-    let mut deg = math::atan2_f32(dy, dx).to_degrees() + 90.0;
-    if deg < 0.0 {
-        deg += 360.0;
-    }
-    quantize_texture_amount(deg / 360.0)
-}
-
-/// Samples the interpolated sine-wave slider polyline for `intensity` in `0.0..=1.0` across `width x height`.
-///
-/// At `intensity = 0.0` the wave flattens into a straight horizontal line; at `intensity = 1.0` it reaches full
-/// sine amplitude matching Zen's opacity slider wave.
-pub fn wave_slider_points(intensity: f32, width: f32, height: f32, samples: usize) -> Vec<(f32, f32)> {
-    let count = samples.max(2);
-    let amp = intensity.clamp(0.0, 1.0) * (height * 0.36);
-    let cy = height * 0.5;
-    let cycles = 6.5_f32;
-    (0..count)
-        .map(|i| {
-            let t = i as f32 / (count - 1) as f32;
-            let x = t * width;
-            let y = cy - sin_f32(t * cycles * 2.0 * PI) * amp;
-            (x, y)
-        })
-        .collect()
+    let steps = TEXTURE_STEPS as f32;
+    (raw.clamp(0.0, 1.0) * steps).round() / steps
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,27 +1552,22 @@ mod tests {
     }
 
     #[test]
-    fn opacity_and_wave_interpolation_match_bounds() {
+    fn opacity_interpolation_matches_bounds() {
         assert!((layer_intensity(MIN_GRADIENT_OPACITY) - 0.0).abs() < 1e-5);
         assert!((layer_intensity(MAX_GRADIENT_OPACITY) - 1.0).abs() < 1e-5);
         assert!((layer_alpha(MIN_GRADIENT_OPACITY) - MIN_LAYER_ALPHA).abs() < 1e-5);
         assert!((layer_alpha(MAX_GRADIENT_OPACITY) - MAX_LAYER_ALPHA).abs() < 1e-5);
-
-        let flat = wave_slider_points(0.0, 200.0, 40.0, 16);
-        assert!(flat.iter().all(|(_, y)| (*y - 20.0).abs() < 1e-4));
-        let wavy = wave_slider_points(1.0, 200.0, 40.0, 32);
-        assert!(wavy.iter().any(|(_, y)| (*y - 20.0).abs() > 10.0));
     }
 
     #[test]
-    fn texture_dial_quantizes_to_sixteen_steps() {
+    fn texture_strength_has_sixteen_steps_up_to_all_of_it() {
         assert_eq!(quantize_texture_amount(0.0), 0.0);
+        assert_eq!(quantize_texture_amount(0.02), 0.0);
         assert_eq!(quantize_texture_amount(0.5), 0.5);
-        assert_eq!(quantize_texture_amount(1.0), 0.0);
-        assert!((texture_amount_from_dial_point(0.0, -50.0) - 0.0).abs() < 1e-5);
-        assert!((texture_amount_from_dial_point(50.0, 0.0) - 0.25).abs() < 1e-5);
-        assert!((texture_amount_from_dial_point(0.0, 50.0) - 0.5).abs() < 1e-5);
-        assert!((texture_amount_from_dial_point(-50.0, 0.0) - 0.75).abs() < 1e-5);
+        assert_eq!(quantize_texture_amount(1.0), 1.0);
+        let mut appearance = SpaceAppearance::empty();
+        appearance.set_texture(TextureKind::Sand, 1.0);
+        assert_eq!(appearance.texture_amount, 1.0);
     }
 
     #[test]

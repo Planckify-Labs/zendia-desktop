@@ -2616,3 +2616,212 @@ def look_up_video(g):
         H(g.circle(15.2, 14.6, 4.7 - g.w), name="lens"),
         L(g.line((18.8, 18.2), (21.6, 21.0)), "front", name="lens"),
     ]
+
+
+# =====================================================================================================================
+# Settings and the space colour picker
+
+
+_DROP = "M12 2.2c.5 0 .9.2 1.200.6 3.100 3.700 5.800 7.400 5.800 11.200a7 7 0 0 1-14 0c0-3.800 2.700-7.500 5.800-11.200.3-.4.7-.6 1.200-.6z"
+
+
+@icon("tint", "How strongly something is coloured, such as glass", motion="Event")
+def tint(g):
+    # A drop, filled part of the way up.
+    level = g.path("M5.100 12.800h13.800c.1.4.1.8.1 1.200a7 7 0 0 1-14 0c0-.4 0-.8.1-1.200z")
+    if g.small:
+        return [P(g.path(_DROP))]
+    return [
+        L(g.path("M12 3.200c3.100 3.600 6 7.200 6 10.800a6 6 0 0 1-12 0c0-3.600 2.900-7.200 6-10.800z")),
+        P(g.path("M7.600 13.400h8.800a4.400 4.400 0 0 1-8.800 0z") if g.display else level, name="level"),
+    ]
+
+
+@icon("blur", "How soft what lies behind glass looks", motion="Event")
+def blur(g):
+    # A disc whose far side dissolves into dots.
+    dots = [
+        ((14.8, 5.4), (15.4, 9.8), (15.4, 14.2), (14.8, 18.6)),
+        ((19.0, 7.6), (19.6, 12.0), (19.0, 16.4)),
+    ]
+    sizes = (1.35, 1.0)
+    layers = [P(g.sector(11.4, 12, 9.2, 180, 360))]
+    for index, column in enumerate(dots):
+        layers.append(P("".join(g.circle(x, y, sizes[index]) for x, y in column), name=f"part{index}"))
+    return layers
+
+
+@icon("transparency", "How see-through surfaces are", motion="Event")
+def transparency(g):
+    # The checkerboard that stands for see-through, in a rounded square.
+    x0, y0, side = 3.0, 3.0, 9.0
+    r = 4.0
+    return [
+        P(g.rect(x0, y0, side, side, (r, 0.8, 0.8, 0.8)), name="piece0"),
+        P(g.rect(12.0, 12.0, side, side, (0.8, 0.8, r, 0.8)), name="piece1"),
+        L(g.line((14.6, 4.0), (17.0, 4.0)) + g.arc(17.0, 7.0, 3.0, 0, 90) + g.line((20.0, 7.0), (20.0, 9.4))),
+        L(g.line((4.0, 14.6), (4.0, 17.0)) + g.arc(7.0, 17.0, 3.0, 270, 180) + g.line((7.0, 20.0), (9.4, 20.0))),
+    ]
+
+
+@icon("adaptive-glass", "Glass that turns light or dark with what is behind it", motion="Event")
+def adaptive_glass(g):
+    # A bar of glass, light at one end and dark at the other, over the lines of a page.
+    y0, y1 = g.snap_line(3.6), g.snap_line(20.4)
+    return [
+        L(g.line((5.4, y0), (18.6, y0))),
+        L(g.line((5.4, y1), (13.6, y1))),
+        L(g.rect(2.4, 7.6, 19.2, 8.8, 4.4, snap=False)),
+        P(g.rect(12, 7.6, 9.6, 8.8, (0, 4.4, 4.4, 0), snap=False), name="part0"),
+    ]
+
+
+@icon("frame-rate", "How many pictures a second are drawn", motion="Event")
+def frame_rate(g):
+    # A picture and the ones before it.
+    return [
+        P(g.rect(1.8, 7.6, 2.2, 8.8, 1.1), name="part0"),
+        P(g.rect(5.6, 5.8, 2.8, 12.4, 1.4), name="part1"),
+        P(g.rect(10.2, 4.0, 12.0, 16.0, 3.2), name="part2"),
+    ]
+
+
+@icon("swipe", "Swipe across the touchpad", motion="Event")
+def swipe(g):
+    # Two fingertips over an arrow both ways.
+    y = g.snap_line(18.6)
+    return [
+        P(g.rect(5.8, 2.6, 4.8, 10.4, 2.4) + g.rect(13.4, 2.6, 4.8, 10.4, 2.4), name="glide"),
+        L(g.line((3.4, y), (20.6, y)) + head(g, (2.8, y), 270, 3.8) + head(g, (21.2, y), 90, 3.8)),
+    ]
+
+
+@icon("pinch", "Pinch the touchpad", motion="Event")
+def pinch(g):
+    # Two fingertips moving apart.
+    return [
+        P(g.circle(8.6, 15.4, 3.0), name="finger0"),
+        P(g.circle(15.4, 8.6, 3.0), name="finger1"),
+        L(g.line((3.0, 15.6), (3.0, 21.0), (8.4, 21.0)) + g.line((15.6, 3.0), (21.0, 3.0), (21.0, 8.4))),
+    ]
+
+
+@icon("edge-hover", "What shows when the pointer nears the window's edge", motion="Event")
+def edge_hover(g):
+    return [
+        P(g.rect(2.2, 3.2, 5.8, 17.6, 2.4), name="glide"),
+        P(g.poly([(11.4, 5.4), (22.0, 13.8), (17.0, 14.4), (19.4, 18.8), (17.4, 19.8), (15.0, 15.4), (11.4, 18.6)], [1.0, 1.0, 0.5, 0.7, 0.7, 0.5, 1.0])),
+    ]
+
+
+@icon("flash-toolbar", "A toolbar that shows for a moment", motion="Event")
+def flash_toolbar(g):
+    # A bar that comes down and goes back up.
+    return [
+        P(g.rect(2.4, 2.6, 19.2, 6.0, 3.0)),
+        L(g.line((7.6, 12.0), (7.6, 20.6)) + head(g, (7.6, 21.2), 180, 4.2), name="flow0"),
+        L(g.line((16.4, 21.2), (16.4, 12.6)) + head(g, (16.4, 12.0), 0, 4.2), name="flow1"),
+    ]
+
+
+@icon("slide-sidebar", "A sidebar that slides into view", motion="Event")
+def slide_sidebar(g):
+    y = g.snap_line(12)
+    return [
+        P(g.rect(2.4, 3.2, 7.6, 17.6, 3.0), name="glide"),
+        L(g.line((13.4, y), (20.8, y)) + head(g, (21.4, y), 90, 5.0)),
+    ]
+
+
+@icon("media-keys", "The keys for media on a keyboard or a headset")
+def media_keys(g):
+    return [
+        P(g.rect(2.8, 2.8, 18.4, 18.4, 5.0)),
+        H(play_shape(g, 12.6, 11.4, 8.4)),
+    ]
+
+
+@icon("recent-tabs", "The two tabs used last", motion="Event")
+def recent_tabs(g):
+    # Two tabs that change places.
+    return [
+        P(g.rect(2.2, 2.2, 9.8, 9.8, 2.8), name="piece0"),
+        P(g.rect(12.0, 12.0, 9.8, 9.8, 2.8), name="piece1"),
+        *([] if g.small else [L(g.arc(14.6, 9.4, 5.2, 0, 70)), L(g.arc(9.4, 14.6, 5.2, 180, 250))]),
+        P(solid_head(g, (19.8, 9.8) if not g.small else (18.2, 8.6), 180, 5.2)),
+        P(solid_head(g, (4.2, 14.2) if not g.small else (5.8, 15.4), 0, 5.2)),
+    ]
+
+
+@icon("sleeping-tab", "A tab that is not loaded")
+def sleeping_tab(g):
+    # The moon is cut out of the tab, so the tab keeps its shape.
+    moon = g.path("M12.500 6.900c.5-.1.8.4.5.8a3.000 3.000 0 0 0 3.300 4.500c.5-.1.9.4.6.8A4.500 4.500 0 1 1 12.500 6.900z")
+    return [P(_tab_shape(g, 3.4, 3.6, 17.2, 13.4)), H(moon), L(_strip(g))]
+
+
+@icon("container", "A container: its own cookies and sign-ins")
+def container(g):
+    # A shipping container on its hook.
+    ribs = (8.2, 15.8) if g.small else (7.2, 12.0, 16.8)
+    return [
+        P(g.rect(2.4, 9.4, 19.2, 11.6, 2.0)),
+        L("".join(g.line((x, 12.8), (x, 17.6)) for x in ribs), "hole"),
+        L(g.line((5.2, 8.6), (12, 3.2)) + g.line((12, 3.2), (18.8, 8.6))),
+    ]
+
+
+@icon("new-tab-top", "The new tab button above the tabs", motion="Event")
+def new_tab_top(g):
+    y1, y2 = g.snap_line(14.4), g.snap_line(19.8)
+    return [
+        P(g.rect(2.4, 2.6, 19.2, 7.8, 3.4), name="marker"),
+        L(g.line((12, 4.6), (12, 8.4)) + g.line((10.1, 6.5), (13.9, 6.5)), "hole", name="marker"),
+        L(g.line((3.6, y1), (20.4, y1))),
+        L(g.line((3.6, y2), (14.4, y2))),
+    ]
+
+
+@icon("video-out", "A video that leaves the page by itself", motion="Event")
+def video_out(g):
+    return [
+        P(g.rect(1.8, 9.4, 15.0, 11.6, 3.0)),
+        H(play_shape(g, 9.8, 15.2, 5.6)),
+        L(arrow(g, (14.6, 9.4), (21.0, 3.0), 4.6), "front", name="out"),
+    ]
+
+
+@icon("add-color", "Add a colour")
+def add_color(g):
+    return [P(g.path(_DROP)), *badge(g, "plus")]
+
+
+@icon("remove-color", "Take a colour away")
+def remove_color(g):
+    return [P(g.path(_DROP)), *badge(g, "minus")]
+
+
+@icon("harmony", "Colours that go together", motion="Event")
+def harmony(g):
+    dots = [
+        F(g.circle(12, 5.2, 3.5), name="piece0"),
+        F(g.circle(18.4, 16.3, 3.5), name="piece1"),
+        F(g.circle(5.6, 16.3, 3.5), name="piece2"),
+    ]
+    return dots if g.small else [L(g.circle(12, 12.6, 7.4)), *dots]
+
+
+@icon("texture", "A texture over the colour", motion="Event")
+def texture(g):
+    # A swatch of cloth, woven both ways.
+    if g.small:
+        return [
+            P(g.rect(2.4, 2.4, 19.2, 19.2, 5.0)),
+            L(g.line((8.0, 14.4), (14.4, 8.0)), "hole", name="part0"),
+            L(g.line((12.4, 17.6), (17.6, 12.4)), "hole", name="part1"),
+        ]
+    return [
+        P(g.rect(2.6, 2.6, 18.8, 18.8, 5.0)),
+        L(g.line((6.6, 11.6), (11.6, 6.6)) + g.line((6.8, 17.2), (17.2, 6.8)), "hole", name="part0"),
+        L(g.line((12.4, 17.4), (17.4, 12.4)), "hole", name="part1"),
+    ]

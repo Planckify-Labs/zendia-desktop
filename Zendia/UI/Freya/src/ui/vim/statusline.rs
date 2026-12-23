@@ -479,6 +479,15 @@ pub fn format_typed_keys_with_group(count: Option<u32>, pending_keys: &[String],
     base
 }
 
+/// What the statusline shows in a window that handles its own keys (Settings), in place of the browser window's mode
+/// and the keys pending there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatuslineInput {
+    pub mode: InputMode,
+    /// The count and the keys typed so far.
+    pub typed: String,
+}
+
 /// Vim mode indicator and mascot floated above the page at [`CHROME_OVERLAY_LEVEL`].
 #[derive(Clone, PartialEq)]
 pub struct VimStatusline {
@@ -490,6 +499,8 @@ pub struct VimStatusline {
     pub extra_panel_clearance: f32,
     /// Disables auto-timers and blinking for deterministic gallery screenshots.
     pub static_preview: bool,
+    /// The window's own mode and keys. The mascot is then in the bottom right corner.
+    pub input: Option<StatuslineInput>,
     pub key: DiffKey,
 }
 
@@ -512,8 +523,14 @@ impl VimStatusline {
             force_ducked: false,
             extra_panel_clearance: 0.0,
             static_preview: false,
+            input: None,
             key: DiffKey::None,
         }
+    }
+
+    pub fn input(mut self, input: StatuslineInput) -> Self {
+        self.input = Some(input);
+        self
     }
 
     pub fn force_shrunk(mut self, shrunk: bool) -> Self {
@@ -554,6 +571,7 @@ impl Component for VimStatusline {
         let mut last_announcement_id = use_state(|| None::<u64>);
         let mut pointer_near = use_state(|| false);
         let mut pointer_dodged = use_state(|| false);
+        let mut pointer_at = use_state(|| None::<(f32, f32)>);
         let mut statusline_box = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         let mut home_box = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         let mut asleep = use_state(|| false);
@@ -585,16 +603,33 @@ impl Component for VimStatusline {
                 library_inserting,
             );
             let group_title = model.which_key.as_ref().map(|wk| wk.title.clone());
+            let (mode, count, keys, group_title, announcement, side, tab) = match &self.input {
+                // Announcements and tabs are the browser window's, and so is the side its sidebar is on.
+                Some(input) => {
+                    let typed = Some(input.typed.clone()).filter(|typed| !typed.is_empty());
+                    let keys = typed.into_iter().collect();
+                    (input.mode, None, keys, None, None, SidebarSide::Left, None)
+                }
+                None => (
+                    eff_mode,
+                    model.pending_count,
+                    model.pending_keys.clone(),
+                    group_title,
+                    model.statusline_announcement.clone(),
+                    model.layout.sidebar_side,
+                    model.active_tab,
+                ),
+            };
             (
                 model.vim_mode_enabled,
-                eff_mode,
-                model.pending_count,
-                model.pending_keys.clone(),
+                mode,
+                count,
+                keys,
                 group_title,
                 model.statusline.clone(),
-                model.statusline_announcement.clone(),
-                model.layout.sidebar_side,
-                model.active_tab,
+                announcement,
+                side,
+                tab,
                 model
                     .conversations
                     .iter()
@@ -967,6 +1002,7 @@ impl Component for VimStatusline {
             }
             let px = e.global_location().x as f32;
             let py = e.global_location().y as f32;
+            pointer_at.set(Some((px, py)));
             let near = px >= x0 - POINTER_NEAR_PX
                 && px <= x0 + w + POINTER_NEAR_PX
                 && py >= y0 - POINTER_NEAR_PX
@@ -990,6 +1026,10 @@ impl Component for VimStatusline {
             }
         };
 
+        // On its way back from a step aside it is not home yet.
+        let is_home =
+            !is_stepped_aside && (dodge_x - target_dodge_x).abs() < 1.0 && (dodge_y - target_dodge_y).abs() < 1.0;
+
         let mut container = rect()
             .layer(Layer::OverlayLevel(CHROME_OVERLAY_LEVEL))
             .position(position)
@@ -1004,8 +1044,13 @@ impl Component for VimStatusline {
                 if *statusline_box.peek() != next {
                     statusline_box.set(next);
                 }
-                if !*pointer_dodged.peek() && *home_box.peek() != next {
+                if is_home && !*pointer_dodged.peek() && *home_box.peek() != next {
                     home_box.set(next);
+                    // It wakes as the pointer comes near, and may grow over one that has stopped there.
+                    let at = *pointer_at.peek();
+                    if !static_preview && at.is_some_and(|(px, py)| should_step_aside(px, py, next, false)) {
+                        pointer_dodged.set(true);
+                    }
                 }
             })
             .on_global_pointer_move(on_global_pointer_move)

@@ -14,19 +14,21 @@
 //!    confirmation `"Delete {language} ({size} MB)?"`, Remove all, error + Try again).
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::use_interactive_feedback;
-use crate::ui::kit::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, Spinner};
+use crate::ui::kit::tile::{Plate, detail_color, plate_color};
+use crate::ui::kit::{ControlTile, Icon, IconSize, Spinner, use_interactive_feedback, use_liquid_press};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
-    SettingsButton, SettingsCheckboxRow, SettingsDropdownRow, settings_card, settings_group_section, subsection_heading,
+    SettingsButton, SettingsDropdownRow, action_row, field_line, quiet_note, settings_card, settings_group_section,
+    site_line, subsection_heading,
 };
-use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
+use crate::ui::settings::tiles::{state_tag, tile_grid, use_page_width};
+use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::translation::{
     SUPPORTED_LANGUAGES, TranslationAction, find_supported_language, is_same_language, language_display_name,
 };
+use zendia_module_api::ui::UiTone;
 
 /// Settings → General card for Preferred Website Languages and Full-Page Translations.
 #[derive(Clone, PartialEq)]
@@ -36,779 +38,394 @@ impl Component for LanguagesTranslationsSection {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let dark = theme.scheme == ResolvedScheme::Dark;
+        let width = use_page_width();
+        let state = core.model().read().translation.clone();
 
-        // Unconditional hooks at top of render.
         let mut add_preferred = use_state(|| "fr".to_string());
-        let mut add_always_lang = use_state(|| "fr".to_string());
-        let mut add_never_lang = use_state(|| "de".to_string());
+        let add_always = use_state(|| "fr".to_string());
+        let add_never = use_state(|| "de".to_string());
         let mut download_pick = use_state(|| "fr".to_string());
-        let mut confirm_delete_lang = use_state(|| None::<String>);
+        let mut confirm_delete = use_state(|| None::<String>);
         let mut confirm_delete_all = use_state(|| false);
 
-        let tr_state = core.model().read().translation.clone();
-
-        let text_fg = theme.color(ThemeRole::Text);
-        let muted_fg = theme.color(ThemeRole::TextMuted);
-        let accent_fg = theme.color(ThemeRole::Accent);
-        let warning_fg = theme.color(ThemeRole::Warning);
-        let row_bg = if dark {
-            Rgba::from_rgb_alpha(255, 255, 255, 0.05).to_color()
-        } else {
-            Rgba::from_rgb_alpha(0, 0, 0, 0.04).to_color()
-        };
-        let divider = if dark {
-            Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color()
-        } else {
-            Rgba::from_rgb_alpha(0, 0, 0, 0.08).to_color()
+        let act = |action: TranslationAction| {
+            let core = core.clone();
+            move |_: ()| {
+                core.invoke_or_log(Command::Translation(action.clone()));
+            }
         };
 
-        // =============================================================================================================
-        // 1. Preferred Website Languages
-        // =============================================================================================================
-        let pref_langs = tr_state.preferred_languages.clone();
-        let mut pref_rows = rect().width(Size::fill()).spacing(6.0);
-        for (idx, tag) in pref_langs.iter().enumerate() {
-            let name = language_display_name(tag);
-            let can_up = idx > 0;
-            let can_down = idx + 1 < pref_langs.len();
-            let can_remove = pref_langs.len() > 1;
-
-            let up_core = core.clone();
-            let up_list = pref_langs.clone();
-            let down_core = core.clone();
-            let down_list = pref_langs.clone();
-            let rem_core = core.clone();
-            let rem_list = pref_langs.clone();
-
-            pref_rows = pref_rows.child(
-                rect()
-                    .key(format!("pref-lang-{tag}-{idx}"))
-                    .width(Size::fill())
-                    .padding(Gaps::new(7.0, 10.0, 7.0, 12.0))
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .background(row_bg)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .content(Content::Flex)
-                    .spacing(8.0)
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(8.0)
-                            .child(
-                                label()
-                                    .text(name)
-                                    .font_size(13.0)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(text_fg),
-                            )
-                            .child(label().text(tag.clone()).font_size(11.5).color(muted_fg)),
+        // --- The languages websites are asked for, best first ---
+        let preferred = state.preferred_languages.clone();
+        let mut preferred_rows: Vec<Element> = Vec::new();
+        for (index, tag) in preferred.iter().enumerate() {
+            let changed = |change: &dyn Fn(&mut Vec<String>)| {
+                let mut languages = preferred.clone();
+                change(&mut languages);
+                act(TranslationAction::SetPreferredLanguages { languages })
+            };
+            let mut trailing = Vec::new();
+            if index > 0 {
+                trailing.push(SettingsButton::new("Up", changed(&|list| list.swap(index - 1, index))).into_element());
+            }
+            if index + 1 < preferred.len() {
+                trailing.push(SettingsButton::new("Down", changed(&|list| list.swap(index, index + 1))).into_element());
+            }
+            if preferred.len() > 1 {
+                trailing.push(
+                    SettingsButton::new(
+                        "Remove",
+                        changed(&|list| {
+                            list.remove(index);
+                        }),
                     )
-                    .maybe_child(can_up.then(|| {
-                        SettingsButton::new("Up", move |_| {
-                            let mut next = up_list.clone();
-                            next.swap(idx - 1, idx);
-                            up_core.invoke_or_log(Command::Translation(TranslationAction::SetPreferredLanguages {
-                                languages: next,
-                            }));
-                        })
-                    }))
-                    .maybe_child(can_down.then(|| {
-                        SettingsButton::new("Down", move |_| {
-                            let mut next = down_list.clone();
-                            next.swap(idx, idx + 1);
-                            down_core.invoke_or_log(Command::Translation(TranslationAction::SetPreferredLanguages {
-                                languages: next,
-                            }));
-                        })
-                    }))
-                    .maybe_child(can_remove.then(|| {
-                        SettingsButton::new("Remove", move |_| {
-                            let mut next = rem_list.clone();
-                            next.remove(idx);
-                            rem_core.invoke_or_log(Command::Translation(TranslationAction::SetPreferredLanguages {
-                                languages: next,
-                            }));
-                        })
-                    })),
-            );
+                    .into_element(),
+                );
+            }
+            preferred_rows.push(site_line(
+                &theme,
+                format!("pref-lang-{tag}-{index}"),
+                format!("{} ({tag})", language_display_name(tag)),
+                trailing,
+            ));
+        }
+        let all_languages = || {
+            SUPPORTED_LANGUAGES
+                .iter()
+                .map(|language| (language.tag.to_string(), language.display_name.to_string()))
+        };
+        let preferred_options: Vec<(String, String)> = all_languages()
+            .filter(|(tag, _)| !preferred.iter().any(|have| is_same_language(have, tag)))
+            .collect();
+        if !preferred_options.is_empty() {
+            let pick = picked(&add_preferred.read(), &preferred_options);
+            let mut languages = preferred.clone();
+            languages.push(pick.clone());
+            preferred_rows.push(add_line(
+                "Add a language",
+                "pref-lang-add-dd",
+                pick,
+                preferred_options,
+                move |tag: String| add_preferred.set(tag),
+                act(TranslationAction::SetPreferredLanguages { languages }),
+            ));
         }
 
-        let pref_options: Vec<(String, String)> = SUPPORTED_LANGUAGES
-            .iter()
-            .filter(|entry| !pref_langs.iter().any(|p| is_same_language(p, entry.tag)))
-            .map(|entry| (entry.tag.to_string(), format!("{} [{}]", entry.display_name, entry.tag)))
-            .collect();
-        let selected_pref_add = {
-            let cur = add_preferred.read().clone();
-            if pref_options.iter().any(|(v, _)| *v == cur) {
-                cur
-            } else {
-                pref_options.first().map(|(v, _)| v.clone()).unwrap_or_default()
+        // --- What happens with a page in another language ---
+        let list_card = |title: &str,
+                         empty: &str,
+                         list: &[String],
+                         toggle: fn(String) -> TranslationAction,
+                         options: Vec<(String, String)>,
+                         mut pick: State<String>,
+                         key: &'static str| {
+            let mut rows = vec![subsection_heading(title, list.is_empty().then_some(empty))];
+            if !list.is_empty() {
+                rows.push(
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(2.0, 8.0, 0.0, 8.0))
+                        .direction(Direction::Horizontal)
+                        .content(Content::wrap())
+                        .spacing(6.0)
+                        .children(list.iter().map(|tag| {
+                            ListTagChip {
+                                label: language_display_name(tag),
+                                on_remove: act(toggle(tag.clone())).into(),
+                                key: DiffKey::from(&format!("{key}-{tag}")),
+                            }
+                            .into_element()
+                        }))
+                        .into_element(),
+                );
             }
-        };
-        let add_pref_core = core.clone();
-        let add_pref_list = pref_langs.clone();
-        let add_pref_val = selected_pref_add.clone();
-
-        // =============================================================================================================
-        // 2. Translations toggles & automatic lists
-        // =============================================================================================================
-        let enabled_core = core.clone();
-        let auto_popup_core = core.clone();
-
-        let all_non_en_options: Vec<(String, String)> = SUPPORTED_LANGUAGES
-            .iter()
-            .map(|e| (e.tag.to_string(), e.display_name.to_string()))
-            .collect();
-
-        // Always translate list
-        let always_options: Vec<(String, String)> = all_non_en_options
-            .iter()
-            .filter(|(tag, _)| !tr_state.should_always_translate(tag))
-            .cloned()
-            .collect();
-        let sel_always = {
-            let cur = add_always_lang.read().clone();
-            if always_options.iter().any(|(v, _)| *v == cur) {
-                cur
-            } else {
-                always_options.first().map(|(v, _)| v.clone()).unwrap_or_default()
+            if !options.is_empty() {
+                let chosen = picked(&pick.read(), &options);
+                rows.push(add_line(
+                    "Add a language",
+                    key,
+                    chosen.clone(),
+                    options,
+                    move |tag: String| pick.set(tag),
+                    act(toggle(chosen)),
+                ));
             }
+            settings_card(rows)
         };
-        let add_always_core = core.clone();
-        let add_always_tag = sel_always.clone();
+        let always_card = list_card(
+            "Always translate",
+            "Pages in these languages are translated without asking. None yet.",
+            &state.always_translate_languages,
+            |language| TranslationAction::ToggleAlwaysLanguage {
+                language,
+                tab_id: None,
+                from_settings: true,
+            },
+            all_languages()
+                .filter(|(tag, _)| !state.should_always_translate(tag))
+                .collect(),
+            add_always,
+            "always-tr-dd",
+        );
+        let never_card = list_card(
+            "Never translate",
+            "Pages in these languages are left as they are. None yet.",
+            &state.never_translate_languages,
+            |language| TranslationAction::ToggleNeverLanguage {
+                language,
+                tab_id: None,
+                from_settings: true,
+            },
+            all_languages()
+                .filter(|(tag, _)| !state.should_never_translate_language(tag))
+                .collect(),
+            add_never,
+            "never-tr-dd",
+        );
 
-        let mut always_chips = rect().width(Size::fill()).spacing(6.0);
-        for chunk in tr_state.always_translate_languages.chunks(4) {
-            let mut row = rect().width(Size::fill()).direction(Direction::Horizontal).spacing(6.0);
-            for lang in chunk {
-                let tag = lang.clone();
-                let rem_core = core.clone();
-                row = row.child(ListTagChip {
-                    label: language_display_name(&tag),
-                    on_remove: EventHandler::new(move |_| {
-                        rem_core.invoke_or_log(Command::Translation(TranslationAction::ToggleAlwaysLanguage {
-                            language: tag.clone(),
+        let mut site_rows = vec![subsection_heading(
+            "Websites left as they are",
+            state
+                .never_translate_sites
+                .is_empty()
+                .then_some("None yet. Choose \"Never translate this site\" in the translation panel."),
+        )];
+        site_rows.extend(state.never_translate_sites.iter().map(|site| {
+            site_line(
+                &theme,
+                format!("never-site-{site}"),
+                site.clone(),
+                vec![
+                    SettingsButton::new(
+                        "Remove",
+                        act(TranslationAction::ToggleNeverSite {
+                            origin: site.clone(),
                             tab_id: None,
                             from_settings: true,
-                        }));
-                    }),
-                    key: DiffKey::from(&format!("always-tr-{lang}")),
-                });
-            }
-            always_chips = always_chips.child(row);
-        }
-
-        // Never translate languages list
-        let never_options: Vec<(String, String)> = all_non_en_options
-            .iter()
-            .filter(|(tag, _)| !tr_state.should_never_translate_language(tag))
-            .cloned()
-            .collect();
-        let sel_never = {
-            let cur = add_never_lang.read().clone();
-            if never_options.iter().any(|(v, _)| *v == cur) {
-                cur
-            } else {
-                never_options.first().map(|(v, _)| v.clone()).unwrap_or_default()
-            }
-        };
-        let add_never_core = core.clone();
-        let add_never_tag = sel_never.clone();
-
-        let mut never_chips = rect().width(Size::fill()).spacing(6.0);
-        for chunk in tr_state.never_translate_languages.chunks(4) {
-            let mut row = rect().width(Size::fill()).direction(Direction::Horizontal).spacing(6.0);
-            for lang in chunk {
-                let tag = lang.clone();
-                let rem_core = core.clone();
-                row = row.child(ListTagChip {
-                    label: language_display_name(&tag),
-                    on_remove: EventHandler::new(move |_| {
-                        rem_core.invoke_or_log(Command::Translation(TranslationAction::ToggleNeverLanguage {
-                            language: tag.clone(),
-                            tab_id: None,
-                            from_settings: true,
-                        }));
-                    }),
-                    key: DiffKey::from(&format!("never-tr-{lang}")),
-                });
-            }
-            never_chips = never_chips.child(row);
-        }
-
-        // Never translate sites list
-        let mut never_site_rows = rect().width(Size::fill()).spacing(6.0);
-        for site in &tr_state.never_translate_sites {
-            let origin = site.clone();
-            let rem_core = core.clone();
-            never_site_rows = never_site_rows.child(
-                rect()
-                    .key(format!("never-site-{site}"))
-                    .width(Size::fill())
-                    .padding(Gaps::new(6.0, 10.0, 6.0, 12.0))
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .background(row_bg)
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .content(Content::Flex)
-                    .spacing(8.0)
-                    .child(
-                        rect().width(Size::flex(1.0)).child(
-                            label()
-                                .text(site.clone())
-                                .font_size(12.5)
-                                .color(text_fg)
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ),
+                        }),
                     )
-                    .child(SettingsButton::new("Remove", move |_| {
-                        rem_core.invoke_or_log(Command::Translation(TranslationAction::ToggleNeverSite {
-                            origin: origin.clone(),
-                            tab_id: None,
-                            from_settings: true,
-                        }));
-                    })),
-            );
-        }
+                    .into_element(),
+                ],
+            )
+        }));
 
-        // =============================================================================================================
-        // 3. Offline Language Downloads (matching Firefox 160 `translations-settings-download-languages`)
-        // =============================================================================================================
-        let downloadable_options: Vec<(String, String)> = SUPPORTED_LANGUAGES
+        // --- Language packs on this computer (Firefox 160 `translations-settings-download-languages`) ---
+        let pack_options: Vec<(String, String)> = SUPPORTED_LANGUAGES
             .iter()
-            .filter(|e| e.tag != "en")
-            .map(|e| {
-                let installed_suffix = if tr_state.is_language_installed(e.tag) {
-                    " — Installed"
+            .filter(|language| language.tag != "en")
+            .map(|language| {
+                let installed = if state.is_language_installed(language.tag) {
+                    ", installed"
                 } else {
                     ""
                 };
                 (
-                    e.tag.to_string(),
-                    format!("{} ({} MB){installed_suffix}", e.display_name, e.format_size_mb()),
+                    language.tag.to_string(),
+                    format!(
+                        "{} ({} MB){installed}",
+                        language.display_name,
+                        language.format_size_mb()
+                    ),
                 )
             })
             .collect();
-        let sel_dl = {
-            let cur = download_pick.read().clone();
-            if downloadable_options.iter().any(|(v, _)| *v == cur) {
-                cur
-            } else {
-                downloadable_options.first().map(|(v, _)| v.clone()).unwrap_or_default()
-            }
-        };
-        let sel_dl_installed = tr_state.is_language_installed(&sel_dl);
-        let sel_dl_downloading = tr_state.is_language_downloading(&sel_dl);
-        let dl_one_core = core.clone();
-        let dl_one_tag = sel_dl.clone();
-        let dl_all_core = core.clone();
-        let rem_all_core = core.clone();
+        let pack = picked(&download_pick.read(), &pack_options);
+        let pack_installed = state.is_language_installed(&pack);
+        let pack_downloading = state.is_language_downloading(&pack);
 
-        // Build rows for all installed, downloading, or failed languages so progress/errors/deletes stay visible.
-        let mut tracked_langs: Vec<String> = Vec::new();
-        for lang in &tr_state.downloading_languages {
-            if !tracked_langs.iter().any(|t| is_same_language(t, lang)) {
-                tracked_langs.push(lang.clone());
-            }
+        let mut download_buttons =
+            vec![SettingsButton::new("Download all", act(TranslationAction::DownloadAllLanguages)).into_element()];
+        if state.installed_languages.iter().any(|tag| tag != "en") && !*confirm_delete_all.read() {
+            download_buttons
+                .push(SettingsButton::new("Remove all", move |_| confirm_delete_all.set(true)).into_element());
         }
-        for lang in tr_state.failed_downloads.keys() {
-            if !tracked_langs.iter().any(|t| is_same_language(t, lang)) {
-                tracked_langs.push(lang.clone());
-            }
+        let mut pack_rows = vec![action_row(
+            "downloads",
+            false,
+            "Language packs",
+            Some("Kept in your profile, so a page is translated here and never sent anywhere."),
+            download_buttons,
+        )];
+        if *confirm_delete_all.read() {
+            let remove_all = act(TranslationAction::RemoveAllLanguages);
+            pack_rows.push(site_line(
+                &theme,
+                "dl-pack-remove-all".to_string(),
+                "Delete all downloaded language packs?".to_string(),
+                vec![
+                    SettingsButton::new("Cancel", move |_| confirm_delete_all.set(false)).into_element(),
+                    SettingsButton::new("Delete all", move |_| {
+                        remove_all(());
+                        confirm_delete_all.set(false);
+                    })
+                    .danger(true)
+                    .into_element(),
+                ],
+            ));
         }
-        for lang in &tr_state.installed_languages {
-            if lang != "en" && !tracked_langs.iter().any(|t| is_same_language(t, lang)) {
-                tracked_langs.push(lang.clone());
-            }
-        }
-
-        let pending_del = confirm_delete_lang.read().clone();
-        let mut pack_rows = rect().width(Size::fill()).spacing(6.0);
-        for lang in &tracked_langs {
-            let tag = lang.clone();
-            let name = language_display_name(&tag);
-            let size_mb = find_supported_language(&tag)
-                .map(|s| s.format_size_mb())
-                .unwrap_or_else(|| "18".to_string());
-            let is_downloading = tr_state.is_language_downloading(&tag);
-            let failed_err = tr_state.failed_downloads.get(&tag).cloned();
-            let is_installed = tr_state.is_language_installed(&tag);
-            let is_confirming = pending_del.as_deref().is_some_and(|p| is_same_language(p, &tag));
-
-            let retry_core = core.clone();
-            let retry_tag = tag.clone();
-            let confirm_tag = tag.clone();
-            let del_core = core.clone();
-            let del_tag = tag.clone();
-
-            let row_body: Element = if is_confirming {
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .content(Content::Flex)
-                    .spacing(8.0)
-                    .child(
-                        rect().width(Size::flex(1.0)).child(
-                            label()
-                                .text(format!("Delete {name} ({size_mb} MB)?"))
-                                .font_size(12.5)
-                                .font_weight(FontWeight::MEDIUM)
-                                .color(text_fg),
-                        ),
-                    )
-                    .child(SettingsButton::new("Cancel", move |_| {
-                        confirm_delete_lang.set(None);
-                    }))
-                    .child(
-                        SettingsButton::new("Delete", move |_| {
-                            del_core.invoke_or_log(Command::Translation(TranslationAction::RemoveLanguage {
-                                language: del_tag.clone(),
-                            }));
-                            confirm_delete_lang.set(None);
-                        })
-                        .primary(true),
-                    )
-                    .into_element()
-            } else {
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .content(Content::Flex)
-                    .spacing(8.0)
-                    .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(2.0)
-                            .child(
-                                rect()
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(8.0)
-                                    .child(
-                                        label()
-                                            .text(name.clone())
-                                            .font_size(13.0)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .color(text_fg),
-                                    )
-                                    .child(label().text(format!("{size_mb} MB")).font_size(11.5).color(muted_fg))
-                                    .maybe_child((is_installed && !is_downloading).then(|| {
-                                        label()
-                                            .text("Installed")
-                                            .font_size(11.5)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .color(accent_fg)
-                                    })),
-                            )
-                            .maybe_child(failed_err.as_ref().map(|err| {
-                                rect()
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(5.0)
-                                    .child(Icon::new("warning").size(IconSize::Small).role(ThemeRole::Warning))
-                                    .child(
-                                        label()
-                                            .text(format!("Download failed: {err}"))
-                                            .font_size(11.5)
-                                            .color(warning_fg)
-                                            .max_lines(2)
-                                            .text_overflow(TextOverflow::Ellipsis),
-                                    )
-                            })),
-                    )
-                    .maybe_child(is_downloading.then(|| {
-                        rect()
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .spacing(6.0)
-                            .child(Spinner::new(13.0, accent_fg))
-                            .child(label().text("Downloading…").font_size(12.0).color(muted_fg))
-                    }))
-                    .maybe_child((!is_downloading && failed_err.is_some()).then(|| {
-                        SettingsButton::new("Try again", move |_| {
-                            retry_core.invoke_or_log(Command::Translation(TranslationAction::DownloadLanguage {
-                                language: retry_tag.clone(),
-                            }));
-                        })
-                    }))
-                    .maybe_child((!is_downloading && is_installed).then(|| {
-                        SettingsButton::new("Remove", move |_| {
-                            confirm_delete_lang.set(Some(confirm_tag.clone()));
-                        })
-                    }))
-                    .into_element()
-            };
-
-            pack_rows = pack_rows.child(
-                rect()
-                    .key(format!("dl-pack-{tag}"))
-                    .width(Size::fill())
-                    .padding(Gaps::new(7.0, 10.0, 7.0, 12.0))
-                    .corner_radius(CornerRadius::new_all(8.0))
-                    .background(row_bg)
-                    .child(row_body),
-            );
-        }
-
-        let has_installed_packs = tr_state.installed_languages.iter().any(|l| l != "en");
-        let show_confirm_all = *confirm_delete_all.read();
-
-        let card_children: Vec<Element> = vec![
-            // Subsection A: Website languages
+        let download_pack = act(TranslationAction::DownloadLanguage { language: pack.clone() });
+        pack_rows.push(field_line(vec![
             rect()
-                .width(Size::fill())
-                .spacing(8.0)
+                .width(Size::flex(1.0))
                 .child(
-                    rect()
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .spacing(6.0)
-                        .child(Icon::new("languages").size(IconSize::Regular).role(ThemeRole::Accent))
-                        .child(
-                            label()
-                                .text("Preferred website languages")
-                                .font_size(13.5)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(text_fg),
-                        ),
-                )
-                .child(
-                    label()
-                        .text("Choose your preferred languages for displaying web pages and selecting translation targets.")
-                        .font_size(12.0)
-                        .color(muted_fg),
-                )
-                .child(pref_rows)
-                .maybe_child((!pref_options.is_empty()).then(|| {
-                    rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .content(Content::Flex)
-                        .spacing(8.0)
-                        .child(
-                            rect().width(Size::flex(1.0)).child(
-                                SettingsDropdownRow::new(
-                                    "Add a language",
-                                    selected_pref_add.clone(),
-                                    pref_options.clone(),
-                                    move |val: String| add_preferred.set(val),
-                                )
-                                .key("pref-lang-add-dd"),
-                            ),
-                        )
-                        .child(SettingsButton::new("Add", move |_| {
-                            if !add_pref_val.is_empty() {
-                                let mut next = add_pref_list.clone();
-                                next.push(add_pref_val.clone());
-                                add_pref_core.invoke_or_log(Command::Translation(
-                                    TranslationAction::SetPreferredLanguages { languages: next },
-                                ));
-                            }
-                        }))
-                }))
-                .into_element(),
-            rect().width(Size::fill()).height(Size::px(1.0)).background(divider).into_element(),
-            // Subsection B: Translations master controls
-            rect()
-                .width(Size::fill())
-                .spacing(6.0)
-                .child(
-                    rect()
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .spacing(6.0)
-                        .child(Icon::new("translate").size(IconSize::Regular).role(ThemeRole::Accent))
-                        .child(
-                            label()
-                                .text("Translations")
-                                .font_size(13.5)
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(text_fg),
-                        ),
-                )
-                .child(
-                    label()
-                        .text(format!(
-                            "Translate pages locally on your device with {}.",
-                            tr_state.engine_name
-                        ))
-                        .font_size(12.0)
-                        .color(muted_fg),
+                    SettingsDropdownRow::new("Language", pack, pack_options, move |tag: String| {
+                        download_pick.set(tag);
+                    })
+                    .key("dl-pack-dd"),
                 )
                 .into_element(),
-            SettingsCheckboxRow::new("Offer full page translation", tr_state.enabled, move |next| {
-                enabled_core.invoke_or_log(Command::Translation(TranslationAction::SetEnabled { enabled: next }));
-            })
-            .description("Detect pages in other languages and show the translate button in the address bar.")
-            .into_element(),
-            SettingsCheckboxRow::new(
-                "Always offer to translate",
-                tr_state.automatically_popup,
-                move |next| {
-                    auto_popup_core.invoke_or_log(Command::Translation(
-                        TranslationAction::SetAutomaticallyPopup { enabled: next },
-                    ));
+            SettingsButton::new(
+                if pack_downloading {
+                    "Downloading\u{2026}"
+                } else if pack_installed {
+                    "Installed"
+                } else {
+                    "Download"
                 },
+                download_pack,
             )
-            .description("Automatically open the translation panel once per site when visiting a foreign-language page.")
-            .disabled(!tr_state.enabled)
+            .primary(!pack_installed && !pack_downloading)
+            .disabled(pack_installed || pack_downloading)
             .into_element(),
-            rect().width(Size::fill()).height(Size::px(1.0)).background(divider).into_element(),
-            // Subsection C: Automatic translation lists
-            rect()
-                .width(Size::fill())
-                .spacing(8.0)
-                .child(
-                    label()
-                        .text("Always translate these languages")
-                        .font_size(13.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(text_fg),
-                )
-                .maybe_child((!tr_state.always_translate_languages.is_empty()).then_some(always_chips))
-                .maybe_child(tr_state.always_translate_languages.is_empty().then(|| {
-                    label()
-                        .text("No languages set to translate automatically.")
-                        .font_size(12.0)
-                        .color(muted_fg)
-                }))
-                .maybe_child((!always_options.is_empty()).then(|| {
-                    rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .content(Content::Flex)
-                        .spacing(8.0)
-                        .child(
-                            rect().width(Size::flex(1.0)).child(
-                                SettingsDropdownRow::new(
-                                    "Language",
-                                    sel_always.clone(),
-                                    always_options.clone(),
-                                    move |v: String| add_always_lang.set(v),
-                                )
-                                .key("always-tr-dd"),
-                            ),
+        ]));
+
+        // The ones on their way or failed come first, so their progress stays in view.
+        let mut tracked: Vec<String> = Vec::new();
+        for tag in state
+            .downloading_languages
+            .iter()
+            .chain(state.failed_downloads.keys())
+            .chain(state.installed_languages.iter().filter(|tag| *tag != "en"))
+        {
+            if !tracked.iter().any(|have| is_same_language(have, tag)) {
+                tracked.push(tag.clone());
+            }
+        }
+        let confirming = confirm_delete.read().clone();
+        for tag in &tracked {
+            let name = language_display_name(tag);
+            let size = find_supported_language(tag)
+                .map(|language| language.format_size_mb())
+                .unwrap_or_else(|| "18".to_string());
+            let downloading = state.is_language_downloading(tag);
+            let failed = state.failed_downloads.get(tag);
+            let key = format!("dl-pack-{tag}");
+            if confirming
+                .as_deref()
+                .is_some_and(|pending| is_same_language(pending, tag))
+            {
+                let remove = act(TranslationAction::RemoveLanguage { language: tag.clone() });
+                pack_rows.push(site_line(
+                    &theme,
+                    key,
+                    format!("Delete {name} ({size} MB)?"),
+                    vec![
+                        SettingsButton::new("Cancel", move |_| confirm_delete.set(None)).into_element(),
+                        SettingsButton::new("Delete", move |_| {
+                            remove(());
+                            confirm_delete.set(None);
+                        })
+                        .danger(true)
+                        .into_element(),
+                    ],
+                ));
+                continue;
+            }
+            let mut trailing: Vec<Element> = Vec::new();
+            if downloading {
+                trailing.push(Spinner::new(13.0, detail_color(&theme)).into_element());
+                trailing.push(state_tag("Downloading\u{2026}", UiTone::Warning));
+            } else {
+                if failed.is_some() {
+                    trailing.push(state_tag("Failed", UiTone::Danger));
+                    trailing.push(
+                        SettingsButton::new(
+                            "Try again",
+                            act(TranslationAction::DownloadLanguage { language: tag.clone() }),
                         )
-                        .child(SettingsButton::new("Add", move |_| {
-                            if !add_always_tag.is_empty() {
-                                add_always_core.invoke_or_log(Command::Translation(
-                                    TranslationAction::ToggleAlwaysLanguage {
-                                        language: add_always_tag.clone(),
-                                        tab_id: None,
-                                        from_settings: true,
-                                    },
-                                ));
-                            }
-                        }))
-                }))
-                .into_element(),
-            rect()
-                .width(Size::fill())
-                .spacing(8.0)
-                .child(
-                    label()
-                        .text("Never translate these languages")
-                        .font_size(13.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(text_fg),
-                )
-                .maybe_child((!tr_state.never_translate_languages.is_empty()).then_some(never_chips))
-                .maybe_child(tr_state.never_translate_languages.is_empty().then(|| {
-                    label()
-                        .text("No excluded languages.")
-                        .font_size(12.0)
-                        .color(muted_fg)
-                }))
-                .maybe_child((!never_options.is_empty()).then(|| {
-                    rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .content(Content::Flex)
-                        .spacing(8.0)
-                        .child(
-                            rect().width(Size::flex(1.0)).child(
-                                SettingsDropdownRow::new(
-                                    "Language",
-                                    sel_never.clone(),
-                                    never_options.clone(),
-                                    move |v: String| add_never_lang.set(v),
-                                )
-                                .key("never-tr-dd"),
-                            ),
-                        )
-                        .child(SettingsButton::new("Add", move |_| {
-                            if !add_never_tag.is_empty() {
-                                add_never_core.invoke_or_log(Command::Translation(
-                                    TranslationAction::ToggleNeverLanguage {
-                                        language: add_never_tag.clone(),
-                                        tab_id: None,
-                                        from_settings: true,
-                                    },
-                                ));
-                            }
-                        }))
-                }))
-                .into_element(),
-            rect()
-                .width(Size::fill())
-                .spacing(8.0)
-                .child(
-                    label()
-                        .text("Never translate these sites")
-                        .font_size(13.0)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(text_fg),
-                )
-                .maybe_child((!tr_state.never_translate_sites.is_empty()).then_some(never_site_rows))
-                .maybe_child(tr_state.never_translate_sites.is_empty().then(|| {
-                    label()
-                        .text("No sites excluded. Choose \"Never translate this site\" from the translation panel.")
-                        .font_size(12.0)
-                        .color(muted_fg)
-                }))
-                .into_element(),
-            rect().width(Size::fill()).height(Size::px(1.0)).background(divider).into_element(),
-            // Subsection D: Download languages for offline translation
-            rect()
-                .width(Size::fill())
-                .spacing(8.0)
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .content(Content::Flex)
-                        .spacing(8.0)
-                        .child(
-                            rect()
-                                .width(Size::flex(1.0))
-                                .spacing(2.0)
-                                .child(
-                                    label()
-                                        .text("Download languages for offline translation")
-                                        .font_size(13.0)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .color(text_fg),
-                                )
-                                .child(
-                                    label()
-                                        .text("Language packs are stored locally in your profile so translations stay private.")
-                                        .font_size(12.0)
-                                        .color(muted_fg),
-                                ),
-                        )
-                        .child(SettingsButton::new("Download all", move |_| {
-                            dl_all_core.invoke_or_log(Command::Translation(
-                                TranslationAction::DownloadAllLanguages,
-                            ));
-                        }))
-                        .maybe_child((has_installed_packs && !show_confirm_all).then(|| {
-                            SettingsButton::new("Remove all", move |_| {
-                                confirm_delete_all.set(true);
-                            })
-                        })),
-                )
-                .maybe_child(show_confirm_all.then(|| {
-                    rect()
-                        .width(Size::fill())
-                        .padding(Gaps::new(8.0, 10.0, 8.0, 12.0))
-                        .corner_radius(CornerRadius::new_all(8.0))
-                        .background(row_bg)
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .content(Content::Flex)
-                        .spacing(8.0)
-                        .child(
-                            rect().width(Size::flex(1.0)).child(
-                                label()
-                                    .text("Delete all downloaded language packs?")
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .color(text_fg),
-                            ),
-                        )
-                        .child(SettingsButton::new("Cancel", move |_| {
-                            confirm_delete_all.set(false);
-                        }))
-                        .child(
-                            SettingsButton::new("Delete all", move |_| {
-                                rem_all_core.invoke_or_log(Command::Translation(
-                                    TranslationAction::RemoveAllLanguages,
-                                ));
-                                confirm_delete_all.set(false);
-                            })
-                            .primary(true),
-                        )
-                }))
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .cross_align(Alignment::center())
-                        .content(Content::Flex)
-                        .spacing(8.0)
-                        .child(
-                            rect().width(Size::flex(1.0)).child(
-                                SettingsDropdownRow::new(
-                                    "Language pack",
-                                    sel_dl.clone(),
-                                    downloadable_options,
-                                    move |v: String| download_pick.set(v),
-                                )
-                                .key("dl-pack-dd"),
-                            ),
-                        )
-                        .child(
-                            SettingsButton::new(
-                                if sel_dl_downloading {
-                                    "Downloading…"
-                                } else if sel_dl_installed {
-                                    "Installed"
-                                } else {
-                                    "Download"
-                                },
-                                move |_| {
-                                    if !sel_dl_installed && !sel_dl_downloading && !dl_one_tag.is_empty() {
-                                        dl_one_core.invoke_or_log(Command::Translation(
-                                            TranslationAction::DownloadLanguage {
-                                                language: dl_one_tag.clone(),
-                                            },
-                                        ));
-                                    }
-                                },
-                            )
-                            .primary(!sel_dl_installed && !sel_dl_downloading),
-                        ),
-                )
-                .maybe_child((!tracked_langs.is_empty()).then_some(pack_rows))
-                .maybe_child(tracked_langs.is_empty().then(|| {
-                    label()
-                        .text("No offline language packs installed yet. Packs download automatically when translating a page, or download any language above.")
-                        .font_size(12.0)
-                        .color(muted_fg)
-                }))
-                .into_element(),
-        ];
+                        .into_element(),
+                    );
+                }
+                if state.is_language_installed(tag) {
+                    let tag = tag.clone();
+                    trailing.push(state_tag("Installed", UiTone::Success));
+                    trailing.push(
+                        SettingsButton::new("Remove", move |_| confirm_delete.set(Some(tag.clone()))).into_element(),
+                    );
+                }
+            }
+            pack_rows.push(site_line(&theme, key, format!("{name}, {size} MB"), trailing));
+            if let Some(error) = failed.filter(|_| !downloading) {
+                pack_rows.push(quiet_note(format!("{name} did not download: {error}")));
+            }
+        }
+        if tracked.is_empty() {
+            pack_rows.push(quiet_note(
+                "None yet. The pack a page needs downloads by itself when you translate the page.",
+            ));
+        }
+
+        let mut language_rows = vec![subsection_heading(
+            "Websites are shown in",
+            Some("The first one a website speaks. Pages are also translated into them."),
+        )];
+        language_rows.extend(preferred_rows);
 
         settings_group_section(vec![
-            subsection_heading(
-                "Languages and Translations",
-                Some("Preferred website languages, automatic translation rules, and offline language packs."),
+            subsection_heading("Languages and translation", None),
+            settings_card(language_rows),
+            tile_grid(
+                width,
+                vec![
+                    ControlTile::switch("translate", "Translate pages", state.enabled)
+                        .detail(format!("On this computer, with {}", state.engine_name))
+                        .on_press(act(TranslationAction::SetEnabled {
+                            enabled: !state.enabled,
+                        }))
+                        .into_element(),
+                    ControlTile::switch("chat", "Always offer", state.automatically_popup)
+                        .detail("Asks once for each website in another language")
+                        .disabled(!state.enabled)
+                        .on_press(act(TranslationAction::SetAutomaticallyPopup {
+                            enabled: !state.automatically_popup,
+                        }))
+                        .into_element(),
+                ],
             ),
-            settings_card(card_children),
+            always_card,
+            never_card,
+            settings_card(site_rows),
+            settings_card(pack_rows),
         ])
     }
+}
+
+/// `value` while it can still be picked, or the first that can.
+fn picked(value: &str, options: &[(String, String)]) -> String {
+    options
+        .iter()
+        .find(|(tag, _)| tag == value)
+        .or_else(|| options.first())
+        .map(|(tag, _)| tag.clone())
+        .unwrap_or_default()
+}
+
+/// A language to pick, and the button that adds it to a list.
+fn add_line(
+    title: &str,
+    key: &'static str,
+    picked: String,
+    options: Vec<(String, String)>,
+    on_pick: impl Into<EventHandler<String>>,
+    on_add: impl Into<EventHandler<()>>,
+) -> Element {
+    field_line(vec![
+        rect()
+            .width(Size::flex(1.0))
+            .child(SettingsDropdownRow::new(title, picked, options, on_pick).key(key))
+            .into_element(),
+        SettingsButton::new("Add", on_add).icon("add").into_element(),
+    ])
 }
 
 #[derive(Clone, PartialEq)]
@@ -829,19 +446,11 @@ impl Component for ListTagChip {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
         let liquid = use_liquid_press(true);
-        let hovered = feedback.is_hovered();
-        let dark = theme.scheme == ResolvedScheme::Dark;
-        let bg = if hovered {
-            if dark {
-                Rgba::from_rgb_alpha(255, 255, 255, 0.14).to_color()
-            } else {
-                Rgba::from_rgb_alpha(0, 0, 0, 0.09).to_color()
-            }
-        } else if dark {
-            Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color()
-        } else {
-            Rgba::from_rgb_alpha(0, 0, 0, 0.05).to_color()
-        };
+        let bg = feedback.background(
+            plate_color(&theme, Plate::Hover),
+            plate_color(&theme, Plate::Open),
+            plate_color(&theme, Plate::Open),
+        );
         let on_remove = self.on_remove.clone();
         liquid.attach(
             rect()
@@ -849,7 +458,8 @@ impl Component for ListTagChip {
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::center())
                 .spacing(5.0)
-                .padding(Gaps::new(4.0, 8.0, 4.0, 10.0))
+                .padding(Gaps::new(5.0, 9.0, 5.0, 12.0))
+                .margin(Gaps::new(0.0, 0.0, 6.0, 0.0))
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(bg)
                 .cursor(CursorIcon::Pointer)

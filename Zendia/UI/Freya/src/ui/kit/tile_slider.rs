@@ -50,6 +50,7 @@ pub struct FillSlider {
     settings: Vec<String>,
     selected: usize,
     disabled: bool,
+    live: bool,
     width: f32,
     height: f32,
     on_select: EventHandler<usize>,
@@ -77,6 +78,7 @@ impl FillSlider {
             settings,
             selected,
             disabled: false,
+            live: false,
             width: 74.0,
             height: 128.0,
             on_select: on_select.into(),
@@ -86,6 +88,13 @@ impl FillSlider {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Asks for each setting as the pointer passes it, not only for the one it comes to rest on: for what is seen
+    /// changing while it is held.
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = live;
         self
     }
 
@@ -197,6 +206,8 @@ impl Component for FillSlider {
 
         let on_select = self.on_select.clone();
         let on_key_select = self.on_select.clone();
+        let on_live_select = self.on_select.clone();
+        let live = self.live;
         let disabled = self.disabled;
         let track = rect()
             .a11y_id(a11y_id)
@@ -238,6 +249,11 @@ impl Component for FillSlider {
                     .on_global_pointer_move(move |e: Event<PointerEventData>| {
                         if let Some(top) = *held.peek() {
                             follow(e.global_location().y as f32 - top);
+                            let setting = setting_at(fill.peek().target, count);
+                            if live && asked.peek().unwrap_or(selected) != setting {
+                                asked.set(Some(setting));
+                                on_live_select.call(setting);
+                            }
                         }
                     })
                     .on_global_pointer_up(move |_: Event<PointerEventData>| {
@@ -248,6 +264,9 @@ impl Component for FillSlider {
                         held.set(None);
                         pull.spec(feel::REBOUND.motion(reduce_motion));
                         pull.set(0.0, reduce_motion, None);
+                        if live && *asked.peek() == Some(setting) {
+                            return;
+                        }
                         if setting != selected {
                             asked.set(Some(setting));
                             on_select.call(setting);

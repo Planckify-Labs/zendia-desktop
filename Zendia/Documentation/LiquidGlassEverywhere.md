@@ -214,6 +214,45 @@ name and the state in words, on one sheet of glass. The tiles are fills, never g
 - **A popover stays where it opened**, even when what is done in it moves its row.
 - Siblings on one layer have no fixed paint order: what lies on a picture needs a `Layer::Relative` of its own.
 
+## Settings (2026-12-23)
+
+Settings are control tiles too, after the iPhone's Focus and Connectivity: `ui/settings/tiles.rs` has a page's blocks and
+`ui/settings/controls.rs` the rows. The window is one sheet of glass; the list of pages is a tile on it, and so is
+everything on a page.
+
+| Block | What it is | Use it for |
+| --- | --- | --- |
+| `PageHead` (`section_heading`) | The card a page opens with: white discs that fan out, each a thing the page sets, then its name and one sentence. An action sits in its corner | The top of every page, once |
+| `subsection_heading` + `settings_group_section` | A name over a group of tiles | Every group. Groups are 24 apart, tiles `TILE_GAP` |
+| `SettingTile::new(key, icon, name).detail(..)` | One yes or no of the settings catalog as a `ControlTile`. It reads and sets the setting by its key | Any switch that has a key. Without one, `ControlTile::switch(..).detail(..)` |
+| `tile_grid(width, tiles)`, `tile_row(tiles)` | Tiles two by two, or one under the other in a narrow window; tiles sharing a row | Every group of tiles |
+| `PickSetting` | One of a few as tiles with an icon and a line each | A choice that changes how the page or browser works |
+| `SettingsChoiceRow` | Words in a capsule (`Segmented`), or `ChoiceChip`s where they don't fit | A small choice in a card |
+| `settings_card(rows)` | A tile that holds rows: `action_row`, `row_with_words`, `SettingsToggleRow::icon(..)`, `site_line`, `field_line` | Things with buttons, lists, fields |
+| `state_tag(word, tone)` | A word with a dot in the state's colour; neutral ones have no dot | "On", "Current", "Failed" beside a name |
+| `quiet_note(text)` | Small words with no plate | What is worth knowing about the group above |
+
+- **A tile for a switch, a card for a list.** A page is not a column of checkboxes: `SettingsCheckboxRow` is only for
+  picking things from a list, as in the print dialog.
+- **The search is part of the list of pages**, and each page's row ends with its state where one word can say it.
+- **Remove and Delete are red words on a plain capsule.** The capsule turns red under the pointer.
+- **Narrow pages** (down to about 290 px): `PageHead` moves its action under the words, `PickSetting` becomes a list, and
+  the tags of a row go under its name.
+- **A surface that provides its own ink reads the theme with `use_raw_theme`.** With `use_theme` it reads that ink back on
+  its next render, and Settings stayed light when the scheme was set to dark.
+- A tile with a key that is not in the catalog would do nothing: `every_tile_reads_and_sets_a_setting` checks them all.
+
+### The space colour picker
+
+`ui/spaces/gradient_generator.rs`. A wheel in place of the dotted pad: it is painted with `color_from_pad_position`, so a
+dot that is put somewhere gets the colour under it. (One made from a hex value keeps its place.) It follows the first dot's kind (a pastel page has a pastel wheel, monochrome a grey
+one). Light and dark are at its left, and what can be done with the dots at its right. Under it are the ready-made colours,
+the textures, and two `FillSlider`s with `.live(true)`, which change the window as they are pulled.
+
+- The arrow keys move the first dot once the wheel was clicked or tabbed to, and a right click removes one. The mouse's wheel turns the pages of colours, and
+  over the textures it sets how strong the texture is; a swipe there goes through the textures.
+- Texture goes up to 100%. The old dial went round, so its full turn was none again; a slider has a top.
+
 ## Adding a surface
 
 1. A floating surface: `surface_glass(radius)` around its content; drop its background, border and shadow; move its

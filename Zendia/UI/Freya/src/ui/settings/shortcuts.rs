@@ -10,8 +10,8 @@
 
 use crate::input;
 use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::downloads::fields::WellField;
 use crate::ui::kit::KeyLabel;
-use crate::ui::kit::text_field::TextField;
 use crate::ui::settings::controls::{
     SettingsButton, section_heading_with_action, settings_card, settings_group_section, subsection_heading,
 };
@@ -118,13 +118,12 @@ impl Component for ShortcutsGroup {
         let muted = theme.color(ThemeRole::TextMuted);
         let text = theme.color(ThemeRole::Text);
         let danger = theme.color(ThemeRole::Danger);
-        let well = theme.rgba(ThemeRole::Text).with_alpha(0.06).to_color();
 
         let mut children: Vec<Element> = Vec::new();
         let restore_all_core = core.clone();
         children.push(section_heading_with_action(
             "Keyboard Shortcuts",
-            Some("Control how you move around and interact with Zendia."),
+            Some("The keys that move you around Zendia. Choose Edit, then press the new ones."),
             Some(
                 SettingsButton::new("Restore defaults", move |_| confirm_restore_all.set(true))
                     .disabled(overrides.is_empty())
@@ -194,20 +193,12 @@ impl Component for ShortcutsGroup {
         }
 
         children.push(
-            TextField::new(query)
-                .placeholder("Search shortcuts")
+            WellField::new(query, "Search shortcuts")
                 .width(Size::fill())
-                .background(well)
-                .focus_background(well)
-                .border(theme.rgba(ThemeRole::Text).with_alpha(0.16).to_color(), 1.0)
-                .focus_border(theme.color(ThemeRole::Accent), 1.5)
-                .corner_radius(CornerRadius::new_all(8.0))
-                .padding(Gaps::new(6.0, 10.0, 6.0, 10.0))
                 .into_element(),
         );
 
         for category in categories {
-            children.push(subsection_heading(category, None));
             let rows: Vec<Element> = visible
                 .iter()
                 .filter(|entry| entry.category == category)
@@ -251,7 +242,7 @@ impl Component for ShortcutsGroup {
                         .content(Content::Flex)
                         .cross_align(Alignment::center())
                         .spacing(10.0)
-                        .padding(Gaps::new(4.0, 0.0, 4.0, 0.0))
+                        .padding(Gaps::new(3.0, 8.0, 3.0, 8.0))
                         .child(
                             label()
                                 .width(Size::flex(1.0))
@@ -283,7 +274,10 @@ impl Component for ShortcutsGroup {
                         .into_element()
                 })
                 .collect();
-            children.push(settings_card(rows));
+            children.push(settings_group_section(vec![
+                subsection_heading(category, None),
+                settings_card(rows),
+            ]));
         }
 
         rect()
@@ -291,6 +285,7 @@ impl Component for ShortcutsGroup {
             .a11y_id(capture_a11y)
             .a11y_focusable(true)
             .on_key_down(on_key_down)
-            .child(settings_group_section(children))
+            .spacing(24.0)
+            .children(children)
     }
 }

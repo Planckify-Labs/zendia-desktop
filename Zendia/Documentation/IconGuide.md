@@ -452,6 +452,13 @@ The add, torrent and archive panels (2026-12-22) added `numbered-links`, `link-l
 magnet while a file list is asked for. `tracker` (it calls), `pieces` (they land), `in-order` and `upload` play
 `IconEvent::Enable`; a `RoundAction` plays its icon once a press with `.plays()`.
 
+Settings and the space colour picker (2026-12-23) added `tint`, `blur`, `transparency`, `adaptive-glass`, `frame-rate`,
+`swipe`, `pinch`, `edge-hover`, `flash-toolbar`, `slide-sidebar`, `media-keys`, `recent-tabs`, `sleeping-tab`,
+`container`, `new-tab-top`, `video-out`, `add-color`, `remove-color`, `harmony` and `texture`. Three kinds of layer move
+for them in `IconEvent::Enable`: `level` rises (the drop fills), `glide` slides in from the side it comes from, and
+`finger0` / `finger1` spread or swipe. A tile's icon plays when its setting comes on, and a disc of `PageHead` when it
+lands.
+
 ### Menus
 
 Every row of every menu has an icon, in submenus as well (user decisions, 2026-12-10 for the top level and 2026-12-22

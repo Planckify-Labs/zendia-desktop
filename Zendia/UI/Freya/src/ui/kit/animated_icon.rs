@@ -472,6 +472,25 @@ impl Ongoing {
                             fx.alpha = step(t, 0.0, 0.35);
                         }
                         Some("played") => fx.offset.0 = -0.24 * (1.0 - step(t, 0.05, 0.95)),
+                        // A drop fills up from below.
+                        Some("level") => {
+                            fx.offset.1 = 0.16 * (1.0 - step(t, 0.0, 0.8));
+                            fx.alpha = step(t, 0.0, 0.5);
+                        }
+                        // What comes in from the side: a sidebar, a finger across the touchpad.
+                        Some("glide") => {
+                            fx.offset.0 = -0.26 * (1.0 - step(t, 0.0, 0.8));
+                            fx.alpha = step(t, 0.0, 0.3);
+                        }
+                        // Two fingers move apart.
+                        Some("finger0") => {
+                            let back = 1.0 - step(t, 0.05, 0.85);
+                            fx.offset = (0.1 * back, -0.1 * back);
+                        }
+                        Some("finger1") => {
+                            let back = 1.0 - step(t, 0.05, 0.85);
+                            fx.offset = (-0.1 * back, 0.1 * back);
+                        }
                         // An arrow leaves the page.
                         Some("out") => {
                             let back = 1.0 - step(t, 0.0, 0.8);

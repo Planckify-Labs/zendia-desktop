@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Native Freya settings window: sidebar of groups, live search box, Zen and Zendia groups, extensions,
-//! background services, and secondary OS window launcher (`WinitPlatformExt::launch_window`).
+//! The settings window: one sheet of glass with a tile of pages beside the page's own tiles, laid out as Control Center
+//! is (`LiquidGlassEverywhere.md`, "Settings"). Also what opens it as a window of its own
+//! (`WinitPlatformExt::launch_window`).
 
 pub mod controls;
 pub mod extensions_and_services;
@@ -21,26 +22,26 @@ pub mod shortcuts;
 pub mod sidebar;
 pub mod sync;
 pub mod tabs_and_spaces;
+pub mod tiles;
 pub mod zendia_groups;
 
 use crate::ui::core_view::{use_core, use_provide_core_with_observer};
+use crate::ui::kit::tile::well_color;
 use crate::ui::kit::{Icon, IconButton, IconSize, TextField, try_use_text_focus, use_provide_text_focus};
 use crate::ui::settings::controls::SettingsPalette;
 use crate::ui::settings::extensions_and_services::ExtensionsAndServicesGroup;
 use crate::ui::settings::look_and_feel::LookAndFeelGroup;
 use crate::ui::settings::search_results::SettingsSearchResults;
-use crate::ui::settings::sidebar::SettingsSidebar;
+use crate::ui::settings::sidebar::{SIDEBAR_EDGE, SettingsSidebar};
 use crate::ui::settings::tabs_and_spaces::{GlanceGroup, SpacesGroup, TabManagementGroup};
+use crate::ui::settings::tiles::{PAGE_WIDTH, PageStage, SettingsPage, SettingsRoom};
 use crate::ui::settings::zendia_groups::{AgentsSettingsGroup, VimSettingsGroup, WebChatSettingsGroup};
-use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ThemeRole, use_provide_theme, use_theme};
-use crate::ui::vim::mascot::{MASCOT_FULL_SIZE, MASCOT_REST_SCALE, VimMascot};
-use crate::ui::vim::statusline::STATUSLINE_CORNER_GAP;
+use crate::ui::theme::{ThemeRole, use_provide_theme};
+use crate::ui::vim::{StatuslineInput, VimStatusline, VimStatuslineState, use_provide_vim_statusline_state};
 use freya::prelude::*;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::input_state::StatuslineShow;
 use zendia_browser_core::model::InputMode;
 use zendia_browser_core::settings::SettingsGroupId;
 
@@ -145,7 +146,7 @@ impl SettingsWindowHost {
                 .with_transparency(glass)
                 .with_background(if glass { Color::TRANSPARENT } else { Color::WHITE })
                 .with_title("Zendia Settings")
-                .with_size(1080.0, 760.0)
+                .with_size(1080.0, 800.0)
                 .with_min_size(760.0, 520.0)
                 .with_on_close(move |_, _| {
                     *window_id_on_close.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -262,18 +263,44 @@ impl SettingsView {
 impl Component for SettingsView {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        // The theme as it is set. `use_theme` would read the ink this component provides below, which follows the canvas,
+        // which follows the theme: a page that is light would stay light when the scheme turns dark.
+        let raw_theme = crate::ui::theme::ink::use_raw_theme();
         let text_focus = try_use_text_focus();
-        let palette = SettingsPalette::for_scheme(theme.scheme);
+        let palette = SettingsPalette::for_scheme(raw_theme.scheme);
+        // In its own window Settings is glass over the desktop, as the main window is: one sheet of it, frosted as a
+        // content pane, with every tile a fill on it (LiquidGlassEverywhere.md).
+        let glass_window = self.closable_os_window && crate::ui::chrome::window_glass_enabled();
+        let glass_appearance = crate::ui::liquid_glass::use_glass_appearance();
+        let glass_tokens = crate::ui::theme::glass_tokens_for(raw_theme.scheme);
+        let pane_alpha = if glass_window {
+            crate::ui::liquid_glass::window_pane_alpha(&glass_appearance)
+        } else {
+            1.0
+        };
+        // Everything on it reads ink solved against the sheet over anything at all (InkSystem.md, section 5).
+        let canvas = crate::ui::theme::ink::rgb(crate::ui::theme::Rgba::rgb(
+            palette.canvas_bg.r(),
+            palette.canvas_bg.g(),
+            palette.canvas_bg.b(),
+        ));
+        let surface = crate::ui::theme::ink::use_optional_ink_surface(
+            crate::ui::theme::ink::window_ink_enabled()
+                .then(|| crate::ui::liquid_glass::ink::Backdrop::coat(&[canvas], pane_alpha)),
+        );
+        let theme = surface.theme.clone();
         let search_a11y_id = use_hook(AccessibilityId::new_unique);
         let search_focus = use_focus(search_a11y_id);
         let mut search_focus_seq = use_state(|| 0u64);
         let mut view_width = use_state(|| 1080.0_f32);
-        let mut view_height = use_state(|| 760.0_f32);
+        let mut view_height = use_state(|| 800.0_f32);
+        let mut page_width = use_state(|| PAGE_WIDTH);
+        use_provide_context(move || SettingsRoom(page_width));
         let mut content_height = use_state(|| 1200.0_f32);
         let mut scroll_controller = use_scroll_controller(ScrollConfig::default);
         let mut active_group = self.active_group;
         let mut search_query = self.search_query;
+        use_provide_context(move || SettingsPage(active_group));
 
         // Native Settings vim state (`PG-01`): `s` jump labels, `gg`/`gt`/`gT` prefix, count buffer, and statusline.
         let jump_active = use_state(|| false);
@@ -281,13 +308,8 @@ impl Component for SettingsView {
         let extension_sites = crate::ui::extensions::sites::use_provide_extension_sites_state();
         let mut pending_g = use_state(|| false);
         let mut count_buf = use_state(String::new);
-        let sl_awake = use_state(|| true);
-        let sl_wake_seq = use_state(|| 0u64);
-
-        let (vim_enabled, statusline_settings) = {
-            let model = core.model().read();
-            (model.vim_mode_enabled, model.statusline.clone())
-        };
+        let statusline = use_provide_vim_statusline_state();
+        let vim_enabled = core.model().read().vim_mode_enabled;
 
         let current_group = *active_group.read();
         let current_query = search_query.read().clone();
@@ -305,19 +327,7 @@ impl Component for SettingsView {
         let search_focused = search_focus() != Focus::Not;
         let any_field_focused = search_focused || text_focus.is_some_and(|tf| tf.is_any_focused());
 
-        let wake_statusline = move || {
-            let mut seq_state = sl_wake_seq;
-            let mut awake_state = sl_awake;
-            let seq = seq_state.peek().wrapping_add(1);
-            seq_state.set(seq);
-            awake_state.set_if_modified(true);
-            spawn(async move {
-                timer(Duration::from_millis(2000)).await;
-                if *seq_state.peek() == seq {
-                    awake_state.set_if_modified(false);
-                }
-            });
-        };
+        let wake_statusline = move || statusline.wake();
 
         let core_keys = core.clone();
         let on_global_key_down = move |e: Event<KeyboardEventData>| {
@@ -637,18 +647,18 @@ impl Component for SettingsView {
         let show_search_jump_badge = *jump_active.read();
         let search_bar = rect()
             .width(Size::fill())
-            .height(Size::px(38.0))
-            .padding(Gaps::new(0.0, 10.0, 0.0, 12.0))
-            .corner_radius(CornerRadius::new_all(8.0))
-            .background(palette.input_bg)
+            .height(Size::px(36.0))
+            .padding(Gaps::new(0.0, 7.0, 0.0, 12.0))
+            .corner_radius(CornerRadius::new_all(18.0))
+            .background(well_color(&theme))
             .border(
                 Border::new()
                     .width(1.5)
                     .alignment(BorderAlignment::Inner)
                     .fill(if search_focused {
-                        theme.color(ThemeRole::Accent)
+                        theme.color(ThemeRole::FocusRing)
                     } else {
-                        palette.input_border
+                        Color::TRANSPARENT
                     }),
             )
             .direction(Direction::Horizontal)
@@ -657,7 +667,7 @@ impl Component for SettingsView {
             .spacing(8.0)
             .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
             .child(
-                rect().width(Size::flex(1.0)).font_size(13.5).child(
+                rect().width(Size::flex(1.0)).font_size(13.0).child(
                     TextField::new(search_query)
                         .a11y_id(search_a11y_id)
                         .select_all_on_open(true)
@@ -694,101 +704,27 @@ impl Component for SettingsView {
                     .on_press(move |_| search_query.set(String::new()))
             }));
 
-        let h_pad = if compact { 20.0 } else { 44.0 };
+        let h_pad = if compact { 14.0 } else { 26.0 };
 
-        // Settings-local Vim statusline overlay (`PG-01`).
         let settings_mode = if any_field_focused {
             InputMode::Insert
         } else {
             InputMode::Normal
         };
-        let mut typed_str = count_buf.read().clone();
+        let mut typed = count_buf.read().clone();
         if *pending_g.read() {
-            typed_str.push('g');
+            typed.push('g');
         }
-        let show_sl = vim_enabled
-            && statusline_settings.enabled
-            && (statusline_settings.show != StatuslineShow::Never || !typed_str.is_empty() || *sl_awake.read());
-        let sl_overlay = show_sl.then(|| {
-            let resting =
-                statusline_settings.show == StatuslineShow::Shrink && typed_str.is_empty() && !*sl_awake.read();
-            let sz = if resting {
-                (MASCOT_FULL_SIZE * MASCOT_REST_SCALE).round()
-            } else {
-                MASCOT_FULL_SIZE
-            };
-            rect()
-                .layer(Layer::OverlayLevel(CHROME_OVERLAY_LEVEL))
-                .position(
-                    Position::new_absolute()
-                        .right(STATUSLINE_CORNER_GAP)
-                        .bottom(STATUSLINE_CORNER_GAP),
-                )
-                .direction(Direction::Horizontal)
-                .cross_align(Alignment::End)
-                .spacing(6.0)
-                .interactive(Interactive::No)
-                .maybe_child((!typed_str.is_empty()).then(|| {
-                    rect()
-                        .padding(Gaps::new(1.0, 8.0, 1.0, 8.0))
-                        .margin(Gaps::new(0.0, 0.0, 2.0, 0.0))
-                        .corner_radius(CornerRadius::new_all(8.0))
-                        .background(theme.color(ThemeRole::StatuslineBackground))
-                        .border(
-                            Border::new()
-                                .width(2.0)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(theme.palette.ink.to_color()),
-                        )
-                        .child(
-                            label()
-                                .text(typed_str)
-                                .font_size(12.0)
-                                .font_weight(FontWeight::BOLD)
-                                .font_family("monospace")
-                                .color(theme.color(ThemeRole::StatuslineText)),
-                        )
-                }))
-                .child(VimMascot::new(statusline_settings.mascot, settings_mode).size(sz))
-        });
 
-        // In its own window the Settings window is glass over the desktop, as the main window is
-        // (LiquidGlassEverywhere.md): the sidebar is the window's glass, the content a whiter frost pane over it.
-        let glass_window = self.closable_os_window && crate::ui::chrome::window_glass_enabled();
-        let glass_appearance = crate::ui::liquid_glass::use_glass_appearance();
-        let glass_tokens = crate::ui::theme::glass_tokens_for(theme.scheme);
-        let pane_bg = if glass_window {
-            palette
-                .canvas_bg
-                .with_a((crate::ui::liquid_glass::window_pane_alpha(&glass_appearance) * 255.0).round() as u8)
-        } else {
-            palette.canvas_bg
-        };
-        let chrome_bg = if glass_window {
-            palette.sidebar_bg.with_a(
-                (crate::ui::liquid_glass::window_glass_alpha(&glass_tokens, &glass_appearance) * 255.0).round() as u8,
-            )
-        } else {
-            palette.sidebar_bg
-        };
         use_provide_context(|| SettingsGlassWindow(glass_window));
-        let contrast_divider = glass_appearance.increase_contrast.then(|| {
-            rect()
-                .width(Size::px(1.0))
-                .height(Size::fill())
-                .background(theme.rgba(ThemeRole::Text).with_alpha(0.35).to_color())
-        });
+        let page_key = if is_searching { "search" } else { current_group.as_str() };
         rect()
             .width(Size::fill())
             .height(Size::fill())
             .direction(Direction::Horizontal)
             .content(Content::Flex)
-            .background(if glass_window {
-                Color::TRANSPARENT
-            } else {
-                palette.canvas_bg
-            })
-            .color(theme.color(ThemeRole::Text))
+            .background(palette.canvas_bg.with_a((pane_alpha * 255.0).round() as u8))
+            .color(surface.text_colour())
             .on_sized(move |e: Event<SizedEventData>| {
                 let w = e.area.width();
                 let h = e.area.height();
@@ -804,18 +740,16 @@ impl Component for SettingsView {
                 active_group: current_group,
                 searching: is_searching,
                 compact,
-                glass_bg: glass_window.then_some(chrome_bg),
+                search: search_bar.into_element(),
                 on_select_group: EventHandler::new(move |group| {
                     search_query.set(String::new());
                     active_group.set(group);
                 }),
             })
-            .maybe_child(contrast_divider)
             .child(
                 rect()
                     .width(Size::flex(1.0))
                     .height(Size::fill())
-                    .background(pane_bg)
                     .child(
                         ScrollView::new_controlled(scroll_controller)
                             .width(Size::fill())
@@ -823,7 +757,7 @@ impl Component for SettingsView {
                             .child(
                                 rect()
                                     .width(Size::fill())
-                                    .padding(Gaps::new(24.0, h_pad, 40.0, h_pad))
+                                    .padding(Gaps::new(SIDEBAR_EDGE, h_pad, 32.0, h_pad))
                                     .cross_align(Alignment::center())
                                     .on_sized(move |e: Event<SizedEventData>| {
                                         let h = e.area.height();
@@ -834,15 +768,30 @@ impl Component for SettingsView {
                                     .child(
                                         rect()
                                             .width(Size::fill())
-                                            .max_width(Size::px(760.0))
-                                            .spacing(22.0)
-                                            .child(search_bar)
-                                            .child(content_el),
+                                            .max_width(Size::px(PAGE_WIDTH))
+                                            .on_sized(move |e: Event<SizedEventData>| {
+                                                let w = e.area.width();
+                                                if w > 0.0 && (*page_width.peek() - w).abs() > 0.5 {
+                                                    page_width.set(w);
+                                                }
+                                            })
+                                            .child(PageStage {
+                                                page: content_el,
+                                                key: DiffKey::from(&page_key),
+                                            }),
                                     ),
                             ),
-                    ),
+                    )
+                    // Over the page alone, so the mascot steps aside to the page's other corner, never onto the list.
+                    .child(SettingsStatusline {
+                        input: StatuslineInput {
+                            mode: settings_mode,
+                            typed,
+                        },
+                        state: statusline,
+                        scroll: scroll_controller,
+                    }),
             )
-            .maybe_child(sl_overlay)
             .child(crate::ui::privacy::ClearDataDialogOverlay::for_settings())
             .child(crate::ui::privacy::CertificatesDialogOverlay)
             .child(crate::ui::extensions::sites::ExtensionSitesLayer)
@@ -851,5 +800,33 @@ impl Component for SettingsView {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+/// The mascot over a page of Settings: the main window's, so it wakes, ducks and steps aside as it does there.
+#[derive(Clone, PartialEq)]
+struct SettingsStatusline {
+    input: StatuslineInput,
+    state: VimStatuslineState,
+    scroll: ScrollController,
+}
+
+impl Component for SettingsStatusline {
+    fn render(&self) -> impl IntoElement {
+        let state = self.state;
+        // It ducks while the page scrolls, by the wheel or by the keys.
+        let at = self.scroll.position().y;
+        let mut last_at = use_state(|| at);
+        if *last_at.peek() != at {
+            last_at.set(at);
+            state.notify_page_scroll();
+        }
+        rect()
+            .position(Position::new_absolute().top(0.0).left(0.0))
+            .width(Size::percent(100.0))
+            .height(Size::percent(100.0))
+            .interactive(Interactive::No)
+            .on_sized(move |e: Event<SizedEventData>| state.set_stage_size(e.area.width(), e.area.height()))
+            .child(VimStatusline::new().input(self.input.clone()))
     }
 }
