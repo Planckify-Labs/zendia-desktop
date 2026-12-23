@@ -880,7 +880,16 @@ impl ExtensionAdapter {
                 }
                 Ok(Value::Null)
             }
-            "host.history.deleteAll" | "host.history.deleteRange" => {
+            "host.history.deleteRange" => {
+                let (since_unix, until_unix) = history_range_seconds(args)?;
+                if since_unix <= until_unix {
+                    self.core
+                        .invoke(Command::HistoryClearBetween { since_unix, until_unix })
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(Value::Null)
+            }
+            "host.history.deleteAll" => {
                 let _ = self.core.invoke(Command::HistoryClear {
                     range: HistoryClearRange::All,
                 });
@@ -1569,9 +1578,39 @@ fn read_unpacked_directory(root: &Path) -> Result<Map<String, Value>, CommandErr
     Ok(out)
 }
 
+/// The whole seconds inside a `history.deleteRange` range, which is in milliseconds. Extensions see a visit at its second,
+/// so one is in the range when that second is. A range that cannot be read is an error: it must never clear more than asked.
+fn history_range_seconds(args: &Value) -> Result<(u64, u64), String> {
+    let time = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("history.deleteRange needs a number for {key}"))
+    };
+    let (start, end) = (time("startTime")?, time("endTime")?);
+    if end < 0.0 {
+        return Ok((1, 0));
+    }
+    Ok(((start.max(0.0) / 1000.0).ceil() as u64, (end / 1000.0).floor() as u64))
+}
+
 #[cfg(test)]
 mod host_reply_tests {
     use super::*;
+
+    #[test]
+    fn a_history_range_covers_only_the_seconds_inside_it() {
+        let range =
+            |start: f64, end: f64| history_range_seconds(&json!({ "startTime": start, "endTime": end })).unwrap();
+        assert_eq!(range(5000.0, 9000.0), (5, 9));
+        assert_eq!(range(5000.5, 8999.9), (6, 8));
+        assert_eq!(range(0.0, 1000.0), (0, 1));
+        for (start, end) in [(5100.0, 5900.0), (-10.0, -5.0)] {
+            let (since, until) = range(start, end);
+            assert!(since > until, "{start}..{end} holds no whole second");
+        }
+        assert!(history_range_seconds(&json!({})).is_err());
+        assert!(history_range_seconds(&json!({ "startTime": 1.0 })).is_err());
+    }
 
     // The answers cgx-webext reads, from the primitives table in its `browser_api.rs`. A change here must match it.
 

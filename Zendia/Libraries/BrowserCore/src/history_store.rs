@@ -59,6 +59,11 @@ enum LogLine {
     ClearSince {
         since: u64,
     },
+    /// Every visit from `since` to `until`, both included, goes (an extension's `history.deleteRange`).
+    ClearRange {
+        since: u64,
+        until: u64,
+    },
     ClearAll,
 }
 
@@ -145,17 +150,21 @@ impl HistoryStore {
             LogLine::Remove { url } => {
                 self.places.remove(&url);
             }
-            LogLine::ClearSince { since } => {
-                self.places.retain(|_, place| {
-                    let before = place.visits.len();
-                    place.visits.retain(|at| *at < since);
-                    let removed = (before - place.visits.len()) as u32;
-                    place.visit_count = place.visit_count.saturating_sub(removed);
-                    !place.visits.is_empty()
-                });
-            }
+            LogLine::ClearSince { since } => self.forget_visits(|at| at >= since),
+            LogLine::ClearRange { since, until } => self.forget_visits(|at| (since..=until).contains(&at)),
             LogLine::ClearAll => self.places.clear(),
         }
+    }
+
+    /// Drops the visits `forget` picks, and the pages left without any.
+    fn forget_visits(&mut self, forget: impl Fn(u64) -> bool) {
+        self.places.retain(|_, place| {
+            let before = place.visits.len();
+            place.visits.retain(|at| !forget(*at));
+            let removed = (before - place.visits.len()) as u32;
+            place.visit_count = place.visit_count.saturating_sub(removed);
+            !place.visits.is_empty()
+        });
     }
 
     fn id_for(&mut self, url: &str) -> u64 {
@@ -277,6 +286,16 @@ impl HistoryStore {
         }
     }
 
+    /// Forgets the visits from `since` to `until`, both included. Returns the pages that are gone altogether.
+    pub fn clear_range(&mut self, since: u64, until: u64) -> Vec<String> {
+        let before: Vec<String> = self.places.keys().cloned().collect();
+        self.append(LogLine::ClearRange { since, until });
+        before
+            .into_iter()
+            .filter(|url| !self.places.contains_key(url))
+            .collect()
+    }
+
     /// Forgets the visits of one day (`day_index` as `history::day_index` counts).
     pub fn clear_day(&mut self, day_index: i64) {
         let urls: Vec<String> = self
@@ -381,6 +400,34 @@ mod tests {
         assert_eq!(HistoryStore::open(Some(path.clone())).entries().len(), 1);
         store.clear(None);
         assert!(HistoryStore::open(Some(path.clone())).entries().is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn clearing_a_range_keeps_the_visits_around_it() {
+        let path = temp();
+        let mut store = HistoryStore::open(Some(path.clone()));
+        store.visit("https://a.test/", None, 100, false);
+        store.visit("https://a.test/", None, 200, false);
+        store.visit("https://a.test/", None, 300, false);
+        store.visit("https://b.test/", None, 200, false);
+        store.visit("https://c.test/", None, 301, false);
+        assert_eq!(store.clear_range(200, 300), ["https://b.test/"]);
+        // The same after replaying the log.
+        for store in [store, HistoryStore::open(Some(path.clone()))] {
+            let entries: Vec<_> = store
+                .entries()
+                .into_iter()
+                .map(|e| (e.url, e.visited_at_unix, e.visit_count))
+                .collect();
+            assert_eq!(
+                entries,
+                [
+                    ("https://c.test/".to_string(), 301, 1),
+                    ("https://a.test/".to_string(), 100, 1)
+                ]
+            );
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

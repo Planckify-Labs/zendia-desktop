@@ -911,6 +911,23 @@ mod tests {
         assert_eq!(mirror.history.len(), count_before - 1);
         assert!(!mirror.history.iter().any(|h| h.id == first.id));
 
+        // history.clear_between removes only what was visited in the range.
+        let third = stub.model().history[1].clone();
+        let outside = stub
+            .model()
+            .history
+            .iter()
+            .filter(|h| h.visited_at_unix != third.visited_at_unix)
+            .count();
+        assert!(outside > 0);
+        stub.invoke(Command::HistoryClearBetween {
+            since_unix: third.visited_at_unix,
+            until_unix: third.visited_at_unix,
+        })
+        .unwrap();
+        assert_eq!(stub.model().history.len(), outside);
+        assert!(!stub.model().history.iter().any(|h| h.id == third.id));
+
         // history.clear_day removes entries on that UTC day.
         let target_day = day_index(second.visited_at_unix);
         stub.invoke(Command::HistoryClearDay { day_index: target_day }).unwrap();

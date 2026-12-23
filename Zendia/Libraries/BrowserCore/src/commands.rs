@@ -1337,6 +1337,11 @@ pub enum Command {
     HistoryClearAsk {
         range: HistoryClearRange,
     },
+    /// Clears the visits from `since_unix` to `until_unix`, both included, and nothing else.
+    HistoryClearBetween {
+        since_unix: u64,
+        until_unix: u64,
+    },
     /// Clears browsing history entries recorded on a single UTC day index.
     HistoryClearDay {
         day_index: i64,
@@ -2898,6 +2903,7 @@ impl Command {
             Self::HistoryForgetSiteAsk { .. } => "history.forget_site.ask",
             Self::HistoryClear { .. } => "history.clear",
             Self::HistoryClearAsk { .. } => "history.clear.ask",
+            Self::HistoryClearBetween { .. } => "history.clear_between",
             Self::HistoryClearDay { .. } => "history.clear_day",
             Self::HistoryCopyUrl { .. } => "history.copy_url",
             Self::SpaceCreate { .. } => "space.create",
@@ -4995,6 +5001,10 @@ impl Command {
                     Self::HistoryClearAsk { range }
                 })
             }
+            "history.clear_between" => Ok(Self::HistoryClearBetween {
+                since_unix: parse_required_u64_arg(name, args, "since_unix")?,
+                until_unix: parse_required_u64_arg(name, args, "until_unix")?,
+            }),
             "history.clear_day" => {
                 let raw = parse_required_string_arg(name, args, "day_index")?;
                 let day_index = raw.parse::<i64>().map_err(|_| CommandError::InvalidArgument {
@@ -8593,6 +8603,25 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 false,
                 "Time range (last_hour, last_12_hours, today, last_week, last_month, all)",
             )],
+        },
+        CommandDescriptor {
+            name: "history.clear_between".to_string(),
+            title: "Clear History Between".to_string(),
+            description: "Clear the visits between two times".to_string(),
+            arguments: vec![
+                ArgumentSchema::new(
+                    "since_unix",
+                    ArgumentType::Integer,
+                    true,
+                    "First second to clear, since the epoch",
+                ),
+                ArgumentSchema::new(
+                    "until_unix",
+                    ArgumentType::Integer,
+                    true,
+                    "Last second to clear, since the epoch",
+                ),
+            ],
         },
         CommandDescriptor {
             name: "history.clear_day".to_string(),

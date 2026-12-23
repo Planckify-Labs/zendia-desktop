@@ -6912,6 +6912,28 @@ impl BrowserCore for StubBackend {
                 self.bus.publish(Event::HistoryChanged { history });
                 Ok(())
             }
+            Command::HistoryClearBetween { since_unix, until_unix } => {
+                let history = {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    if let Some(store) = state.history_store.as_mut() {
+                        let gone = store.clear_range(since_unix, until_unix);
+                        state.model.history = state.history_store.as_ref().map(|s| s.entries()).unwrap_or_default();
+                        for url in &gone {
+                            state.sync_ids.mark_history_deleted(url);
+                        }
+                        Self::save_sync_ids_locked(&state);
+                    } else {
+                        state
+                            .model
+                            .history
+                            .retain(|entry| !(since_unix..=until_unix).contains(&entry.visited_at_unix));
+                    }
+                    state.model.history.clone()
+                };
+                self.bus.publish(Event::HistoryChanged { history });
+                self.notify_sync_local_change("history");
+                Ok(())
+            }
             Command::HistoryClearDay { day_index } => {
                 let history = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
