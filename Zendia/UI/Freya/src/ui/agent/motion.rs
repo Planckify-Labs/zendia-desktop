@@ -1162,10 +1162,11 @@ pub(crate) fn paint_working_orb(
 }
 
 // ============================================================================
-// WorkingHeaderBeam — Living luminous divider under panel header
+// WorkingHeaderBeam — A light under the panel header while the agent works
 // ============================================================================
 
-/// Header bottom divider that transforms into a flowing luminous accent ribbon while the agent works.
+/// A light that glides along under the header while the agent works. At rest there is nothing to see: what scrolls
+/// there dissolves instead of meeting a line (`SoftScroll`).
 #[derive(Clone, PartialEq)]
 pub struct WorkingHeaderBeam {
     pub active: bool,
@@ -1246,9 +1247,8 @@ impl Component for WorkingHeaderBeam {
             });
         });
 
-        let border_col = theme.color(ThemeRole::BorderSubtle);
         if presence <= 0.005 {
-            return rect().width(Size::fill()).height(Size::px(1.0)).background(border_col);
+            return rect().width(Size::fill()).height(Size::px(1.0));
         }
 
         let time_s = if self.static_snapshot { 0.9 } else { *anim_secs.read() };
@@ -1263,21 +1263,6 @@ impl Component for WorkingHeaderBeam {
                 if w <= 1.0 || h <= 0.1 {
                     return;
                 }
-                // Subtle hairline base.
-                let mut base = Paint::default();
-                base.set_color(SkColor::from_argb(
-                    border_col.a(),
-                    border_col.r(),
-                    border_col.g(),
-                    border_col.b(),
-                ));
-                canvas.draw_rect(SkRect::from_xywh(0.0, 0.0, w, 1.0), &base);
-
-                // Soft full-width ambient accent tint.
-                let mut tint = Paint::default();
-                tint.set_color(sk_color_with_alpha(accent, presence * if is_dark { 0.25 } else { 0.20 }));
-                canvas.draw_rect(SkRect::from_wh(w, h), &tint);
-
                 // Start-of-work wake flash expanding from center outward.
                 let wake_t = wake_ripple_progress(time_s);
                 if wake_t < 0.99 {

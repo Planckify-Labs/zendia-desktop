@@ -556,6 +556,10 @@ pub struct BrowserSettings {
     /// Share regular browsing sessions/cookies with Web Chat instead of using an account container.
     #[serde(default = "crate::webchat::default_webchat_same_as_browser")]
     pub webchat_same_as_browser: bool,
+    /// The chat site last chosen, which the web chat opens on; empty until one is (it opens on ChatGPT).
+    pub webchat_site: String,
+    /// Chat sites the person added.
+    pub webchat_custom_sites: Vec<crate::webchat::WebChatCustomSite>,
 
     // Reader View & Read Aloud (`reader.*`, `narrate.*`)
     /// Typography, colour scheme, custom colours, and Read Aloud voice/rate preferences.
@@ -698,6 +702,8 @@ impl Default for BrowserSettings {
             webchat_accounts: crate::webchat::default_webchat_accounts(),
             webchat_active_account_id: crate::webchat::default_webchat_active_account_id(),
             webchat_same_as_browser: crate::webchat::default_webchat_same_as_browser(),
+            webchat_site: String::new(),
+            webchat_custom_sites: Vec::new(),
 
             reader: crate::reader::ReaderSettings::default(),
         }

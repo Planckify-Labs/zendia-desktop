@@ -494,6 +494,42 @@ impl LayoutExt for SoftClip {
 impl ContainerExt for SoftClip {}
 impl ContainerWithContentExt for SoftClip {}
 
+/// How far a list's soft edges reach over what scrolls in it.
+pub const SOFT_EDGE: f32 = 28.0;
+/// How much must have scrolled past an edge for it to be fully soft.
+const SOFT_EDGE_RAMP: f32 = 20.0;
+
+/// How far an edge reaches with `hidden` px scrolled past it: nothing at rest, so a list that fits has clean edges.
+pub fn soft_edge(hidden: f32) -> f32 {
+    SOFT_EDGE * (hidden / SOFT_EDGE_RAMP).clamp(0.0, 1.0)
+}
+
+/// A scroll view whose content dissolves at its top and bottom while there is more past them, as the tab list's does.
+/// It takes the place of a line under a bar. `inside` is the `ScrollView` that `controller` drives; only this
+/// component renders again as it scrolls.
+#[derive(Clone, PartialEq)]
+pub struct SoftScroll {
+    pub controller: ScrollController,
+    pub inside: Element,
+}
+
+impl Component for SoftScroll {
+    fn render(&self) -> impl IntoElement {
+        let above = (-self.controller.position().y).max(0.0);
+        let below = self
+            .controller
+            .bounds
+            .read()
+            .map_or(0.0, |(content, view)| content.height - view.height - above);
+        SoftClip::new()
+            .width(Size::fill())
+            .height(Size::fill())
+            .top_fade(soft_edge(above))
+            .bottom_fade(soft_edge(below))
+            .child(self.inside.clone())
+    }
+}
+
 impl From<SoftClip> for Element {
     fn from(value: SoftClip) -> Self {
         Element::Element {
@@ -508,6 +544,14 @@ impl From<SoftClip> for Element {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soft_edge_grows_with_what_is_past_it() {
+        assert_eq!(soft_edge(-3.0), 0.0);
+        assert_eq!(soft_edge(0.0), 0.0);
+        assert_eq!(soft_edge(10.0), SOFT_EDGE / 2.0);
+        assert_eq!(soft_edge(500.0), SOFT_EDGE);
+    }
 
     #[test]
     fn scroll_edge_shaders_compile() {

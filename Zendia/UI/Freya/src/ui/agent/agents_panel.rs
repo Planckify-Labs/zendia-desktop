@@ -12,17 +12,19 @@
 //! stop, `3 px` segmented work-list progress bars, `1 px` hairline step peeks, `"New agent"` picker, auto-focus on
 //! open/click, scroll-into-view, and standard + existing keyboard navigation.
 
+use crate::ui::agent::home::{AgentHero, Face, HomeStage, StartAgentTiles, Startable};
 use crate::ui::agent::{OrbPhase, WorkingOrb, agent_logo_element, chevron_down_icon};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
+use crate::ui::kit::tile::{Plate, plate_color, plate_edge};
 use crate::ui::kit::{
-    Icon, IconSize, KitTooltip, ListNavAction, ListNavConfig, classify_list_key, focus_ring_border, mix_color,
-    scroll_item_into_view, use_interactive_feedback,
+    Icon, IconSize, KitTooltip, ListNavAction, ListNavConfig, TILE_GAP, classify_list_key, focus_ring_border,
+    mix_color, scroll_item_into_view, use_interactive_feedback, use_vivid,
 };
-use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::{Corners, SOFT_EDGE, SoftScroll};
 use crate::ui::panels::{
-    DockLayoutControls, PanelHeaderButton, ResolvedDockPanel, panel_header_divider, try_use_dock_state,
+    DockLayoutControls, PANEL_HEADER_GROUP, PanelHeaderButton, ResolvedDockPanel, try_use_dock_state,
 };
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -42,8 +44,12 @@ use zendia_browser_core::model::{
 };
 
 /// Estimated height of one roster row for scroll-into-view calculations (`AG-08`).
-const ROSTER_ROW_EST_HEIGHT: f32 = 76.0;
-const ROSTER_GROUP_HEAD_HEIGHT: f32 = 22.0;
+const ROSTER_ROW_EST_HEIGHT: f32 = 86.0;
+const ROSTER_GROUP_HEAD_HEIGHT: f32 = 24.0;
+/// A run's first line: its name, and the time or the buttons.
+const ROSTER_TITLE_HEIGHT: f32 = 22.0;
+/// The corners of a run's tile.
+const ROSTER_ROW_RADIUS: f32 = 18.0;
 
 /// Opens a conversation's tab and Agent panel inside the OS window that owns `tab_id` (falling back to the current
 /// window when `tab_id` is absent or closed).
@@ -340,10 +346,12 @@ impl Component for AgentsPanel {
                             0.0
                         };
                 }
+                // Clear of the list's soft edges, and the first run takes its group's title along.
+                let top = if selected_idx == 0 { 0.0 } else { est_y - SOFT_EDGE };
                 scroll_item_into_view(
                     &mut scroll_controller,
-                    est_y,
-                    ROSTER_ROW_EST_HEIGHT,
+                    top,
+                    est_y + ROSTER_ROW_EST_HEIGHT + SOFT_EDGE - top,
                     viewport.height,
                     content.height,
                 );
@@ -361,27 +369,54 @@ impl Component for AgentsPanel {
             ServiceStatus::Running => String::new(),
         };
 
+        let count_in = |group: RosterGroup| rows.iter().filter(|row| row.state.group == group).count();
+        let (waiting, working) = (count_in(RosterGroup::NeedsYou), count_in(RosterGroup::Working));
+        // The most pressing thing first: there is room for one.
+        let (head_state, head_state_role) = if waiting > 0 {
+            let words = if waiting == 1 { "needs you" } else { "need you" };
+            (format!("{waiting} {words}"), ThemeRole::Warning)
+        } else if working > 0 {
+            (format!("{working} working"), ThemeRole::TextMuted)
+        } else {
+            ("None working".to_string(), ThemeRole::TextMuted)
+        };
+
         let core_close = core.clone();
         let header = rect()
             .width(Size::fill())
-            .height(Size::px(44.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 12.0))
+            .padding(Gaps::new(10.0, 10.0, 8.0, 16.0))
             .direction(Direction::Horizontal)
+            .content(Content::Flex)
             .cross_align(Alignment::center())
-            .main_align(Alignment::SpaceBetween)
             .spacing(6.0)
             .child(
-                label()
-                    .text("Agents")
-                    .font_size(13.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .color(theme.color(ThemeRole::Text)),
+                rect()
+                    .width(Size::flex(1.0))
+                    .child(
+                        label()
+                            .width(Size::fill())
+                            .text("Agents")
+                            .font_size(15.0)
+                            .font_weight(FontWeight::BOLD)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis)
+                            .color(theme.color(ThemeRole::Text)),
+                    )
+                    .child(
+                        label()
+                            .width(Size::fill())
+                            .text(head_state)
+                            .font_size(11.5)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis)
+                            .color(theme.color(head_state_role)),
+                    ),
             )
             .child(
                 rect()
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
-                    .spacing(4.0)
+                    .spacing(6.0)
                     .child(AgentsHeaderButton {
                         icon: "add",
                         tooltip: "New agent (a)",
@@ -393,7 +428,6 @@ impl Component for AgentsPanel {
                         }),
                         key: DiffKey::from(&"agents-hdr-new"),
                     })
-                    .child(panel_header_divider())
                     .child(DockLayoutControls {
                         panel_id: self.resolved.panel_id.clone(),
                         prefs: self.resolved.prefs,
@@ -418,9 +452,9 @@ impl Component for AgentsPanel {
             let core_retry = core.clone();
             rect()
                 .width(Size::fill())
-                .margin(Gaps::new(8.0, 10.0, 0.0, 10.0))
-                .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-                .corner_radius(CornerRadius::new_all(10.0))
+                .margin(Gaps::new(0.0, 10.0, 8.0, 10.0))
+                .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
+                .corner_radius(CornerRadius::new_all(ROSTER_ROW_RADIUS))
                 .background(theme.rgba(ThemeRole::Danger).with_alpha(0.14).to_color())
                 .border(
                     Border::new()
@@ -484,39 +518,75 @@ impl Component for AgentsPanel {
         let list_focused = focus() != Focus::Not;
         let keyboard_focused = focus() == Focus::Keyboard;
 
+        let core_pick = core.clone();
+        let start_agent = EventHandler::new(move |agent_id: AgentId| {
+            picker_open.set(false);
+            // AG-02: Only open a fresh tab if another agent is actively working the current tab.
+            if active_tab_busy {
+                core_pick.invoke_or_log(Command::TabNew {
+                    url: None,
+                    after: active_tab_id,
+                    activate: true,
+                });
+            }
+            core_pick.invoke_or_log(Command::AgentNew {
+                tab_id: if active_tab_busy { None } else { active_tab_id },
+                agent_id: Some(agent_id),
+            });
+            core_pick.invoke_or_log(Command::PanelOpen {
+                panel_id: SidePanelId::new(AGENT_PANEL_ID),
+                focus: true,
+            });
+        });
+
         let body: Element = if rows.is_empty() {
-            rect()
-                .width(Size::fill())
-                .height(Size::flex(1.0))
-                .padding(Gaps::new(24.0, 28.0, 24.0, 28.0))
-                .center()
-                .spacing(6.0)
-                .child(
-                    label()
-                        .width(Size::fill())
-                        .text("No agents at work")
-                        .font_size(15.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .text_align(TextAlign::Center)
-                        .color(theme.color(ThemeRole::Accent)),
-                )
-                .child(
-                    label()
-                        .width(Size::fill())
-                        .text(
-                            "Start one with + above, or on any tab with <leader>aa. Every agent you start shows up here, in any window.",
-                        )
-                        .font_size(13.0)
-                        .line_height(1.45)
-                        .text_align(TextAlign::Center)
-                        .color(theme.color(ThemeRole::TextMuted)),
-                )
-                .into_element()
+            let any_installed = all_agents.iter().any(|agent| agent.available);
+            let agents: Vec<Startable> = all_agents
+                .iter()
+                .filter(|agent| agent.available || !any_installed)
+                .map(|agent| Startable {
+                    face: Face {
+                        id: agent.id.clone(),
+                        name: agent.name.clone(),
+                    },
+                    installed: agent.available,
+                    state: match (agent.available, agent.is_default) {
+                        (false, _) => agent.install_cmd.clone(),
+                        (true, true) => "Start \u{00b7} your default".to_string(),
+                        (true, false) => "Start".to_string(),
+                    },
+                })
+                .collect();
+            HomeStage {
+                inside: rect()
+                    .width(Size::fill())
+                    .spacing(TILE_GAP)
+                    .child(AgentHero {
+                        title: "No agents at work".to_string(),
+                        text: "Start one here, or on any tab with <leader>aa. Every agent you start shows up here, \
+                               in any window."
+                            .to_string(),
+                        front: None,
+                        others: agents.iter().map(|agent| agent.face.clone()).collect(),
+                        on_pick: if any_installed {
+                            start_agent.clone()
+                        } else {
+                            EventHandler::new(|_: AgentId| {})
+                        },
+                        static_snapshot,
+                    })
+                    .child(StartAgentTiles {
+                        agents,
+                        on_start: start_agent.clone(),
+                    })
+                    .into_element(),
+            }
+            .into_element()
         } else {
             let mut list_col = rect()
                 .width(Size::fill())
-                .padding(Gaps::new(10.0, 10.0, 12.0, 10.0))
-                .spacing(12.0);
+                .padding(Gaps::new(4.0, 10.0, 12.0, 10.0))
+                .spacing(14.0);
 
             let mut flat_idx = 0usize;
             for group in RosterGroup::ALL {
@@ -532,12 +602,12 @@ impl Component for AgentsPanel {
                     RosterGroup::NeedsYou => theme.color(ThemeRole::Warning),
                     _ => theme.color(ThemeRole::TextMuted),
                 };
-                let mut section = rect().width(Size::fill()).spacing(4.0).child(
-                    rect().padding(Gaps::new(0.0, 4.0, 2.0, 4.0)).child(
+                let mut section = rect().width(Size::fill()).spacing(TILE_GAP).child(
+                    rect().padding(Gaps::new(0.0, 6.0, 0.0, 6.0)).child(
                         label()
                             .text(format!("{} · {}", group.heading(), group_indices.len()))
-                            .font_size(10.0)
-                            .font_weight(FontWeight::BOLD)
+                            .font_size(12.0)
+                            .font_weight(FontWeight::SEMI_BOLD)
                             .color(heading_color),
                     ),
                 );
@@ -567,12 +637,14 @@ impl Component for AgentsPanel {
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
-                .child(
-                    ScrollView::new_controlled(scroll_controller)
+                .child(SoftScroll {
+                    controller: scroll_controller,
+                    inside: ScrollView::new_controlled(scroll_controller)
                         .width(Size::fill())
                         .height(Size::fill())
-                        .child(list_col),
-                )
+                        .child(list_col)
+                        .into_element(),
+                })
                 .into_element()
         };
 
@@ -809,29 +881,10 @@ impl Component for AgentsPanel {
                     .child(legend_pair(&["a"], "new", &theme)),
             );
 
-        let core_pick = core.clone();
         let new_agent_popover = NewAgentPopover {
             open: is_picker_open,
             agents: all_agents,
-            on_select: EventHandler::new(move |agent_id: AgentId| {
-                picker_open.set(false);
-                // AG-02: Only open a fresh tab if another agent is actively working the current tab.
-                if active_tab_busy {
-                    core_pick.invoke_or_log(Command::TabNew {
-                        url: None,
-                        after: active_tab_id,
-                        activate: true,
-                    });
-                }
-                core_pick.invoke_or_log(Command::AgentNew {
-                    tab_id: if active_tab_busy { None } else { active_tab_id },
-                    agent_id: Some(agent_id),
-                });
-                core_pick.invoke_or_log(Command::PanelOpen {
-                    panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                    focus: true,
-                });
-            }),
+            on_select: start_agent,
             on_close: EventHandler::new(move |()| {
                 picker_open.set(false);
                 if let Some(mut ds) = dock_state {
@@ -862,20 +915,8 @@ impl Component for AgentsPanel {
             })
             .on_key_down(on_key_down)
             .child(header)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(0.5))
-                    .background(theme.rgba(ThemeRole::Border).with_alpha(0.70).to_color()),
-            )
             .maybe_child(service_banner)
             .child(body)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(0.5))
-                    .background(theme.rgba(ThemeRole::Border).with_alpha(0.70).to_color()),
-            )
             .child(footer)
             .child(new_agent_popover)
     }
@@ -903,7 +944,9 @@ impl KeyExt for AgentsHeaderButton {
 
 impl Component for AgentsHeaderButton {
     fn render(&self) -> impl IntoElement {
-        PanelHeaderButton::new(self.icon, self.tooltip, self.on_press.clone()).active(self.active)
+        PanelHeaderButton::new(self.icon, self.tooltip, self.on_press.clone())
+            .active(self.active)
+            .alone(PANEL_HEADER_GROUP)
     }
 
     fn render_key(&self) -> DiffKey {
@@ -1035,7 +1078,7 @@ impl Component for NewAgentPopover {
         // against the wrong edge once its spring settled.)
         rect()
             .layer(Layer::Relative(70))
-            .position(Position::new_absolute().top(42.0).right(10.0))
+            .position(Position::new_absolute().top(46.0).right(10.0))
             .interactive(if self.open { Interactive::Yes } else { Interactive::No })
             .maybe_child(mounted.then_some(content))
             .into_element()
@@ -1192,22 +1235,24 @@ impl Component for RosterRow {
             (RosterGroup::Idle, _) => theme.color(ThemeRole::TextMuted),
         };
 
-        // AG-05: Hover wash (text 6%), cursor wash (text 9%), attention wash (warning 9% / cursor 15%).
+        // The fill's amber: the warning role is an ink, which dirties light glass.
+        let amber = use_vivid().busy;
+        // Each run is a tile: a plate, brighter under the pointer and the cursor, amber while it needs an answer.
         let card_bg = if is_needs_you {
             let alpha = if self.is_selected {
-                0.15
+                0.24
             } else if hovered {
-                0.12
+                0.19
             } else {
-                0.09
+                0.14
             };
-            theme.rgba(ThemeRole::Warning).with_alpha(alpha).to_color()
+            amber.with_alpha(alpha).to_color()
         } else if self.is_selected {
-            theme.rgba(ThemeRole::Text).with_alpha(0.09).to_color()
+            plate_color(&theme, Plate::Open)
         } else if hovered {
-            theme.rgba(ThemeRole::Text).with_alpha(0.06).to_color()
+            plate_color(&theme, Plate::Hover)
         } else {
-            Color::TRANSPARENT
+            plate_color(&theme, Plate::Rest)
         };
 
         let card_border = if self.is_selected && self.keyboard_focused {
@@ -1215,8 +1260,13 @@ impl Component for RosterRow {
                 .width(1.5)
                 .alignment(BorderAlignment::Inner)
                 .fill(theme.rgba(ThemeRole::Accent).with_alpha(0.70).to_color())
+        } else if is_needs_you {
+            Border::new()
+                .width(1.0)
+                .alignment(BorderAlignment::Inner)
+                .fill(amber.with_alpha(0.5).to_color())
         } else {
-            Border::new().width(0.0).fill(Color::TRANSPARENT)
+            plate_edge(&theme)
         };
 
         let time_label = if is_working {
@@ -1225,6 +1275,12 @@ impl Component for RosterRow {
             format_relative_age(age)
         } else {
             format_relative_age(self.row.conv.elapsed_secs.max(7))
+        };
+
+        // A run that was only just started has no name until something is asked.
+        let title = match self.row.conv.title.trim() {
+            "" => "New chat".to_string(),
+            title => title.to_string(),
         };
 
         let core_open = core.clone();
@@ -1331,12 +1387,12 @@ impl Component for RosterRow {
                 .margin(Gaps::new(8.0, 0.0, 0.0, 38.0))
                 .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
                 .corner_radius(CornerRadius::new_all(10.0))
-                .background(theme.rgba(ThemeRole::AgentConfirm).with_alpha(0.12).to_color())
+                .background(amber.with_alpha(0.16).to_color())
                 .border(
                     Border::new()
-                        .width(0.5)
+                        .width(1.0)
                         .alignment(BorderAlignment::Inner)
-                        .fill(theme.rgba(ThemeRole::AgentConfirm).with_alpha(0.45).to_color()),
+                        .fill(amber.with_alpha(0.4).to_color()),
                 )
                 .spacing(8.0)
                 .child(
@@ -1461,16 +1517,16 @@ impl Component for RosterRow {
                 .child(items_col)
         });
 
-        crate::ui::kit::PressWrap::new(Corners::Fixed(10.0))
+        crate::ui::kit::PressWrap::new(Corners::Fixed(ROSTER_ROW_RADIUS))
             .width(Size::fill())
             // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
             .child(
                 rect()
                     .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt(format!("Open agent run: {}", self.row.conv.title))
+                    .a11y_alt(format!("Open agent run: {title}"))
                     .width(Size::fill())
-                    .padding(Gaps::new_all(8.0))
-                    .corner_radius(CornerRadius::new_all(10.0))
+                    .padding(Gaps::new(10.0, 12.0, 10.0, 10.0))
+                    .corner_radius(CornerRadius::new_all(ROSTER_ROW_RADIUS))
                     .background(card_bg)
                     .border(card_border)
                     .cursor(CursorIcon::Pointer)
@@ -1496,6 +1552,8 @@ impl Component for RosterRow {
                                     .child(
                                         rect()
                                             .width(Size::fill())
+                                            // As tall as the buttons that take the time's place, so nothing moves.
+                                            .height(Size::px(ROSTER_TITLE_HEIGHT))
                                             .direction(Direction::Horizontal)
                                             .content(Content::Flex)
                                             .cross_align(Alignment::center())
@@ -1505,7 +1563,7 @@ impl Component for RosterRow {
                                                 rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                                                     label()
                                                         .width(Size::fill())
-                                                        .text(self.row.conv.title.clone())
+                                                        .text(title.clone())
                                                         .font_size(13.0)
                                                         .font_weight(FontWeight::SEMI_BOLD)
                                                         .color(theme.color(ThemeRole::Text))

@@ -22,7 +22,10 @@ use crate::ui::kit::{
 };
 use crate::ui::liquid_glass::{Corners, GlassVariant};
 use crate::ui::page::{PageSurface, PageSurfaceContext};
-use crate::ui::panels::{DockLayoutControls, PanelHeaderButton, ResolvedDockPanel, try_use_dock_state};
+use crate::ui::panels::{
+    DockLayoutControls, PANEL_HEADER_GROUP, PanelHeaderButton, ResolvedDockPanel, panel_header_group,
+    try_use_dock_state,
+};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
 use crate::ui::webchat::logos::{chat_site_logo, parse_hex_color};
 use crate::ui::webchat::views::try_use_webchat_views;
@@ -228,17 +231,14 @@ impl Component for WebChatPanel {
         // --- Top action bar (`WC-01`, `P3-02`: 24x24 buttons, 14px crisp icons, hover wash, tooltips, disabled when empty) ---
         let action_bar = rect()
             .width(Size::fill())
-            .height(Size::px(42.0))
-            .padding(Gaps::new(0.0, 10.0, 0.0, 12.0))
+            .height(Size::px(44.0))
+            .padding(Gaps::new(10.0, 10.0, 0.0, 10.0))
             .direction(Direction::Horizontal)
             .cross_align(Alignment::center())
             .main_align(Alignment::SpaceBetween)
-            .spacing(4.0)
+            .spacing(6.0)
             .child(
-                rect()
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(2.0)
+                panel_header_group()
                     .child(WebChatHeaderButton {
                         icon: WebChatHeaderIcon::Named("add", IconSize::Regular),
                         tooltip: "New chat on every site",
@@ -335,7 +335,7 @@ impl Component for WebChatPanel {
                 rect()
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
-                    .spacing(4.0)
+                    .spacing(6.0)
                     .child(DockLayoutControls {
                         panel_id: self.resolved.panel_id.clone(),
                         prefs: self.resolved.prefs,
@@ -497,97 +497,97 @@ impl Component for WebChatPanel {
                 _ => fallback,
             };
 
-            rect()
-                .width(Size::fill())
-                .child(
-                    rect()
-                        .width(Size::fill())
-                        .padding(Gaps::new(8.0, 12.0, 10.0, 12.0))
-                        .spacing(4.0)
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .height(Size::px(32.0))
-                                .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
-                                .corner_radius(CornerRadius::new_all(8.0))
-                                .background(input_bg)
-                                .border(
-                                    Border::new()
-                                        .width(1.5)
-                                        .alignment(BorderAlignment::Inner)
-                                        .fill(border_fill),
-                                )
-                                .font_size(12.0)
-                                .main_align(Alignment::center())
-                                .child(
-                                    TextField::new(custom_url)
-                                        .a11y_id(add_input_a11y_id)
-                                        .auto_focus(true)
-                                        .placeholder("Address of a chat site, like chat.mistral.ai")
-                                        .width(Size::fill())
-                                        .height(Size::px(24.0))
-                                        .color(pref_color(input_colors.color, theme.color(ThemeRole::Text)))
-                                        .placeholder_color(pref_color(
-                                            input_colors.placeholder_color,
-                                            theme.color(ThemeRole::TextMuted),
-                                        ))
-                                        .padding(Gaps::new(0.0, 0.0, 0.0, 0.0))
-                                        .on_change(move |_| {
-                                            custom_error.set_if_modified(None);
-                                        })
-                                        .on_pre_key_down(move |e: Event<KeyboardEventData>| {
-                                            if e.key == Key::Named(NamedKey::Enter) {
-                                                e.stop_propagation();
-                                                e.prevent_default();
-                                                let raw = custom_url.peek().clone();
-                                                if let Some(normalized) = normalize_https_chat_site_url(&raw) {
-                                                    core_enter.invoke_or_log(Command::WebChatAddSite {
-                                                        name: None,
-                                                        url: normalized,
-                                                    });
-                                                    custom_url.set(String::new());
-                                                    custom_error.set(None);
-                                                    if let Some(mut ds) = dock_state {
-                                                        ds.webchat_add_site_open.set(false);
-                                                    }
-                                                } else {
-                                                    custom_error.set(Some(
-                                                        "Needs an https address, like chat.mistral.ai".to_string(),
-                                                    ));
-                                                }
-                                                return false;
-                                            }
-                                            if e.key == Key::Named(NamedKey::Escape) {
-                                                e.stop_propagation();
-                                                e.prevent_default();
+            rect().width(Size::fill()).child(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(8.0, 12.0, 10.0, 12.0))
+                    .spacing(4.0)
+                    .child(
+                        rect()
+                            .width(Size::fill())
+                            .height(Size::px(32.0))
+                            .padding(Gaps::new(0.0, 10.0, 0.0, 10.0))
+                            .corner_radius(CornerRadius::new_all(8.0))
+                            .background(input_bg)
+                            .border(
+                                Border::new()
+                                    .width(1.5)
+                                    .alignment(BorderAlignment::Inner)
+                                    .fill(border_fill),
+                            )
+                            .font_size(12.0)
+                            .main_align(Alignment::center())
+                            .child(
+                                TextField::new(custom_url)
+                                    .a11y_id(add_input_a11y_id)
+                                    .auto_focus(true)
+                                    .placeholder("Address of a chat site, like chat.mistral.ai")
+                                    .width(Size::fill())
+                                    .height(Size::px(24.0))
+                                    .color(pref_color(input_colors.color, theme.color(ThemeRole::Text)))
+                                    .placeholder_color(pref_color(
+                                        input_colors.placeholder_color,
+                                        theme.color(ThemeRole::TextMuted),
+                                    ))
+                                    .padding(Gaps::new(0.0, 0.0, 0.0, 0.0))
+                                    .on_change(move |_| {
+                                        custom_error.set_if_modified(None);
+                                    })
+                                    .on_pre_key_down(move |e: Event<KeyboardEventData>| {
+                                        if e.key == Key::Named(NamedKey::Enter) {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            let raw = custom_url.peek().clone();
+                                            if let Some(normalized) = normalize_https_chat_site_url(&raw) {
+                                                core_enter.invoke_or_log(Command::WebChatAddSite {
+                                                    name: None,
+                                                    url: normalized,
+                                                });
                                                 custom_url.set(String::new());
                                                 custom_error.set(None);
                                                 if let Some(mut ds) = dock_state {
                                                     ds.webchat_add_site_open.set(false);
                                                 }
-                                                return false;
+                                            } else {
+                                                custom_error.set(Some(
+                                                    "Needs an https address, like chat.mistral.ai".to_string(),
+                                                ));
                                             }
-                                            true
-                                        }),
-                                ),
-                        )
-                        .child(
-                            label()
-                                .width(Size::fill())
-                                .text(hint_text)
-                                .font_size(11.0)
-                                .color(hint_color)
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ),
-                )
-                .child(rect().width(Size::fill()).height(Size::px(0.5)).background(divider_col))
+                                            return false;
+                                        }
+                                        if e.key == Key::Named(NamedKey::Escape) {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            custom_url.set(String::new());
+                                            custom_error.set(None);
+                                            if let Some(mut ds) = dock_state {
+                                                ds.webchat_add_site_open.set(false);
+                                            }
+                                            return false;
+                                        }
+                                        true
+                                    }),
+                            ),
+                    )
+                    .child(
+                        label()
+                            .width(Size::fill())
+                            .text(hint_text)
+                            .font_size(11.0)
+                            .color(hint_color)
+                            .max_lines(1)
+                            .text_overflow(TextOverflow::Ellipsis),
+                    ),
+            )
         });
 
-        // --- Loading progress bar along top of site body (`WC-04`) ---
+        // --- Loading progress bar over the site body (`WC-04`) ---
+        let panel_radius = self.resolved.radius();
         let progress_bar = rect()
             .width(Size::fill())
             .height(Size::px(2.0))
+            // Over the straight part of the page's top edge.
+            .margin(Gaps::new(0.0, panel_radius, 0.0, panel_radius))
             .background(Color::TRANSPARENT)
             .maybe_child((is_loading && !static_snapshot).then(|| IndeterminateBar::new(2.0, site_accent)))
             .maybe_child((is_loading && static_snapshot).then(|| {
@@ -774,6 +774,9 @@ impl Component for WebChatPanel {
             .height(Size::flex(1.0))
             .content(Content::Flex)
             .overflow(Overflow::Clip)
+            // The page is a card in the panel: its top corners are the panel's, floating or docked. The panel itself
+            // cuts the bottom ones.
+            .corner_radius(CornerRadius::new(panel_radius, panel_radius, 0.0, 0.0))
             .on_sized(move |e: Event<SizedEventData>| {
                 let bounds = RectBounds::from_area(e.area);
                 *stage_bounds_for_sized.borrow_mut() = Some(bounds);
@@ -962,9 +965,7 @@ impl Component for WebChatPanel {
             .on_pointer_down(on_panel_press)
             .on_global_key_down(on_global_escape)
             .child(action_bar)
-            .child(rect().width(Size::fill()).height(Size::px(0.5)).background(divider_col))
             .child(strip_container)
-            .child(rect().width(Size::fill()).height(Size::px(0.5)).background(divider_col))
             .maybe_child(add_site_bar)
             .child(progress_bar)
             .child(site_stage)
@@ -1006,6 +1007,12 @@ impl Component for WebChatHeaderButton {
             .enabled(self.enabled)
             .active(self.active)
             .on_sized(self.on_sized.clone());
+        // Close stands on its own; the rest share a capsule.
+        let button = if name == "close" {
+            button.alone(PANEL_HEADER_GROUP)
+        } else {
+            button
+        };
         match self.shortcut {
             Some(shortcut) => button.shortcut(shortcut),
             None => button,

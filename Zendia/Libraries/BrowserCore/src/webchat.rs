@@ -324,6 +324,35 @@ pub struct WebChatAccount {
     pub name: String,
 }
 
+/// A chat site the person added, as it is saved in the settings.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WebChatCustomSite {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+impl WebChatCustomSite {
+    pub fn of(site: &ChatSite) -> Self {
+        Self {
+            id: site.id.0.clone(),
+            name: site.name.clone(),
+            url: site.url.clone(),
+        }
+    }
+
+    pub fn into_site(self) -> ChatSite {
+        ChatSite {
+            id: ChatSiteId::new(self.id),
+            name: self.name,
+            url: self.url,
+            icon: "web-chat".to_string(),
+            accent_hex: "#7aa2f7".to_string(),
+            is_custom: true,
+        }
+    }
+}
+
 /// Default Web Chat account list (`Account 1`).
 pub fn default_webchat_accounts() -> Vec<WebChatAccount> {
     vec![WebChatAccount {

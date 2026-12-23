@@ -896,6 +896,11 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 label: "AgentServer Down",
                 description: "AgentServer stopped callout with Retry button while preserving the conversation trace.",
             },
+            GalleryStateSpec {
+                id: "no-agents",
+                label: "No Agent Installed",
+                description: "No coding agent on this computer: what to install, and Look again.",
+            },
         ],
     },
     GallerySectionSpec {

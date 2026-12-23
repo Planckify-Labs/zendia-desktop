@@ -12,6 +12,7 @@ pub mod attachments;
 pub mod confirm_card;
 pub mod dictation_ui;
 pub mod follow;
+pub mod home;
 pub mod instructions;
 pub mod markdown;
 pub mod mentions;

@@ -1135,7 +1135,7 @@ drops pending keys.
 | ~~AGK-05~~ ✓ | P2 | C | The accounts menu is a fixed list without the remove keys | **Done** — Dynamic accounts list with `+ Add new account`, `<Tab>` close, `<Del>`/`<BS>` removal, and vim keys |
 | ~~AGK-06~~ ✓ | P2 | R | No code found that closes a floating agent or chat panel when a vim mode opens | **Done** — Closes non-`Split` floating/sliding panels when entering chrome modes and enforces mutual exclusion |
 | ~~AGK-07~~ ✓ | P1 | T | `<leader>as`: picking an agent only opens or closes the agent panel; the agent is not selected (`build_agents_picker` runs `panel.toggle`) | **Done** — Wired `agent.select_and_open` to select the picked agent and open the panel |
-| ~~AGK-08~~ ✓ | P1 | T | `<leader>ac`: picking a site fails, because `webchat.open` is not a command (a page menu item names it too) | **Done** — Added `webchat.open` command selecting the site and opening the Web Chat panel |
+| ~~AGK-08~~ ✓ | P1 | T | `<leader>ac`: picking a site fails, because `webchat.open` is not a command (a page menu item names it too) | **Done** — Added `webchat.open` command selecting the site and opening the Web Chat panel. Since 2026-12-23 `<leader>ac` asks nothing: it opens the site used last (ChatGPT at first, kept across restarts); the strip in the panel switches |
 
 ## The browser's own pages and Glance
 
@@ -1440,7 +1440,7 @@ windows, prev, next, goto, fold, around, inside, ask web chat) must be kept too.
 | `<leader>an` | `agent.new` | `agent.new` | Placeholder |
 | `<leader>al` | `agent.log` | `agent.log` | Placeholder |
 | `<leader>aw` | `webchat.toggle` | `webchat.toggle` | RT-02, AGK-05, AGK-06 |
-| `<leader>ac` | `webchat.select` | `webchat.select` | Placeholder, AGK-08 |
+| `<leader>ac` | `webchat.select` | `webchat.select` | Opens the site used last, no picker (AGK-08) |
 | `<leader>aN` | `webchat.newChatAll` | `webchat.new_chat_all` | Placeholder |
 | `<leader>ak` | `webchat.ask` | `webchat.ask` | Placeholder |
 | `<leader>aS` | `webchat.summarizePage` | `webchat.summarize_page` | Placeholder |

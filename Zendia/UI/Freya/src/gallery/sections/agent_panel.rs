@@ -145,6 +145,11 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
         "empty-float" => {
             // Empty idle conversation so the empty state renders cleanly.
         }
+        "no-agents" => {
+            for agent in &mut model.agents {
+                agent.available = false;
+            }
+        }
         "working-state" => {
             model.agent_selections.insert(
                 AgentId::new("codex"),
@@ -469,6 +474,7 @@ impl Component for AgentPanelSection {
             "instructions-populated" => "Instructions overlay · cards + file",
             "declared-page-and-media" => "Declared UI + media warning + CAPTCHA",
             "service-down" => "AgentServer stopped · trace preserved",
+            "no-agents" => "No coding agent installed",
             "empty-float" => "Float layout · empty state",
             "drop-actions" => "Drop a tab · outline + actions card",
             "mention-picker" => "Mentions · @ picker",

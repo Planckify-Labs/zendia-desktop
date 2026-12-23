@@ -163,7 +163,10 @@ impl StubBackend {
                     focus: true,
                 })
             }
-            YankWebChatAction::WebChatSelect => self.handle_webchat_select(),
+            // The panel is on the site used last (ChatGPT at first), so there is nothing to ask.
+            YankWebChatAction::WebChatSelect => {
+                self.handle_yank_webchat_actions(YankWebChatAction::WebChatOpen { site_id: None })
+            }
             YankWebChatAction::WebChatAccounts => {
                 self.invoke(Command::PanelOpen {
                     panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
@@ -247,33 +250,6 @@ impl StubBackend {
     fn with_yank_ring(&self, change: impl FnOnce(&mut crate::yank_webchat_actions::YankRing)) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         change(&mut state.vim.yank_ring);
-    }
-
-    fn handle_webchat_select(&self) -> CommandResult {
-        let items: Vec<PickerItem> = {
-            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state
-                .model
-                .chat_sites
-                .iter()
-                .map(|site| {
-                    PickerItem::new(site.id.0.clone(), site.name.clone(), "webchat.open")
-                        .detail(site.url.clone())
-                        .arg("site_id", site.id.0.clone())
-                })
-                .collect()
-        };
-        if items.is_empty() {
-            self.show_toast("No Web Chat sites configured".to_string(), None, None);
-            return Ok(());
-        }
-        let request = PickerRequest::new("webchat-sites", "Select Web Chat Site", PickerLayout::List, items);
-        {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            state.active_picker = Some(request.clone());
-        }
-        self.request_view(ViewRequest::PickerOpen { request });
-        Ok(())
     }
 
     fn handle_webchat_new_chat_all(&self) -> CommandResult {
@@ -444,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn yank_history_and_webchat_select_open_pickers() {
+    fn yank_history_opens_a_picker() {
         let core = StubBackend::new();
         core.invoke(Command::VimSetEnabled { enabled: true }).unwrap();
         core.record_yank("https://zendia.browser");
@@ -452,12 +428,53 @@ mod tests {
             .unwrap();
         assert_eq!(core.active_picker().unwrap().id.as_str(), "yank-history");
 
-        core.invoke(Command::from_name_and_args("webchat.select", &[]).unwrap())
-            .unwrap();
-        assert_eq!(core.active_picker().unwrap().id.as_str(), "webchat-sites");
-
         core.invoke(Command::from_name_and_args("webchat.ask", &[]).unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn web_chat_opens_on_the_site_used_last_without_asking() {
+        let site = |core: &StubBackend| core.model().active_chat_site().unwrap().id.0.clone();
+        let go = |core: &StubBackend| {
+            core.invoke(Command::from_name_and_args("webchat.select", &[]).unwrap())
+                .unwrap()
+        };
+        let core = StubBackend::new();
+        go(&core);
+        assert!(core.active_picker().is_none());
+        assert_eq!(site(&core), "chatgpt");
+
+        core.invoke(Command::WebChatSelectSite {
+            site_id: ChatSiteId::new("gemini"),
+        })
+        .unwrap();
+        go(&core);
+        assert_eq!(site(&core), "gemini");
+
+        // The next start opens on it too, and an added site is still there.
+        let restarted = StubBackend::new();
+        restarted.apply_browser_settings(core.model().settings.clone());
+        assert_eq!(site(&restarted), "gemini");
+        restarted
+            .invoke(Command::WebChatAddSite {
+                name: None,
+                url: "https://chat.mistral.ai/".to_string(),
+            })
+            .unwrap();
+        let added = site(&restarted);
+        let again = StubBackend::new();
+        again.apply_browser_settings(restarted.model().settings.clone());
+        assert_eq!(site(&again), added);
+        assert!(again.model().active_chat_site().unwrap().is_custom);
+
+        // A saved site that is gone falls back to ChatGPT.
+        again
+            .invoke(Command::WebChatRemoveSite {
+                site_id: ChatSiteId::new(added),
+            })
+            .unwrap();
+        assert_eq!(site(&again), "chatgpt");
+        assert!(again.model().settings.webchat_custom_sites.is_empty());
     }
 
     #[test]

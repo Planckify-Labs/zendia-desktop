@@ -52,7 +52,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{Icon, IconSize, KitTooltip, use_interactive_feedback, use_smooth_scroll};
-use crate::ui::liquid_glass::{Corners, SoftClip, use_provide_glass_presence};
+use crate::ui::liquid_glass::{Corners, SOFT_EDGE, SoftClip, soft_edge, use_provide_glass_presence};
 use crate::ui::spaces::{
     SpaceAddSwipeOverlay, SpaceCreationForm, SpaceLibrarySwipeOverlay, SpaceSwipeMode, handle_sidebar_wheel,
     try_use_space_editing_state,
@@ -73,8 +73,6 @@ use zendia_browser_core::shell_layout::{
 
 /// Space above and below the tab list inside its scroll view.
 const TAB_LIST_PADDING_Y: f32 = 4.0;
-/// How far the soft edges of the expanded tab list reach over its rows.
-const TAB_LIST_EDGE_FADE: f32 = 28.0;
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(350);
 
@@ -854,7 +852,7 @@ impl Component for SidebarFrame {
         let viewport_h = (*tab_viewport_h.peek()).max(120.0);
         // Scrolls once this render is laid out, so a row that just moved or appeared is where it will stay. The sum of
         // row heights above stands in for a row that reports no place.
-        let edge = if is_collapsed_visual { 0.0 } else { TAB_LIST_EDGE_FADE };
+        let edge = if is_collapsed_visual { 0.0 } else { SOFT_EDGE };
         let reveal = |target: FocusTarget, expected_top: f32| {
             let target_is_first = scroll_target_ys.first().is_some_and(|(first, _)| *first == target);
             let places = row_places.clone();
@@ -1276,13 +1274,12 @@ impl Component for SidebarFrame {
         // dissolves scrolled rows/borders directly to transparent so the live Liquid Glass behind the list shows
         // through seamlessly with zero color mismatch or backdrop-layer black flash. Collapsed rails keep their clean
         // concentric capsule clip without edge fade.
-        let scroll_fade_max = if is_collapsed_visual { 0.0 } else { TAB_LIST_EDGE_FADE };
-        let top_scroll_fade = scroll_fade_max * (scroll_top / 20.0).clamp(0.0, 1.0);
+        let soft_unless_collapsed = |hidden: f32| if is_collapsed_visual { 0.0 } else { soft_edge(hidden) };
+        let top_scroll_fade = soft_unless_collapsed(scroll_top);
         let measured_rows_h = *tab_rows_h.read();
         let measured_vp_h = *tab_viewport_h.read();
         let scroll_content_h = measured_rows_h + TAB_LIST_PADDING_Y * 2.0;
-        let bottom_scroll_remaining = (scroll_content_h - (scroll_top + measured_vp_h)).max(0.0);
-        let bottom_scroll_fade = scroll_fade_max * (bottom_scroll_remaining / 20.0).clamp(0.0, 1.0);
+        let bottom_scroll_fade = soft_unless_collapsed(scroll_content_h - (scroll_top + measured_vp_h));
 
         let scroll_to_tab_pill = (!is_collapsed_visual && total_tab_content_h > viewport_h + 4.0)
             .then(|| {

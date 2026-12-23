@@ -36,6 +36,7 @@ use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::selection_plate::SelectionPlate;
 use crate::ui::kit::surface_glass;
+use crate::ui::kit::tile::{Plate, plate_color, plate_edge};
 use crate::ui::kit::{Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
@@ -58,7 +59,7 @@ use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 /// Inset from the stage edges in Float and Slide modes.
 pub const FLOAT_INSET: f32 = 10.0;
 /// Corner radius in Float and Slide modes.
-pub const FLOAT_RADIUS: f32 = 16.0;
+pub const FLOAT_RADIUS: f32 = 26.0;
 /// Corner radius in Split mode.
 pub const DOCKED_RADIUS: f32 = 10.0;
 /// Gap between a Split-mode side panel and the page card.
@@ -105,6 +106,14 @@ pub struct ResolvedDockPanel {
 }
 
 impl ResolvedDockPanel {
+    /// The radius of its corners. Float and Slide share one (user decision); Split uses the docked radius.
+    pub fn radius(&self) -> f32 {
+        match self.effective_layout {
+            SidePanelLayout::Float | SidePanelLayout::Slide => FLOAT_RADIUS,
+            SidePanelLayout::Split => DOCKED_RADIUS,
+        }
+    }
+
     /// Horizontal clearance reserved on the panel's edge when floating or sliding (0 for Split or closing panels).
     pub fn overlay_clearance(&self) -> f32 {
         if self.closing {
@@ -271,12 +280,14 @@ fn slide_panel_keep_open(model: &BrowserModel, ds: DockHostState, panel_id: &Sid
 
 /// Side of a panel header's buttons: round, so a row of them reads as one family on the panel's glass.
 pub const PANEL_HEADER_BUTTON: f32 = 26.0;
+/// Height of a [`panel_header_group`], and of a panel's own disc beside one.
+pub const PANEL_HEADER_GROUP: f32 = 32.0;
 /// Width of one choice in the panel layout switch.
 const LAYOUT_SEGMENT_WIDTH: f32 = 26.0;
 /// Space between the layout switch's choices.
 const LAYOUT_SEGMENT_GAP: f32 = 2.0;
-/// The layout switch's track around its choices.
-const LAYOUT_TRACK_PAD: f32 = 2.0;
+/// A header group's capsule around its buttons.
+const LAYOUT_TRACK_PAD: f32 = 3.0;
 
 /// A side panel header's button (agent, agents and web chat panels): a `26px` circle whose icon sits in the muted ink
 /// at rest, a soft wash under the pointer, the glass press lift, and the theme's green when it's on (its popover is
@@ -290,6 +301,10 @@ pub struct PanelHeaderButton {
     pub active: bool,
     /// Ink at rest (the CAPTCHA button uses the warning colour); `TextMuted` for the rest.
     pub role: ThemeRole,
+    /// Its diameter.
+    pub size: f32,
+    /// It stands on its own, on a plate, instead of in a [`panel_header_group`].
+    pub alone: bool,
     /// Reports the button's left edge in window px (anchors a popover under it).
     pub on_sized: Option<EventHandler<f32>>,
     pub on_press: EventHandler<Event<PressEventData>>,
@@ -315,6 +330,8 @@ impl PanelHeaderButton {
             enabled: true,
             active: false,
             role: ThemeRole::TextMuted,
+            size: PANEL_HEADER_BUTTON,
+            alone: false,
             on_sized: None,
             on_press: on_press.into(),
             key: DiffKey::None,
@@ -341,6 +358,13 @@ impl PanelHeaderButton {
         self
     }
 
+    /// A disc of its own, `size` across.
+    pub fn alone(mut self, size: f32) -> Self {
+        self.alone = true;
+        self.size = size;
+        self
+    }
+
     pub fn on_sized(mut self, on_sized: Option<EventHandler<f32>>) -> Self {
         self.on_sized = on_sized;
         self
@@ -357,12 +381,18 @@ impl Component for PanelHeaderButton {
         let a11y_id = use_hook(AccessibilityId::new_unique);
         let focus = use_focus(a11y_id);
 
-        let radius = PANEL_HEADER_BUTTON / 2.0;
+        let radius = self.size / 2.0;
         let (rest_bg, hover_bg, press_bg) = if self.active {
             (
                 theme.rgba(ThemeRole::Accent).with_alpha(0.20).to_color(),
                 theme.rgba(ThemeRole::Accent).with_alpha(0.27).to_color(),
                 theme.rgba(ThemeRole::Accent).with_alpha(0.34).to_color(),
+            )
+        } else if self.alone {
+            (
+                plate_color(&theme, Plate::Rest),
+                plate_color(&theme, Plate::Hover),
+                plate_color(&theme, Plate::Open),
             )
         } else {
             (
@@ -384,6 +414,8 @@ impl Component for PanelHeaderButton {
                 .width(1.0)
                 .alignment(BorderAlignment::Inner)
                 .fill(theme.rgba(ThemeRole::Text).with_alpha(0.6).to_color())
+        } else if self.alone {
+            plate_edge(&theme)
         } else {
             Border::new()
         };
@@ -405,8 +437,8 @@ impl Component for PanelHeaderButton {
                     .a11y_alt(self.label.clone())
                     .a11y_focusable(enabled)
                     .a11y_enabled(enabled)
-                    .width(Size::px(PANEL_HEADER_BUTTON))
-                    .height(Size::px(PANEL_HEADER_BUTTON))
+                    .width(Size::px(self.size))
+                    .height(Size::px(self.size))
                     .corner_radius(CornerRadius::new_all(radius))
                     .background(bg)
                     .border(border)
@@ -440,15 +472,26 @@ impl Component for PanelHeaderButton {
     }
 }
 
-/// A hairline between a panel header's own actions and its window controls (layout, side, close).
-pub fn panel_header_divider() -> Rect {
+/// The capsule that holds a panel header's buttons that belong together.
+pub fn panel_header_group() -> Rect {
     let theme = use_theme();
+    let edge = if use_glass_appearance().increase_contrast {
+        Border::new()
+            .width(1.0)
+            .alignment(BorderAlignment::Inner)
+            .fill(theme.rgba(ThemeRole::Text).with_alpha(0.6).to_color())
+    } else {
+        plate_edge(&theme)
+    };
     rect()
-        .width(Size::px(1.0))
-        .height(Size::px(16.0))
-        .margin(Gaps::new(0.0, 4.0, 0.0, 4.0))
-        .corner_radius(CornerRadius::new_all(0.5))
-        .background(theme.rgba(ThemeRole::Text).with_alpha(0.14).to_color())
+        .height(Size::px(PANEL_HEADER_GROUP))
+        .padding(Gaps::new_all(LAYOUT_TRACK_PAD))
+        .corner_radius(CornerRadius::new_all(PANEL_HEADER_GROUP / 2.0))
+        .background(plate_color(&theme, Plate::Rest))
+        .border(edge)
+        .direction(Direction::Horizontal)
+        .cross_align(Alignment::center())
+        .spacing(LAYOUT_SEGMENT_GAP)
 }
 
 /// One choice in the layout switch: no plate of its own (the switch's lens glides under the chosen one), a wash on
@@ -478,7 +521,7 @@ impl Component for LayoutSegment {
         let a11y_id = use_hook(AccessibilityId::new_unique);
         let focus = use_focus(a11y_id);
 
-        let height = PANEL_HEADER_BUTTON - 2.0 * LAYOUT_TRACK_PAD;
+        let height = PANEL_HEADER_BUTTON;
         let radius = height / 2.0;
         let hover_bg = if self.selected {
             Color::TRANSPARENT
@@ -562,9 +605,9 @@ fn chosen_layout_colours(
 /// A panel header's window controls (`DF-10`, `XPN-07`): the Float / Slide / Split switch and the button that moves
 /// the panel to the other side.
 ///
-/// The switch is a capsule track with a lens of green-tinted glass gliding under the chosen layout on glass's
-/// selection spring (orange while Split has fallen back for lack of room). Its pictures show the panel on the side
-/// it's docked on, so they mirror when the panel moves.
+/// The switch and the button share one capsule ([`panel_header_group`]), with a lens of green-tinted glass gliding
+/// under the chosen layout on glass's selection spring (orange while Split has fallen back for lack of room). Its
+/// pictures show the panel on the side it's docked on, so they mirror when the panel moves.
 #[derive(Clone, PartialEq)]
 pub struct DockLayoutControls {
     pub panel_id: SidePanelId,
@@ -577,17 +620,6 @@ impl Component for DockLayoutControls {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let increase_contrast = use_glass_appearance().increase_contrast;
-
-        let track_bg = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(22, 255, 255, 255),
-            ResolvedScheme::Light => Color::from_argb(14, 20, 24, 38),
-        };
-        let track_edge = theme
-            .rgba(ThemeRole::Text)
-            .with_alpha(if increase_contrast { 0.6 } else { 0.07 })
-            .to_color();
-
         let split_tooltip = if self.split_fell_back {
             if self.prefs.split_fallback == SidePanelLayout::Slide {
                 "Side by side with the tab: no room beside this tab, so it slides for now"
@@ -635,7 +667,7 @@ impl Component for DockLayoutControls {
         );
         let lens_target = chosen.map(|i| {
             (
-                LAYOUT_TRACK_PAD + i as f32 * (LAYOUT_SEGMENT_WIDTH + LAYOUT_SEGMENT_GAP),
+                i as f32 * (LAYOUT_SEGMENT_WIDTH + LAYOUT_SEGMENT_GAP),
                 LAYOUT_SEGMENT_WIDTH,
             )
         });
@@ -668,29 +700,18 @@ impl Component for DockLayoutControls {
             );
         }
 
-        let track_width = 2.0 * LAYOUT_TRACK_PAD + 3.0 * LAYOUT_SEGMENT_WIDTH + 2.0 * LAYOUT_SEGMENT_GAP;
-        let track = rect()
+        let switch_width = 3.0 * LAYOUT_SEGMENT_WIDTH + 2.0 * LAYOUT_SEGMENT_GAP;
+        let switch = rect()
             .a11y_role(AccessibilityRole::RadioGroup)
             .a11y_alt("Panel layout")
-            .width(Size::px(track_width))
+            .width(Size::px(switch_width))
             .height(Size::px(PANEL_HEADER_BUTTON))
-            .corner_radius(CornerRadius::new_all(PANEL_HEADER_BUTTON / 2.0))
-            .background(track_bg)
-            .border(
-                Border::new()
-                    .width(1.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(track_edge),
-            )
-            .direction(Direction::Horizontal)
-            .main_align(Alignment::center())
-            .cross_align(Alignment::center())
             .child(
                 SelectionPlate::new(lens_target, Color::TRANSPARENT)
                     .horizontal()
                     .glass(lens_tint)
-                    .corner_radius((PANEL_HEADER_BUTTON - 2.0 * LAYOUT_TRACK_PAD) / 2.0)
-                    .inset(LAYOUT_TRACK_PAD)
+                    .corner_radius(PANEL_HEADER_BUTTON / 2.0)
+                    .inset(0.0)
                     .key(format!("{}:lens", self.panel_id.0)),
             )
             .child(segments);
@@ -714,12 +735,7 @@ impl Component for DockLayoutControls {
         })
         .key(format!("{}:side", self.panel_id.0));
 
-        rect()
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .spacing(2.0)
-            .child(track)
-            .child(side_btn)
+        panel_header_group().child(switch).child(side_btn)
     }
 }
 
@@ -834,11 +850,7 @@ impl Component for DockFrame {
             .alignment(BorderAlignment::Inner)
             .fill(theme.color(ThemeRole::BorderSubtle));
 
-        // Float and Slide share identical corner radius (user decision); Split uses the docked radius.
-        let radius: CornerRadius = match layout {
-            SidePanelLayout::Float | SidePanelLayout::Slide => CornerRadius::new_all(FLOAT_RADIUS),
-            SidePanelLayout::Split => CornerRadius::new_all(DOCKED_RADIUS),
-        };
+        let radius = CornerRadius::new_all(self.resolved.radius());
 
         let shadow = match layout {
             SidePanelLayout::Split => match theme.scheme {
@@ -1203,16 +1215,13 @@ impl Component for DockFrame {
         // Every side panel is liquid glass (LiquidGlassEverywhere.md): large, so it adapts its frost and shadow to the
         // page behind it but keeps the theme's light or dark.
         let _ = (panel_bg, shadow);
-        let card = surface_glass(match layout {
-            SidePanelLayout::Float | SidePanelLayout::Slide => FLOAT_RADIUS,
-            SidePanelLayout::Split => DOCKED_RADIUS,
-        })
-        .width(Size::px(width))
-        .height(Size::fill())
-        // It springs in with the panel.
-        .pops_in(false)
-        .presence(presence_opacity)
-        .child(card);
+        let card = surface_glass(self.resolved.radius())
+            .width(Size::px(width))
+            .height(Size::fill())
+            // It springs in with the panel.
+            .pops_in(false)
+            .presence(presence_opacity)
+            .child(card);
 
         let side_sign = match side {
             SidePanelSide::Right => 1.0_f32,

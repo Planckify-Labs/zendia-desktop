@@ -24,13 +24,12 @@ use crate::extension_source::ExtensionSource;
 use crate::input_state::StatuslineSettings;
 use crate::menus::builtin_menu_entries;
 use crate::model::{
-    Agent, AgentId, Bookmark, BookmarkId, BrowserModel, ChatSite, ChatSiteId, Conversation, ConversationId,
-    ConversationStatus, ConversationStep, Download, DownloadId, DownloadStatus, Essential, Folder, FolderId,
-    HistoryEntry, HistoryEntryId, InputMode, LayoutSettings, MAX_FOLDER_DEPTH, MediaSession, ModelEffort, ModelId,
-    ModelInfo, NotificationId, PinnedTab, ServiceId, ServiceState, ServiceStatus, SidebarNotification,
-    SidebarNotificationLink, SidebarSide, Space, SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId,
-    StepId, StepKind, StepStatus, Tab, TabId, TabKind, TabMoveTarget, ThemeOverrides, ThemeScheme, ThemeSettings,
-    ToolbarLayout, WhichKeyState, Window, WindowId,
+    Agent, AgentId, Bookmark, BookmarkId, BrowserModel, ChatSiteId, Conversation, ConversationId, ConversationStatus,
+    ConversationStep, Download, DownloadId, DownloadStatus, Essential, Folder, FolderId, HistoryEntry, HistoryEntryId,
+    InputMode, LayoutSettings, MAX_FOLDER_DEPTH, MediaSession, ModelEffort, ModelId, ModelInfo, NotificationId,
+    PinnedTab, ServiceId, ServiceState, ServiceStatus, SidebarNotification, SidebarNotificationLink, SidebarSide,
+    Space, SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId, StepId, StepKind, StepStatus, Tab, TabId,
+    TabKind, TabMoveTarget, ThemeOverrides, ThemeScheme, ThemeSettings, ToolbarLayout, WhichKeyState, Window, WindowId,
 };
 use crate::page_load::{LoadOutcome, LoadPhase, PageLoad};
 use crate::picker::{PickerRequest, PickerRequestId};
@@ -741,6 +740,19 @@ impl StubBackend {
                 state.model.webchat_active_account_id = active;
             }
             state.model.webchat_same_as_browser = settings.webchat_same_as_browser;
+            for saved in &settings.webchat_custom_sites {
+                if !state.model.chat_sites.iter().any(|site| site.id.0 == saved.id) {
+                    state.model.chat_sites.push(saved.clone().into_site());
+                }
+            }
+            if state
+                .model
+                .chat_sites
+                .iter()
+                .any(|site| site.id.0 == settings.webchat_site)
+            {
+                state.model.active_chat_site_id = Some(ChatSiteId::new(settings.webchat_site.clone()));
+            }
             if let Some(side) = crate::devtools::DevToolsDockSide::parse(&settings.devtools_dock_side) {
                 state.model.devtools.dock_side = side;
             }
@@ -5639,9 +5651,10 @@ impl StubBackend {
     }
 
     fn publish_webchat_state(&self) {
-        let (sites, active_site_id, pending_prompt, dictating, contributions) = {
+        let (sites, active_site_id, pending_prompt, dictating, contributions, settings) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let active_site = state.model.active_chat_site().cloned();
+            let settings = Self::remember_chat_sites(&mut state.model);
             let site_id_str = active_site
                 .as_ref()
                 .map(|s| s.id.0.clone())
@@ -5665,6 +5678,7 @@ impl StubBackend {
                 state.model.webchat_pending_prompt.clone(),
                 state.model.webchat_dictating,
                 state.model.contributions.clone(),
+                settings,
             )
         };
         self.bus.publish(Event::WebChatChanged {
@@ -5674,6 +5688,30 @@ impl StubBackend {
             dictating,
         });
         self.bus.publish(Event::ContributionsChanged { contributions });
+        if let Some(settings) = settings {
+            self.bus.publish(Event::BrowserSettingsChanged { settings });
+        }
+    }
+
+    /// Writes the chosen chat site and the added ones into the settings, and returns them if that changed them. No
+    /// site chosen yet leaves the saved one alone.
+    fn remember_chat_sites(model: &mut BrowserModel) -> Option<crate::settings::BrowserSettings> {
+        let custom: Vec<_> = model
+            .chat_sites
+            .iter()
+            .filter(|site| site.is_custom)
+            .map(crate::webchat::WebChatCustomSite::of)
+            .collect();
+        let chosen = model
+            .active_chat_site_id
+            .as_ref()
+            .map_or_else(|| model.settings.webchat_site.clone(), |id| id.0.clone());
+        if model.settings.webchat_site == chosen && model.settings.webchat_custom_sites == custom {
+            return None;
+        }
+        model.settings.webchat_site = chosen;
+        model.settings.webchat_custom_sites = custom;
+        Some(model.settings.clone())
     }
 
     fn handle_webchat_toggle(&self) -> CommandResult {
@@ -5726,14 +5764,12 @@ impl StubBackend {
                 id = ChatSiteId::new(format!("{base}-{suffix}"));
                 suffix += 1;
             }
-            state.model.chat_sites.push(ChatSite {
-                id: id.clone(),
+            let added = crate::webchat::WebChatCustomSite {
+                id: id.0.clone(),
                 name: display_name,
                 url: normalized,
-                icon: "web-chat".to_string(),
-                accent_hex: "#7aa2f7".to_string(),
-                is_custom: true,
-            });
+            };
+            state.model.chat_sites.push(added.into_site());
             state.model.active_chat_site_id = Some(id);
         }
         self.publish_webchat_state();

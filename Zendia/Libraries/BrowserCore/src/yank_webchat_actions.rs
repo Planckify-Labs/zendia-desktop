@@ -348,7 +348,7 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
             "Copy Markdown Link",
             "Copy the current page's title and address as a Markdown link",
         ),
-        ("webchat.select", "Select Web Chat Site", "Pick a Web Chat site"),
+        ("webchat.select", "Go to Web Chat", "Go to the Web Chat site used last"),
         (
             "webchat.accounts",
             "Web Chat Accounts",

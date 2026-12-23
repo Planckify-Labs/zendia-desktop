@@ -18,6 +18,7 @@ use crate::ui::agent::attachments::{
 use crate::ui::agent::confirm_card::AgentConfirmCard;
 use crate::ui::agent::dictation_ui::try_use_dictation_ui;
 use crate::ui::agent::follow::{ConversationFollow, JumpToLatest, use_conversation_follow};
+use crate::ui::agent::home::{AgentHero, Face, HomeStage, PagePrompts, StartAgentTiles, Startable};
 use crate::ui::agent::instructions::{AgentInstructionsPage, estimate_autogrow_height};
 use crate::ui::agent::markdown::{MarkdownView, copy_to_clipboard};
 use crate::ui::agent::mentions::{MentionChip, MentionPicker, MentionRow, TabFace, chip_rows};
@@ -28,23 +29,24 @@ use crate::ui::agent::motion::{
 };
 use crate::ui::agent::ui_view::{AgentDeclaredPageCard, AgentHtmlPageCard, AgentTableCard};
 use crate::ui::agent::{
-    agent_badge_emblem, agent_badge_emblem_with_glow, agent_input_colors, agent_logo_element, chevron_down_icon,
-    chevron_right_icon, colored_icon, dashed_rounded_box_fill, paperclip_icon, try_use_agent_ui_views,
+    agent_badge_emblem, agent_input_colors, agent_logo_element, chevron_right_icon, colored_icon,
+    dashed_rounded_box_fill, paperclip_icon, try_use_agent_ui_views,
 };
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
+use crate::ui::kit::tile::{Plate, plate_color, plate_edge, well_color};
 use crate::ui::kit::{
-    AnimatedIcon, Icon, IconButton, IconSize, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField,
-    classify_list_key, focus_ring_border, mix_color, use_interactive_feedback,
+    AnimatedIcon, CapsuleButton, Icon, IconButton, IconSize, KitTooltip, ListNavAction, ListNavConfig, PopupPresence,
+    TILE_GAP, TextField, classify_list_key, focus_ring_border, mix_color, use_interactive_feedback, use_vivid,
 };
-use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
+use crate::ui::liquid_glass::{Corners, SoftScroll};
 use crate::ui::panels::{
-    DictationState, DockLayoutControls, PanelHeaderButton, ResolvedDockPanel, active_agent_accent,
-    panel_header_divider, try_use_dock_state,
+    DictationState, DockLayoutControls, PanelHeaderButton, ResolvedDockPanel, active_agent_accent, panel_header_group,
+    try_use_dock_state,
 };
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -69,6 +71,14 @@ use zendia_browser_core::model::{
 };
 
 const WEBCHAT_PANEL_ID: &str = "zendia.webchat";
+
+/// The agent's capsule at the top of the panel, and the discs beside it.
+const HEAD_CAPSULE: f32 = 42.0;
+/// Room around and between the head's parts.
+const HEAD_PAD: f32 = 10.0;
+const HEAD_GAP: f32 = 8.0;
+/// Where a popover under the capsule opens.
+const HEAD_POPOVER_TOP: f32 = HEAD_PAD + HEAD_CAPSULE + 4.0;
 
 /// Visual 4-state dictation phase matching `ZendiaAgentDock.sys.mjs` (`idle`, `connecting`, `listening`, `finishing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -746,105 +756,136 @@ impl Component for AgentPanel {
             }
         });
 
-        // AP-01 exact fork header order: Agents, New chat, CAPTCHA, Web chat, Layouts, Close.
+        let head_state = if available_agents.is_empty() {
+            "Not installed".to_string()
+        } else if is_service_down {
+            match &agent_server_status {
+                ServiceStatus::Starting | ServiceStatus::Restarting => "Starting\u{2026}".to_string(),
+                _ => "Not running".to_string(),
+            }
+        } else if pending_confirm.is_some() {
+            "Needs your answer".to_string()
+        } else if let Some(conv) = active_conv.as_ref().filter(|_| is_working) {
+            format!("Working \u{00b7} {}", format_duration_secs(conv.elapsed_secs))
+        } else {
+            "Ready".to_string()
+        };
+        let chip_width = self.resolved.width
+            - 2.0 * (HEAD_PAD + HEAD_CAPSULE + HEAD_GAP)
+            - if other_convs.is_empty() { 0.0 } else { 52.0 };
+
+        // Who is asked, a new chat and the way out; under them, where else to go and how the panel sits.
         let header = rect()
             .width(Size::fill())
-            .height(Size::px(44.0))
-            .padding(Gaps::new(0.0, 8.0, 0.0, 10.0))
-            .direction(Direction::Horizontal)
-            .cross_align(Alignment::center())
-            .main_align(Alignment::SpaceBetween)
-            .spacing(6.0)
+            .padding(Gaps::new(HEAD_PAD, HEAD_PAD, 8.0, HEAD_PAD))
+            .spacing(HEAD_GAP)
             .child(
                 rect()
+                    .width(Size::fill())
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .child(AgentChipButton {
-                        agent_id: active_agent_id.0.clone(),
-                        agent_name: active_agent_name.clone(),
-                        agent_accent,
-                        is_working,
-                        static_snapshot,
-                        max_label_width: (self.resolved.width - if other_convs.is_empty() { 247.0 } else { 293.0 })
-                            .clamp(56.0, 160.0),
-                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            let next = !*agent_picker_open.peek();
-                            agent_picker_open.set(next);
-                            others_picker_open.set_if_modified(false);
-                            if let Some(mut ds) = dock_state
-                                && *ds.model_card_open.peek()
-                            {
-                                ds.model_card_open.set(false);
-                            }
-                        }),
-                        key: DiffKey::None,
-                    })
-                    .maybe_child(others_trigger),
+                    .main_align(Alignment::SpaceBetween)
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(6.0)
+                            .child(AgentChipButton {
+                                agent_id: active_agent_id.0.clone(),
+                                agent_name: active_agent_name.clone(),
+                                state: head_state,
+                                agent_accent,
+                                is_working,
+                                static_snapshot,
+                                width: chip_width.max(140.0),
+                                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    let next = !*agent_picker_open.peek();
+                                    agent_picker_open.set(next);
+                                    others_picker_open.set_if_modified(false);
+                                    if let Some(mut ds) = dock_state
+                                        && *ds.model_card_open.peek()
+                                    {
+                                        ds.model_card_open.set(false);
+                                    }
+                                }),
+                                key: DiffKey::None,
+                            })
+                            .maybe_child(others_trigger),
+                    )
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(HEAD_GAP)
+                            .child(
+                                PanelHeaderButton::new("add", "New chat", move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    core_new.invoke_or_log(Command::AgentNew {
+                                        tab_id: active_tab_id,
+                                        agent_id: None,
+                                    });
+                                })
+                                .alone(HEAD_CAPSULE),
+                            )
+                            .child(
+                                PanelHeaderButton::new("close", "Close", move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    core_close.invoke_or_log(Command::PanelClose {
+                                        panel_id: SidePanelId::new(AGENT_PANEL_ID),
+                                    });
+                                })
+                                .shortcut("Esc")
+                                .alone(HEAD_CAPSULE),
+                            ),
+                    ),
             )
             .child(
                 rect()
+                    .width(Size::fill())
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
-                    .spacing(2.0)
-                    .child(PanelHeaderButton::new(
-                        "agents",
-                        "All agents and chats",
-                        move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            core_all_agents.invoke_or_log(Command::AgentList);
-                        },
-                    ))
-                    .child(PanelHeaderButton::new(
-                        "add",
-                        "New chat",
-                        move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            core_new.invoke_or_log(Command::AgentNew {
-                                tab_id: active_tab_id,
-                                agent_id: None,
-                            });
-                        },
-                    ))
-                    .maybe_child(captcha_finding.as_ref().map(|_| {
-                        let tab_for_cap = active_tab_id;
-                        PanelHeaderButton::new(
-                            "captcha",
-                            "Summarize CAPTCHA on this page",
-                            move |e: Event<PressEventData>| {
-                                e.stop_propagation();
-                                core_captcha.invoke_or_log(Command::AgentSummarizeCaptcha { tab_id: tab_for_cap });
-                            },
-                        )
-                        .role(ThemeRole::Warning)
-                    }))
-                    .child(PanelHeaderButton::new(
-                        "webchat",
-                        "Web chat",
-                        move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            core_webchat.invoke_or_log(Command::PanelToggle {
-                                panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
-                            });
-                        },
-                    ))
-                    .child(panel_header_divider())
+                    .main_align(Alignment::SpaceBetween)
+                    .child(
+                        panel_header_group()
+                            .child(PanelHeaderButton::new(
+                                "agents",
+                                "All agents and chats",
+                                move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    core_all_agents.invoke_or_log(Command::AgentList);
+                                },
+                            ))
+                            .child(PanelHeaderButton::new(
+                                "webchat",
+                                "Web chat",
+                                move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    core_webchat.invoke_or_log(Command::PanelToggle {
+                                        panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
+                                    });
+                                },
+                            ))
+                            .maybe_child(captcha_finding.as_ref().map(|_| {
+                                let tab_for_cap = active_tab_id;
+                                PanelHeaderButton::new(
+                                    "captcha",
+                                    "Summarize CAPTCHA on this page",
+                                    move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        core_captcha
+                                            .invoke_or_log(Command::AgentSummarizeCaptcha { tab_id: tab_for_cap });
+                                    },
+                                )
+                                .role(ThemeRole::Warning)
+                            })),
+                    )
                     .child(DockLayoutControls {
                         panel_id: self.resolved.panel_id.clone(),
                         prefs: self.resolved.prefs,
                         split_fell_back: self.resolved.split_fell_back,
                         accent: theme_accent,
-                    })
-                    .child(
-                        PanelHeaderButton::new("close", "Close", move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            core_close.invoke_or_log(Command::PanelClose {
-                                panel_id: SidePanelId::new(AGENT_PANEL_ID),
-                            });
-                        })
-                        .shortcut("Esc"),
-                    ),
+                    }),
             );
 
         // --- Service-down banner ---
@@ -956,120 +997,112 @@ impl Component for AgentPanel {
                     .collect()
             };
 
-            let mut install_list = rect().width(Size::fill()).spacing(6.0);
-            for (aid, name, cmd) in install_agents {
-                install_list = install_list.child(
-                    rect()
-                        .width(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .content(Content::Flex)
-                        .cross_align(Alignment::center())
-                        .spacing(12.0)
-                        .child(
-                            rect()
-                                .width(Size::px(118.0))
-                                .overflow(Overflow::Clip)
-                                .direction(Direction::Horizontal)
-                                .cross_align(Alignment::center())
-                                .spacing(8.0)
-                                .child(agent_badge_emblem(&aid, 18.0, 11.5, 999.0, false))
-                                .child(
-                                    label()
-                                        .text(name)
-                                        .font_size(12.0)
-                                        .font_weight(FontWeight::SEMI_BOLD)
-                                        .color(theme.color(ThemeRole::Text))
-                                        .max_lines(1)
-                                        .max_width(Size::px(90.0))
-                                        .text_overflow(TextOverflow::Ellipsis),
-                                ),
-                        )
-                        .child(
-                            rect()
-                                .width(Size::flex(1.0))
-                                .overflow(Overflow::Clip)
-                                .opacity(0.70)
-                                .child(
-                                    label()
-                                        .width(Size::fill())
-                                        .text(cmd)
-                                        .font_size(11.5)
-                                        .font_family("monospace")
-                                        .color(theme.color(ThemeRole::Text))
-                                        .max_lines(1)
-                                        .text_overflow(TextOverflow::Ellipsis),
-                                ),
+            let agents: Vec<Startable> = install_agents
+                .into_iter()
+                .map(|(id, name, command)| Startable {
+                    face: Face {
+                        id: AgentId::new(id),
+                        name,
+                    },
+                    installed: false,
+                    state: command,
+                })
+                .collect();
+            HomeStage {
+                inside: rect()
+                    .width(Size::fill())
+                    .spacing(TILE_GAP)
+                    .child(AgentHero {
+                        title: "No coding agent found".to_string(),
+                        text: "Zendia works with the one you already use. Install one of these, then look again."
+                            .to_string(),
+                        front: None,
+                        others: agents.iter().map(|agent| agent.face.clone()).collect(),
+                        on_pick: EventHandler::new(|_: AgentId| {}),
+                        static_snapshot,
+                    })
+                    .child(StartAgentTiles {
+                        agents,
+                        on_start: EventHandler::new(|_: AgentId| {}),
+                    })
+                    .child(
+                        rect().width(Size::fill()).cross_align(Alignment::center()).child(
+                            CapsuleButton::new("Look again", move |()| {
+                                core_rescan.invoke_or_log(Command::AgentRefresh);
+                            })
+                            .icon("reload")
+                            .primary(true),
                         ),
-                );
+                    )
+                    .into_element(),
             }
-
-            rect()
-                .width(Size::fill())
-                .height(Size::flex(1.0))
-                .padding(Gaps::new(20.0, 18.0, 20.0, 18.0))
-                .spacing(14.0)
-                .child(
-                    label()
-                        .width(Size::fill())
-                        .text("No coding agent found on this computer. zendia works with the one you already use: install one, then look again.")
-                        .font_size(13.0)
-                        .line_height(1.5)
-                        .color(theme.color(ThemeRole::Text)),
-                )
-                .child(install_list)
-                .child(
-                    rect().direction(Direction::Horizontal).child(SmallActionButton {
-                        label: "Look again".to_string(),
-                        tooltip: Some("Look again for installed agents".to_string()),
-                        primary: true,
-                        max_label_width: 160.0,
-                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                            e.stop_propagation();
-                            core_rescan.invoke_or_log(Command::AgentRefresh);
-                        }),
-                        key: DiffKey::None,
-                    }),
-                )
-                .into_element()
+            .into_element()
         } else if active_conv.as_ref().is_none_or(|c| c.steps.is_empty()) {
-            // AP-05: 44x44 circle with slow breathing ambient aura & agent-accent drop shadow, 15px SemiBold title, 13px detail.
-            let glow = Color::from_argb(96, agent_accent.r(), agent_accent.g(), agent_accent.b());
-            rect()
-                .width(Size::fill())
-                .height(Size::flex(1.0))
-                .padding(Gaps::new(24.0, 24.0, 24.0, 24.0))
-                .center()
-                .spacing(6.0)
-                .child(
-                    rect()
-                        .width(Size::px(74.0))
-                        .height(Size::px(74.0))
-                        .center()
-                        .margin(Gaps::new(0.0, 0.0, 4.0, 0.0))
-                        .child(AgentAvatarOrbit::ambient(agent_accent, 74.0).static_snapshot(static_snapshot))
-                        .child(agent_badge_emblem_with_glow(&active_agent_id.0, 46.0, 28.0, 999.0, Some(glow))),
+            let core_pick = core.clone();
+            let core_ask = core.clone();
+            let conversation_id = active_conv.as_ref().map(|c| c.id);
+            let agent_id = active_agent_id.clone();
+            let page_open = {
+                let model = core.model().read();
+                model.active_tab().is_some_and(|tab| {
+                    ["http://", "https://", "file://"]
+                        .iter()
+                        .any(|s| tab.url.starts_with(s))
+                })
+            };
+            let language = {
+                let model = core.model().read();
+                zendia_browser_core::webchat::language_name(
+                    model.webchat_recent_languages.first().map_or("en", String::as_str),
                 )
-                .child(
-                    label()
-                        .width(Size::fill())
-                        .text(format!("Ask {active_agent_name} about this tab"))
-                        .font_size(15.5)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .text_align(TextAlign::Center)
-                        .color(theme_accent),
-                )
-                .child(
-                    rect().width(Size::fill()).max_width(Size::px(300.0)).child(
-                        label()
-                            .width(Size::fill())
-                            .text("It reads the page, clicks, types and moves between pages for you, and asks before anything you have to allow. Type @ or drag tabs here to point it at others.")
-                            .font_size(13.0)
-                            .line_height(1.48)
-                            .text_align(TextAlign::Center)
-                            .color(theme.color(ThemeRole::TextMuted)),
-                    ),
-                )
-                .into_element()
+            };
+            HomeStage {
+                inside: rect()
+                    .width(Size::fill())
+                    .spacing(TILE_GAP)
+                    .child(AgentHero {
+                        title: format!("Ask {active_agent_name} about this tab"),
+                        text: "It reads the page, clicks, types and moves between pages for you, and asks before \
+                               anything you have to allow. Type @ or drag tabs here to point it at others."
+                            .to_string(),
+                        front: Some((
+                            Face {
+                                id: active_agent_id.clone(),
+                                name: active_agent_name.clone(),
+                            },
+                            agent_accent,
+                        )),
+                        others: available_agents
+                            .iter()
+                            .filter(|agent| !same_agent_id(&agent.id.0, &active_agent_id.0))
+                            .map(|agent| Face {
+                                id: agent.id.clone(),
+                                name: agent.name.clone(),
+                            })
+                            .collect(),
+                        on_pick: EventHandler::new(move |id: AgentId| {
+                            core_pick.invoke_or_log(Command::AgentSelect { agent_id: Some(id) });
+                            composer_a11y_id.request_focus();
+                        }),
+                        static_snapshot,
+                    })
+                    .maybe_child(page_open.then(|| PagePrompts {
+                        language,
+                        enabled: !is_service_down,
+                        on_ask: EventHandler::new(move |prompt: String| {
+                            if let Err(err) = core_ask.invoke(Command::AgentSend {
+                                conversation_id,
+                                agent_id: Some(agent_id.clone()),
+                                prompt,
+                            }) {
+                                notice_text.set(Some(err.to_string()));
+                            }
+                            composer_a11y_id.request_focus();
+                        }),
+                    }))
+                    .into_element(),
+            }
+            .into_element()
         } else {
             let conv = active_conv.as_ref().unwrap();
             let max_bubble_files_w = ((*composer_width.read()) * 0.82 - 24.0).max(140.0);
@@ -1119,7 +1152,10 @@ impl Component for AgentPanel {
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.0))
-                .child(scroll_view)
+                .child(SoftScroll {
+                    controller: scroll_controller,
+                    inside: scroll_view.into_element(),
+                })
                 .child(JumpToLatest::new(follow, conv.status == ConversationStatus::Working))
                 .into_element()
         };
@@ -1892,10 +1928,7 @@ impl Component for AgentPanel {
         let core_instr = core.clone();
         let instructions_active = enabled_instruction_count > 0;
         let composer_is_focused = composer_focus().is_focused();
-        let composer_bg = theme
-            .rgba(ThemeRole::SurfaceRaised)
-            .with_alpha(if theme.scheme.is_dark() { 0.58 } else { 0.64 })
-            .to_color();
+        let composer_bg = plate_color(&theme, Plate::Hover);
         let composer_shadow = Shadow::new()
             .y(4.0)
             .blur(16.0)
@@ -1917,7 +1950,7 @@ impl Component for AgentPanel {
         } else if composer_is_focused {
             (1.0, theme.rgba(ThemeRole::Accent).with_alpha(0.68).to_color())
         } else {
-            (0.5, theme.rgba(ThemeRole::Border).with_alpha(0.75).to_color())
+            (1.0, plate_edge(&theme).fill)
         };
 
         let model_chip_label = if explicit_model_id.is_some() {
@@ -2018,179 +2051,184 @@ impl Component for AgentPanel {
                                     .maybe_child(media_warning_banner),
                             )
                             .child(composer_input)
-                    .child(
-                        // Bottom controls row: attach left; model + instructions + mic + send/stop grouped right.
-                        rect()
-                            .width(Size::fill())
-                            .padding(Gaps::new(2.0, 0.0, 0.0, 0.0))
-                            .direction(Direction::Horizontal)
-                            .cross_align(Alignment::center())
-                            .main_align(Alignment::SpaceBetween)
-                            .spacing(8.0)
                             .child(
+                                // Bottom controls row: attach left; model + instructions + mic + send/stop grouped right.
                                 rect()
+                                    .width(Size::fill())
+                                    .padding(Gaps::new(2.0, 0.0, 0.0, 0.0))
                                     .direction(Direction::Horizontal)
                                     .cross_align(Alignment::center())
-                                    .spacing(4.0)
-                                    .child(ComposerAttachButton {
-                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                            e.stop_propagation();
-                                            if live_hub && !static_snapshot {
-                                                pick_files_async("Attach files", true, dock_state, move |picked| {
+                                    .main_align(Alignment::SpaceBetween)
+                                    .spacing(8.0)
+                                    .child(
+                                        rect()
+                                            .direction(Direction::Horizontal)
+                                            .cross_align(Alignment::center())
+                                            .spacing(4.0)
+                                            .child(ComposerAttachButton {
+                                                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                                    e.stop_propagation();
+                                                    if live_hub && !static_snapshot {
+                                                        pick_files_async(
+                                                            "Attach files",
+                                                            true,
+                                                            dock_state,
+                                                            move |picked| {
+                                                                if let Some(mut ds) = dock_state {
+                                                                    let existing = ds.staged_attachments.peek().clone();
+                                                                    let (next_files, warn) =
+                                                                        stage_attachment_paths(&existing, &picked);
+                                                                    ds.staged_attachments.set(next_files);
+                                                                    if let Some(msg) = warn {
+                                                                        notice_text.set(Some(msg));
+                                                                    } else {
+                                                                        notice_text.set_if_modified(None);
+                                                                    }
+                                                                }
+                                                                composer_a11y_id.request_focus();
+                                                            },
+                                                        );
+                                                    } else if let Some(mut ds) = dock_state {
+                                                        let mut files = ds.staged_attachments.peek().clone();
+                                                        if files.len() >= MAX_ATTACH_FILES {
+                                                            notice_text.set(Some(format!(
+                                                                "Only {MAX_ATTACH_FILES} files go with a request."
+                                                            )));
+                                                            return;
+                                                        }
+                                                        let next_idx = files.len() + 1;
+                                                        files.push(InstructionAttachment {
+                                                            name: format!("capture-{next_idx}.png"),
+                                                            path: format!("/tmp/capture-{next_idx}.png"),
+                                                            size_bytes: 184_320,
+                                                            kind: AttachmentKind::Image,
+                                                        });
+                                                        ds.staged_attachments.set(files);
+                                                    }
+                                                }),
+                                                key: DiffKey::None,
+                                            })
+                                            .child({
+                                                let core_region = core.clone();
+                                                let tab_for_region = active_tab_id;
+                                                ComposerCaptureRegionButton {
+                                                    on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                                        e.stop_propagation();
+                                                        core_region.invoke_or_log(Command::AgentCaptureRegion {
+                                                            tab_id: tab_for_region,
+                                                        });
+                                                    }),
+                                                    key: DiffKey::None,
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        rect()
+                                            .direction(Direction::Horizontal)
+                                            .cross_align(Alignment::center())
+                                            .spacing(8.0)
+                                            .child(ComposerModelChip {
+                                                agent_id: active_agent_id.0.clone(),
+                                                model_name: model_chip_label,
+                                                effort_label: model_chip_effort,
+                                                text_only: model_text_only,
+                                                expanded: model_card_open,
+                                                max_width: (composer_avail_w - 212.0).clamp(88.0, 210.0),
+                                                on_sized: EventHandler::new(move |bounds: (f32, f32, f32, f32)| {
                                                     if let Some(mut ds) = dock_state {
-                                                        let existing = ds.staged_attachments.peek().clone();
-                                                        let (next_files, warn) =
-                                                            stage_attachment_paths(&existing, &picked);
-                                                        ds.staged_attachments.set(next_files);
-                                                        if let Some(msg) = warn {
-                                                            notice_text.set(Some(msg));
-                                                        } else {
-                                                            notice_text.set_if_modified(None);
+                                                        let next = Some(bounds);
+                                                        if *ds.model_chip_anchor.peek() != next {
+                                                            ds.model_chip_anchor.set(next);
                                                         }
                                                     }
-                                                    composer_a11y_id.request_focus();
-                                                });
-                                            } else if let Some(mut ds) = dock_state {
-                                                let mut files = ds.staged_attachments.peek().clone();
-                                                if files.len() >= MAX_ATTACH_FILES {
-                                                    notice_text.set(Some(format!(
-                                                        "Only {MAX_ATTACH_FILES} files go with a request."
-                                                    )));
-                                                    return;
-                                                }
-                                                let next_idx = files.len() + 1;
-                                                files.push(InstructionAttachment {
-                                                    name: format!("capture-{next_idx}.png"),
-                                                    path: format!("/tmp/capture-{next_idx}.png"),
-                                                    size_bytes: 184_320,
-                                                    kind: AttachmentKind::Image,
-                                                });
-                                                ds.staged_attachments.set(files);
-                                            }
-                                        }),
-                                        key: DiffKey::None,
-                                    })
-                                    .child({
-                                        let core_region = core.clone();
-                                        let tab_for_region = active_tab_id;
-                                        ComposerCaptureRegionButton {
-                                            on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                                e.stop_propagation();
-                                                core_region.invoke_or_log(Command::AgentCaptureRegion {
-                                                    tab_id: tab_for_region,
-                                                });
+                                                }),
+                                                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                                    e.stop_propagation();
+                                                    agent_picker_open.set_if_modified(false);
+                                                    others_picker_open.set_if_modified(false);
+                                                    if let Some(mut ds) = dock_state {
+                                                        let next = !*ds.model_card_open.peek();
+                                                        ds.model_card_open.set(next);
+                                                        if next {
+                                                            ds.model_card_list_view.set(false);
+                                                        }
+                                                    }
+                                                }),
+                                                key: DiffKey::None,
+                                            })
+                                            .child(ComposerInstructionsButton {
+                                                active: instructions_active,
+                                                active_count: enabled_instruction_count,
+                                                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                                    e.stop_propagation();
+                                                    agent_picker_open.set_if_modified(false);
+                                                    others_picker_open.set_if_modified(false);
+                                                    if let Some(mut ds) = dock_state {
+                                                        ds.model_card_open.set(false);
+                                                        ds.instructions_open.set(true);
+                                                    }
+                                                    core_instr.invoke_or_log(Command::AgentOpenInstructions);
+                                                }),
+                                                key: DiffKey::None,
+                                            })
+                                            .child(ComposerMicButton {
+                                                phase: dictation_phase,
+                                                hold_key_label: hold_key_display.clone(),
+                                                static_snapshot,
+                                                on_press: EventHandler::new({
+                                                    let has_agent_for_mic =
+                                                        !available_agents.is_empty() || active_conv.is_some();
+                                                    move |e: Event<PressEventData>| {
+                                                        e.stop_propagation();
+                                                        if let Some(mut d) = dictation_ui
+                                                            && has_live_dictation
+                                                        {
+                                                            let cur = composer_text.peek().clone();
+                                                            d.toggle_from_mic(has_agent_for_mic, &cur);
+                                                            composer_a11y_id.request_focus();
+                                                        } else {
+                                                            match dictation_phase {
+                                                                AgentDictationPhase::Idle => start_dictation(),
+                                                                AgentDictationPhase::Connecting => cancel_dictation(),
+                                                                AgentDictationPhase::Listening => finish_for_mic(),
+                                                                AgentDictationPhase::Finishing => {}
+                                                            }
+                                                        }
+                                                    }
+                                                }),
+                                                key: DiffKey::None,
+                                            })
+                                            .child(ComposerSendButton {
+                                                is_stop: is_stop_mode,
+                                                is_steering: is_working && has_sendable,
+                                                is_dictating: dictating_sendable,
+                                                send_after_dictation: effective_send_after_dictation,
+                                                enabled: send_enabled,
+                                                agent_accent,
+                                                static_snapshot,
+                                                on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                                    e.stop_propagation();
+                                                    if is_stop_mode {
+                                                        stop_for_btn();
+                                                    } else {
+                                                        send_for_btn();
+                                                    }
+                                                }),
+                                                key: DiffKey::None,
                                             }),
-                                            key: DiffKey::None,
-                                        }
-                                    }),
+                                    ),
                             )
                             .child(
-                                rect()
-                                    .direction(Direction::Horizontal)
-                                    .cross_align(Alignment::center())
-                                    .spacing(8.0)
-                                    .child(ComposerModelChip {
-                                        agent_id: active_agent_id.0.clone(),
-                                        model_name: model_chip_label,
-                                        effort_label: model_chip_effort,
-                                        text_only: model_text_only,
-                                        expanded: model_card_open,
-                                        max_width: (composer_avail_w - 156.0).clamp(88.0, 210.0),
-                                        on_sized: EventHandler::new(move |bounds: (f32, f32, f32, f32)| {
-                                            if let Some(mut ds) = dock_state {
-                                                let next = Some(bounds);
-                                                if *ds.model_chip_anchor.peek() != next {
-                                                    ds.model_chip_anchor.set(next);
-                                                }
-                                            }
-                                        }),
-                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                            e.stop_propagation();
-                                            agent_picker_open.set_if_modified(false);
-                                            others_picker_open.set_if_modified(false);
-                                            if let Some(mut ds) = dock_state {
-                                                let next = !*ds.model_card_open.peek();
-                                                ds.model_card_open.set(next);
-                                                if next {
-                                                    ds.model_card_list_view.set(false);
-                                                }
-                                            }
-                                        }),
-                                        key: DiffKey::None,
-                                    })
-                                    .child(ComposerInstructionsButton {
-                                        active: instructions_active,
-                                        active_count: enabled_instruction_count,
-                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                            e.stop_propagation();
-                                            agent_picker_open.set_if_modified(false);
-                                            others_picker_open.set_if_modified(false);
-                                            if let Some(mut ds) = dock_state {
-                                                ds.model_card_open.set(false);
-                                                ds.instructions_open.set(true);
-                                            }
-                                            core_instr.invoke_or_log(Command::AgentOpenInstructions);
-                                        }),
-                                        key: DiffKey::None,
-                                    })
-                                    .child(ComposerMicButton {
-                                        phase: dictation_phase,
-                                        hold_key_label: hold_key_display.clone(),
-                                        static_snapshot,
-                                        on_press: EventHandler::new({
-                                            let has_agent_for_mic =
-                                                !available_agents.is_empty() || active_conv.is_some();
-                                            move |e: Event<PressEventData>| {
-                                                e.stop_propagation();
-                                                if let Some(mut d) = dictation_ui
-                                                    && has_live_dictation
-                                                {
-                                                    let cur = composer_text.peek().clone();
-                                                    d.toggle_from_mic(has_agent_for_mic, &cur);
-                                                    composer_a11y_id.request_focus();
-                                                } else {
-                                                    match dictation_phase {
-                                                        AgentDictationPhase::Idle => start_dictation(),
-                                                        AgentDictationPhase::Connecting => cancel_dictation(),
-                                                        AgentDictationPhase::Listening => finish_for_mic(),
-                                                        AgentDictationPhase::Finishing => {}
-                                                    }
-                                                }
-                                            }
-                                        }),
-                                        key: DiffKey::None,
-                                    })
-                                    .child(ComposerSendButton {
-                                        is_stop: is_stop_mode,
-                                        is_steering: is_working && has_sendable,
-                                        is_dictating: dictating_sendable,
-                                        send_after_dictation: effective_send_after_dictation,
-                                        enabled: send_enabled,
-                                        agent_accent,
-                                        static_snapshot,
-                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
-                                            e.stop_propagation();
-                                            if is_stop_mode {
-                                                stop_for_btn();
-                                            } else {
-                                                send_for_btn();
-                                            }
-                                        }),
-                                        key: DiffKey::None,
-                                    }),
+                                rect().width(Size::fill()).padding(Gaps::new(0.0, 8.0, 0.0, 4.0)).child(
+                                    label()
+                                        .width(Size::fill())
+                                        .text(hint_text)
+                                        .font_size(11.0)
+                                        .color(theme.color(hint_role))
+                                        .max_lines(1)
+                                        .text_overflow(TextOverflow::Ellipsis),
+                                ),
                             ),
-                    )
-                    .child(
-                        rect().width(Size::fill()).padding(Gaps::new(0.0, 8.0, 0.0, 4.0)).child(
-                            label()
-                                .width(Size::fill())
-                                .text(hint_text)
-                                .font_size(11.0)
-                                .color(theme.color(hint_role))
-                                .max_lines(1)
-                                .text_overflow(TextOverflow::Ellipsis),
-                        ),
-                    ),
                     ),
             );
 
@@ -3682,10 +3720,12 @@ impl Component for AnswerMessageView {
 struct AgentChipButton {
     agent_id: String,
     agent_name: String,
+    /// What it is doing, in words.
+    state: String,
     agent_accent: Color,
     is_working: bool,
     static_snapshot: bool,
-    max_label_width: f32,
+    width: f32,
     on_press: EventHandler<Event<PressEventData>>,
     key: DiffKey,
 }
@@ -3704,85 +3744,99 @@ impl Component for AgentChipButton {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
-        let rest_alpha = if self.is_working { 58 } else { 46 };
-        let rest_bg = Color::from_argb(
-            rest_alpha,
-            self.agent_accent.r(),
-            self.agent_accent.g(),
-            self.agent_accent.b(),
-        );
-        let hover_bg = Color::from_argb(76, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
-        let press_bg = Color::from_argb(96, self.agent_accent.r(), self.agent_accent.g(), self.agent_accent.b());
-        let border_col = Color::from_argb(
-            if self.is_working { 140 } else { 97 },
-            self.agent_accent.r(),
-            self.agent_accent.g(),
-            self.agent_accent.b(),
-        );
-
-        let base_border = Border::new()
-            .width(if self.is_working { 0.85 } else { 0.5 })
-            .alignment(BorderAlignment::Inner)
-            .fill(border_col);
+        let tint = |alpha: u8| {
+            Color::from_argb(
+                alpha,
+                self.agent_accent.r(),
+                self.agent_accent.g(),
+                self.agent_accent.b(),
+            )
+        };
+        // At work it takes the agent's colour; at rest it is a plate like the rest of the head.
+        let (background, base_border) = if self.is_working {
+            (
+                fb.background(tint(58), tint(76), tint(96)),
+                Border::new()
+                    .width(1.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(tint(140)),
+            )
+        } else {
+            (
+                fb.background(
+                    plate_color(&theme, Plate::Rest),
+                    plate_color(&theme, Plate::Hover),
+                    plate_color(&theme, Plate::Open),
+                ),
+                plate_edge(&theme),
+            )
+        };
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, base_border);
         let on_press = self.on_press.clone();
-
-        let badge_el: Element = if self.is_working {
-            rect()
-                .width(Size::px(24.0))
-                .height(Size::px(24.0))
-                .center()
-                .child(
-                    AgentAvatarOrbit::working(true, self.agent_accent, 24.0)
-                        .static_snapshot(self.static_snapshot),
-                )
-                .child(agent_badge_emblem(&self.agent_id, 18.0, 11.5, 999.0, false))
-                .into_element()
-        } else {
-            agent_badge_emblem(&self.agent_id, 20.0, 13.0, 999.0, false)
-        };
+        let padding = Gaps::new(0.0, 14.0, 0.0, 5.0);
+        let badge = rect()
+            .width(Size::px(32.0))
+            .height(Size::px(32.0))
+            .center()
+            .maybe_child(self.is_working.then(|| {
+                AgentAvatarOrbit::working(true, self.agent_accent, 32.0).static_snapshot(self.static_snapshot)
+            }))
+            .child(agent_badge_emblem(
+                &self.agent_id,
+                if self.is_working { 26.0 } else { 32.0 },
+                if self.is_working { 16.0 } else { 20.0 },
+                999.0,
+                false,
+            ));
 
         KitTooltip::new("Switch agent").child(
             fb_liquid.attach(
                 rect()
                     // Lifts into glass while pressed (LiquidGlassEverywhere.md).
-                    .child(fb_liquid.lift_in(Corners::Capsule, Gaps::new(3.0, 9.0, 3.0, 5.0)))
+                    .child(fb_liquid.lift_in(Corners::Capsule, padding))
                     .a11y_id(a11y_id)
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt("Switch agent")
-                    .padding(Gaps::new(
-                        if self.is_working { 2.0 } else { 3.0 },
-                        9.0,
-                        if self.is_working { 2.0 } else { 3.0 },
-                        if self.is_working { 4.0 } else { 5.0 },
-                    ))
-                    .corner_radius(CornerRadius::new_all(999.0))
-                    .background(fb.background(rest_bg, hover_bg, press_bg))
+                    .a11y_alt(format!("Switch agent. {}: {}", self.agent_name, self.state))
+                    .width(Size::px(self.width))
+                    .height(Size::px(HEAD_CAPSULE))
+                    .padding(padding)
+                    .corner_radius(CornerRadius::new_all(HEAD_CAPSULE / 2.0))
+                    .background(background)
                     .border(border)
                     .direction(Direction::Horizontal)
+                    .content(Content::Flex)
                     .cross_align(Alignment::center())
-                    .spacing(6.0)
+                    .spacing(9.0)
                     .cursor(CursorIcon::Pointer)
                     .on_pointer_over(fb.on_pointer_over())
                     .on_pointer_out(fb.on_pointer_out())
                     .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                    .child(badge_el)
-                    .child(
-                        label()
-                            .text(self.agent_name.clone())
-                            .font_size(12.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(theme.color(ThemeRole::Text))
-                            .max_lines(1)
-                            .max_width(Size::px(self.max_label_width))
-                            .text_overflow(TextOverflow::Ellipsis),
-                    )
+                    .child(badge)
                     .child(
                         rect()
-                            .opacity(0.55)
-                            .child(chevron_down_icon(IconSize::Small, theme.color(ThemeRole::Text))),
-                    ),
+                            .width(Size::flex(1.0))
+                            .child(
+                                label()
+                                    .width(Size::fill())
+                                    .text(self.agent_name.clone())
+                                    .font_size(13.0)
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .color(theme.color(ThemeRole::Text))
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            )
+                            .child(
+                                label()
+                                    .width(Size::fill())
+                                    .text(self.state.clone())
+                                    .font_size(11.5)
+                                    .color(theme.color(ThemeRole::TextMuted))
+                                    .max_lines(1)
+                                    .text_overflow(TextOverflow::Ellipsis),
+                            ),
+                    )
+                    .child(Icon::new("choose").size(IconSize::Small).role(ThemeRole::TextMuted)),
                 Some(fb),
             ),
         )
@@ -3999,7 +4053,7 @@ impl Component for AgentSwitcherPopover {
 
         rect()
             .layer(Layer::OverlayLevel(crate::ui::theme::POPUP_OVERLAY_LEVEL))
-            .position(Position::new_absolute().top(44.0).left(10.0))
+            .position(Position::new_absolute().top(HEAD_POPOVER_TOP).left(HEAD_PAD))
             .child(
                 PopupPresence::inline(self.open).child(
                     surface_glass(14.0).child(
@@ -4349,7 +4403,7 @@ impl Component for OtherChatsPopover {
 
         rect()
             .layer(Layer::OverlayLevel(crate::ui::theme::POPUP_OVERLAY_LEVEL))
-            .position(Position::new_absolute().top(44.0).left(100.0))
+            .position(Position::new_absolute().top(HEAD_POPOVER_TOP).left(100.0))
             .child(
                 PopupPresence::inline(self.open).child(
                     surface_glass(14.0).child(
@@ -5064,7 +5118,7 @@ impl Component for ComposerCaptureRegionButton {
         let focus = use_focus(a11y_id);
 
         let bg = fb.background(
-            Color::TRANSPARENT,
+            well_color(&theme),
             theme.rgba(ThemeRole::Text).with_alpha(0.18).to_color(),
             theme.rgba(ThemeRole::Text).with_alpha(0.24).to_color(),
         );
@@ -5125,7 +5179,7 @@ impl Component for ComposerAttachButton {
         let focus = use_focus(a11y_id);
 
         let bg = fb.background(
-            Color::TRANSPARENT,
+            well_color(&theme),
             theme.rgba(ThemeRole::Text).with_alpha(0.18).to_color(),
             theme.rgba(ThemeRole::Text).with_alpha(0.24).to_color(),
         );
@@ -5194,12 +5248,12 @@ impl Component for ComposerModelChip {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
-        let expanded_bg = theme.rgba(ThemeRole::Text).with_alpha(0.11).to_color();
-        let rest_bg = if self.expanded { expanded_bg } else { Color::TRANSPARENT };
+        let expanded_bg = theme.rgba(ThemeRole::Text).with_alpha(0.18).to_color();
+        let rest_bg = if self.expanded { expanded_bg } else { well_color(&theme) };
         let bg = fb.background(
             rest_bg,
             expanded_bg,
-            theme.rgba(ThemeRole::Text).with_alpha(0.18).to_color(),
+            theme.rgba(ThemeRole::Text).with_alpha(0.24).to_color(),
         );
         let text_col = if self.expanded || fb.is_hovered() {
             theme.color(ThemeRole::Text)
@@ -5220,7 +5274,7 @@ impl Component for ComposerModelChip {
             .as_ref()
             .map_or(0.0, |eff| eff.chars().count() as f32 * 7.0 + 10.0);
         let dot_reserve = if self.text_only { 12.0 } else { 0.0 };
-        let model_max_w = (self.max_width - 39.0 - effort_reserve - dot_reserve).max(32.0);
+        let model_max_w = (self.max_width - 57.0 - effort_reserve - dot_reserve).max(32.0);
 
         KitTooltip::new(tip).child(
             fb_liquid.attach(
@@ -5268,7 +5322,8 @@ impl Component for ComposerModelChip {
                             .height(Size::px(6.0))
                             .corner_radius(CornerRadius::new_all(999.0))
                             .background(theme.color(ThemeRole::Warning))
-                    })),
+                    }))
+                    .child(Icon::new("choose").size(IconSize::Small).role(ThemeRole::TextMuted)),
                 Some(fb),
             ),
         )
@@ -5301,24 +5356,28 @@ impl Component for ComposerInstructionsButton {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
-        let accent = theme.color(ThemeRole::Accent);
-        let on_accent = match theme.scheme {
-            ResolvedScheme::Light => Color::WHITE,
-            ResolvedScheme::Dark => theme.color(ThemeRole::Ink),
-        };
-
-        // AP-12: Active ONLY when enabled_instruction_count > 0; solid accent + ink/white when active, 24%->36% at rest.
-        let (bg, icon_role) = if self.active {
-            let hover = mix_color(accent, theme.color(ThemeRole::Text), 0.15);
-            let press = mix_color(accent, Color::BLACK, 0.12);
-            (fb.background(accent, hover, press), ThemeRole::TextOnAccent)
+        // Green while any instruction is on, like every switch; a plain well while none is.
+        let vivid = use_vivid();
+        let (bg, icon_colour) = if self.active {
+            let on = vivid.on;
+            (
+                fb.background(
+                    on.to_color(),
+                    on.with_alpha(0.9).to_color(),
+                    on.with_alpha(0.8).to_color(),
+                ),
+                vivid.ink.to_color(),
+            )
         } else {
-            let rest = theme.rgba(ThemeRole::Accent).with_alpha(0.24).to_color();
-            let hover = theme.rgba(ThemeRole::Accent).with_alpha(0.36).to_color();
-            let press = theme.rgba(ThemeRole::Accent).with_alpha(0.46).to_color();
-            (fb.background(rest, hover, press), ThemeRole::Accent)
+            (
+                fb.background(
+                    well_color(&theme),
+                    theme.rgba(ThemeRole::Text).with_alpha(0.18).to_color(),
+                    theme.rgba(ThemeRole::Text).with_alpha(0.24).to_color(),
+                ),
+                theme.color(ThemeRole::Text),
+            )
         };
-        let _ = on_accent;
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let tip = if self.active_count > 0 {
             format!("Agent instructions \u{00b7} {} on", self.active_count)
@@ -5346,7 +5405,7 @@ impl Component for ComposerInstructionsButton {
                     .on_pointer_over(fb.on_pointer_over())
                     .on_pointer_out(fb.on_pointer_out())
                     .on_press(move |e: Event<PressEventData>| on_press.call(e))
-                    .child(Icon::new("sparkles").size(IconSize::Regular).role(icon_role)),
+                    .child(Icon::new("sparkles").size(IconSize::Regular).color(icon_colour)),
                 Some(fb),
             ),
         )
@@ -5419,7 +5478,7 @@ impl Component for ComposerMicButton {
                 let press_bg = theme.rgba(ThemeRole::Text).with_alpha(0.24).to_color();
                 let fg = mix_color(theme.color(ThemeRole::TextMuted), accent, fb.hover_progress());
                 (
-                    fb.background(Color::TRANSPARENT, hover_bg, press_bg),
+                    fb.background(well_color(&theme), hover_bg, press_bg),
                     fg,
                     format!("Dictate (hold {})", self.hold_key_label),
                 )

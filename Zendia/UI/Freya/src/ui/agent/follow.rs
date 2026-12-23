@@ -15,7 +15,7 @@
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{focus_ring_border, use_interactive_feedback};
-use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::{Corners, SOFT_EDGE};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -34,8 +34,8 @@ pub const JUMP_HIDE_DISTANCE: f32 = 2.0;
 pub const JUMP_DELAY: Duration = Duration::from_millis(150);
 /// Permanent foot lane height at the bottom of the conversation (`32 px`, matching `zendia.css:3293`).
 pub const FOOT_LANE: f32 = 32.0;
-/// Space kept between the top of the view and a request that glided there.
-pub const PROMPT_TOP_GAP: f32 = 12.0;
+/// Space kept between the top of the view and a request that glided there: clear of the view's soft edge.
+pub const PROMPT_TOP_GAP: f32 = SOFT_EDGE;
 
 const FRAME_MS: f32 = 1000.0 / 60.0;
 const FRAME: Duration = Duration::from_millis(16);

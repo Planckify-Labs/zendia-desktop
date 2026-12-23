@@ -166,17 +166,33 @@ not glass (glass never sits on glass, and content is never glass).
   Sticks keep their panel's colour at full strength (an agent's own colour as it is) with a glow of it and a hairline
   rim, light on dark glass and dark on light; a running agent's pulse dips only to half.
 
-## Side panel headers (2026-12-16)
+## Side panel headers (2026-12-16, regrouped 2026-12-23)
 
 The agent, Agents and web chat panels share one header button, `PanelHeaderButton` (`ui/panels/mod.rs`): a 26px
-circle, muted ink at rest, a soft wash under the pointer, the press lift, green when its popover is open. A hairline
-(`panel_header_divider`) parts a panel's own actions from its window controls. The layout switch
-(`DockLayoutControls`) is a capsule track whose chosen layout sits under a lens of green-tinted glass that glides
-between choices (`SelectionPlate::horizontal`); it turns orange while Split has fallen back. The lens and its icon
-take Zendia's green from the theme as set (`fill_roles`, the deepened tone for the icon on light glass), because inside
-glass the accent role is the glass's own ink. The pictures show the panel on its own side (`float-left`,
+circle, muted ink at rest, a soft wash under the pointer, the press lift, green when its popover is open. Buttons that
+belong together sit in one capsule (`panel_header_group`, 32px); `.alone(size)` gives a button a disc of its own, for
+Close and for starting something new.
+
+There is no line under a head. What scrolls there dissolves into the glass, as the tab list's rows do: wrap the scroll
+view in `SoftScroll` (`ui/liquid_glass/scroll_edge.rs`). Its edges reach 28px (`SOFT_EDGE`) and only while something
+is past them, so a list at rest is whole. Whatever scrolls a thing into view has to stop `SOFT_EDGE` short of the
+edge, or it lands in the fade. The web chat's page is a card instead, with the panel's own radius on its top corners
+(`ResolvedDockPanel::radius`, 26 floating, 10 docked). While an agent works, a light glides along under its head
+(`WorkingHeaderBeam`), on no line.
+
+The layout switch and the button that swaps sides (`DockLayoutControls`) are one such capsule, and the chosen layout sits under a lens of green-tinted glass that
+glides between choices (`SelectionPlate::horizontal`); it turns orange while Split has fallen back. The lens and its
+icon take Zendia's green from the theme as set (`fill_roles`, the deepened tone for the icon on light glass), because
+inside glass the accent role is the glass's own ink. The pictures show the panel on its own side (`float-left`,
 `panel-left`, `panel-beside-left` when docked left), and the side button is `swap-sides`, not an arrow that reads as
-Back. The header's right cluster is 17px wider than before, so the agent chip's label budget shrank by as much.
+Back.
+
+The agent panel's head has two rows: the agent's capsule (its logo, its name, and what it is doing in words, in the
+agent's colour while it works), a new chat and Close; under them, where else to go and how the panel sits.
+
+An agent panel with nothing in it yet shows `ui/agent/home.rs`: `AgentHero`, a card with the agents' logos overlapping,
+a title and what they do, over control tiles that start something (`PagePrompts` for the page, `StartAgentTiles` for a
+run). A floating panel's corners are 26 (`FLOAT_RADIUS`), so the tiles in it sit concentric.
 
 ## Control tiles (2026-12-22)
 
