@@ -318,7 +318,6 @@
             <span id="count"></span>
             <div id="actions">
                 <button id="delete-all" class="secondary-button">Delete all</button>
-                <button id="send-all" class="primary-button">Send all</button>
             </div>
         </header>
         <div id="reports"></div>
@@ -337,7 +336,7 @@
                     </button>
                     <span class="report-status"></span>
                     <button class="quiet-button report-delete">Delete</button>
-                    <button class="quiet-button report-send">Send</button>
+                    <button class="quiet-button report-send">Report on GitHub</button>
                 </div>
                 <div class="report-details">
                     <label class="report-note">
@@ -352,11 +351,12 @@
                     <pre class="report-text hidden"></pre>
                     <div class="report-footer">
                         <span class="report-included">
-                            Crash details, Ladybird version and the kind of system it runs on.
+                            This opens a public issue on GitHub, which needs an account there. Nothing is sent until
+                            you submit it, and you can change the text first.
                             <button class="report-show">Show report</button>
                         </span>
                         <button class="quiet-button report-delete">Delete</button>
-                        <button class="secondary-button report-send">Send</button>
+                        <button class="secondary-button report-send">Report on GitHub</button>
                     </div>
                 </div>
             </section>
@@ -368,12 +368,12 @@
             const countElement = document.querySelector("#count");
             const actionsElement = document.querySelector("#actions");
             const deleteAllButton = document.querySelector("#delete-all");
-            const sendAllButton = document.querySelector("#send-all");
             const template = document.querySelector("#report-template");
 
             // The cards outlive each update of the list, so what was typed into one or opened on it stays.
             const cards = new Map();
             const collapsedByUser = new Set();
+            const waitingForReportText = new Set();
             let groups = [];
 
             const minute = 60 * 1000;
@@ -465,14 +465,72 @@
                 });
             }
 
-            function reportsToSend(group, card) {
-                const description = card.querySelector("textarea").value;
-                const ticked = tickedWebsites(card);
-                return group.names.map((name, index) => ({
-                    name,
-                    description,
-                    includeWebsite: ticked.has(group.websiteOfEachReport[index]),
-                }));
+            const newIssueUrl = "https://github.com/Planckify-Labs/zendia-desktop/issues/new";
+
+            // Who isn't signed in to GitHub is sent to its sign-in page first, with the address of the issue encoded
+            // once more in the address of that page. It fails when that is longer than about 5,856 bytes. Keep this in
+            // step with `crash_issue` in Zendia/Libraries/BrowserCore/src/crash_reports.rs, which also names Zendia's
+            // version.
+            const maximumSignInUrlLength = 5800;
+
+            function signInUrl(issueUrl) {
+                return `https://github.com/login?${new URLSearchParams({ return_to: issueUrl })}`;
+            }
+
+            function issueTitle(text) {
+                const header = name => text.match(new RegExp(`^${name}: *(.+)$`, "m"))?.[1].trim();
+                const title = `Crash in ${header("Process") ?? "Zendia"}`;
+                const reason = [
+                    "Verification failed",
+                    "Assertion failed",
+                    "Rust panic",
+                    "Sandbox violation",
+                    "Exit code",
+                ].find(name => header(name));
+                return (reason ? `${title}: ${reason}: ${header(reason)}` : title).slice(0, 120);
+            }
+
+            function issueUrl({ text, count, description, websites }) {
+                const fullDetails = text.trimEnd();
+                const title = issueTitle(text);
+                let details = fullDetails.slice(0, maximumSignInUrlLength);
+                let note = description.trim();
+                let addresses = websites.map(website => website.slice(0, 1000));
+
+                while (true) {
+                    const isShortened =
+                        details.length < fullDetails.length ||
+                        note.length < description.trim().length ||
+                        addresses.length < websites.length;
+                    const lines = [note || "(What were you doing when this happened?)", ""];
+                    lines.push(...addresses.map(address => `Website: ${address}`));
+                    if (count > 1) lines.push(`This crash happened ${count} times.`);
+                    if (details) lines.push("", "````text", details, "````");
+                    if (isShortened) lines.push("", "(Shortened to fit.)");
+
+                    const url = `${newIssueUrl}?${new URLSearchParams({ title, body: lines.join("\n") })}`;
+                    if (signInUrl(url).length <= maximumSignInUrlLength) return url;
+
+                    // The user's own words are worth more than the last frames of a stack.
+                    if (details) details = details.slice(0, Math.max(details.lastIndexOf("\n"), 0));
+                    else if (addresses.length > 1) addresses.pop();
+                    else if (note) note = note.slice(0, Math.floor(note.length / 2));
+                    else return url;
+                }
+            }
+
+            function openIssue(group, card, text) {
+                const link = document.createElement("a");
+                link.href = issueUrl({
+                    text,
+                    count: group.names.length,
+                    description: card.querySelector("textarea").value,
+                    websites: [...tickedWebsites(card)],
+                });
+                link.target = "_blank";
+                link.rel = "noopener";
+                link.click();
+                ladybird.sendMessage("markReportsSeen", group.names);
             }
 
             function createCard(id) {
@@ -493,7 +551,8 @@
                 });
                 card.querySelectorAll(".report-send").forEach(button => {
                     button.addEventListener("click", () => {
-                        ladybird.sendMessage("sendReports", reportsToSend(group(), card));
+                        waitingForReportText.add(id);
+                        ladybird.sendMessage("showReport", group().names[0]);
                     });
                 });
                 showButton.addEventListener("click", () => {
@@ -561,7 +620,6 @@
                 actionsElement.classList.toggle("hidden", reportCount === 0);
                 emptyElement.classList.toggle("hidden", reportCount > 0);
                 deleteAllButton.disabled = allSending;
-                sendAllButton.disabled = allSending;
             }
 
             deleteAllButton.addEventListener("click", () => {
@@ -569,14 +627,6 @@
                 ladybird.sendMessage(
                     "deleteReports",
                     idle.flatMap(group => group.names)
-                );
-            });
-
-            sendAllButton.addEventListener("click", () => {
-                const idle = groups.filter(group => !group.isSending);
-                ladybird.sendMessage(
-                    "sendReports",
-                    idle.flatMap(group => reportsToSend(group, cards.get(group.id)))
                 );
             });
 
@@ -590,6 +640,11 @@
                     if (!group) return;
 
                     const card = cards.get(group.id);
+                    if (waitingForReportText.delete(group.id)) {
+                        openIssue(group, card, text);
+                        return;
+                    }
+
                     const reportText = card.querySelector(".report-text");
                     reportText.textContent = text;
                     reportText.classList.remove("hidden");

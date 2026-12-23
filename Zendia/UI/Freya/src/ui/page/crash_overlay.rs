@@ -5,7 +5,7 @@
  */
 
 //! Full-surface Liquid Glass crash overlay rendered on top of a crashed [`PageSurface`], supporting out-of-memory
-//! notices, normal tab crash recovery, and embedded crash-report review and upload.
+//! notices, normal tab crash recovery, and embedded crash-report review.
 
 use crate::ui::core_view::use_core;
 use crate::ui::devtools::{CrashReportReviewCard, GlassActionButton, GlassActionTone};
@@ -101,7 +101,7 @@ impl Component for CrashOverlay {
         let subtitle = if overlay.is_for_memory_limit {
             "Zendia unloaded this page because it exceeded the tab memory limit. Reload to try again."
         } else if overlay.report.is_some() {
-            "Something went wrong while displaying this page. You can review and send a crash report below, or reload right away."
+            "Something went wrong while displaying this page. You can report the crash below, or reload right away."
         } else {
             "Something went wrong while displaying this page. Reloading usually restores it."
         };

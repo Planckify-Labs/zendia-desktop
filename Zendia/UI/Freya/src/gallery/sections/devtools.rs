@@ -21,7 +21,7 @@ use std::sync::Arc;
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::address_bar::SearchSuggestionsState;
 use zendia_browser_core::crash_reports::{
-    ReportReviewStatus, ReportSubmissionStage, TabCrashOverlay, WebCompatReportDraft, sample_crash_report_summary,
+    ReportReviewStatus, TabCrashOverlay, WebCompatReportDraft, sample_crash_report_summary,
 };
 use zendia_browser_core::devtools::{
     sample_compositor_layers_snapshot, sample_process_snapshots, sample_tab_performance_stats,
@@ -100,11 +100,8 @@ fn sample_webcompat_draft() -> WebCompatReportDraft {
         viewport_size: (1280, 820),
         device_pixel_ratio: 1.0,
         zoom_level: 1.0,
-        page_dumps: Some("DOM tree: 142 nodes\nLayout tree: 98 boxes\n".to_string()),
-        page_dumps_loading: false,
         platform_features: Some("Linux x86_64 · Skia Vulkan · Site Isolation ON".to_string()),
         platform_features_loading: false,
-        status: ReportReviewStatus::Reviewing,
     }
 }
 
@@ -349,24 +346,6 @@ impl Component for DevToolsSection {
                     status: ReportReviewStatus::Reviewing,
                 }))
                 .into_element(),
-            "crash-sending" => rect()
-                .width(Size::fill())
-                .height(Size::px(540.0))
-                .corner_radius(CornerRadius::new_all(12.0))
-                .overflow(Overflow::Clip)
-                .child(CrashOverlay::with_overlay(TabCrashOverlay {
-                    active: true,
-                    failed_url: "https://example.org/broken-layout".to_string(),
-                    is_for_memory_limit: false,
-                    crash_report_name: Some("2026-12-07T04-55-12Z-WebContent-abc123.txt".to_string()),
-                    crash_report_website: Some("https://example.org/broken-layout".to_string()),
-                    report: Some(sample_crash_report_summary()),
-                    status: ReportReviewStatus::Sending {
-                        stage: ReportSubmissionStage::SolvingProof,
-                        request_id: Some(7),
-                    },
-                }))
-                .into_element(),
             "crash-sent" => rect()
                 .width(Size::fill())
                 .height(Size::px(540.0))
@@ -379,9 +358,7 @@ impl Component for DevToolsSection {
                     crash_report_name: Some("2026-12-07T04-55-12Z-WebContent-abc123.txt".to_string()),
                     crash_report_website: Some("https://example.org/broken-layout".to_string()),
                     report: Some(sample_crash_report_summary()),
-                    status: ReportReviewStatus::Sent {
-                        receipt: "RPT-2026-0042".to_string(),
-                    },
+                    status: ReportReviewStatus::Sent,
                 }))
                 .into_element(),
             "crash-reports-modal" => demo_card(

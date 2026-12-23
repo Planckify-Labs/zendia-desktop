@@ -761,6 +761,15 @@ Sync origins (`accounts.firefox.com`, `api.accounts.firefox.com`, `oauth.account
 - `Libraries/LibWeb/Bindings/Rust/src/html/worker_navigator.rs`
 - `Tests/LibWebCommon/TestSiteCompatibility.cpp`
 
+### Crash reports go to Zendia
+
+`about:crashes` opens a filled-in issue on Zendia's GitHub for a report, and marks the report as seen, in place of
+posting it to Ladybird's report server. "Send all" is gone, because each crash is an issue of its own.
+
+- `Base/res/ladybird/about-pages/crashes.html`
+- `Libraries/LibWebView/WebUI/CrashReportsUI.cpp`
+- `Libraries/LibWebView/WebUI/CrashReportsUI.h`
+
 ### Font rules of style sheets
 
 Inserting or removing a CSS rule reads the document's font rules again only when the rule is, or holds, an

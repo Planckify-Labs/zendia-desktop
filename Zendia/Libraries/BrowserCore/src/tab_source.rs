@@ -405,28 +405,7 @@ pub trait TabSource: Send + Sync {
     ) -> CommandResult {
         Ok(())
     }
-    fn submit_crash_report(
-        &self,
-        _tab_id: Option<TabId>,
-        _file_path: &std::path::Path,
-        _description: &str,
-        _website: Option<&str>,
-    ) -> CommandResult {
-        Ok(())
-    }
-    fn cancel_report_submission(&self, _tab_id: Option<TabId>) -> CommandResult {
-        Ok(())
-    }
     fn request_website_issue_report(&self, _tab_id: TabId) -> CommandResult {
-        Ok(())
-    }
-    fn submit_webcompat_report(
-        &self,
-        _tab_id: TabId,
-        _website: &str,
-        _description: &str,
-        _diagnostics: &str,
-    ) -> CommandResult {
         Ok(())
     }
     /// Dispatches a media session control (`play/pause`, `seek`, `previous`, `next`, `dismiss`, `mute`, `pip`)

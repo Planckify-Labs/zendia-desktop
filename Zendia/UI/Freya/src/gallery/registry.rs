@@ -2102,14 +2102,9 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "Crash overlay with embedded CrashReportReview form, URL checkbox, and full report viewer.",
             },
             GalleryStateSpec {
-                id: "crash-sending",
-                label: "Crash Sending",
-                description: "Crash report review in the SolvingProof progress stage with Cancel button.",
-            },
-            GalleryStateSpec {
                 id: "crash-sent",
                 label: "Crash Sent",
-                description: "Crash report review showing confirmation receipt ID and primary Reload page button.",
+                description: "Crash report review once its GitHub issue is open, with a primary Reload page button.",
             },
             GalleryStateSpec {
                 id: "crash-reports-modal",

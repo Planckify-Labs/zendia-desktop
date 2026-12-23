@@ -5,7 +5,7 @@
  */
 
 //! Hub IPC bridge for Developer Tools, Task Manager, Tab Performance Monitor, Compositor Layers,
-//! Crash Reports & WebCompat uploads (`post_report`), Undo/Redo, Copy Link to Highlight,
+//! Crash Reports & website issue drafts, Undo/Redo, Copy Link to Highlight,
 //! Content Blocking snapshots, and Remote Search Suggestions.
 
 use super::HubTabAdapter;
@@ -14,16 +14,12 @@ use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use libipc_rust::wire::{ByteString, Utf8String};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::address_bar::{SearchEngine, parse_opensearch_suggestions};
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
-use zendia_browser_core::crash_reports::{
-    CrashReason, ReportReviewStatus, ReportSubmissionStage, mark_crash_report_seen, prepare_report_submission,
-    reports_endpoint, solve_proof_of_work,
-};
+use zendia_browser_core::crash_reports::CrashReason;
 use zendia_browser_core::devtools::{
     CompositorLayer, CompositorLayerNode, CompositorLayersSnapshot, CompositorTileHighlight, DebugDumpKind,
     DiscardBlockers, NavigatorCompatMode, PreferredContrast, PreferredMotion, ProcessFrameSnapshot, ProcessPageKind,
@@ -50,28 +46,6 @@ struct PendingSuggestion {
 #[derive(Clone, Debug)]
 enum PendingDumpTarget {
     DebugDump { title: String },
-    WebCompat { tab_id: TabId },
-}
-
-#[derive(Clone)]
-struct PendingReportJob {
-    tab_id: Option<TabId>,
-    is_webcompat: bool,
-    crash_report_path: Option<PathBuf>,
-    kind: &'static str,
-    description: String,
-    website: Option<String>,
-    diagnostics_filename: String,
-    diagnostics_text: String,
-    submission_id: String,
-    stage: ReportJobStage,
-    cancel: Arc<AtomicBool>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReportJobStage {
-    Challenge,
-    Upload,
 }
 
 #[derive(Default)]
@@ -80,15 +54,13 @@ struct UiCpuSample {
     sampled_at: Option<std::time::Instant>,
 }
 
-/// Per-adapter mutable runtime state for DevTools, suggestions, dumps, and report uploads.
+/// Per-adapter mutable runtime state for DevTools, suggestions and dumps.
 #[derive(Default)]
 pub(super) struct DevToolsBridgeState {
     pub crash_state: HashMap<u64, CachedCrashState>,
     pending_suggestions: HashMap<u64, PendingSuggestion>,
     pending_dumps: HashMap<u64, PendingDumpTarget>,
     pending_platform_features: HashMap<u64, TabId>,
-    pending_reports: HashMap<u64, PendingReportJob>,
-    active_report_cancels: HashMap<Option<TabId>, (u64, Arc<AtomicBool>)>,
     ui_cpu_sample: UiCpuSample,
     /// Actual TCP port Hub's `LibDevTools::DevToolsServer` is currently listening on, if active.
     pub hub_devtools_port: Option<u16>,
@@ -350,15 +322,6 @@ fn convert_compositor_layers(desc: Compositing_CompositorLayersDescription) -> C
     }
 }
 
-fn generate_submission_id() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    format!("{nanos:024x}{pid:08x}")
-}
-
 impl HubTabAdapter {
     pub(super) fn sync_view_state_devtools(&self, view_id: u64, state: &Hub_ViewState) {
         let tab_id = self.tab_id_for_view(view_id);
@@ -554,9 +517,6 @@ impl HubTabAdapter {
             .and_then(|s| s.as_str().ok().map(str::to_string))
             .unwrap_or_default();
         match target {
-            Some(PendingDumpTarget::WebCompat { tab_id }) => {
-                self.core.feed_webcompat_diagnostics(tab_id, Some(text), None);
-            }
             Some(PendingDumpTarget::DebugDump { title }) => {
                 self.core.feed_page_dump(title.clone(), text.clone());
                 let bytes = text.len();
@@ -578,7 +538,7 @@ impl HubTabAdapter {
         };
         if let Some(tab_id) = tab_id {
             let text = String::from_utf8_lossy(&description.0).into_owned();
-            self.core.feed_webcompat_diagnostics(tab_id, None, Some(text));
+            self.core.feed_webcompat_platform_features(tab_id, text);
         }
     }
 
@@ -602,183 +562,6 @@ impl HubTabAdapter {
             let items = parse_opensearch_suggestions(&body.0, &sug.query);
             self.core
                 .feed_search_suggestions(request_id, &sug.engine_name, &sug.query, items);
-            return;
-        }
-
-        let report = {
-            let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());
-            dt.pending_reports.remove(&request_id)
-        };
-        if let Some(job) = report {
-            self.handle_report_request_finished(job, had_network_error, response_code, body.0);
-        }
-    }
-
-    fn handle_report_request_finished(
-        self: &Arc<Self>,
-        job: PendingReportJob,
-        had_network_error: bool,
-        response_code: Option<u32>,
-        body: Vec<u8>,
-    ) {
-        if job.cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        let code = response_code.unwrap_or(0);
-        if had_network_error || !(200..300).contains(&code) {
-            let msg = if had_network_error {
-                "Network error while contacting report server".to_string()
-            } else {
-                let snippet = String::from_utf8_lossy(&body);
-                let snippet = snippet.trim();
-                if snippet.is_empty() {
-                    format!("Report server returned HTTP {code}")
-                } else {
-                    format!(
-                        "Report server returned HTTP {code}: {}",
-                        &snippet[..snippet.len().min(160)]
-                    )
-                }
-            };
-            self.core.feed_report_submission_status(
-                job.tab_id,
-                job.is_webcompat,
-                ReportReviewStatus::Failed { message: msg },
-            );
-            return;
-        }
-
-        match job.stage {
-            ReportJobStage::Challenge => {
-                let parsed: serde_json::Value = match serde_json::from_slice(&body) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        self.core.feed_report_submission_status(
-                            job.tab_id,
-                            job.is_webcompat,
-                            ReportReviewStatus::Failed {
-                                message: format!("Invalid challenge response: {err}"),
-                            },
-                        );
-                        return;
-                    }
-                };
-                let challenge_id = parsed
-                    .get("challenge_id")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let seed = parsed
-                    .get("seed")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let difficulty = parsed
-                    .get("difficulty")
-                    .or_else(|| parsed.get("expected_work"))
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                if challenge_id.is_empty() || seed.is_empty() {
-                    self.core.feed_report_submission_status(
-                        job.tab_id,
-                        job.is_webcompat,
-                        ReportReviewStatus::Failed {
-                            message: "Challenge response missing required fields".to_string(),
-                        },
-                    );
-                    return;
-                }
-
-                self.core.feed_report_submission_status(
-                    job.tab_id,
-                    job.is_webcompat,
-                    ReportReviewStatus::Sending {
-                        stage: ReportSubmissionStage::SolvingProof,
-                        request_id: None,
-                    },
-                );
-
-                let adapter = Arc::clone(self);
-                std::thread::spawn(move || {
-                    let prepared = prepare_report_submission(
-                        &job.submission_id,
-                        job.kind,
-                        &job.description,
-                        job.website.as_deref(),
-                        &job.diagnostics_filename,
-                        &job.diagnostics_text,
-                    );
-                    let Some(nonce) = solve_proof_of_work(&seed, difficulty, &job.cancel) else {
-                        return;
-                    };
-                    if job.cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let req_id = adapter.next_request_id.fetch_add(1, Ordering::Relaxed);
-                    let mut next_job = job.clone();
-                    next_job.stage = ReportJobStage::Upload;
-                    {
-                        let mut dt = adapter.devtools.lock().unwrap_or_else(|e| e.into_inner());
-                        dt.pending_reports.insert(req_id, next_job);
-                        dt.active_report_cancels
-                            .insert(job.tab_id, (req_id, Arc::clone(&job.cancel)));
-                    }
-                    adapter.core.feed_report_submission_status(
-                        job.tab_id,
-                        job.is_webcompat,
-                        ReportReviewStatus::Sending {
-                            stage: ReportSubmissionStage::Sending,
-                            request_id: Some(req_id),
-                        },
-                    );
-                    let url = URL_URL::from_serialization(format!("{}/v1/reports", reports_endpoint()));
-                    let headers = vec![
-                        HTTP_Header {
-                            name: ByteString(b"Content-Type".to_vec()),
-                            value: ByteString(prepared.content_type.into_bytes()),
-                        },
-                        HTTP_Header {
-                            name: ByteString(b"X-Challenge-Id".to_vec()),
-                            value: ByteString(challenge_id.into_bytes()),
-                        },
-                        HTTP_Header {
-                            name: ByteString(b"X-Challenge-Nonce".to_vec()),
-                            value: ByteString(nonce.to_string().into_bytes()),
-                        },
-                        HTTP_Header {
-                            name: ByteString(b"X-Manifest-Digest".to_vec()),
-                            value: ByteString(prepared.manifest_digest.into_bytes()),
-                        },
-                    ];
-                    hub::connection().post_or_log(server::PostReport {
-                        request_id: req_id,
-                        url,
-                        headers,
-                        body: ByteString(prepared.multipart_body),
-                    });
-                });
-            }
-            ReportJobStage::Upload => {
-                if let Some(path) = job.crash_report_path.as_deref()
-                    && let (Some(dir), Some(fname)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
-                {
-                    let _ = mark_crash_report_seen(dir, fname);
-                }
-                let receipt = serde_json::from_slice::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("report_id")
-                            .or_else(|| v.get("id"))
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .unwrap_or_else(|| "Report submitted".to_string());
-                self.core.feed_report_submission_status(
-                    job.tab_id,
-                    job.is_webcompat,
-                    ReportReviewStatus::Sent { receipt },
-                );
-            }
         }
     }
 
@@ -1225,134 +1008,6 @@ impl HubTabAdapter {
         Ok(())
     }
 
-    pub(super) fn do_submit_crash_report(
-        &self,
-        tab_id: Option<TabId>,
-        file_path: &Path,
-        description: &str,
-        website: Option<&str>,
-    ) -> CommandResult {
-        let raw_text = std::fs::read_to_string(file_path).map_err(|err| {
-            CommandError::Failed(format!("Could not read crash report {}: {err}", file_path.display()))
-        })?;
-        let filename = file_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("crash-report.txt")
-            .to_string();
-        self.start_report_submission(
-            tab_id,
-            false,
-            Some(file_path.to_path_buf()),
-            "crash",
-            description,
-            website,
-            filename,
-            raw_text,
-        )
-    }
-
-    pub(super) fn do_submit_webcompat_report(
-        &self,
-        tab_id: TabId,
-        website: &str,
-        description: &str,
-        diagnostics: &str,
-    ) -> CommandResult {
-        self.start_report_submission(
-            Some(tab_id),
-            true,
-            None,
-            "web_compat",
-            description,
-            Some(website),
-            "web-compat-diagnostics.txt".to_string(),
-            diagnostics.to_string(),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn start_report_submission(
-        &self,
-        tab_id: Option<TabId>,
-        is_webcompat: bool,
-        crash_report_path: Option<PathBuf>,
-        kind: &'static str,
-        description: &str,
-        website: Option<&str>,
-        diagnostics_filename: String,
-        diagnostics_text: String,
-    ) -> CommandResult {
-        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-        let submission_id = generate_submission_id();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let job = PendingReportJob {
-            tab_id,
-            is_webcompat,
-            crash_report_path,
-            kind,
-            description: description.to_string(),
-            website: website.map(str::to_string),
-            diagnostics_filename,
-            diagnostics_text,
-            submission_id: submission_id.clone(),
-            stage: ReportJobStage::Challenge,
-            cancel: Arc::clone(&cancel),
-        };
-        {
-            let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((prev_id, prev_cancel)) = dt.active_report_cancels.remove(&tab_id) {
-                prev_cancel.store(true, Ordering::Relaxed);
-                dt.pending_reports.remove(&prev_id);
-                hub::connection().post_or_log(server::StopRequest { request_id: prev_id });
-            }
-            dt.pending_reports.insert(request_id, job);
-            dt.active_report_cancels.insert(tab_id, (request_id, cancel));
-        }
-
-        self.core.feed_report_submission_status(
-            tab_id,
-            is_webcompat,
-            ReportReviewStatus::Sending {
-                stage: ReportSubmissionStage::RequestingChallenge,
-                request_id: Some(request_id),
-            },
-        );
-
-        let challenge_body = serde_json::json!({
-            "protocol": 1,
-            "kind": kind,
-            "submission_id": submission_id,
-        })
-        .to_string();
-        let url = URL_URL::from_serialization(format!("{}/v1/challenges", reports_endpoint()));
-        hub::connection().post_or_log(server::PostReport {
-            request_id,
-            url,
-            headers: vec![HTTP_Header {
-                name: ByteString(b"Content-Type".to_vec()),
-                value: ByteString(b"application/json".to_vec()),
-            }],
-            body: ByteString(challenge_body.into_bytes()),
-        });
-        Ok(())
-    }
-
-    pub(super) fn do_cancel_report_submission(&self, tab_id: Option<TabId>) -> CommandResult {
-        let prev = {
-            let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());
-            dt.active_report_cancels.remove(&tab_id)
-        };
-        if let Some((req_id, cancel)) = prev {
-            cancel.store(true, Ordering::Relaxed);
-            let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());
-            dt.pending_reports.remove(&req_id);
-            drop(dt);
-            hub::connection().post_or_log(server::StopRequest { request_id: req_id });
-        }
-        Ok(())
-    }
-
     pub(super) fn do_request_website_issue_report(&self, tab_id: TabId) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "page.report_issue")?;
         if let Ok(desc) = hub::connection().send_sync(server::ViewPageDescription { view_id }) {
@@ -1367,18 +1022,11 @@ impl HubTabAdapter {
                 desc.zoom_level,
             );
         }
-        let dumps_req_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let features_req_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut dt = self.devtools.lock().unwrap_or_else(|e| e.into_inner());
-            dt.pending_dumps
-                .insert(dumps_req_id, PendingDumpTarget::WebCompat { tab_id });
             dt.pending_platform_features.insert(features_req_id, tab_id);
         }
-        hub::connection().post_or_log(server::ViewRequestPageDumps {
-            view_id,
-            request_id: dumps_req_id,
-        });
         hub::connection().post_or_log(server::RequestPlatformFeaturesDescription {
             request_id: features_req_id,
         });

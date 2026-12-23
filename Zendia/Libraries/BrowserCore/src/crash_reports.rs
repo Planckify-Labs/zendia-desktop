@@ -4,20 +4,13 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Crash overlays, on-disk crash report store (compatible with upstream `CrashReportStore`), report review and
-//! submission protocol (SHA-256 proof of work + multipart upload via the Hub's `post_report`), and website issue
-//! report drafts (`WebCompatReportReview`).
+//! Crash overlays, on-disk crash report store (compatible with upstream `CrashReportStore`), website issue
+//! report drafts (`WebCompatReportReview`), and the GitHub issues that both are reported in.
 
 use crate::model::TabId;
-use sha2::{Digest, Sha256};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Default upstream Ladybird reports endpoint (overridable via `LADYBIRD_REPORTS_ENDPOINT`).
-pub const DEFAULT_REPORTS_ENDPOINT: &str = "https://reports.app.ladybird.org";
-/// Maximum user-entered description length in bytes (matches upstream `CrashReportReviewWidget.cpp`).
-pub const MAX_REPORT_DESCRIPTION_BYTES: usize = 16_384;
 /// Maximum website URL length included in a crash report (matches upstream `CrashReportStore.cpp`).
 pub const MAX_REPORT_URL_BYTES: usize = 4_096;
 /// Maximum crash report `.txt` size read from disk (`1 MiB`).
@@ -38,15 +31,6 @@ const VALID_PROCESS_NAMES: &[&str] = &[
     "Compositor",
 ];
 
-/// Returns the active report server base URL (`LADYBIRD_REPORTS_ENDPOINT` or upstream default).
-pub fn reports_endpoint() -> String {
-    std::env::var("LADYBIRD_REPORTS_ENDPOINT")
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_REPORTS_ENDPOINT.to_string())
-}
-
 /// Reason a tab's WebContent process crashed (`WebView::ViewImplementation::WebContentCrashReason`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CrashReason {
@@ -56,50 +40,13 @@ pub enum CrashReason {
     ExceededMemoryLimit,
 }
 
-/// Progress stages during crash or web-compat report submission (`ReportReview.cpp:224-239`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ReportSubmissionStage {
-    Preparing,
-    RequestingChallenge,
-    SolvingProof,
-    Sending,
-    Sent,
-}
-
-impl ReportSubmissionStage {
-    pub fn progress_percent(self) -> u8 {
-        match self {
-            Self::Preparing => 15,
-            Self::RequestingChallenge => 40,
-            Self::SolvingProof => 65,
-            Self::Sending => 85,
-            Self::Sent => 100,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Preparing => "Preparing report…",
-            Self::RequestingChallenge => "Connecting to report server…",
-            Self::SolvingProof => "Preparing submission…",
-            Self::Sending => "Sending report…",
-            Self::Sent => "Report sent",
-        }
-    }
-}
-
-/// Review and submission status for a crash report or website issue report.
+/// How far the review of a crash report is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ReportReviewStatus {
     #[default]
     Reviewing,
-    Sending {
-        stage: ReportSubmissionStage,
-        request_id: Option<u64>,
-    },
-    Sent {
-        receipt: String,
-    },
+    /// The issue is open in a tab. Whether the user submits it there is not known.
+    Sent,
     NotSent,
     Failed {
         message: String,
@@ -146,11 +93,8 @@ pub struct WebCompatReportDraft {
     pub viewport_size: (i32, i32),
     pub device_pixel_ratio: f64,
     pub zoom_level: f64,
-    pub page_dumps: Option<String>,
-    pub page_dumps_loading: bool,
     pub platform_features: Option<String>,
     pub platform_features_loading: bool,
-    pub status: ReportReviewStatus,
 }
 
 impl Default for WebCompatReportDraft {
@@ -162,11 +106,8 @@ impl Default for WebCompatReportDraft {
             viewport_size: (0, 0),
             device_pixel_ratio: 1.0,
             zoom_level: 1.0,
-            page_dumps: None,
-            page_dumps_loading: false,
             platform_features: None,
             platform_features_loading: false,
-            status: ReportReviewStatus::Reviewing,
         }
     }
 }
@@ -215,6 +156,15 @@ pub fn parse_crash_report_filename(name: &str) -> Option<(String, String)> {
     Some((timestamp.to_string(), process_name.to_string()))
 }
 
+/// The fields of a crash report that say why it crashed. A report shows the first of them that it has.
+const CRASH_REASON_LABELS: [&str; 5] = [
+    "Verification failed",
+    "Assertion failed",
+    "Rust panic",
+    "Sandbox violation",
+    "Exit code",
+];
+
 /// Parses structured summary fields from raw crash report text in upstream `CrashReportReviewWidget.cpp` order.
 pub fn parse_crash_report_fields(raw_text: &str) -> (String, String, Vec<CrashReportField>) {
     let mut header_map: Vec<(&str, &str)> = Vec::new();
@@ -245,13 +195,7 @@ pub fn parse_crash_report_fields(raw_text: &str) -> (String, String, Vec<CrashRe
             value: crashed_at.clone(),
         });
     }
-    for failure_key in [
-        "Verification failed",
-        "Assertion failed",
-        "Rust panic",
-        "Sandbox violation",
-        "Exit code",
-    ] {
+    for failure_key in CRASH_REASON_LABELS {
         if let Some(val) = get(failure_key) {
             fields.push(CrashReportField {
                 label: failure_key.to_string(),
@@ -366,89 +310,128 @@ pub fn delete_crash_report(dir: &Path, name: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Computes lowercase hex SHA-256 digest of `bytes`.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
+/// Where people report crashes and broken websites. Issues are public.
+pub const NEW_ISSUE_URL: &str = "https://github.com/Planckify-Labs/zendia-desktop/issues/new";
+/// Who isn't signed in to GitHub is sent to its sign-in page first, with the address of the issue encoded once more
+/// in the address of that page. It answered one of 5,856 bytes and failed at 7,143 (2026-12-23), so this is what
+/// limits an issue.
+const MAX_SIGN_IN_URL_BYTES: usize = 5_800;
+/// The longest website address that is filled in.
+const MAX_ISSUE_WEBSITE_BYTES: usize = 1_000;
+/// The longest title that is filled in.
+const MAX_ISSUE_TITLE_BYTES: usize = 120;
 
-/// Solves Ladybird's `sha256-seed-nonce-le-v1` proof-of-work challenge (`Libraries/LibWebView/ReportSubmission.cpp`).
-pub fn solve_proof_of_work(token: &str, expected_work: u64, cancel: &AtomicBool) -> Option<u64> {
-    if expected_work == 0 {
-        return Some(0);
-    }
-    let threshold = u64::MAX / expected_work;
-    let seed = Sha256::digest(token.as_bytes());
-    let mut buf = [0u8; 40];
-    buf[..32].copy_from_slice(&seed);
-    let mut nonce: u64 = 0;
-    loop {
-        if nonce & 0x3FFF == 0 && cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        buf[32..40].copy_from_slice(&nonce.to_le_bytes());
-        let hash = Sha256::digest(buf);
-        let value = u64::from_be_bytes([hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7]]);
-        if value <= threshold {
-            return Some(nonce);
-        }
-        nonce = nonce.checked_add(1)?;
-    }
-}
-
-/// Prepared multipart report payload ready for the challenge + upload steps of `post_report`.
+/// The address of a GitHub issue that is filled in and not submitted yet: the user reads it there and submits it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreparedReportSubmission {
-    pub manifest_digest: String,
-    pub content_type: String,
-    pub multipart_body: Vec<u8>,
+pub struct IssueDraft {
+    pub url: String,
+    /// The end of the details or of the description was left out, so that the address is not too long.
+    pub shortened: bool,
 }
 
-/// Formats `webcompat-diagnostics.txt` matching upstream `Libraries/LibWebView/WebCompatReport.cpp`.
-pub fn format_webcompat_diagnostics(
-    draft: &WebCompatReportDraft,
-    description: &str,
-    include_page_dumps: bool,
-    include_platform_features: bool,
-) -> String {
-    let mut out = String::new();
-    out.push_str("Ladybird web compatibility report, format 1\n");
-    out.push_str(&format!("URL: {}\n", draft.url));
-    if !draft.user_agent.is_empty() {
-        out.push_str(&format!("User-Agent: {}\n", draft.user_agent));
+/// The issue for a crash.
+pub fn crash_issue(report: &CrashReportSummary, description: &str, website: Option<&str>) -> IssueDraft {
+    let reason = report
+        .fields
+        .iter()
+        .find(|field| CRASH_REASON_LABELS.contains(&field.label.as_str()))
+        .map(|field| format!("{}: {}", field.label, field.value));
+    let title = match reason {
+        Some(reason) => format!("Crash in {}: {reason}", report.process_name),
+        None => format!("Crash in {}", report.process_name),
+    };
+    issue_draft(&title, description, website, &report.raw_text)
+}
+
+/// The issue for a website that doesn't work. It has nothing of what the page itself holds, because that can be private
+/// and issues are public.
+pub fn website_issue(draft: &WebCompatReportDraft, description: &str, website: &str) -> IssueDraft {
+    let host = url::Url::parse(website)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "a website".to_string());
+    let details = website_details(draft);
+    issue_draft(&format!("Problem on {host}"), description, Some(website), &details)
+}
+
+fn issue_draft(title: &str, description: &str, website: Option<&str>, details: &str) -> IssueDraft {
+    let title = truncate_utf8_bytes(title, MAX_ISSUE_TITLE_BYTES);
+    let website = website.map(|url| truncate_utf8_bytes(url, MAX_ISSUE_WEBSITE_BYTES));
+    let full_description = description.trim();
+    let full_details = details.trim_end();
+    // Nothing gets shorter by being encoded, so what is longer than the whole address can go at once.
+    let mut description = truncate_utf8_bytes(full_description, MAX_SIGN_IN_URL_BYTES);
+    let mut details = truncate_utf8_bytes(full_details, MAX_SIGN_IN_URL_BYTES);
+    loop {
+        let shortened = description.len() < full_description.len() || details.len() < full_details.len();
+        let url = issue_url(title, &issue_body(description, website, details, shortened));
+        if sign_in_url(&url).len() <= MAX_SIGN_IN_URL_BYTES || (details.is_empty() && description.is_empty()) {
+            return IssueDraft { url, shortened };
+        }
+        // The user's own words are worth more than the last frames of a stack.
+        if details.is_empty() {
+            description = truncate_utf8_bytes(description, description.len() / 2);
+        } else {
+            details = details.rsplit_once('\n').map_or("", |(before, _)| before);
+        }
     }
-    out.push_str(&format!(
+}
+
+fn issue_body(description: &str, website: Option<&str>, details: &str, shortened: bool) -> String {
+    let mut body = String::new();
+    body.push_str(if description.is_empty() {
+        "(What were you doing when this happened?)"
+    } else {
+        description
+    });
+    body.push_str("\n\n");
+    if let Some(website) = website {
+        body.push_str(&format!("Website: {website}\n"));
+    }
+    body.push_str(&format!(
+        "Zendia {} on {} ({})\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    if !details.is_empty() {
+        body.push_str(&format!("\n````text\n{details}\n````\n"));
+    }
+    if shortened {
+        body.push_str("\n(Shortened to fit.)\n");
+    }
+    body
+}
+
+fn issue_url(title: &str, body: &str) -> String {
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("title", title)
+        .append_pair("body", body)
+        .finish();
+    format!("{NEW_ISSUE_URL}?{query}")
+}
+
+/// Where GitHub sends someone who opens `issue_url` and isn't signed in.
+fn sign_in_url(issue_url: &str) -> String {
+    let return_to: String = url::form_urlencoded::byte_serialize(issue_url.as_bytes()).collect();
+    format!("https://github.com/login?return_to={return_to}")
+}
+
+fn website_details(draft: &WebCompatReportDraft) -> String {
+    let mut details = String::new();
+    if !draft.user_agent.is_empty() {
+        details.push_str(&format!("User-Agent: {}\n", draft.user_agent));
+    }
+    details.push_str(&format!(
         "Viewport: {}x{} (dpr {:.2}, zoom {:.2})\n",
         draft.viewport_size.0, draft.viewport_size.1, draft.device_pixel_ratio, draft.zoom_level
     ));
-    if !description.trim().is_empty() {
-        out.push_str("\nDescription:\n");
-        out.push_str(description.trim());
-        out.push('\n');
-    }
-    if include_platform_features
-        && let Some(features) = draft.platform_features.as_deref()
+    if let Some(features) = draft.platform_features.as_deref()
         && !features.trim().is_empty()
     {
-        out.push_str("\nPlatform features:\n");
-        out.push_str(features.trim());
-        out.push('\n');
+        details.push_str(&format!("\nPlatform features:\n{}\n", features.trim()));
     }
-    if include_page_dumps
-        && let Some(dumps) = draft.page_dumps.as_deref()
-        && !dumps.trim().is_empty()
-    {
-        out.push_str("\nPage dumps:\n");
-        let capped = truncate_utf8_bytes(dumps, 8 * 1024 * 1024);
-        out.push_str(capped);
-        out.push('\n');
-    }
-    out
+    details
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
@@ -460,74 +443,6 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &s[..end]
-}
-
-/// Builds the manifest JSON, SHA-256 manifest digest, and `multipart/form-data` body for either a crash report
-/// (`kind = "crash"`) or a website issue report (`kind = "web_compat"`).
-pub fn prepare_report_submission(
-    submission_id: &str,
-    kind: &str,
-    description: &str,
-    website_url: Option<&str>,
-    diagnostics_filename: &str,
-    diagnostics_text: &str,
-) -> PreparedReportSubmission {
-    let desc_trimmed = truncate_utf8_bytes(description.trim(), MAX_REPORT_DESCRIPTION_BYTES);
-    let diag_bytes = diagnostics_text.as_bytes();
-    let diag_sha = sha256_hex(diag_bytes);
-
-    let mut fields = serde_json::Map::new();
-    if !desc_trimmed.is_empty() {
-        fields.insert(
-            "description".to_string(),
-            serde_json::Value::String(desc_trimmed.to_string()),
-        );
-    }
-    if let Some(url) = website_url.and_then(validate_report_url) {
-        fields.insert("url".to_string(), serde_json::Value::String(url));
-    }
-
-    let manifest = serde_json::json!({
-        "protocol": 1,
-        "submission_id": submission_id,
-        "kind": kind,
-        "fields": fields,
-        "attachments": [
-            {
-                "name": "diagnostics",
-                "filename": diagnostics_filename,
-                "content_type": "text/plain; charset=utf-8",
-                "size": diag_bytes.len(),
-                "sha256": diag_sha,
-            }
-        ]
-    });
-    let manifest_json = serde_json::to_string(&manifest).unwrap_or_else(|_| "{}".to_string());
-    let manifest_digest = sha256_hex(manifest_json.as_bytes());
-
-    let boundary = format!("ladybird-{submission_id}");
-    let mut body = Vec::with_capacity(manifest_json.len() + diag_bytes.len() + 256);
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(b"Content-Disposition: form-data; name=\"manifest\"; filename=\"manifest.json\"\r\n");
-    body.extend_from_slice(b"Content-Type: application/json\r\n\r\n");
-    body.extend_from_slice(manifest_json.as_bytes());
-    body.extend_from_slice(b"\r\n");
-
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        format!("Content-Disposition: form-data; name=\"diagnostics\"; filename=\"{diagnostics_filename}\"\r\n")
-            .as_bytes(),
-    );
-    body.extend_from_slice(b"Content-Type: text/plain; charset=utf-8\r\n\r\n");
-    body.extend_from_slice(diag_bytes);
-    body.extend_from_slice(b"\r\n");
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-
-    PreparedReportSubmission {
-        manifest_digest,
-        content_type: format!("multipart/form-data; boundary={boundary}"),
-        multipart_body: body,
-    }
 }
 
 /// Sample crash report summary used ONLY by gallery fixtures.
@@ -622,32 +537,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn solves_pow_and_builds_multipart_submission() {
-        let cancel = AtomicBool::new(false);
-        let nonce = solve_proof_of_work("test-token", 16, &cancel).expect("PoW solves");
-        // Verify solution independently.
-        let seed = Sha256::digest(b"test-token");
-        let mut buf = [0u8; 40];
-        buf[..32].copy_from_slice(&seed);
-        buf[32..40].copy_from_slice(&nonce.to_le_bytes());
-        let hash = Sha256::digest(buf);
-        let val = u64::from_be_bytes([hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7]]);
-        assert!(val <= u64::MAX / 16);
+    fn filled_in(draft: &IssueDraft) -> (String, String) {
+        let url = url::Url::parse(&draft.url).expect("an address");
+        assert!(draft.url.starts_with(NEW_ISSUE_URL));
+        let value = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+                .expect("filled in")
+        };
+        (value("title"), value("body"))
+    }
 
-        let prepared = prepare_report_submission(
-            "00000000-0000-4000-8000-000000000001",
-            "crash",
-            "Clicked reload",
-            Some("https://example.org/test#sec"),
-            "crash-diagnostics.txt",
-            "Ladybird crash report, format 1\n",
+    #[test]
+    fn a_crash_fills_in_an_issue() {
+        let report = sample_crash_report_summary();
+        let draft = crash_issue(
+            &report,
+            "  I pressed reload & it died  ",
+            Some("https://example.org/a?b=1"),
         );
-        assert_eq!(prepared.manifest_digest.len(), 64);
-        assert!(prepared.content_type.contains("boundary=ladybird-"));
-        let body_str = String::from_utf8_lossy(&prepared.multipart_body);
-        assert!(body_str.contains("crash-diagnostics.txt"));
-        assert!(body_str.contains("https://example.org/test"));
-        assert!(!body_str.contains("#sec"));
+        let (title, body) = filled_in(&draft);
+        assert_eq!(
+            title,
+            "Crash in WebContent: Verification failed: m_layout_node != nullptr"
+        );
+        assert!(body.starts_with("I pressed reload & it died\n"));
+        assert!(body.contains("Website: https://example.org/a?b=1\n"));
+        assert!(body.contains("#1 a1b2c3d4e5f6"));
+        assert!(!draft.shortened && !body.contains("Shortened"));
+
+        // The website is only there when the user gave it.
+        let (_, body) = filled_in(&crash_issue(&report, "", None));
+        assert!(!body.contains("Website:"));
+    }
+
+    #[test]
+    fn a_long_issue_is_cut_to_what_github_takes() {
+        let mut report = sample_crash_report_summary();
+        report.raw_text = "#0 0x1234 Web::Layout::run()\n".repeat(20_000);
+        let draft = crash_issue(&report, "Kept words", None);
+        assert!(draft.shortened && sign_in_url(&draft.url).len() <= MAX_SIGN_IN_URL_BYTES);
+        let (_, body) = filled_in(&draft);
+        assert!(body.contains("Kept words") && body.contains("#0 0x1234") && body.contains("Shortened"));
+
+        // Characters that take up fifteen bytes each in the address of the sign-in page.
+        let draft = crash_issue(&report, &"日本語".repeat(5_000), Some(&"https://例.jp/".repeat(900)));
+        assert!(draft.shortened && sign_in_url(&draft.url).len() <= MAX_SIGN_IN_URL_BYTES);
+        filled_in(&draft);
+    }
+
+    #[test]
+    fn a_website_problem_fills_in_an_issue() {
+        let draft = WebCompatReportDraft {
+            url: "https://example.org/inbox".to_string(),
+            user_agent: "Zendia test".to_string(),
+            platform_features: Some("webgl: on".to_string()),
+            ..WebCompatReportDraft::default()
+        };
+        let (title, body) = filled_in(&website_issue(&draft, "Broken menu", "https://example.org/inbox"));
+        assert_eq!(title, "Problem on example.org");
+        assert!(body.contains("webgl: on") && body.contains("Zendia test"));
     }
 }

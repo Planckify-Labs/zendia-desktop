@@ -35,7 +35,7 @@ private:
     virtual void crash_reports_changed() override;
 
     void load_reports();
-    void send_reports(JsonValue const&);
+    void mark_reports_seen(JsonValue const&);
     void delete_reports(JsonValue const&);
     void show_report(JsonValue const&);
 

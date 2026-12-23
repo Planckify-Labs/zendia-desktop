@@ -12,9 +12,9 @@ use crate::BrowserCore;
 use crate::address_bar::{AddressBarFilter, SearchEngine, SearchSuggestionsState, should_fetch_search_suggestions};
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::crash_reports::{
-    CrashReason, CrashReportSummary, ReportReviewStatus, ReportSubmissionStage, TabCrashOverlay, WebCompatReportDraft,
-    format_webcompat_diagnostics, list_pending_crash_reports, mark_crash_report_seen, read_crash_report,
-    validate_report_url,
+    CrashReason, CrashReportSummary, IssueDraft, ReportReviewStatus, TabCrashOverlay, WebCompatReportDraft,
+    crash_issue, list_pending_crash_reports, mark_crash_report_seen, read_crash_report, validate_report_url,
+    website_issue,
 };
 use crate::devtools::{
     CompositorLayersSnapshot, DevToolsAction, DevToolsClientLauncher, DevToolsPanelTab, MAX_DEVTOOLS_DOCK_SIZE,
@@ -291,19 +291,8 @@ impl StubBackend {
         self.rescan_pending_crash_reports();
     }
 
-    /// Updates submission progress / completion for a tab's crash report or WebCompat report.
-    pub fn feed_report_submission_status(&self, tab_id: Option<TabId>, is_webcompat: bool, status: ReportReviewStatus) {
-        if is_webcompat {
-            let draft = {
-                let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                if let Some(draft) = state.model.webcompat_draft.as_mut() {
-                    draft.status = status;
-                }
-                state.model.webcompat_draft.clone()
-            };
-            self.bus.publish(Event::WebCompatDraftChanged { draft });
-            return;
-        }
+    /// Updates how far the review of a tab's crash report is.
+    fn set_crash_review_status(&self, tab_id: Option<TabId>, status: ReportReviewStatus) {
         if let Some(tab_id) = tab_id {
             let overlay = {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -321,7 +310,7 @@ impl StubBackend {
                 });
             }
         }
-        if matches!(status, ReportReviewStatus::Sent { .. }) {
+        if status == ReportReviewStatus::Sent {
             self.rescan_pending_crash_reports();
         }
     }
@@ -371,13 +360,8 @@ impl StubBackend {
         self.bus.publish(Event::DevToolsStateChanged { state: next });
     }
 
-    /// Updates the active WebCompat report draft (once Hub supplies page dumps and platform features).
-    pub fn feed_webcompat_diagnostics(
-        &self,
-        tab_id: TabId,
-        page_dumps: Option<String>,
-        platform_features: Option<String>,
-    ) {
+    /// Adds the description of the engine's features to the open report about a website, once the Hub has it.
+    pub fn feed_webcompat_platform_features(&self, tab_id: TabId, features: String) {
         let draft = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(draft) = state.model.webcompat_draft.as_mut() else {
@@ -386,14 +370,8 @@ impl StubBackend {
             if draft.tab_id != tab_id {
                 return;
             }
-            if let Some(dumps) = page_dumps {
-                draft.page_dumps = Some(dumps);
-                draft.page_dumps_loading = false;
-            }
-            if let Some(features) = platform_features {
-                draft.platform_features = Some(features);
-                draft.platform_features_loading = false;
-            }
+            draft.platform_features = Some(features);
+            draft.platform_features_loading = false;
             Some(draft.clone())
         };
         self.bus.publish(Event::WebCompatDraftChanged { draft });
@@ -1118,29 +1096,24 @@ impl StubBackend {
                     }
                     _ => None,
                 };
-                self.feed_report_submission_status(
-                    tab_id,
-                    false,
-                    ReportReviewStatus::Sending {
-                        stage: ReportSubmissionStage::Preparing,
-                        request_id: None,
-                    },
-                );
-                if let Some(source) = tab_source {
-                    source.submit_crash_report(tab_id, Path::new(&path), &description, website_opt.as_deref())?;
-                } else {
-                    let fallback_dir = self.model().crash_report_directory;
-                    if let Some((dir, fname)) = split_report_dir_and_name(Path::new(&path), fallback_dir.as_deref()) {
-                        let _ = mark_crash_report_seen(&dir, &fname);
-                    }
-                    self.feed_report_submission_status(
+                let fallback_dir = self.model().crash_report_directory;
+                let found = split_report_dir_and_name(Path::new(&path), fallback_dir.as_deref())
+                    .and_then(|(dir, file)| read_crash_report(&dir, &file).map(|report| (dir, file, report)));
+                let Some((dir, file, report)) = found else {
+                    let message = "The crash report could not be read".to_string();
+                    self.set_crash_review_status(
                         tab_id,
-                        false,
-                        ReportReviewStatus::Sent {
-                            receipt: "Sent".to_string(),
+                        ReportReviewStatus::Failed {
+                            message: message.clone(),
                         },
                     );
-                }
+                    self.push_toast_message(&message, Some(3000));
+                    return Err(CommandError::Failed(message));
+                };
+                self.open_issue(crash_issue(&report, &description, website_opt.as_deref()))?;
+                // It moves to the reports that were seen, so the whole of it is still there.
+                let _ = mark_crash_report_seen(&dir, &file);
+                self.set_crash_review_status(tab_id, ReportReviewStatus::Sent);
                 Ok(())
             }
             DevToolsAction::CrashReportDismiss { tab_id, path } => {
@@ -1150,15 +1123,8 @@ impl StubBackend {
                 {
                     let _ = mark_crash_report_seen(&dir, &fname);
                 }
-                self.feed_report_submission_status(tab_id, false, ReportReviewStatus::NotSent);
+                self.set_crash_review_status(tab_id, ReportReviewStatus::NotSent);
                 self.rescan_pending_crash_reports();
-                Ok(())
-            }
-            DevToolsAction::CrashReportCancel { tab_id } => {
-                if let Some(source) = tab_source {
-                    let _ = source.cancel_report_submission(tab_id);
-                }
-                self.feed_report_submission_status(tab_id, false, ReportReviewStatus::Reviewing);
                 Ok(())
             }
         }
@@ -1230,11 +1196,8 @@ impl StubBackend {
             viewport_size: (1280, 800),
             device_pixel_ratio: 1.0,
             zoom_level,
-            page_dumps: None,
-            page_dumps_loading: has_engine,
             platform_features: None,
             platform_features_loading: has_engine,
-            status: ReportReviewStatus::Reviewing,
         };
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -1258,8 +1221,8 @@ impl StubBackend {
             command: "page.report_issue.send".to_string(),
             message: "Website URL must use http:// or https://".to_string(),
         })?;
-        let (target, diagnostics, updated_draft) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let draft = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let target = tab_id
                 .or_else(|| state.model.webcompat_draft.as_ref().map(|d| d.tab_id))
                 .or(state.model.active_tab)
@@ -1267,35 +1230,25 @@ impl StubBackend {
                     command: "page.report_issue.send".to_string(),
                     target: "active tab".to_string(),
                 })?;
-            let diag = if let Some(draft) = state.model.webcompat_draft.as_mut() {
-                draft.url = valid_url.clone();
-                draft.status = ReportReviewStatus::Sending {
-                    stage: ReportSubmissionStage::Preparing,
-                    request_id: None,
-                };
-                format_webcompat_diagnostics(draft, &description, true, true)
-            } else {
-                let fallback = WebCompatReportDraft {
-                    tab_id: target,
-                    url: valid_url.clone(),
-                    ..WebCompatReportDraft::default()
-                };
-                format_webcompat_diagnostics(&fallback, &description, true, true)
-            };
-            (target, diag, state.model.webcompat_draft.clone())
+            WebCompatReportDraft {
+                tab_id: target,
+                url: valid_url.clone(),
+                ..state.model.webcompat_draft.clone().unwrap_or_default()
+            }
         };
-        self.bus.publish(Event::WebCompatDraftChanged { draft: updated_draft });
+        self.open_issue(website_issue(&draft, &description, &valid_url))?;
+        self.handle_report_issue_close()
+    }
 
-        if let Some(source) = self.current_tab_source() {
-            source.submit_webcompat_report(target, &valid_url, &description, &diagnostics)?;
-        } else {
-            self.feed_report_submission_status(
-                Some(target),
-                true,
-                ReportReviewStatus::Sent {
-                    receipt: "Sent".to_string(),
-                },
-            );
+    /// Opens an issue that is filled in, for the user to read and submit on GitHub.
+    fn open_issue(&self, issue: IssueDraft) -> CommandResult {
+        self.invoke(Command::TabNew {
+            url: Some(issue.url),
+            after: None,
+            activate: true,
+        })?;
+        if issue.shortened {
+            self.push_toast_message("The report was too long for GitHub, so its end is left out", Some(4000));
         }
         Ok(())
     }
@@ -1631,6 +1584,36 @@ mod tests {
             self.calls.lock().unwrap().push(format!("terminate:{pid}"));
             Ok(())
         }
+    }
+
+    #[test]
+    fn sending_a_crash_report_opens_a_filled_in_issue() {
+        let core = StubBackend::new();
+        let dir = std::env::temp_dir().join(format!("zendia-crash-issue-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = "2026-12-07T04-55-12Z-WebContent-xyz789.txt";
+        let send = || {
+            core.invoke(Command::DevTools(DevToolsAction::CrashReportSend {
+                tab_id: None,
+                path: dir.join(name).to_string_lossy().into_owned(),
+                description: "Pressed reload".to_string(),
+                website: None,
+            }))
+        };
+
+        let tabs_before = core.model().tabs.len();
+        assert!(send().is_err(), "there is no report yet");
+        assert_eq!(core.model().tabs.len(), tabs_before);
+
+        let sample = crate::crash_reports::sample_crash_report_summary();
+        std::fs::write(dir.join(name), &sample.raw_text).unwrap();
+        send().unwrap();
+        let model = core.model();
+        let url = &model.tab(model.active_tab.unwrap()).unwrap().url;
+        assert!(url.starts_with(crate::crash_reports::NEW_ISSUE_URL), "{url}");
+        assert!(dir.join("Seen").join(name).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

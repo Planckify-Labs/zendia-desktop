@@ -55,8 +55,9 @@ void CrashReportsUI::register_interfaces()
     register_interface("loadReports"sv, [this](auto const&) {
         load_reports();
     });
-    register_interface("sendReports"sv, [this](auto const& data) {
-        send_reports(data);
+    // The page opens a GitHub issue for a report, so that is all there is to do for one here.
+    register_interface("markReportsSeen"sv, [this](auto const& data) {
+        mark_reports_seen(data);
     });
     register_interface("deleteReports"sv, [this](auto const& data) {
         delete_reports(data);
@@ -207,29 +208,20 @@ void CrashReportsUI::load_reports()
     async_send_message("loadReports"sv, move(serialized_groups));
 }
 
-void CrashReportsUI::send_reports(JsonValue const& data)
+void CrashReportsUI::mark_reports_seen(JsonValue const& data)
 {
     if (!data.is_array())
         return;
 
-    Vector<CrashReportOutbox::Report> reports;
     data.as_array().for_each([&](JsonValue const& value) {
-        if (!value.is_object())
+        if (!value.is_string())
             return;
-        auto name = value.as_object().get_string("name"sv);
-        auto description = value.as_object().get_string("description"sv);
-        if (!name.has_value())
-            return;
-
-        // The website only ever leaves this computer because the user ticked its box for this report.
-        auto report_name = name->to_byte_string();
-        Optional<String> url;
-        if (value.as_object().get_bool("includeWebsite"sv).value_or(false))
-            url = CrashReportStore::the().website(report_name);
-        reports.append({ move(report_name), description.has_value() ? *description : String {}, move(url) });
+        auto name = value.as_string().to_byte_string();
+        if (auto result = CrashReportStore::the().mark_seen(name); result.is_error())
+            warnln("Could not mark crash report {} as seen: {}", name, result.error());
     });
 
-    CrashReportOutbox::the().send(move(reports));
+    CrashReportOutbox::the().reports_changed();
 }
 
 void CrashReportsUI::delete_reports(JsonValue const& data)

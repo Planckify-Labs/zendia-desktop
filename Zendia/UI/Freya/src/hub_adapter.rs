@@ -4065,31 +4065,9 @@ impl TabSource for HubTabAdapter {
     ) -> CommandResult {
         self.do_sync_search_engine_settings(engine, custom_engines, suggestions_enabled)
     }
-    fn submit_crash_report(
-        &self,
-        tab_id: Option<TabId>,
-        file_path: &std::path::Path,
-        description: &str,
-        website: Option<&str>,
-    ) -> CommandResult {
-        self.do_submit_crash_report(tab_id, file_path, description, website)
-    }
-    fn cancel_report_submission(&self, tab_id: Option<TabId>) -> CommandResult {
-        self.do_cancel_report_submission(tab_id)
-    }
     fn request_website_issue_report(&self, tab_id: TabId) -> CommandResult {
         self.do_request_website_issue_report(tab_id)
     }
-    fn submit_webcompat_report(
-        &self,
-        tab_id: TabId,
-        website: &str,
-        description: &str,
-        diagnostics: &str,
-    ) -> CommandResult {
-        self.do_submit_webcompat_report(tab_id, website, description, diagnostics)
-    }
-
     fn set_view_is_fullscreen(&self, view_id: u64, is_fullscreen: bool) {
         // The page goes on with its fullscreen steps (`fullscreenchange`, the promise) once it hears this, and reads
         // its size then: upstream sends it with the new viewport size. The page area takes its new size a frame or

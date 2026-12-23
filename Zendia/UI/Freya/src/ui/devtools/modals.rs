@@ -99,6 +99,9 @@ pub fn try_use_devtools_modals() -> Option<DevToolsModalState> {
     try_consume_context::<DevToolsModalState>()
 }
 
+/// What a report says before it is taken to GitHub, where everyone can read it.
+const PUBLIC_ISSUE_NOTE: &str = "This opens a public issue on GitHub, which needs an account there. Nothing is sent until you submit it, and you can change the text first.";
+
 /// Reusable Crash Report Review widget embedded inside both `CrashOverlay` (on a crashed tab) and `CrashReportsCard`
 /// (the pending crash reports modal).
 #[derive(Clone, PartialEq)]
@@ -108,6 +111,7 @@ pub struct CrashReportReviewCard {
     tab_id: Option<TabId>,
     website_hint: Option<String>,
     show_reload: bool,
+    on_sent: Option<EventHandler<()>>,
     key: DiffKey,
 }
 
@@ -125,6 +129,7 @@ impl CrashReportReviewCard {
             tab_id: None,
             website_hint: None,
             show_reload: false,
+            on_sent: None,
             key: DiffKey::None,
         }
     }
@@ -143,6 +148,12 @@ impl CrashReportReviewCard {
         self.show_reload = show;
         self
     }
+
+    /// Called once the issue is open in a tab, for what would cover that tab to close.
+    pub fn on_sent(mut self, handler: Option<EventHandler<()>>) -> Self {
+        self.on_sent = handler;
+        self
+    }
 }
 
 impl Component for CrashReportReviewCard {
@@ -158,7 +169,8 @@ impl Component for CrashReportReviewCard {
 
         let mut report_key = use_state(|| self.report.name.clone());
         let mut description = use_state(String::new);
-        let mut include_url = use_state(|| !initial_url.is_empty());
+        // Issues are public, so the address of the page is for the user to add.
+        let mut include_url = use_state(|| false);
         let mut website_url = use_state(|| initial_url.clone());
         let mut details_open = use_state(|| false);
         let mut full_report_open = use_state(|| false);
@@ -166,7 +178,7 @@ impl Component for CrashReportReviewCard {
         if *report_key.peek() != self.report.name {
             report_key.set(self.report.name.clone());
             description.set(String::new());
-            include_url.set(!initial_url.is_empty());
+            include_url.set(false);
             website_url.set(initial_url);
             details_open.set(false);
             full_report_open.set(false);
@@ -192,78 +204,23 @@ impl Component for CrashReportReviewCard {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| self.report.name.clone());
         let tab_id = self.tab_id;
-        let is_sending = matches!(self.status, ReportReviewStatus::Sending { .. });
-        let is_sent = matches!(self.status, ReportReviewStatus::Sent { .. });
-        let is_not_sent = matches!(self.status, ReportReviewStatus::NotSent);
+        let is_sent = self.status == ReportReviewStatus::Sent;
+        let is_not_sent = self.status == ReportReviewStatus::NotSent;
         let editable = matches!(
             self.status,
             ReportReviewStatus::Reviewing | ReportReviewStatus::Failed { .. }
         );
 
         let send_core = core.clone();
+        let on_sent = self.on_sent.clone();
         let send_path = report_path.clone();
         let dismiss_core = core.clone();
         let dismiss_path = report_path;
-        let cancel_core = core.clone();
         let reload_core = core.clone();
 
         let status_banner: Option<Element> = match &self.status {
             ReportReviewStatus::Reviewing => None,
-            ReportReviewStatus::Sending { stage, .. } => {
-                let pct = f32::from(stage.progress_percent());
-                Some(
-                    rect()
-                        .width(Size::fill())
-                        .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
-                        .corner_radius(CornerRadius::new_all(10.0))
-                        .background(section_bg)
-                        .border(
-                            Border::new()
-                                .width(1.0)
-                                .alignment(BorderAlignment::Inner)
-                                .fill(border_col),
-                        )
-                        .spacing(8.0)
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .direction(Direction::Horizontal)
-                                .content(Content::Flex)
-                                .cross_align(Alignment::center())
-                                .child(
-                                    label()
-                                        .text(stage.label())
-                                        .width(Size::flex(1.0))
-                                        .font_size(12.5)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .color(theme.color(ThemeRole::Text)),
-                                )
-                                .child(
-                                    label()
-                                        .text(format!("{}%", stage.progress_percent()))
-                                        .font_size(11.5)
-                                        .font_family("monospace")
-                                        .color(theme.color(ThemeRole::TextMuted)),
-                                ),
-                        )
-                        .child(
-                            rect()
-                                .width(Size::fill())
-                                .height(Size::px(5.0))
-                                .corner_radius(CornerRadius::new_all(3.0))
-                                .background(border_col)
-                                .child(
-                                    rect()
-                                        .width(Size::percent(pct))
-                                        .height(Size::fill())
-                                        .corner_radius(CornerRadius::new_all(3.0))
-                                        .background(theme.color(ThemeRole::Accent)),
-                                ),
-                        )
-                        .into_element(),
-                )
-            }
-            ReportReviewStatus::Sent { receipt } => Some(
+            ReportReviewStatus::Sent => Some(
                 rect()
                     .width(Size::fill())
                     .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
@@ -281,23 +238,13 @@ impl Component for CrashReportReviewCard {
                     .spacing(8.0)
                     .child(Icon::new("check").size(IconSize::Regular).role(ThemeRole::Success))
                     .child(
-                        rect()
-                            .width(Size::flex(1.0))
-                            .spacing(2.0)
-                            .child(
-                                label()
-                                    .text("Report sent — thank you for helping improve Zendia.")
-                                    .font_size(12.5)
-                                    .font_weight(FontWeight::SEMI_BOLD)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
-                            .maybe_child((!receipt.is_empty()).then(|| {
-                                label()
-                                    .text(format!("Receipt ID: {receipt}"))
-                                    .font_size(11.0)
-                                    .font_family("monospace")
-                                    .color(theme.color(ThemeRole::TextMuted))
-                            })),
+                        rect().width(Size::flex(1.0)).spacing(2.0).child(
+                            label()
+                                .text("The report is open on GitHub. Submit it there to send it.")
+                                .font_size(12.5)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(theme.color(ThemeRole::Text)),
+                        ),
                     )
                     .into_element(),
             ),
@@ -329,7 +276,7 @@ impl Component for CrashReportReviewCard {
                     )
                     .child(
                         label()
-                            .text(format!("Could not send report: {message}"))
+                            .text(format!("Could not open the report: {message}"))
                             .font_size(12.0)
                             .color(theme.color(ThemeRole::Danger)),
                     )
@@ -416,7 +363,7 @@ impl Component for CrashReportReviewCard {
                             .spacing(6.0)
                             .child(
                                 KitCheckbox::new(inc_url)
-                                    .label("Include website URL in report")
+                                    .label("Include the website's address")
                                     .on_toggle(move |checked: bool| include_url.set(checked)),
                             )
                             .maybe_child(inc_url.then(|| {
@@ -529,6 +476,12 @@ impl Component for CrashReportReviewCard {
                         )
                     })),
             )
+            .maybe_child(editable.then(|| {
+                label()
+                    .text(PUBLIC_ISSUE_NOTE)
+                    .font_size(11.5)
+                    .color(theme.color(ThemeRole::TextMuted))
+            }))
             // Action row
             .child(
                 rect()
@@ -553,14 +506,6 @@ impl Component for CrashReportReviewCard {
                             })
                     }))
                     .child(rect().width(Size::flex(1.0)))
-                    .maybe_child(is_sending.then(|| {
-                        GlassActionButton::new("Cancel")
-                            .tone(GlassActionTone::Secondary)
-                            .on_press(move |_| {
-                                cancel_core
-                                    .invoke_or_log(Command::DevTools(DevToolsAction::CrashReportCancel { tab_id }));
-                            })
-                    }))
                     .maybe_child(editable.then(|| {
                         GlassActionButton::new("Don't send")
                             .tone(GlassActionTone::Secondary)
@@ -572,18 +517,22 @@ impl Component for CrashReportReviewCard {
                             })
                     }))
                     .maybe_child(editable.then(|| {
-                        GlassActionButton::new("Send report")
+                        GlassActionButton::new("Continue on GitHub")
                             .tone(GlassActionTone::Primary)
                             .on_press(move |_| {
                                 let website = (*include_url.peek())
                                     .then(|| website_url.peek().trim().to_string())
                                     .filter(|u| !u.is_empty());
-                                send_core.invoke_or_log(Command::DevTools(DevToolsAction::CrashReportSend {
-                                    tab_id,
-                                    path: send_path.clone(),
-                                    description: description.peek().clone(),
-                                    website,
-                                }));
+                                let opened =
+                                    send_core.invoke_or_log(Command::DevTools(DevToolsAction::CrashReportSend {
+                                        tab_id,
+                                        path: send_path.clone(),
+                                        description: description.peek().clone(),
+                                        website,
+                                    }));
+                                if opened && let Some(on_sent) = &on_sent {
+                                    on_sent.call(());
+                                }
                             })
                     })),
             )
@@ -654,87 +603,87 @@ impl Component for CrashReportsCard {
         };
         let sel_bg = theme.rgba(ThemeRole::Accent).with_alpha(0.20).to_color();
         let on_close = self.on_close.clone();
+        let on_sent = self.on_close.clone();
 
-        let body: Element =
-            if reports.is_empty() {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(200.0))
-                    .center()
-                    .spacing(8.0)
-                    .child(Icon::new("check").size(IconSize::Large).role(ThemeRole::Success))
-                    .child(
-                        label()
-                            .text("No pending crash reports")
-                            .font_size(14.0)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(theme.color(ThemeRole::Text)),
-                    )
-                    .child(
-                        label()
-                            .text("Saved crash diagnostics will appear here for you to review before sending.")
-                            .font_size(12.0)
-                            .color(theme.color(ThemeRole::TextMuted)),
-                    )
-                    .into_element()
-            } else {
-                let list_rows: Vec<Element> = reports
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, rpt)| {
-                        let active = idx == cur_idx;
-                        Pressable::new(8.0)
-                            .width(Size::fill())
-                            .key(("cr", idx))
-                            .child(
-                                rect()
-                                    .width(Size::fill())
-                                    .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
-                                    .corner_radius(CornerRadius::new_all(8.0))
-                                    .background(if active { sel_bg } else { Color::TRANSPARENT })
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_press(move |_| selected_idx.set(idx))
-                                    .spacing(2.0)
-                                    .child(
-                                        label()
-                                            .text(rpt.process_name.clone())
-                                            .font_size(12.5)
-                                            .font_weight(FontWeight::SEMI_BOLD)
-                                            .color(theme.color(ThemeRole::Text))
-                                            .max_lines(1),
-                                    )
-                                    .child(
-                                        label()
-                                            .text(rpt.crashed_at.clone())
-                                            .font_size(10.5)
-                                            .font_family("monospace")
-                                            .color(theme.color(ThemeRole::TextMuted))
-                                            .max_lines(1),
-                                    ),
-                            )
-                            .into_element()
-                    })
-                    .collect();
+        let body: Element = if reports.is_empty() {
+            rect()
+                .width(Size::fill())
+                .height(Size::px(200.0))
+                .center()
+                .spacing(8.0)
+                .child(Icon::new("check").size(IconSize::Large).role(ThemeRole::Success))
+                .child(
+                    label()
+                        .text("No pending crash reports")
+                        .font_size(14.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .color(theme.color(ThemeRole::Text)),
+                )
+                .child(
+                    label()
+                        .text("Saved crash diagnostics will appear here for you to review before sending.")
+                        .font_size(12.0)
+                        .color(theme.color(ThemeRole::TextMuted)),
+                )
+                .into_element()
+        } else {
+            let list_rows: Vec<Element> = reports
+                .iter()
+                .enumerate()
+                .map(|(idx, rpt)| {
+                    let active = idx == cur_idx;
+                    Pressable::new(8.0)
+                        .width(Size::fill())
+                        .key(("cr", idx))
+                        .child(
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
+                                .corner_radius(CornerRadius::new_all(8.0))
+                                .background(if active { sel_bg } else { Color::TRANSPARENT })
+                                .cursor(CursorIcon::Pointer)
+                                .on_press(move |_| selected_idx.set(idx))
+                                .spacing(2.0)
+                                .child(
+                                    label()
+                                        .text(rpt.process_name.clone())
+                                        .font_size(12.5)
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(theme.color(ThemeRole::Text))
+                                        .max_lines(1),
+                                )
+                                .child(
+                                    label()
+                                        .text(rpt.crashed_at.clone())
+                                        .font_size(10.5)
+                                        .font_family("monospace")
+                                        .color(theme.color(ThemeRole::TextMuted))
+                                        .max_lines(1),
+                                ),
+                        )
+                        .into_element()
+                })
+                .collect();
 
-                rect()
-                    .width(Size::fill())
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .spacing(14.0)
-                    .child(
-                        ScrollView::new()
-                            .width(Size::px(185.0))
-                            .height(Size::px(360.0))
-                            .child(rect().width(Size::fill()).spacing(4.0).children(list_rows)),
-                    )
-                    .child(rect().width(Size::px(1.0)).height(Size::px(360.0)).background(divider))
-                    .child(rect().width(Size::flex(1.0)).maybe_child(
-                        selected_report.map(|rpt| {
-                            CrashReportReviewCard::new(rpt, ReportReviewStatus::Reviewing).show_reload(false)
-                        }),
-                    ))
-                    .into_element()
-            };
+            rect()
+                .width(Size::fill())
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .spacing(14.0)
+                .child(
+                    ScrollView::new()
+                        .width(Size::px(185.0))
+                        .height(Size::px(360.0))
+                        .child(rect().width(Size::fill()).spacing(4.0).children(list_rows)),
+                )
+                .child(rect().width(Size::px(1.0)).height(Size::px(360.0)).background(divider))
+                .child(rect().width(Size::flex(1.0)).maybe_child(selected_report.map(|rpt| {
+                    CrashReportReviewCard::new(rpt, ReportReviewStatus::Reviewing)
+                        .show_reload(false)
+                        .on_sent(on_sent)
+                })))
+                .into_element()
+        };
 
         let card = rect()
             .width(Size::px(740.0))
@@ -856,23 +805,22 @@ impl Component for WebCompatReportCard {
             ResolvedScheme::Light => Color::from_argb(10, 0, 0, 0),
         };
 
-        let is_sending = matches!(draft.status, ReportReviewStatus::Sending { .. });
-        let is_sent = matches!(draft.status, ReportReviewStatus::Sent { .. });
         let tab_id = Some(draft.tab_id);
         let submit_core = core.clone();
         let cancel_core = core.clone();
         let on_close_header = self.on_close.clone();
         let on_close_cancel = self.on_close.clone();
+        let on_close_sent = self.on_close.clone();
 
-        let diag_status = if draft.page_dumps_loading || draft.platform_features_loading {
-            "Collecting page & engine diagnostics…"
+        let diag_status = if draft.platform_features_loading {
+            "Collecting details about the engine…"
         } else {
-            "Diagnostics ready (viewport, user agent, platform features, page dumps)"
+            "Details that are added (window size, user agent, engine features)"
         };
 
         let show_diag = *diag_open.read();
         let diag_preview = format!(
-            "URL: {}\nViewport: {}×{} (dpr {:.2}, zoom {:.2})\nUser-Agent: {}\nPlatform features: {}\nPage dumps: {}",
+            "URL: {}\nViewport: {}×{} (dpr {:.2}, zoom {:.2})\nUser-Agent: {}\nPlatform features: {}",
             draft.url,
             draft.viewport_size.0,
             draft.viewport_size.1,
@@ -884,11 +832,6 @@ impl Component for WebCompatReportCard {
                 &draft.user_agent
             },
             draft.platform_features.as_deref().unwrap_or("(loading…)"),
-            draft
-                .page_dumps
-                .as_ref()
-                .map(|s| format!("{} bytes collected", s.len()))
-                .unwrap_or_else(|| "(loading…)".to_string()),
         );
 
         let card = rect()
@@ -923,35 +866,6 @@ impl Component for WebCompatReportCard {
                     ),
             )
             .child(rect().width(Size::fill()).height(Size::px(1.0)).background(divider))
-            .maybe_child(match &draft.status {
-                ReportReviewStatus::Sending { stage, .. } => Some(
-                    label()
-                        .text(stage.label())
-                        .font_size(12.5)
-                        .color(theme.color(ThemeRole::Accent))
-                        .into_element(),
-                ),
-                ReportReviewStatus::Sent { receipt } => Some(
-                    label()
-                        .text(if receipt.is_empty() {
-                            "Issue report sent — thank you!".to_string()
-                        } else {
-                            format!("Issue report sent (receipt {receipt}).")
-                        })
-                        .font_size(12.5)
-                        .font_weight(FontWeight::MEDIUM)
-                        .color(theme.color(ThemeRole::Success))
-                        .into_element(),
-                ),
-                ReportReviewStatus::Failed { message } => Some(
-                    label()
-                        .text(format!("Failed to send report: {message}"))
-                        .font_size(12.0)
-                        .color(theme.color(ThemeRole::Danger))
-                        .into_element(),
-                ),
-                _ => None,
-            })
             .child(
                 rect()
                     .width(Size::fill())
@@ -1048,6 +962,12 @@ impl Component for WebCompatReportCard {
                     })),
             )
             .child(
+                label()
+                    .text(PUBLIC_ISSUE_NOTE)
+                    .font_size(11.5)
+                    .color(theme.color(ThemeRole::TextMuted)),
+            )
+            .child(
                 rect()
                     .width(Size::fill())
                     .direction(Direction::Horizontal)
@@ -1055,7 +975,7 @@ impl Component for WebCompatReportCard {
                     .main_align(Alignment::End)
                     .spacing(8.0)
                     .child(
-                        GlassActionButton::new(if is_sent { "Done" } else { "Cancel" })
+                        GlassActionButton::new("Cancel")
                             .tone(GlassActionTone::Secondary)
                             .on_press(move |_| {
                                 cancel_core.invoke_or_log(Command::PageReportIssueClose);
@@ -1064,18 +984,20 @@ impl Component for WebCompatReportCard {
                                 }
                             }),
                     )
-                    .maybe_child((!is_sent).then(|| {
-                        GlassActionButton::new("Send report")
+                    .child(
+                        GlassActionButton::new("Continue on GitHub")
                             .tone(GlassActionTone::Primary)
-                            .enabled(!is_sending)
                             .on_press(move |_| {
-                                submit_core.invoke_or_log(Command::PageReportIssueSubmit {
+                                let opened = submit_core.invoke_or_log(Command::PageReportIssueSubmit {
                                     tab_id,
                                     website: website.peek().clone(),
                                     description: description.peek().clone(),
                                 });
-                            })
-                    })),
+                                if opened && let Some(on_close) = &on_close_sent {
+                                    on_close.call(());
+                                }
+                            }),
+                    ),
             );
 
         surface_glass(16.0).child(card)

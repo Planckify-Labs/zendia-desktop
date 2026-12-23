@@ -1700,9 +1700,6 @@ pub enum DevToolsAction {
         tab_id: Option<crate::model::TabId>,
         path: String,
     },
-    CrashReportCancel {
-        tab_id: Option<crate::model::TabId>,
-    },
 }
 
 impl DevToolsAction {
@@ -1750,7 +1747,6 @@ impl DevToolsAction {
             Self::CrashReportsOpen => "crash_reports.open",
             Self::CrashReportSend { .. } => "crash_reports.send",
             Self::CrashReportDismiss { .. } => "crash_reports.dismiss",
-            Self::CrashReportCancel { .. } => "crash_reports.cancel",
         }
     }
 
@@ -2010,7 +2006,6 @@ impl DevToolsAction {
                     path,
                 }
             }
-            "crash_reports.cancel" => Self::CrashReportCancel { tab_id: opt_tab()? },
             _ => return Ok(None),
         };
         Ok(Some(parsed))
@@ -2287,12 +2282,12 @@ pub fn command_descriptors() -> Vec<crate::commands::CommandDescriptor> {
         simple(
             "crash_reports.open",
             "Open Crash Reports",
-            "Review and submit or dismiss pending crash reports",
+            "Review pending crash reports, and report or dismiss them",
         ),
         CommandDescriptor {
             name: "crash_reports.send".to_string(),
             title: "Send Crash Report".to_string(),
-            description: "Upload a crash report with optional description and website URL".to_string(),
+            description: "Open a public GitHub issue with a crash report filled in, for the user to submit".to_string(),
             arguments: vec![
                 ArgumentSchema::new("path", ArgumentType::String, true, "Path to crash report file"),
                 ArgumentSchema::new("description", ArgumentType::String, false, "Optional user description"),
@@ -2310,11 +2305,6 @@ pub fn command_descriptors() -> Vec<crate::commands::CommandDescriptor> {
                 "Path to crash report file",
             )],
         },
-        simple(
-            "crash_reports.cancel",
-            "Cancel Crash Report Upload",
-            "Cancel an in-progress crash report upload",
-        ),
     ]
 }
 
