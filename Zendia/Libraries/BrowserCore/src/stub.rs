@@ -54,7 +54,7 @@ mod dnd;
 mod drm;
 mod import;
 mod outside;
-pub use outside::{HANDOVER_SCHEME, handover_address, parse_handover};
+pub use outside::{HANDOVER_SCHEME, handover_address, parse_handover, parse_show, show_address};
 mod autofill;
 mod download_prefs;
 mod focus;
@@ -281,6 +281,8 @@ struct StubState {
     sync_ids_path: Option<std::path::PathBuf>,
     /// Optional `(config_root, data_root)` override for profile registry commands (used by isolated tests).
     profile_registry_roots: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Whether some window of this browser came to the front before.
+    was_window_used: bool,
     /// Release metadata from the most recent update check, awaiting download.
     available_release: Option<crate::updater::AvailableRelease>,
     /// Verified, staged update waiting for restart-and-apply.
@@ -478,6 +480,7 @@ impl StubBackend {
                 sync_ids: crate::sync::SyncIdIndex::default(),
                 sync_ids_path: None,
                 profile_registry_roots: None,
+                was_window_used: false,
                 available_release: None,
                 prepared_update: None,
                 reader_scroll_positions: std::collections::HashMap::new(),
@@ -793,6 +796,7 @@ impl StubBackend {
             state.model.statusline.enabled = record.statusline_enabled;
             state.model.statusline.show = record.statusline_show;
             state.model.statusline.mascot = record.mascot;
+            state.model.statusline.window_colour = record.window_colour;
             state.model.settings.vim_leader = record.vim_leader;
             state.model.settings.vim_timeoutlen = record.vim_timeoutlen;
             state.model.settings.dictation_hold_key = record.dictation_hold_key;
@@ -828,6 +832,7 @@ impl StubBackend {
             statusline_enabled: state.model.statusline.enabled,
             statusline_show: state.model.statusline.show,
             mascot: state.model.statusline.mascot,
+            window_colour: state.model.statusline.window_colour,
             vim_leader: state.model.settings.vim_leader.clone(),
             vim_timeoutlen: state.model.settings.vim_timeoutlen,
             dictation_hold_key: state.model.settings.dictation_hold_key.clone(),
@@ -906,6 +911,12 @@ impl StubBackend {
             state.model.search_engine = engine.clone();
         }
         self.bus.publish(Event::SearchEngineChanged { engine });
+    }
+
+    /// The default search engine's URL, with `%s` where the query goes.
+    pub fn search_url(&self) -> String {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.model.search_engine.search_url.clone()
     }
 
     /// Shows or hides the empty-essentials promo card in the sidebar.
@@ -7326,8 +7337,7 @@ impl BrowserCore for StubBackend {
                         message: "search engine name and search_url must not be empty".to_string(),
                     });
                 }
-                self.set_search_engine(SearchEngine::new(engine_name.trim(), search_url.trim()));
-                Ok(())
+                self.choose_search_engine(SearchEngine::new(engine_name.trim(), search_url.trim()))
             }
             Command::LayoutToggleCompactMode => {
                 let current = self.model().layout.compact_mode;
@@ -7653,6 +7663,7 @@ impl BrowserCore for StubBackend {
             }
             command @ (Command::StatuslineSetShow { .. }
             | Command::StatuslineSetMascot { .. }
+            | Command::VimSetWindowColour { .. }
             | Command::StatuslineSetEnabled { .. }
             | Command::StatuslineAnnounce { .. }
             | Command::StatuslineClearAnnouncement
@@ -7715,15 +7726,27 @@ impl BrowserCore for StubBackend {
             Command::AppDismissUpdatePrompt => self.handle_app_dismiss_update_prompt(),
             Command::ProfileManagerOpen => self.handle_profile_manager_open(),
             Command::ProfileManagerClose => self.handle_profile_manager_close(),
-            Command::ProfileCreate { name, directory } => self.handle_profile_create(name, directory),
-            Command::ProfileRename { profile_id, name } => self.handle_profile_rename(profile_id, name),
+            Command::ProfileNameNew => self.handle_profile_name_new(),
+            Command::ProfileCreate {
+                name,
+                symbol,
+                colour,
+                directory,
+            } => self.handle_profile_create(&name, symbol, colour, directory),
+            Command::ProfileEdit {
+                profile_id,
+                name,
+                symbol,
+                colour,
+            } => self.handle_profile_edit(&profile_id, name.as_deref(), symbol, colour),
             Command::ProfileDelete {
                 profile_id,
                 delete_files,
-            } => self.handle_profile_delete(profile_id, delete_files),
-            Command::ProfileSetDefault { profile_id } => self.handle_profile_set_default(profile_id),
-            Command::ProfileSetStartWithLast { enabled } => self.handle_profile_set_start_with_last(enabled),
-            Command::ProfileLaunch { profile_id } => self.handle_profile_launch(profile_id),
+            } => self.handle_profile_delete(&profile_id, delete_files),
+            Command::ProfileSetDefault { profile_id } => self.handle_profile_set_default(&profile_id),
+            Command::ProfileSetAskAtStartup { enabled } => self.handle_profile_set_ask_at_startup(enabled),
+            Command::ProfileCopy { item } => self.handle_profile_copy(item),
+            Command::ProfileLaunch { profile_id } => self.handle_profile_launch(&profile_id),
             Command::AppSetUpdateStatus { status } => {
                 self.state
                     .lock()
@@ -8258,6 +8281,27 @@ fn sample_contributions() -> Contributions {
                 order: 10,
                 badge: None,
                 visible: true,
+                enabled: true,
+                source: ContributionSource::BuiltIn,
+            },
+            ToolbarItem {
+                id: ContributionId::new(crate::profiles::MARK_ITEM_ID),
+                title: "Profiles".to_string(),
+                tooltip: Some("Profiles".to_string()),
+                icon: "account".to_string(),
+                command: "profiles.open".to_string(),
+                command_args: Vec::new(),
+                kind: ToolbarItemKind::Button,
+                placement: ToolbarPlacement::SidebarTop,
+                placement_rules: ToolbarPlacementRules {
+                    single_toolbar: Some(ToolbarArea::SidebarTopStart),
+                    single_toolbar_compact: Some(ToolbarArea::SidebarTopStart),
+                    multiple_toolbars: Some(ToolbarArea::TopBarStart),
+                    collapsed_toolbar: Some(ToolbarArea::TopBarStart),
+                },
+                order: 12,
+                badge: None,
+                visible: false,
                 enabled: true,
                 source: ContributionSource::BuiltIn,
             },

@@ -2094,6 +2094,18 @@ impl BrowserModel {
             .is_some_and(|window| window.is_private)
     }
 
+    pub fn set_profiles(&mut self, profiles: crate::profiles::ProfileManagerState) {
+        let several = profiles.are_several();
+        self.profile_manager = profiles;
+        let items = &mut self.contributions.toolbar_items;
+        if let Some(mark) = items
+            .iter_mut()
+            .find(|item| item.id.as_str() == crate::profiles::MARK_ITEM_ID)
+        {
+            mark.visible = several;
+        }
+    }
+
     /// The toolbar items as the user customized them (Customize Toolbar): the ones taken off are not visible, and the
     /// ones put in order come in that order in their area, before the rest.
     pub fn customized_toolbar_items(&self) -> Vec<ToolbarItem> {
@@ -3341,8 +3353,9 @@ impl BrowserModel {
                 true
             }
             Event::DrmCheckUpdatesRequested | Event::DrmEnableFromBarRequested { .. } => false,
+            Event::ProfileCloseRequested { .. } | Event::ProfileCopyRequested { .. } => false,
             Event::ProfileManagerChanged { state } => {
-                self.profile_manager = state.clone();
+                self.set_profiles(state.clone());
                 true
             }
             Event::UpdateCheckRequested | Event::UpdateDownloadRequested | Event::UpdateRestartRequested => false,

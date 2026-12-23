@@ -398,6 +398,7 @@ impl App for GalleryApp {
                     | ViewRequest::PipWindowClose { .. }
                     | ViewRequest::ProfileManagerOpen
                     | ViewRequest::ProfileManagerClose
+                    | ViewRequest::ProfileNameNew
                     | ViewRequest::ProfileLaunchRequested { .. }
                     | ViewRequest::ClearDataDialogOpen
                     | ViewRequest::ClearDataDialogClose

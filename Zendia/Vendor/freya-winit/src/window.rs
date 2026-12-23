@@ -314,6 +314,20 @@ impl AppWindow {
             use winit::platform::windows::WindowAttributesExtWindows;
             window_attributes = window_attributes.with_taskbar_icon(window_config.taskbar_icon.take());
         }
+        #[cfg(target_os = "linux")]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use winit::platform::startup_notify::{
+                EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+            };
+            // The press that started this program lets its first window come to the front.
+            static IS_TOKEN_USED: AtomicBool = AtomicBool::new(false);
+            if !IS_TOKEN_USED.swap(true, Ordering::Relaxed)
+                && let Some(token) = active_event_loop.read_token_from_env()
+            {
+                window_attributes = window_attributes.with_activation_token(token);
+            }
+        }
         if let Some(window_attributes_hook) = window_config.window_attributes_hook.take() {
             window_attributes = window_attributes_hook(window_attributes, active_event_loop);
         }
@@ -675,6 +689,19 @@ impl AppWindow {
         self.tree.layout.reset();
         self.tree.text_cache.reset();
         self.window.request_redraw();
+    }
+
+    /// Draws at `size` from now on, the size the window got.
+    pub(crate) fn take_size(
+        &mut self,
+        size: winit::dpi::PhysicalSize<u32>,
+    ) -> Result<(), crate::drivers::DriverError> {
+        let resized = self.driver.resize(size);
+        self.window.request_redraw();
+        self.process_layout_on_next_render = true;
+        self.tree.layout.clear_dirty();
+        self.tree.layout.invalidate(NodeId::ROOT);
+        resized
     }
 
     pub(crate) fn poll_runner(

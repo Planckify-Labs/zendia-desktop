@@ -8,22 +8,9 @@
 //! to the Qt UI, which reads them with `WebView::Settings`.
 
 use serde_json::Value;
+use zendia_browser_core::address_bar::{DEFAULT_SEARCH_ENGINE_URL, SearchEngine};
 
 const DEFAULT_NEW_TAB_PAGE_URL: &str = "about:newtab";
-
-// NB: As WebView::builtin_search_engines() has them.
-const BUILTIN_SEARCH_ENGINES: &[(&str, &str)] = &[
-    ("Bing", "https://www.bing.com/search?q=%s"),
-    ("Brave", "https://search.brave.com/search?q=%s"),
-    ("DuckDuckGo", "https://duckduckgo.com/?q=%s"),
-    ("Ecosia", "https://ecosia.org/search?q=%s"),
-    ("Google", "https://www.google.com/search?q=%s"),
-    ("Kagi", "https://kagi.com/search?q=%s"),
-    ("Mojeek", "https://www.mojeek.com/search?q=%s"),
-    ("Startpage", "https://startpage.com/search?q=%s"),
-    ("Yahoo", "https://search.yahoo.com/search?p=%s"),
-    ("Yandex", "https://yandex.com/search/?text=%s"),
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -55,7 +42,7 @@ impl Default for Settings {
         Self {
             new_tab_page_url: DEFAULT_NEW_TAB_PAGE_URL.to_string(),
             search_engine_name: None,
-            search_url: hub_protocol::location::DEFAULT_SEARCH_URL.to_string(),
+            search_url: DEFAULT_SEARCH_ENGINE_URL.to_string(),
             search_suggestions_url: None,
             search_suggestions_enabled: None,
             custom_search_engines: Vec::new(),
@@ -100,10 +87,10 @@ impl Settings {
                 }
             }
             if let Some(name) = search_engine.get("engine").and_then(Value::as_str) {
-                let builtin = BUILTIN_SEARCH_ENGINES
-                    .iter()
-                    .find(|(builtin_name, _)| *builtin_name == name)
-                    .map(|(_, url)| (url.to_string(), None));
+                let builtin = SearchEngine::builtin_engines()
+                    .into_iter()
+                    .find(|engine| engine.name == name)
+                    .map(|engine| (engine.search_url, engine.suggestions_url));
                 let custom = settings
                     .custom_search_engines
                     .iter()
@@ -174,6 +161,21 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn searches_with_google_until_an_engine_is_chosen() {
+        let nothing_chosen =
+            Settings::from_json(br#"{"searchEngine":{"custom":[],"engine":null,"suggestions":false}}"#);
+        assert_eq!(nothing_chosen.search_engine_name, None);
+        assert_eq!(SearchEngine::from_url(&nothing_chosen.search_url).name, "Google");
+
+        for engine in SearchEngine::builtin_engines() {
+            let json = serde_json::json!({ "searchEngine": { "engine": engine.name } }).to_string();
+            let settings = Settings::from_json(json.as_bytes());
+            assert_eq!(settings.search_engine_name.as_ref(), Some(&engine.name));
+            assert_eq!(settings.search_url, engine.search_url);
+        }
+    }
 
     #[test]
     fn reads_blocker_exceptions_and_autoplay_rules() {

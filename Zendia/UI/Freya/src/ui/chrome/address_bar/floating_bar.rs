@@ -71,6 +71,10 @@ fn palette_item_to_picker_item(entry: &ResolvedPaletteItem) -> PickerItem {
     if let Some(icon) = &entry.icon {
         item = item.icon(icon.clone());
     }
+    // Whether going to a profile opens a window isn't in its name.
+    if let Some(detail) = entry.detail.as_ref().filter(|_| entry.command == "profiles.launch") {
+        item = item.subtitle(detail.clone());
+    }
     if let Some(badge) = &entry.badge_text {
         item = item.action_chip(badge.clone());
     }

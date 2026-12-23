@@ -177,6 +177,53 @@ struct ParsedCliArgs {
     hub_arguments: Vec<String>,
     /// Original non-profile arguments forwarded when the startup Profile Picker re-execs Zendia.
     picker_passthrough_args: Vec<String>,
+    /// The first link, file or download that this start is to open.
+    link: Option<String>,
+}
+
+/// The Hub's options whose value is the argument after them (`BrowserArguments::add_options`), which is no link.
+const HUB_OPTIONS_WITH_A_VALUE: [&str; 26] = [
+    "--screenshot-delay",
+    "--screenshot-path",
+    "--window-width",
+    "--window-height",
+    "--device-pixel-ratio",
+    "--certificate",
+    "-C",
+    "--replace-unresponsive-browser-from-before",
+    "--stats-log-dir",
+    "--profile-process",
+    "--profile-tool",
+    "--profile-output",
+    "--webdriver-browser-path",
+    "--max-site-request-servers",
+    "--web-content-memory-limit",
+    "--dns-server",
+    "--dns-port",
+    "--default-time-zone",
+    "--resource-map",
+    "--user-agent-preset",
+    "--debug-process",
+    "--content-blocker-list",
+    "--forget-extension",
+    "--disable-features",
+    "--force-enable-features",
+    "--proxy-autoconfig-url",
+];
+
+/// The first link or file among the arguments for the Hub.
+fn first_link(hub_arguments: &[String]) -> Option<&String> {
+    let mut only_links = false;
+    let mut previous = "";
+    for argument in hub_arguments {
+        let is_value = HUB_OPTIONS_WITH_A_VALUE.contains(&previous);
+        previous = argument;
+        if only_links || (!is_value && !argument.starts_with('-') && !argument.is_empty()) {
+            return Some(argument);
+        }
+        only_links = argument == "--";
+    }
+    None
 }
 
 fn looks_like_url_or_flag(arg: &str) -> bool {
@@ -329,6 +376,8 @@ fn parse_cli_args() -> ParsedCliArgs {
                 .unwrap_or(f)
         }
     });
+    let link = first_link(&hub_arguments).or(downloads.first()).cloned();
+    profile_flags.opens_link = link.is_some();
     for url in downloads {
         hub_arguments.push(zendia_browser_core::stub::handover_address(
             &url,
@@ -344,6 +393,7 @@ fn parse_cli_args() -> ParsedCliArgs {
         profile_flags,
         hub_arguments,
         picker_passthrough_args,
+        link,
     }
 }
 
@@ -459,7 +509,8 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
         StartupProfileDecision::ShowPicker => {
             // `winit` allows only one `EventLoop` per process, so the standalone picker runs first and re-execs
             // Zendia directly into the selected profile (or exits 0 on Exit/Cancel).
-            if let Some(chosen) = zendia::ui::profiles::run_startup_profile_picker(config_root, data_root) {
+            let link = cli.link.as_deref().map(zendia::ui::profiles::link_words);
+            if let Some(chosen) = zendia::ui::profiles::run_startup_profile_picker(config_root, data_root, link) {
                 reexec_with_profile(&chosen.path, &cli.picker_passthrough_args);
             }
             return Ok(Launch::Done);
@@ -589,7 +640,12 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
         connection,
         incoming: receiver,
         settings: settings::Settings::from_json(&state.settings_json.0),
-        initial_urls: state.urls,
+        // NB: The profile was open when somebody asked for its window, and isn't any more.
+        initial_urls: state
+            .urls
+            .into_iter()
+            .filter(|url| zendia_browser_core::stub::parse_show(url.as_str()).is_none())
+            .collect(),
         initial_downloads: state.downloads,
         user_agent,
         data_directory,
@@ -914,4 +970,31 @@ fn main() {
         }
     }
     exit_now(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_link_is_neither_an_option_nor_its_value() {
+        let first = |arguments: &[&str]| {
+            let arguments: Vec<String> = arguments.iter().map(|argument| argument.to_string()).collect();
+            first_link(&arguments).cloned()
+        };
+        assert_eq!(first(&[]), None);
+        assert_eq!(first(&["--new-window", ""]), None);
+        assert_eq!(first(&["--window-width", "900"]), None);
+        assert_eq!(
+            first(&[
+                "--window-width",
+                "900",
+                "https://bakery.example/",
+                "https://other.example/"
+            ])
+            .as_deref(),
+            Some("https://bakery.example/")
+        );
+        assert_eq!(first(&["--", "-notes.html"]).as_deref(), Some("-notes.html"));
+    }
 }

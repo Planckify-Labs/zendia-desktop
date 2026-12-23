@@ -14,6 +14,7 @@ use crate::ui::kit::use_interactive_feedback;
 use crate::ui::kit::use_liquid_press;
 use crate::ui::kit::{ControlTile, DiscTone, Icon, IconDisc, IconSize, Spinner};
 use crate::ui::liquid_glass::Corners;
+use crate::ui::profiles::{DefaultProfileTiles, ask_at_startup_tile, ask_browser};
 use crate::ui::settings::controls::{
     SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsToggleRow, action_row, quiet_note,
     section_heading_with_action, settings_card, settings_group_section, subsection_heading,
@@ -263,33 +264,32 @@ impl Component for GeneralGroup {
         // =============================================================================================================
         // 1b. Profiles
         // =============================================================================================================
-        let open_profiles_core = core.clone();
-        let active_profile_label = if profile_state.temporary {
-            "Temporary Profile (not saved on exit)".to_string()
-        } else if profile_state.active_profile_name.is_empty() {
-            zendia_browser_core::profiles::DEFAULT_FIRST_PROFILE_NAME.to_string()
-        } else {
-            profile_state.active_profile_name.clone()
-        };
-        let profiles_section = settings_group_section(vec![
-            subsection_heading("Profile", None),
-            settings_card(vec![action_row(
-                "account",
-                false,
-                &active_profile_label,
-                Some(if profile_state.active_profile_dir.is_empty() {
-                    "Tabs, spaces, bookmarks, history, passwords and settings of its own."
+        let ask_profiles = ask_browser(&core);
+        let mut profile_blocks = vec![
+            subsection_heading("Profiles", None),
+            ask_at_startup_tile(&profile_state, ask_profiles.clone())
+                .width(Size::fill())
+                .into_element(),
+        ];
+        if profile_state.are_several() {
+            profile_blocks.push(subsection_heading(
+                "Default profile",
+                Some(if profile_state.ask_at_startup {
+                    "Already selected when Zendia asks."
                 } else {
-                    &profile_state.active_profile_dir
+                    "Opens when Zendia starts."
                 }),
-                vec![
-                    SettingsButton::new("Manage Profiles…", move |_| {
-                        open_profiles_core.invoke_or_log(Command::ProfileManagerOpen);
-                    })
-                    .into_element(),
-                ],
-            )]),
-        ]);
+            ));
+            profile_blocks.push(
+                DefaultProfileTiles {
+                    state: profile_state,
+                    width,
+                    ask: ask_profiles,
+                }
+                .into_element(),
+            );
+        }
+        let profiles_section = settings_group_section(profile_blocks);
 
         // =============================================================================================================
         // 1c. Zendia Updates (`preferences.ftl` + `zen-about.ftl`)

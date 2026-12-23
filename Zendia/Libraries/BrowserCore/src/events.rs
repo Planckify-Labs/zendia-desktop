@@ -546,9 +546,19 @@ pub enum Event {
     DrmEnableFromBarRequested {
         tab_id: TabId,
     },
-    /// The profile manager registry or open state changed.
+    /// The profiles, or whether their panel is open, changed.
     ProfileManagerChanged {
         state: crate::profiles::ProfileManagerState,
+    },
+    /// The browser that has a profile must close, so the profile can be deleted (`StubBackend::finish_profile_delete`).
+    ProfileCloseRequested {
+        profile_id: String,
+        zendia_dir: std::path::PathBuf,
+        delete_files: bool,
+    },
+    /// Something is to be copied from another profile, which takes a moment (`StubBackend::run_profile_copy`).
+    ProfileCopyRequested {
+        item: crate::profiles::copy::ProfileItem,
     },
     QuitRequested,
     ClipboardCopyRequested {
@@ -1084,10 +1094,11 @@ pub enum ViewRequest {
     SyncMergeWarningPrompt,
     /// Show Zen's "Delete Synced Space?" confirmation dialog.
     SyncRemoteSpaceDeletePrompt,
-    /// Open the in-browser Profile Manager overlay (`about:profiles` / Settings → General).
+    /// Open the Profiles panel.
     ProfileManagerOpen,
-    /// Close the in-browser Profile Manager overlay.
     ProfileManagerClose,
+    /// Open the card a new profile is named in.
+    ProfileNameNew,
     /// Launch another profile in a separate Zendia process.
     ProfileLaunchRequested { profile_id: String, root_dir: String },
     /// Save a clean print-ready simplified HTML version of an article (`Print → Simplify page` / Save Simplified Page).

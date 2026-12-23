@@ -65,6 +65,12 @@ pub struct PickerItem {
     pub tooltip: Option<String>,
 }
 
+/// The mark of the profile a row is about.
+fn profile_mark(item: &PickerItem, size: f32) -> Option<Element> {
+    let mark = crate::ui::profiles::ProfileMark::from_icon_name(item.icon.as_deref()?)?;
+    Some(mark.size(size).into_element())
+}
+
 impl PickerItem {
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
@@ -706,7 +712,9 @@ impl Component for PickerRow {
         let on_hover = self.on_hover.clone();
         let on_select = self.on_select.clone();
 
-        let leading_icon: Element = if let Some((badge_bg, badge_fg)) = self.item.icon_badge {
+        let leading_icon: Element = if let Some(mark) = profile_mark(&self.item, 20.0) {
+            mark
+        } else if let Some((badge_bg, badge_fg)) = self.item.icon_badge {
             let icon_name = self.item.icon.as_deref().unwrap_or("globe");
             let glyph: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);
             rect()
@@ -947,6 +955,8 @@ impl Component for VimPickerRow {
                     .show_loader(false)
                     .into_element(),
             )
+        } else if let Some(mark) = profile_mark(&self.item, 18.0) {
+            Some(mark)
         } else if let Some((badge_bg, badge_fg)) = self.item.icon_badge {
             let icon_name = self.item.icon.as_deref().unwrap_or("globe");
             let glyph: Element = crate::ui::kit::favicon_glyph(icon_name, IconSize::Small, badge_fg);

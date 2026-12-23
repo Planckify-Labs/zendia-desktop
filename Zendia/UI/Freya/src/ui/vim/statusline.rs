@@ -13,7 +13,8 @@
 use crate::ui::chrome::layout::BackdropEndpoints;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::liquid_glass::GlassVariant;
+use crate::ui::liquid_glass::spring::{EASE, use_transition};
+use crate::ui::liquid_glass::{GlassVariant, use_glass_appearance};
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::mascot::{
     MASCOT_FULL_SIZE, MASCOT_REST_SCALE, SPRING_WHOLE, VimMascot, mascot_mode_color, spring_response,
@@ -60,6 +61,8 @@ pub struct VimStatuslineState {
     pub fullscreen: State<bool>,
     /// Monotonic counter bumped on external wake events (e.g. window activation, `VIM-SL-07`).
     pub wake_bump: State<u64>,
+    /// Counts how often somebody arrived at this window from another profile's, which has it say whose it is.
+    pub arrivals: State<u64>,
     /// Whether the view-level "all keymaps" (`<leader>?`) popup is open in this window.
     pub all_keymaps_open: State<bool>,
     /// Mode captured when `WhichKeyAllRequested` fired.
@@ -183,6 +186,7 @@ pub fn use_provide_vim_statusline_state() -> VimStatuslineState {
     let overlay_obstacle = use_state(|| None::<(f32, f32, f32, f32)>);
     let fullscreen = use_state(|| false);
     let wake_bump = use_state(|| 0u64);
+    let arrivals = use_state(|| 0u64);
     let all_keymaps_open = use_state(|| false);
     let all_keymaps_mode = use_state(|| InputMode::Normal);
     let stage_size = use_state(|| (0.0f32, 0.0f32));
@@ -194,6 +198,7 @@ pub fn use_provide_vim_statusline_state() -> VimStatuslineState {
         overlay_obstacle,
         fullscreen,
         wake_bump,
+        arrivals,
         all_keymaps_open,
         all_keymaps_mode,
         stage_size,
@@ -660,6 +665,7 @@ impl Component for VimStatusline {
             last_finished.set(Some(agents_finished));
         }
         let wake_bump = vim_state.map(|s| *s.wake_bump.read()).unwrap_or(0);
+        let arrivals = vim_state.map(|s| *s.arrivals.read()).unwrap_or(0);
 
         // Wake to full size for STATUSLINE_ACTIVE_MS on mode change, pending key completion, tab change, or vim toggle.
         let activity_key = (
@@ -668,7 +674,7 @@ impl Component for VimStatusline {
             pending_keys.clone(),
             vim_enabled,
             active_tab,
-            wake_bump,
+            wake_bump + arrivals,
         );
         if *last_activity_key.peek() != Some(activity_key.clone()) {
             last_activity_key.set(Some(activity_key));
@@ -979,6 +985,11 @@ impl Component for VimStatusline {
                 .still(self.static_preview),
         );
 
+        let arrival = ProfileArrival {
+            arrivals,
+            on_right,
+            key: DiffKey::from(&"profile"),
+        };
         let pills_group = keys_pill.map(|pill| {
             rect()
                 .direction(Direction::Horizontal)
@@ -1058,15 +1069,91 @@ impl Component for VimStatusline {
             .child(sr_announcer);
 
         if on_right {
-            container = container.maybe_child(pills_group).child(mascot_el);
+            container = container.child(arrival).maybe_child(pills_group).child(mascot_el);
         } else {
-            container = container.child(mascot_el).maybe_child(pills_group);
+            container = container.child(mascot_el).child(arrival).maybe_child(pills_group);
         }
         container
     }
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+/// How long the profile's name stays beside the mascot.
+const ARRIVAL_SHOWN: Duration = Duration::from_millis(1900);
+
+/// Whose window this is, said beside the mascot when somebody arrives at it: vim mode takes the window's colour for
+/// its modes, so that doesn't tell one profile's window from another's.
+#[derive(Clone, PartialEq)]
+struct ProfileArrival {
+    arrivals: u64,
+    on_right: bool,
+    key: DiffKey,
+}
+
+impl Component for ProfileArrival {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let theme = use_theme();
+        let still = use_glass_appearance().reduce_motion;
+        let mut shown = use_state(|| false);
+        let mut seen = use_state(|| 0u64);
+        let mut life = use_transition(0.0);
+        if *seen.peek() != self.arrivals {
+            let arrival = self.arrivals;
+            seen.set(arrival);
+            shown.set(true);
+            spawn(async move {
+                timer(ARRIVAL_SHOWN).await;
+                if *seen.peek() == arrival {
+                    shown.set(false);
+                }
+            });
+        }
+        let target = if *shown.read() { 1.0 } else { 0.0 };
+        if life.target() != target {
+            life.set(target, if still { 0.0 } else { 0.3 }, EASE);
+        }
+        let there = life.value();
+        let profile = core.model().read().profile_manager.active().cloned();
+        let Some(profile) = profile.filter(|_| there > 0.01) else {
+            return rect().width(Size::px(0.0)).height(Size::px(0.0)).into_element();
+        };
+        let slide = (1.0 - there) * if self.on_right { 14.0 } else { -14.0 };
+        rect()
+            .height(Size::px(MASCOT_FULL_SIZE))
+            .center()
+            .offset_x(slide)
+            .child(
+                surface_glass(20.0).presence(there).child(
+                    rect()
+                        .a11y_role(AccessibilityRole::Status)
+                        .a11y_alt(format!("Profile: {}", profile.name))
+                        .height(Size::px(40.0))
+                        .max_width(Size::px(260.0))
+                        .padding(Gaps::new(0.0, 16.0, 0.0, 9.0))
+                        .direction(Direction::Horizontal)
+                        .cross_align(Alignment::center())
+                        .spacing(9.0)
+                        .child(crate::ui::profiles::ProfileMark::of(&profile).size(22.0))
+                        .child(
+                            label()
+                                .text(profile.name.clone())
+                                .font_size(14.0)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .max_lines(1)
+                                .text_overflow(TextOverflow::Ellipsis)
+                                .color(theme.color(ThemeRole::Text)),
+                        ),
+                ),
+            )
+            .into_element()
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone()
     }
 }
 

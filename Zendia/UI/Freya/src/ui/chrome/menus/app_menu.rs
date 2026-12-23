@@ -16,11 +16,13 @@ use crate::ui::kit::SelectionPlate;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
-    Icon, IconSize, KitSwitch, KitTooltip, ListNavAction, ListNavConfig, PopupContent, PopupPresence, StaggeredRow,
-    TypeaheadState, classify_list_key, first_selectable, last_selectable, max_popup_height, page_step_selectable,
-    scroll_item_into_view, step_selectable, use_interactive_feedback,
+    HeightGlide, Icon, IconSize, KitSwitch, KitTooltip, ListNavAction, ListNavConfig, PopupContent, PopupPresence,
+    StaggeredRow, TypeaheadState, classify_list_key, first_selectable, last_selectable, max_popup_height,
+    page_step_selectable, scroll_item_into_view, step_selectable, use_interactive_feedback,
 };
-use crate::ui::liquid_glass::Corners;
+use crate::ui::liquid_glass::spring::{EASE, use_transition};
+use crate::ui::liquid_glass::{Corners, use_glass_appearance};
+use crate::ui::profiles::{ProfilesPanel, ask_browser, page_subject, panel_in_room};
 use crate::ui::theme::{ResolvedTheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -32,9 +34,9 @@ use zendia_browser_core::menus::{ResolvedMenuItem, ZOOM_CONTROLS_WIDGET_ID, buil
 const APP_MENU_WIDTH: f32 = 348.0;
 const APP_MENU_ROW_HEIGHT: f32 = 32.0;
 const APP_MENU_SEP_HEIGHT: f32 = 11.0;
-/// Tall enough for the whole main menu (Vim mode and Settings included) in a normal window; it scrolls only in short
-/// windows.
-const APP_MENU_MAX_HEIGHT: f32 = 680.0;
+/// Tall enough for the whole main menu (Vim mode, Settings and Profiles included) in a normal window; it scrolls only
+/// in short windows.
+const APP_MENU_MAX_HEIGHT: f32 = 744.0;
 
 fn is_app_menu_selectable(items: &[ResolvedMenuItem], idx: usize) -> bool {
     let Some(item) = items.get(idx) else {
@@ -120,6 +122,20 @@ impl Component for AppMenuOverlay {
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
         let max_h = max_popup_height(window_size.1, 12.0, APP_MENU_MAX_HEIGHT);
         let est_height = estimate_app_menu_height(&items).min(max_h);
+
+        // Naming a profile, or choosing one, happens where the rows were.
+        let picks_look = use_state(|| false);
+        let mut page = menu_state.profiles_page;
+        let mut in_menu = menu_state.profiles_in_menu;
+        let profiles = (*in_menu.read()).then(|| {
+            let shown = page.read().clone();
+            let state = core.model().read().profile_manager.clone();
+            let panel = ProfilesPanel::new(state, page, picks_look, ask_browser(&core), move |_| {
+                menu_state.close_app_menu();
+            })
+            .takes_keys(is_open);
+            panel_in_room(max_h, page_subject(&shown), panel)
+        });
         let origin = compute_app_menu_origin(anchor, (APP_MENU_WIDTH, est_height), window_size);
         let seq = *open_seq.read();
 
@@ -135,6 +151,13 @@ impl Component for AppMenuOverlay {
                     .window_size(window_size)
                     .stagger_trigger(seq)
                     .capture_global_keys(is_open)
+                    .instead_of_rows(profiles, move |_| {
+                        let back = page.peek().back();
+                        match back {
+                            Some(back) => page.set(back),
+                            None => in_menu.set(false),
+                        }
+                    })
                     .on_close(move |_| menu_state.close_app_menu()),
             )
     }
@@ -154,6 +177,8 @@ pub struct AppMenuInteractive {
     capture_global_keys: bool,
     on_close: Option<EventHandler<()>>,
     on_toggle: Option<EventHandler<(String, bool)>>,
+    /// What stands where the rows were, and what Escape does then.
+    instead: Option<(Element, EventHandler<()>)>,
     key: DiffKey,
 }
 
@@ -175,8 +200,15 @@ impl AppMenuInteractive {
             capture_global_keys: false,
             on_close: None,
             on_toggle: None,
+            instead: None,
             key: DiffKey::None,
         }
+    }
+
+    /// Shows `content` where the rows were, if there is any. It takes the keys then, apart from Escape.
+    pub fn instead_of_rows(mut self, content: Option<Element>, on_escape: impl Into<EventHandler<()>>) -> Self {
+        self.instead = content.map(|content| (content, on_escape.into()));
+        self
     }
 
     pub fn origin(mut self, origin: (f32, f32)) -> Self {
@@ -219,6 +251,8 @@ impl Component for AppMenuInteractive {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let core = use_core();
+        let still = use_glass_appearance().reduce_motion;
+        let mut rounding = use_transition(14.0);
 
         let initial_submenu_idx = self
             .initial_open_submenu
@@ -251,9 +285,18 @@ impl Component for AppMenuInteractive {
         let on_close_keys = self.on_close.clone();
         let on_toggle_keys = self.on_toggle.clone();
         let capture_keys = self.capture_global_keys;
+        let on_escape_instead = self.instead.as_ref().map(|(_, on_escape)| on_escape.clone());
 
         let handle_key = move |e: Event<KeyboardEventData>| {
             if !capture_keys {
+                return;
+            }
+            if let Some(on_escape) = &on_escape_instead {
+                if e.key == Key::Named(NamedKey::Escape) {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    on_escape.call(());
+                }
                 return;
             }
             let vim_enabled = core_for_keys.model().peek().vim_mode_enabled;
@@ -580,7 +623,11 @@ impl Component for AppMenuInteractive {
         };
         let active_sub_parent = resolve_submenu(&self.items, &current_path);
 
-        let panel_body: Element = if let Some(parent) = active_sub_parent {
+        let instead = self.instead.as_ref().map(|(content, _)| content.clone());
+        let is_instead = instead.is_some();
+        let panel_body: Element = if let Some(content) = instead {
+            content
+        } else if let Some(parent) = active_sub_parent {
             let raw_sub_h = estimate_app_menu_height(&parent.children) + 42.0;
             let sub_scrolls = raw_sub_h > max_h;
             let sub_viewport_h = (max_h - 54.0).max(80.0);
@@ -822,17 +869,30 @@ impl Component for AppMenuInteractive {
                 .into_element()
         };
 
-        surface_glass(14.0).child(
+        // Round enough for the tiles in it, as the Profiles panel is by itself.
+        let round = if is_instead { 28.0 } else { 14.0 };
+        if rounding.target() != round {
+            rounding.set(round, if still { 0.0 } else { 0.24 }, EASE);
+        }
+        let round = rounding.value();
+        surface_glass(round).child(
             rect()
                 .a11y_role(AccessibilityRole::Menu)
                 .width(Size::px(APP_MENU_WIDTH))
                 .max_height(Size::px(max_h))
                 .overflow(Overflow::Clip)
-                .padding(Gaps::new(6.0, 6.0, 6.0, 6.0))
-                .corner_radius(CornerRadius::new_all(8.0))
+                .corner_radius(CornerRadius::new_all(round - 2.0))
                 .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                 .on_global_key_down(handle_key)
-                .child(panel_body)
+                .child(
+                    HeightGlide::new(is_instead as u64).child(
+                        rect()
+                            .key(is_instead)
+                            .width(Size::fill())
+                            .padding(Gaps::new_all(if is_instead { 0.0 } else { 6.0 }))
+                            .child(panel_body),
+                    ),
+                )
                 .into_element(),
         )
     }
@@ -1248,6 +1308,7 @@ mod tests {
     use super::*;
     use zendia_browser_core::BrowserCore;
     use zendia_browser_core::menus::APP_MENU_VIM_MODE_ID;
+    use zendia_browser_core::profiles::ProfileSummary;
     use zendia_browser_core::stub::StubBackend;
 
     fn top_level_ids(items: &[ResolvedMenuItem]) -> Vec<String> {
@@ -1255,28 +1316,37 @@ mod tests {
     }
 
     /// The main menu never scrolls in a normal window: a scrolling menu hides Vim mode and Settings below the fold and
-    /// drops the popup's row stagger. New entries go into submenus instead of growing the main list.
+    /// drops the popup's row stagger. A new entry belongs in a submenu, unless it has to be seen at once.
     #[test]
     fn app_menu_fits_without_scrolling_and_keeps_vim_mode_in_view() {
         let core = StubBackend::new();
-        let model = core.model();
-        let items = build_app_menu(&model, None);
-        let height = estimate_app_menu_height(&items);
-        eprintln!("app menu height {height}: {:?}", top_level_ids(&items));
-        assert!(
-            height <= APP_MENU_MAX_HEIGHT,
-            "app menu is {height}px, over {APP_MENU_MAX_HEIGHT}px"
-        );
-        // Vim mode stays where it was before the port: in the first screenful of a short window.
-        let vim_y = row_y_offset(
-            &items,
-            items
-                .iter()
-                .position(|i| i.id.as_str() == APP_MENU_VIM_MODE_ID)
-                .unwrap(),
-        );
-        assert!(vim_y < 480.0, "Vim mode starts at {vim_y}px");
-        assert!(items.iter().any(|i| i.id.as_str() == APP_MENU_VIM_MODE_ID));
+        let one = core.model();
+        let mut several = one.clone();
+        several.profile_manager.profiles = ["Personal", "Work"]
+            .map(|name| ProfileSummary {
+                id: name.to_string(),
+                name: name.to_string(),
+                look: Default::default(),
+                path: String::new(),
+                is_default: false,
+                is_active: false,
+                in_use: false,
+            })
+            .to_vec();
+        for (model, is_profiles_row_there) in [(one, false), (several, true)] {
+            let items = build_app_menu(&model, None);
+            let ids = top_level_ids(&items);
+            assert_eq!(ids.contains(&"zendia.app.profiles".to_string()), is_profiles_row_there);
+            let height = estimate_app_menu_height(&items);
+            assert!(
+                height <= APP_MENU_MAX_HEIGHT,
+                "app menu is {height}px, over {APP_MENU_MAX_HEIGHT}px: {ids:?}"
+            );
+            // Vim mode is in the first screenful of a short window (600 px).
+            let vim_y = row_y_offset(&items, ids.iter().position(|id| id == APP_MENU_VIM_MODE_ID).unwrap());
+            assert!(vim_y + APP_MENU_ROW_HEIGHT < 576.0, "Vim mode starts at {vim_y}px");
+        }
+        let items = build_app_menu(&core.model(), None);
         assert!(items.iter().any(|i| i.id.as_str() == "zendia.app.settings"));
         assert!(items.iter().any(|i| i.id.as_str() == "zendia.app.account"));
         let more = items.iter().find(|i| i.id.as_str() == "zendia.app.more_tools").unwrap();

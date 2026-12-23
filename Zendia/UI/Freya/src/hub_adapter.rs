@@ -3419,6 +3419,11 @@ impl TabSource for HubTabAdapter {
         Ok(())
     }
 
+    fn change_engine_settings(&self, changes: serde_json::Value) -> CommandResult {
+        self.post_settings_change(changes);
+        Ok(())
+    }
+
     fn estimate_browsing_data(&self, request_id: u64, since_ms: i64) -> CommandResult {
         hub::connection().post_or_log(server::ZendiaEstimateBrowsingData { request_id, since_ms });
         Ok(())
@@ -3489,7 +3494,7 @@ impl TabSource for HubTabAdapter {
     }
 
     fn new_tab(&self, url: Option<&str>, after: Option<TabId>, activate: bool) -> CommandResult {
-        let parsed = url.and_then(|input| location::url_for_location(input, &startup().settings.search_url));
+        let parsed = url.and_then(|input| location::url_for_location(input, &self.core.search_url()));
         self.open_url_tab(parsed, after, activate)
     }
 
@@ -3501,7 +3506,7 @@ impl TabSource for HubTabAdapter {
         activate: bool,
         is_private: bool,
     ) -> CommandResult {
-        let parsed = url.and_then(|input| location::url_for_location(input, &startup().settings.search_url));
+        let parsed = url.and_then(|input| location::url_for_location(input, &self.core.search_url()));
         if let Some(u) = parsed.as_ref()
             && let s = u.as_str()
             && s.starts_with(zendia_browser_core::stub::HANDOVER_SCHEME)
@@ -3765,7 +3770,7 @@ impl TabSource for HubTabAdapter {
     }
 
     fn load_url(&self, tab_id: TabId, input: &str) -> CommandResult {
-        let Some(url) = location::url_for_location(input, &startup().settings.search_url) else {
+        let Some(url) = location::url_for_location(input, &self.core.search_url()) else {
             return Err(CommandError::InvalidArgument {
                 command: "navigation.load_url".to_string(),
                 message: "location input is empty".to_string(),
@@ -3949,7 +3954,7 @@ impl TabSource for HubTabAdapter {
 
     fn open_url_in_new_tab(&self, tab_id: TabId, url: &str, activate: bool) -> CommandResult {
         let view_id = self.view_id_for_tab(tab_id, "page.open_link_in_new_tab")?;
-        let Some(parsed) = location::url_for_location(url, &startup().settings.search_url) else {
+        let Some(parsed) = location::url_for_location(url, &self.core.search_url()) else {
             return Err(CommandError::InvalidArgument {
                 command: "page.open_link_in_new_tab".to_string(),
                 message: "url is empty".to_string(),

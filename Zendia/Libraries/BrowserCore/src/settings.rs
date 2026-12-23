@@ -14,7 +14,7 @@
 use crate::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID};
 use crate::commands::Command;
 use crate::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
-use crate::input_state::{Mascot, StatuslineShow};
+use crate::input_state::{Mascot, StatuslineShow, VimWindowColour};
 use crate::model::{AgentId, BrowserModel, CompactHide, SidebarSide, ThemeScheme, ToolbarLayout};
 use crate::webchat::WEBCHAT_PANEL_ID;
 
@@ -1332,6 +1332,19 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["statusline", "mascot", "indicator", "badge", "shrink", "always"])
         .command("statusline.set_show"),
+        SettingEntry::new(
+            "vim.window_colour",
+            SettingsGroupId::Vim,
+            "Window",
+            "Window colour in Vim mode",
+            "Let the window's colour follow the mode, or keep the space's colour. The mascot shows the mode either way.",
+            SettingControl::Choice(vec![
+                opt("mode", "Follows the mode"),
+                opt("space", "Keeps the space’s colour"),
+            ]),
+        )
+        .keywords(&["window", "colour", "color", "tint", "mode", "space", "glass"])
+        .command("vim.set_window_colour"),
         // --- Agents ---
         SettingEntry::new(
             "agent.default",
@@ -2217,6 +2230,7 @@ pub fn setting_choice_value(model: &BrowserModel, key: &str) -> Option<String> {
         "glance.trigger" => Some(model.settings.glance_trigger.as_str().to_string()),
         "vim.mascot" => Some(model.statusline.mascot.as_str().to_string()),
         "vim.statusline_show" => Some(model.statusline.show.as_str().to_string()),
+        "vim.window_colour" => Some(model.statusline.window_colour.as_str().to_string()),
         "agent.default" => model
             .default_agent_id
             .as_ref()
@@ -2412,6 +2426,9 @@ pub fn command_for_setting_change(key: &str, value: &str) -> Option<Command> {
         }),
         "vim.mascot" => Some(Command::StatuslineSetMascot {
             mascot: Mascot::parse(value)?,
+        }),
+        "vim.window_colour" => Some(Command::VimSetWindowColour {
+            colour: VimWindowColour::parse(value)?,
         }),
         "vim.statusline_show" => Some(Command::StatuslineSetShow {
             show: StatuslineShow::parse(value)?,
@@ -2871,6 +2888,7 @@ pub struct VimConfigRecord {
     pub statusline_enabled: bool,
     pub statusline_show: StatuslineShow,
     pub mascot: Mascot,
+    pub window_colour: VimWindowColour,
     pub vim_leader: String,
     pub vim_timeoutlen: u64,
     pub dictation_hold_key: String,
@@ -2889,6 +2907,7 @@ impl Default for VimConfigRecord {
             statusline_enabled: true,
             statusline_show: StatuslineShow::Shrink,
             mascot: Mascot::default(),
+            window_colour: VimWindowColour::default(),
             vim_leader: s.vim_leader,
             vim_timeoutlen: s.vim_timeoutlen,
             dictation_hold_key: s.dictation_hold_key,
@@ -2961,6 +2980,11 @@ pub fn load_vim_config_from(path: &std::path::Path) -> Option<VimConfigRecord> {
                     rec.mascot = mascot;
                 }
             }
+            "window_colour" => {
+                if let Some(colour) = VimWindowColour::parse(val) {
+                    rec.window_colour = colour;
+                }
+            }
             "vim_leader" => {
                 if !val.is_empty() && !val.to_ascii_lowercase().contains("<leader>") {
                     let normalized = if val == " " { "<Space>" } else { val };
@@ -3018,6 +3042,7 @@ pub fn save_vim_config_to(path: &std::path::Path, rec: &VimConfigRecord) -> std:
     out.push_str(&format!("statusline_enabled={}\n", rec.statusline_enabled));
     out.push_str(&format!("statusline_show={}\n", rec.statusline_show.as_str()));
     out.push_str(&format!("mascot={}\n", rec.mascot.as_str()));
+    out.push_str(&format!("window_colour={}\n", rec.window_colour.as_str()));
     out.push_str(&format!("vim_leader={}\n", rec.vim_leader));
     out.push_str(&format!("vim_timeoutlen={}\n", rec.vim_timeoutlen));
     out.push_str(&format!("dictation_hold_key={}\n", rec.dictation_hold_key));
@@ -3048,10 +3073,11 @@ mod tests {
     use crate::stub::sample_model;
 
     #[test]
-    fn vim_config_keeps_the_mascot() {
+    fn vim_config_keeps_the_mascot_and_the_window_colour() {
         let path = std::env::temp_dir().join(format!("zendia-vim-conf-{}.conf", std::process::id()));
         let record = VimConfigRecord {
             mascot: Mascot::Drop,
+            window_colour: VimWindowColour::Space,
             ..VimConfigRecord::default()
         };
         save_vim_config_to(&path, &record).unwrap();
@@ -3060,7 +3086,11 @@ mod tests {
         // A profile from before there was a choice, or with a name this version doesn't know, shows the default.
         for text in ["statusline_enabled=true\n", "mascot=flower\n"] {
             std::fs::write(&path, text).unwrap();
-            assert_eq!(load_vim_config_from(&path).unwrap().mascot, Mascot::Pip);
+            let loaded = load_vim_config_from(&path).unwrap();
+            assert_eq!(
+                (loaded.mascot, loaded.window_colour),
+                (Mascot::Pip, VimWindowColour::Mode)
+            );
         }
         std::fs::remove_file(&path).unwrap();
     }

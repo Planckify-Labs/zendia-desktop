@@ -9,7 +9,7 @@ use crate::download_prefs::SecretStore;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The best store available: the OS keychain (Secret Service on Linux, Credential Manager on Windows),
@@ -31,6 +31,28 @@ pub fn open_secret_store(fallback_file: PathBuf) -> Box<dyn SecretStore> {
         return Box::new(windows_cred::WindowsCredentialStore);
     }
     Box::new(FileSecretStore::new(fallback_file))
+}
+
+/// Reads the secret `key` of another profile, whose own files are in `zendia_dir`.
+pub fn read_secret_of(zendia_dir: &Path, key: &str) -> Option<String> {
+    let file = FileSecretStore::new(zendia_dir.join("downloads").join("secrets.json"));
+    if std::env::var_os("ZENDIA_SECRETS_FILE_ONLY").is_some() {
+        return file.get(key);
+    }
+    let scope = crate::profiles::keyring_scope_of(zendia_dir);
+    #[cfg(target_os = "linux")]
+    let kept = secret_service::SecretServiceStore::connect()
+        .ok()
+        .flatten()
+        .and_then(|store| store.get_of(Some(scope), key));
+    #[cfg(target_os = "windows")]
+    let kept = windows_cred::read_of(&scope, key);
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let kept = {
+        let _ = scope;
+        None
+    };
+    kept.or_else(|| file.get(key))
 }
 
 /// Stands in for a keychain that is there but does not answer. The secrets are in that keychain, so keeping new ones in
@@ -144,6 +166,15 @@ mod windows_cred {
             format!("Zendia:{key}")
         };
         scoped.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// The secret `key` of the profile with keyring scope `scope`. A profile from before scopes has it without one.
+    pub fn read_of(scope: &str, key: &str) -> Option<String> {
+        let scoped: Vec<u16> = format!("Zendia:{scope}:{key}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        read_target(&scoped).or_else(|| read_target(&legacy_target_wide(key)))
     }
 
     fn legacy_target_wide(key: &str) -> Vec<u16> {
@@ -271,38 +302,46 @@ mod secret_service {
             Ok(Some(Self { conn, session }))
         }
 
-        fn attributes(key: &str) -> HashMap<String, String> {
+        /// What the item with `key` of the profile with keyring scope `scope` is marked with.
+        fn attributes(scope: Option<String>, key: &str) -> HashMap<String, String> {
             let mut attrs = HashMap::from([
                 ("application".to_string(), "zendia".to_string()),
                 ("key".to_string(), key.to_string()),
             ]);
-            if let Some(active) = crate::profiles::active_profile() {
-                attrs.insert("profile".to_string(), active.keyring_scope());
-            }
+            attrs.extend(scope.map(|scope| ("profile".to_string(), scope)));
             attrs
         }
 
-        fn find(&self, key: &str) -> Option<OwnedObjectPath> {
+        fn active_scope() -> Option<String> {
+            crate::profiles::active_profile().map(|active| active.keyring_scope())
+        }
+
+        fn find(&self, scope: Option<String>, key: &str) -> Option<OwnedObjectPath> {
             let service = Proxy::new(&self.conn, BUS, SERVICE_PATH, "org.freedesktop.Secret.Service").ok()?;
-            let attrs = Self::attributes(key);
+            let attrs = Self::attributes(scope, key);
             let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
                 service.call("SearchItems", &(attrs,)).ok()?;
             unlocked.into_iter().next()
+        }
+
+        /// The secret `key` of the profile with keyring scope `scope`.
+        pub fn get_of(&self, scope: Option<String>, key: &str) -> Option<String> {
+            let item = self.find(scope, key)?;
+            let proxy = Proxy::new(&self.conn, BUS, item.as_str(), "org.freedesktop.Secret.Item").ok()?;
+            let (_, _, value, _): Secret = proxy.call("GetSecret", &(&self.session,)).ok()?;
+            String::from_utf8(value).ok()
         }
     }
 
     impl SecretStore for SecretServiceStore {
         fn get(&self, key: &str) -> Option<String> {
-            let item = self.find(key)?;
-            let proxy = Proxy::new(&self.conn, BUS, item.as_str(), "org.freedesktop.Secret.Item").ok()?;
-            let (_, _, value, _): Secret = proxy.call("GetSecret", &(&self.session,)).ok()?;
-            String::from_utf8(value).ok()
+            self.get_of(Self::active_scope(), key)
         }
 
         fn set(&self, key: &str, label: &str, value: &str) -> Result<(), String> {
             let collection = Proxy::new(&self.conn, BUS, DEFAULT_COLLECTION, "org.freedesktop.Secret.Collection")
                 .map_err(|e| e.to_string())?;
-            let attrs = Self::attributes(key);
+            let attrs = Self::attributes(Self::active_scope(), key);
             let mut props: HashMap<&str, Value> = HashMap::new();
             props.insert("org.freedesktop.Secret.Item.Label", Value::from(label));
             props.insert("org.freedesktop.Secret.Item.Attributes", Value::from(attrs));
@@ -322,7 +361,7 @@ mod secret_service {
         }
 
         fn delete(&self, key: &str) -> Result<(), String> {
-            let Some(item) = self.find(key) else {
+            let Some(item) = self.find(Self::active_scope(), key) else {
                 return Ok(());
             };
             let proxy =

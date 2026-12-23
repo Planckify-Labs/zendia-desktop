@@ -32,6 +32,7 @@ pub mod page_style;
 pub mod passwords;
 pub mod perf;
 pub mod print;
+pub mod profile_windows;
 pub mod runtime;
 pub mod save_page;
 pub mod settings;

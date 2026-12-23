@@ -98,12 +98,40 @@ impl Mascot {
     }
 }
 
+/// What the window's colour goes by while vim mode is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VimWindowColour {
+    /// The mode, as the mascot does.
+    #[default]
+    Mode,
+    /// The space, as without vim mode. The mascot alone shows the mode then.
+    Space,
+}
+
+impl VimWindowColour {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mode => "mode",
+            Self::Space => "space",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "mode" => Some(Self::Mode),
+            "space" => Some(Self::Space),
+            _ => None,
+        }
+    }
+}
+
 /// Profile settings for the vim mode statusline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatuslineSettings {
     pub show: StatuslineShow,
     pub mascot: Mascot,
     pub enabled: bool,
+    pub window_colour: VimWindowColour,
 }
 
 impl Default for StatuslineSettings {
@@ -112,6 +140,7 @@ impl Default for StatuslineSettings {
             show: StatuslineShow::Shrink,
             mascot: Mascot::default(),
             enabled: true,
+            window_colour: VimWindowColour::default(),
         }
     }
 }

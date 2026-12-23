@@ -30,6 +30,7 @@ pub mod notifications_permissions;
 pub mod onboarding;
 pub mod page;
 pub mod page_dialogs;
+pub mod profiles;
 pub mod profiles_updates;
 pub mod reader;
 pub mod settings;
@@ -199,6 +200,9 @@ pub fn render_section(section_id: &str, state_id: &str, gallery_core: &Arc<Galle
                 .into_element()
         }
         "dnd" => dnd::DndSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "profiles" => profiles::ProfilesSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),
         "profiles-updates" => profiles_updates::ProfilesUpdatesSection::new(state_id, Arc::clone(gallery_core))

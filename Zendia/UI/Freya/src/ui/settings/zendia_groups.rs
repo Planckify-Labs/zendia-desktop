@@ -25,7 +25,7 @@ use freya::prelude::*;
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
-use zendia_browser_core::input_state::StatuslineShow;
+use zendia_browser_core::input_state::{StatuslineShow, VimWindowColour};
 use zendia_browser_core::model::{Agent, ChatSite, ServiceId, ServiceStatus};
 use zendia_browser_core::modules::service_status_in;
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
@@ -65,6 +65,7 @@ impl Component for VimSettingsGroup {
         let core_sl_enabled = core.clone();
         let core_show = core.clone();
         let core_mascot = core.clone();
+        let core_colour = core.clone();
         let core_leader = core.clone();
         let core_timeout = core.clone();
         let core_restart = core.clone();
@@ -132,6 +133,24 @@ impl Component for VimSettingsGroup {
                     .key("vim-statusline-show")
                     .into_element(),
                 ]),
+            ]))
+            .child(settings_card(vec![
+                SettingsChoiceRow::new(
+                    "Window colour in Vim mode",
+                    statusline.window_colour.as_str(),
+                    vec![
+                        ("mode".to_string(), "Follows the mode".to_string()),
+                        ("space".to_string(), "Keeps the space’s colour".to_string()),
+                    ],
+                    move |value: String| {
+                        if let Some(colour) = VimWindowColour::parse(&value) {
+                            core_colour.invoke_or_log(Command::VimSetWindowColour { colour });
+                        }
+                    },
+                )
+                .description("The mascot shows the mode either way.")
+                .key("vim-window-colour")
+                .into_element(),
             ]))
             .child(settings_group_section(vec![
                 subsection_heading("Keys", None),

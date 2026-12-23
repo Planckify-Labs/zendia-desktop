@@ -338,6 +338,14 @@ pub enum NativePlatformErasedEventAction {
         window_id: WindowId,
         cancel: bool,
     },
+    RequestActivationToken {
+        window_id: WindowId,
+        answer: std::sync::mpsc::Sender<String>,
+    },
+    ActivateWindow {
+        window_id: WindowId,
+        token: Option<String>,
+    },
     SetPageIme {
         window_id: WindowId,
         state: Option<crate::page_ime::PageImeOverride>,
@@ -817,6 +825,32 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             }
                             #[cfg(not(target_os = "linux"))]
                             let _ = (window_id, cancel);
+                        }
+                        NativePlatformErasedEventAction::RequestActivationToken { window_id, answer } => {
+                            #[cfg(target_os = "linux")]
+                            if let Some(app) = self.windows.get(&window_id)
+                                && let Some(wayland) = &self.wayland_dnd
+                                && let Some(surface_ptr) = wayland_surface_ptr(&app.window)
+                            {
+                                wayland.request_activation_token(surface_ptr, answer);
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            let _ = (window_id, answer);
+                        }
+                        NativePlatformErasedEventAction::ActivateWindow { window_id, token } => {
+                            if let Some(app) = self.windows.get(&window_id) {
+                                app.window.set_minimized(false);
+                                // NB: This does nothing on Wayland.
+                                app.window.focus_window();
+                                #[cfg(target_os = "linux")]
+                                if let Some(wayland) = &self.wayland_dnd
+                                    && let Some(surface_ptr) = wayland_surface_ptr(&app.window)
+                                {
+                                    wayland.activate(surface_ptr, token);
+                                }
+                                #[cfg(not(target_os = "linux"))]
+                                let _ = token;
+                            }
                         }
                         NativePlatformErasedEventAction::SetPageIme { window_id, state } => {
                             if let Some(app) = self.windows.get_mut(&window_id)
@@ -1733,18 +1767,12 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
                 WindowEvent::Resized(size) => {
                     Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
-                    if let Err(error) = app.driver.resize(size) {
+                    if let Err(error) = app.take_size(size) {
                         tracing::warn!(
                             "Graphics driver lost while resizing ({error:?}), rebuilding on the same window"
                         );
                         needs_recovery = true;
                     }
-
-                    app.window.request_redraw();
-
-                    app.process_layout_on_next_render = true;
-                    app.tree.layout.clear_dirty();
-                    app.tree.layout.invalidate(NodeId::ROOT);
                 }
 
                 WindowEvent::MouseInput { state, button, .. } => {

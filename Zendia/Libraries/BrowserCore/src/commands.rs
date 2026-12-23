@@ -10,7 +10,7 @@ use crate::agent::{InstructionAttachment, InstructionId};
 use crate::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
 use crate::focus::{FocusDirection, PaneDirection};
 use crate::history::HistoryClearRange;
-use crate::input_state::{Mascot, StatuslineShow};
+use crate::input_state::{Mascot, StatuslineShow, VimWindowColour};
 use crate::library::LibrarySection;
 use crate::media::MediaControl;
 use crate::model::{
@@ -937,13 +937,21 @@ pub enum Command {
     },
     ProfileManagerOpen,
     ProfileManagerClose,
+    /// Opens the card a new profile is named in.
+    ProfileNameNew,
+    /// Makes a profile and opens it, or opens the one that has this name already.
     ProfileCreate {
+        /// Empty for a numbered one.
         name: String,
+        symbol: Option<crate::profiles::look::ProfileSymbol>,
+        colour: Option<crate::profiles::look::ProfileColour>,
         directory: Option<String>,
     },
-    ProfileRename {
+    ProfileEdit {
         profile_id: String,
-        name: String,
+        name: Option<String>,
+        symbol: Option<crate::profiles::look::ProfileSymbol>,
+        colour: Option<crate::profiles::look::ProfileColour>,
     },
     ProfileDelete {
         profile_id: String,
@@ -952,8 +960,12 @@ pub enum Command {
     ProfileSetDefault {
         profile_id: String,
     },
-    ProfileSetStartWithLast {
+    ProfileSetAskAtStartup {
         enabled: bool,
+    },
+    /// Copies something from the profile this new one was made from.
+    ProfileCopy {
+        item: crate::profiles::copy::ProfileItem,
     },
     ProfileLaunch {
         profile_id: String,
@@ -1234,6 +1246,10 @@ pub enum Command {
     /// Chooses the character that shows the vim mode.
     StatuslineSetMascot {
         mascot: Mascot,
+    },
+    /// Sets what the window's colour goes by while vim mode is on.
+    VimSetWindowColour {
+        colour: VimWindowColour,
     },
     /// Enables or disables showing the vim mode indicator (`zendia.statusline.enabled`).
     StatuslineSetEnabled {
@@ -2543,6 +2559,34 @@ fn parse_optional_library_section_arg(
         .transpose()
 }
 
+const PROFILE_SYMBOL_HELP: &str =
+    "letter, briefcase, graduation, home, people, heart, gamepad, coin, cart, flask, airplane or music";
+const PROFILE_COLOUR_HELP: &str = "blue, violet, pink, coral, amber or teal";
+
+fn parse_profile_look(
+    command: &str,
+    args: &[(String, String)],
+) -> Result<
+    (
+        Option<crate::profiles::look::ProfileSymbol>,
+        Option<crate::profiles::look::ProfileColour>,
+    ),
+    CommandError,
+> {
+    use crate::profiles::look::{ProfileColour, ProfileSymbol};
+    let unknown = |what: &str, raw: &str| CommandError::InvalidArgument {
+        command: command.to_string(),
+        message: format!("a profile has no {what} `{raw}`"),
+    };
+    let symbol = find_arg(args, "symbol")
+        .map(|raw| ProfileSymbol::parse(raw).ok_or_else(|| unknown("symbol", raw)))
+        .transpose()?;
+    let colour = find_arg(args, "colour")
+        .map(|raw| ProfileColour::parse(raw).ok_or_else(|| unknown("colour", raw)))
+        .transpose()?;
+    Ok((symbol, colour))
+}
+
 fn parse_required_string_arg(command: &str, args: &[(String, String)], key: &str) -> Result<String, CommandError> {
     find_arg(args, key)
         .map(str::to_string)
@@ -2787,11 +2831,13 @@ impl Command {
             Self::AppSetUpdateStatus { .. } => "app.set_update_status",
             Self::ProfileManagerOpen => "profiles.open",
             Self::ProfileManagerClose => "profiles.close",
+            Self::ProfileNameNew => "profiles.new",
             Self::ProfileCreate { .. } => "profiles.create",
-            Self::ProfileRename { .. } => "profiles.rename",
+            Self::ProfileEdit { .. } => "profiles.edit",
             Self::ProfileDelete { .. } => "profiles.delete",
             Self::ProfileSetDefault { .. } => "profiles.set_default",
-            Self::ProfileSetStartWithLast { .. } => "profiles.set_start_with_last",
+            Self::ProfileSetAskAtStartup { .. } => "profiles.set_ask_at_startup",
+            Self::ProfileCopy { .. } => "profiles.copy",
             Self::ProfileLaunch { .. } => "profiles.launch",
             Self::ClearDataDialogOpen { .. } => "privacy.clear_history.open",
             Self::ClearDataDialogClose => "privacy.clear_data.close",
@@ -2892,6 +2938,7 @@ impl Command {
             Self::DebugSampleMedia => "debug.sample_media",
             Self::StatuslineSetShow { .. } => "statusline.set_show",
             Self::StatuslineSetMascot { .. } => "statusline.set_mascot",
+            Self::VimSetWindowColour { .. } => "vim.set_window_colour",
             Self::StatuslineSetEnabled { .. } => "statusline.set_enabled",
             Self::StatuslineAnnounce { .. } => "statusline.announce",
             Self::StatuslineClearAnnouncement => "statusline.clear_announcement",
@@ -4389,14 +4436,25 @@ impl Command {
             }
             "profiles.open" => Ok(Self::ProfileManagerOpen),
             "profiles.close" => Ok(Self::ProfileManagerClose),
-            "profiles.create" => Ok(Self::ProfileCreate {
-                name: parse_required_string_arg(name, args, "name")?,
-                directory: find_arg(args, "directory").map(ToString::to_string),
-            }),
-            "profiles.rename" => Ok(Self::ProfileRename {
-                profile_id: parse_required_string_arg(name, args, "profile_id")?,
-                name: parse_required_string_arg(name, args, "name")?,
-            }),
+            "profiles.new" => Ok(Self::ProfileNameNew),
+            "profiles.create" => {
+                let (symbol, colour) = parse_profile_look(name, args)?;
+                Ok(Self::ProfileCreate {
+                    name: find_arg(args, "name").unwrap_or_default().to_string(),
+                    symbol,
+                    colour,
+                    directory: find_arg(args, "directory").map(ToString::to_string),
+                })
+            }
+            "profiles.edit" => {
+                let (symbol, colour) = parse_profile_look(name, args)?;
+                Ok(Self::ProfileEdit {
+                    profile_id: parse_required_string_arg(name, args, "profile_id")?,
+                    name: find_arg(args, "name").map(ToString::to_string),
+                    symbol,
+                    colour,
+                })
+            }
             "profiles.delete" => Ok(Self::ProfileDelete {
                 profile_id: parse_required_string_arg(name, args, "profile_id")?,
                 delete_files: parse_bool_arg(name, args, "delete_files", false)?,
@@ -4404,9 +4462,18 @@ impl Command {
             "profiles.set_default" => Ok(Self::ProfileSetDefault {
                 profile_id: parse_required_string_arg(name, args, "profile_id")?,
             }),
-            "profiles.set_start_with_last" => Ok(Self::ProfileSetStartWithLast {
+            "profiles.set_ask_at_startup" => Ok(Self::ProfileSetAskAtStartup {
                 enabled: parse_bool_arg(name, args, "enabled", true)?,
             }),
+            "profiles.copy" => {
+                let raw = parse_required_string_arg(name, args, "item")?;
+                let item =
+                    crate::profiles::copy::ProfileItem::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("`{raw}` can't be copied between profiles"),
+                    })?;
+                Ok(Self::ProfileCopy { item })
+            }
             "profiles.launch" => Ok(Self::ProfileLaunch {
                 profile_id: parse_required_string_arg(name, args, "profile_id")?,
             }),
@@ -4925,6 +4992,14 @@ impl Command {
                     message: format!("unknown mascot `{raw}` (expected pip, duo, or drop)"),
                 })?;
                 Ok(Self::StatuslineSetMascot { mascot })
+            }
+            "vim.set_window_colour" => {
+                let raw = parse_required_string_arg(name, args, "colour")?;
+                let colour = VimWindowColour::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                    command: name.to_string(),
+                    message: format!("unknown window colour `{raw}` (expected mode or space)"),
+                })?;
+                Ok(Self::VimSetWindowColour { colour })
             }
             "statusline.set_enabled" => Ok(Self::StatuslineSetEnabled {
                 enabled: parse_bool_arg(name, args, "enabled", true)?,
@@ -8524,6 +8599,17 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             )],
         },
         CommandDescriptor {
+            name: "vim.set_window_colour".to_string(),
+            title: "Set Window Colour in Vim Mode".to_string(),
+            description: "Have the window's colour follow the vim mode, or keep the space's".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "colour",
+                ArgumentType::String,
+                true,
+                "mode or space",
+            )],
+        },
+        CommandDescriptor {
             name: "statusline.announce".to_string(),
             title: "Show Statusline Announcement".to_string(),
             description: "Display a short transient message beside the vim mode indicator".to_string(),
@@ -10597,8 +10683,8 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             name: "profiles.open".to_string(),
-            title: "Manage Profiles".to_string(),
-            description: "Open the Zendia Profile Manager (about:profiles)".to_string(),
+            title: "Profiles".to_string(),
+            description: "Switch to another profile, change one or make one".to_string(),
             arguments: Vec::new(),
         },
         CommandDescriptor {
@@ -10729,37 +10815,52 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             name: "profiles.close".to_string(),
-            title: "Close Profile Manager".to_string(),
-            description: "Close the Zendia Profile Manager overlay".to_string(),
+            title: "Close Profiles".to_string(),
+            description: "Close the Profiles panel".to_string(),
+            arguments: Vec::new(),
+        },
+        CommandDescriptor {
+            name: "profiles.new".to_string(),
+            title: "New Profile".to_string(),
+            description: "Make a separate browser, with its own spaces, logins, extensions and settings".to_string(),
             arguments: Vec::new(),
         },
         CommandDescriptor {
             name: "profiles.create".to_string(),
             title: "Create Profile".to_string(),
-            description: "Create a new isolated user profile".to_string(),
+            description: "Make a profile and open it, or open the one that has this name".to_string(),
             arguments: vec![
-                ArgumentSchema::new("name", ArgumentType::String, true, "Profile display name"),
+                ArgumentSchema::new(
+                    "name",
+                    ArgumentType::String,
+                    true,
+                    "Its name. Without one it gets a number",
+                ),
+                ArgumentSchema::new("symbol", ArgumentType::String, false, PROFILE_SYMBOL_HELP),
+                ArgumentSchema::new("colour", ArgumentType::String, false, PROFILE_COLOUR_HELP),
                 ArgumentSchema::new(
                     "directory",
                     ArgumentType::String,
                     false,
-                    "Optional custom profile folder",
+                    "The folder to keep it in, instead of one of Zendia's own",
                 ),
             ],
         },
         CommandDescriptor {
-            name: "profiles.rename".to_string(),
-            title: "Rename Profile".to_string(),
-            description: "Rename an existing user profile".to_string(),
+            name: "profiles.edit".to_string(),
+            title: "Change Profile".to_string(),
+            description: "Change a profile's name, symbol or colour".to_string(),
             arguments: vec![
                 ArgumentSchema::new("profile_id", ArgumentType::String, true, "Profile identifier"),
-                ArgumentSchema::new("name", ArgumentType::String, true, "New profile name"),
+                ArgumentSchema::new("name", ArgumentType::String, false, "Its new name"),
+                ArgumentSchema::new("symbol", ArgumentType::String, false, PROFILE_SYMBOL_HELP),
+                ArgumentSchema::new("colour", ArgumentType::String, false, PROFILE_COLOUR_HELP),
             ],
         },
         CommandDescriptor {
             name: "profiles.delete".to_string(),
             title: "Delete Profile".to_string(),
-            description: "Remove a user profile and optionally delete its data files".to_string(),
+            description: "Close a profile's windows and delete it, with its files if asked to".to_string(),
             arguments: vec![
                 ArgumentSchema::new("profile_id", ArgumentType::String, true, "Profile identifier"),
                 ArgumentSchema::new(
@@ -10773,7 +10874,7 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
         CommandDescriptor {
             name: "profiles.set_default".to_string(),
             title: "Set Default Profile".to_string(),
-            description: "Mark a profile as the default startup profile".to_string(),
+            description: "Make a profile the one that opens when Zendia starts".to_string(),
             arguments: vec![ArgumentSchema::new(
                 "profile_id",
                 ArgumentType::String,
@@ -10782,20 +10883,32 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
             )],
         },
         CommandDescriptor {
-            name: "profiles.set_start_with_last".to_string(),
-            title: "Use Selected Profile Without Asking".to_string(),
-            description: "Skip the profile picker on startup when multiple profiles exist".to_string(),
+            name: "profiles.set_ask_at_startup".to_string(),
+            title: "Ask for a Profile at Startup".to_string(),
+            description: "Choose whether Zendia asks which profile to open when it starts and none is open"
+                .to_string(),
             arguments: vec![ArgumentSchema::new(
                 "enabled",
                 ArgumentType::Bool,
                 true,
-                "Skip picker on startup",
+                "Whether to ask",
+            )],
+        },
+        CommandDescriptor {
+            name: "profiles.copy".to_string(),
+            title: "Copy from Another Profile".to_string(),
+            description: "Copy something into a new profile from the one it was made from".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "item",
+                ArgumentType::String,
+                true,
+                "settings, extensions, bookmarks or passwords",
             )],
         },
         CommandDescriptor {
             name: "profiles.launch".to_string(),
-            title: "Launch Profile in New Browser".to_string(),
-            description: "Start a separate Zendia process using another user profile".to_string(),
+            title: "Switch to Profile".to_string(),
+            description: "Go to a profile's window, or open the profile if it has none".to_string(),
             arguments: vec![ArgumentSchema::new(
                 "profile_id",
                 ArgumentType::String,

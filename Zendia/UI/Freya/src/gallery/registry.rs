@@ -8,6 +8,7 @@
 //! decorator around [`StubBackend`] so every command invoked from the gallery is visible in the UI as well as stderr.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use zendia_browser_core::BrowserCore;
@@ -2419,32 +2420,61 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         ],
     },
     GallerySectionSpec {
-        id: "profiles-updates",
-        title: "Profiles & Updates",
+        id: "profiles",
+        title: "Profiles",
         phase: 16,
         icon: "account",
-        summary: "Startup Profile Picker (-P), Create/Delete profile dialogs, about:profiles manager, floating Update Prompts, About Zendia update states, Settings → General, and post-update sidebar notification.",
+        summary: "The Profiles panel, naming a new profile, changing one, the window that asks at startup, a new profile's first tab, and the marks.",
         states: &[
             GalleryStateSpec {
-                id: "picker-default",
-                label: "Profile Picker",
-                description: "Startup Liquid Glass profile picker with Default (release), Work, and Research profiles.",
+                id: "profiles-panel",
+                label: "Panel",
+                description: "Four profiles with the default, the one of this window, the way to a new one, and Ask at startup.",
             },
             GalleryStateSpec {
-                id: "picker-create",
-                label: "Create Profile",
-                description: "Inline Create Profile wizard with live name validation and folder selection.",
+                id: "profiles-one",
+                label: "Only One",
+                description: "The panel with a single profile.",
             },
             GalleryStateSpec {
-                id: "picker-delete",
-                label: "Delete Profile",
-                description: "Delete Profile confirmation with Don't Delete Files and Delete Files choices.",
+                id: "profiles-naming",
+                label: "New Profile",
+                description: "The naming card on its own, in the list and narrow.",
             },
             GalleryStateSpec {
-                id: "in-browser-manager",
-                label: "about:profiles",
-                description: "In-browser Profile Manager overlay with Active/Default badges and Launch Profile.",
+                id: "profiles-edit",
+                label: "Change",
+                description: "Another profile's card, and that of this window's own profile.",
             },
+            GalleryStateSpec {
+                id: "profiles-startup",
+                label: "Ask at Startup",
+                description: "The window before the first window, with and without a link.",
+            },
+            GalleryStateSpec {
+                id: "profiles-first-tab",
+                label: "First Tab",
+                description: "A new profile's empty tab with what it can copy.",
+            },
+            GalleryStateSpec {
+                id: "profiles-first-tab-narrow",
+                label: "First Tab, Narrow",
+                description: "The first tab with little room.",
+            },
+            GalleryStateSpec {
+                id: "profiles-marks",
+                label: "Marks",
+                description: "Every symbol on every colour, and the sizes a mark has.",
+            },
+        ],
+    },
+    GallerySectionSpec {
+        id: "profiles-updates",
+        title: "Updates",
+        phase: 16,
+        icon: "update",
+        summary: "Floating Update Prompts, About Zendia update states, Settings → General, and post-update sidebar notification.",
+        states: &[
             GalleryStateSpec {
                 id: "update-prompts",
                 label: "Update Prompts",
@@ -2785,12 +2815,27 @@ pub struct GalleryCore {
     log: Mutex<VecDeque<CommandLogEntry>>,
     notifier: async_channel::Sender<CommandLogEntry>,
     updates: async_channel::Receiver<CommandLogEntry>,
+    profile_root: PathBuf,
+}
+
+impl Drop for GalleryCore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.profile_root);
+    }
 }
 
 impl GalleryCore {
     pub fn new(initial_theme: ThemeScheme) -> Self {
         let stub = Arc::new(StubBackend::new());
         stub.replace_model(crate::gallery::sections::gallery_sample_model());
+        // The profiles on show are never the user's own.
+        static GALLERIES: AtomicU64 = AtomicU64::new(0);
+        let profile_root = std::env::temp_dir().join(format!(
+            "zendia-gallery-profiles-{}-{}",
+            std::process::id(),
+            GALLERIES.fetch_add(1, Ordering::Relaxed)
+        ));
+        stub.set_profile_registry_roots(profile_root.clone(), profile_root.clone());
         let _ = stub.invoke(Command::ThemeSet {
             scheme: Some(initial_theme),
             overrides: None,
@@ -2802,7 +2847,13 @@ impl GalleryCore {
             log: Mutex::new(VecDeque::with_capacity(MAX_COMMAND_LOG)),
             notifier,
             updates,
+            profile_root,
         }
+    }
+
+    /// Where the gallery's profiles are listed, and where they are.
+    pub fn profile_roots(&self) -> (PathBuf, PathBuf) {
+        (self.profile_root.clone(), self.profile_root.clone())
     }
 
     /// Underlying stub backend, used by gallery demo controls that emit sample InputServer events.

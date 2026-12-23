@@ -1137,6 +1137,17 @@ impl ExtensionSource for ExtensionAdapter {
         Ok(())
     }
 
+    fn install_quietly(&self, path: &std::path::Path) -> Result<ExtensionId, String> {
+        let installed = self
+            .install_from_path(&path.to_string_lossy())
+            .map_err(|error| error.to_string())?;
+        installed
+            .get("id")
+            .and_then(Value::as_str)
+            .map(ExtensionId::new)
+            .ok_or_else(|| "the installed extension has no id".to_string())
+    }
+
     fn cancel_install(&self, install_id: u64) -> CommandResult {
         let conn = self.connection()?;
         conn.send_event(json!({ "op": "install_cancel", "installId": install_id }))

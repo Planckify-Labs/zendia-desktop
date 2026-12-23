@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Gallery section showcasing User Profiles (Startup Profile Picker, Create/Delete dialogs, `about:profiles`
-//! In-Browser Manager) and Application Updates (Update Prompts, About Dialog states, Settings → General Updates &
-//! Profiles, and the post-update sidebar notification).
+//! Gallery section showcasing application updates (the update prompts, the About dialog's states, Settings → General
+//! with updates and profiles, and the notification in the sidebar after an update).
 
+use super::profiles::seed_profiles;
 use crate::gallery::registry::GalleryCore;
 use crate::gallery::sections::{demo_card, glass_backdrop, state_caption};
 use crate::ui::chrome::about::AboutDialogCard;
@@ -15,14 +15,12 @@ use crate::ui::chrome::menus::AppMenuInteractive;
 use crate::ui::chrome::sidebar::notification::SidebarNotificationCard;
 use crate::ui::chrome::update_prompt::UpdatePromptCard;
 use crate::ui::core_view::use_core;
-use crate::ui::profiles::{ProfileCardAction, ProfileDialogSubmode, ProfilePickerCard, ProfilePickerMode};
 use crate::ui::settings::SettingsView;
 use freya::prelude::*;
 use std::sync::Arc;
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::menus::{AboutUpdateStatus, build_app_menu};
-use zendia_browser_core::profiles::{ProfileManagerState, ProfileSummary};
 use zendia_browser_core::settings::SettingsGroupId;
 use zendia_browser_core::updater::{UpdatePromptKind, UpdaterState, build_update_complete_notification};
 
@@ -55,125 +53,14 @@ impl ProfilesUpdatesSection {
     }
 }
 
-fn sample_profiles_state(in_browser: bool) -> ProfileManagerState {
-    ProfileManagerState {
-        open: true,
-        active_profile_id: in_browser.then(|| "a1b2c3d4.default-release".to_string()),
-        active_profile_name: "Default (release)".to_string(),
-        active_profile_dir: "/home/user/.local/share/zendia/profiles/a1b2c3d4.default-release".to_string(),
-        temporary: false,
-        start_with_last_profile: false,
-        profiles: vec![
-            ProfileSummary {
-                id: "a1b2c3d4.default-release".to_string(),
-                name: "Default (release)".to_string(),
-                path: "/home/user/.local/share/zendia/profiles/a1b2c3d4.default-release".to_string(),
-                is_default: true,
-                is_active: in_browser,
-                in_use: in_browser,
-            },
-            ProfileSummary {
-                id: "e5f6g7h8.work".to_string(),
-                name: "Work".to_string(),
-                path: "/home/user/.local/share/zendia/profiles/e5f6g7h8.work".to_string(),
-                is_default: false,
-                is_active: false,
-                in_use: false,
-            },
-            ProfileSummary {
-                id: "k9m2n4p6.research".to_string(),
-                name: "Research".to_string(),
-                path: "/home/user/.local/share/zendia/profiles/k9m2n4p6.research".to_string(),
-                is_default: false,
-                is_active: false,
-                in_use: false,
-            },
-        ],
-        last_error: None,
-    }
-}
-
 impl Component for ProfilesUpdatesSection {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let gallery_core = Arc::clone(&self.gallery_core);
         let state_id = self.state_id.as_str();
 
-        // Unconditional interactive state for picker gallery demos.
-        let mut demo_profiles = use_state(|| sample_profiles_state(state_id == "in-browser-manager"));
-        let mut demo_status = use_state(|| "Ready — try selecting, creating, or renaming a profile.".to_string());
         let settings_group = use_state(|| SettingsGroupId::General);
         let settings_query = use_state(String::new);
-
-        let apply_demo_action = move |action: ProfileCardAction| {
-            let mut st = demo_profiles.read().clone();
-            match action {
-                ProfileCardAction::Create { name, directory } => {
-                    let id = format!(
-                        "demo{:04}.{}",
-                        st.profiles.len() + 1,
-                        name.to_lowercase().replace(' ', "-")
-                    );
-                    let path = directory.unwrap_or_else(|| format!("/home/user/.local/share/zendia/profiles/{id}"));
-                    st.profiles.push(ProfileSummary {
-                        id,
-                        name: name.clone(),
-                        path,
-                        is_default: false,
-                        is_active: false,
-                        in_use: false,
-                    });
-                    st.last_error = None;
-                    demo_profiles.set(st);
-                    demo_status.set(format!("Created profile \"{name}\"."));
-                }
-                ProfileCardAction::Rename { profile_id, name } => {
-                    if let Some(p) = st.profiles.iter_mut().find(|p| p.id == profile_id) {
-                        p.name = name.clone();
-                    }
-                    demo_profiles.set(st);
-                    demo_status.set(format!("Renamed profile to \"{name}\"."));
-                }
-                ProfileCardAction::Delete {
-                    profile_id,
-                    delete_files,
-                } => {
-                    st.profiles.retain(|p| p.id != profile_id);
-                    if !st.profiles.iter().any(|p| p.is_default)
-                        && let Some(first) = st.profiles.first_mut()
-                    {
-                        first.is_default = true;
-                    }
-                    demo_profiles.set(st);
-                    demo_status.set(if delete_files {
-                        "Deleted profile and its files.".to_string()
-                    } else {
-                        "Removed profile from registry (files kept).".to_string()
-                    });
-                }
-                ProfileCardAction::SetDefault { profile_id } => {
-                    for p in &mut st.profiles {
-                        p.is_default = p.id == profile_id;
-                    }
-                    demo_profiles.set(st);
-                    demo_status.set("Updated default profile.".to_string());
-                }
-                ProfileCardAction::SetStartWithLast { enabled } => {
-                    st.start_with_last_profile = enabled;
-                    demo_profiles.set(st);
-                    demo_status.set(format!("Start without asking: {enabled}."));
-                }
-                ProfileCardAction::Start { profile_id, .. } => {
-                    demo_status.set(format!("Start Zendia with profile `{profile_id}`."));
-                }
-                ProfileCardAction::Launch { profile_id } => {
-                    demo_status.set(format!("Launch profile `{profile_id}` in new browser."));
-                }
-                ProfileCardAction::Close => {
-                    demo_status.set("Closed profile dialog.".to_string());
-                }
-            }
-        };
 
         // Seed Settings → General & Post-Update gallery showcase ONCE on mount (never unconditionally in `render()`,
         // because `replace_model` publishes `ModelReplaced` which would otherwise trigger an infinite re-render loop).
@@ -199,66 +86,12 @@ impl Component for ProfilesUpdatesSection {
                         version: "0.2.0".to_string(),
                     }),
                 };
-                model.profile_manager = sample_profiles_state(true);
-                model.profile_manager.open = false;
                 seed_core.stub().replace_model(model);
+                seed_profiles(&seed_core, &["Work", "School"]);
             }
         });
 
-        let current_demo = demo_profiles.read().clone();
-        let status_text = demo_status.read().clone();
-
         match state_id {
-            "picker-default" => demo_card(
-                "Startup Profile Picker (-P / Multi-Profile Startup)",
-                &status_text,
-                glass_backdrop(
-                    rect().width(Size::fill()).center().child(
-                        ProfilePickerCard::new(current_demo, ProfilePickerMode::StartupPicker)
-                            .on_action(apply_demo_action)
-                            .key("gal-picker-default"),
-                    ),
-                ),
-            ),
-            "picker-create" => demo_card(
-                "Create Profile Wizard",
-                "Inline Liquid Glass profile creation with live Firefox-compatible name validation and folder selection.",
-                glass_backdrop(
-                    rect().width(Size::fill()).center().child(
-                        ProfilePickerCard::new(current_demo, ProfilePickerMode::StartupPicker)
-                            .initial_submode(ProfileDialogSubmode::Create)
-                            .on_action(apply_demo_action)
-                            .key("gal-picker-create"),
-                    ),
-                ),
-            ),
-            "picker-delete" => demo_card(
-                "Delete Profile Confirmation",
-                "Offers both \"Don't Delete Files\" (unregister only) and \"Delete Files\" (remove folder from disk).",
-                glass_backdrop(
-                    rect().width(Size::fill()).center().child(
-                        ProfilePickerCard::new(current_demo, ProfilePickerMode::StartupPicker)
-                            .initial_submode(ProfileDialogSubmode::DeleteConfirm {
-                                profile_id: "e5f6g7h8.work".to_string(),
-                                name: "Work".to_string(),
-                                path: "/home/user/.local/share/zendia/profiles/e5f6g7h8.work".to_string(),
-                            })
-                            .on_action(apply_demo_action)
-                            .key("gal-picker-delete"),
-                    ),
-                ),
-            ),
-            "in-browser-manager" => demo_card(
-                "In-Browser Profile Manager (about:profiles)",
-                &status_text,
-                glass_backdrop(
-                    rect().width(Size::fill()).center().child(
-                        ProfilePickerCard::new(current_demo, ProfilePickerMode::InBrowserManager)
-                            .on_action(apply_demo_action)
-                            .key("gal-in-browser-mgr"),
-                    ),
-                ),
-            ),
             "update-prompts" => {
                 let c1 = core.clone();
                 let c2 = core.clone();
@@ -364,7 +197,7 @@ impl Component for ProfilesUpdatesSection {
             ),
             "settings-general" => demo_card(
                 "Settings → General (Profiles & Zendia Updates)",
-                "Shows active profile path, Manage Profiles…, live version/update controls, and update preferences.",
+                "Whether Zendia asks for a profile, which one is the default, and the updates.",
                 rect()
                     .width(Size::fill())
                     .height(Size::px(700.0))

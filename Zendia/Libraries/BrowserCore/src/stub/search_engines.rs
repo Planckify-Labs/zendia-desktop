@@ -7,6 +7,7 @@
 //! Core handlers for Settings → Search → Search Shortcuts (`crate::search_engines`).
 
 use super::StubBackend;
+use crate::address_bar::SearchEngine;
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::Event;
 use crate::search_engines::{
@@ -82,9 +83,31 @@ impl StubBackend {
         };
         self.bus.publish(Event::BrowserSettingsChanged { settings });
         if let Some(engine) = new_default {
-            self.set_search_engine(engine);
+            self.choose_search_engine(engine)?;
         }
         Ok(())
+    }
+
+    /// Makes `engine` the default one, and saves that. It's saved with the engine's settings, which only know the
+    /// built-in ones by themselves.
+    pub(super) fn choose_search_engine(&self, engine: SearchEngine) -> CommandResult {
+        self.set_search_engine(engine.clone());
+        let (mut added, suggests) = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let model = &state.model;
+            (
+                model.custom_search_engines.clone(),
+                model.settings.search_suggestions_enabled,
+            )
+        };
+        if !engine.is_builtin() {
+            added.retain(|known| known.name != engine.name);
+            added.push(engine.clone());
+        }
+        match self.current_tab_source() {
+            Some(source) => source.sync_search_engine_settings(&engine, &added, suggests),
+            None => Ok(()),
+        }
     }
 }
 

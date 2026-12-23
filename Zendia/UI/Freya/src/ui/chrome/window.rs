@@ -49,6 +49,7 @@ use std::time::Duration;
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelLayout, SidePanelSide};
+use zendia_browser_core::input_state::VimWindowColour;
 use zendia_browser_core::model::{ConversationStatus, InputMode, SidebarSide, SpaceId, TabId};
 use zendia_browser_core::shell_layout::effective_sidebar_width_for_window;
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
@@ -180,6 +181,7 @@ impl Component for WindowShell {
             agent_accent,
             agent_driving_active,
             is_private_window,
+            vim_window_colour,
         ) = {
             let model = core.model().read();
             let cur_stage_w = *stage_width.read();
@@ -231,6 +233,7 @@ impl Component for WindowShell {
                 accent,
                 agent_driving_active,
                 model.is_private_window(),
+                model.statusline.window_colour,
             )
         };
 
@@ -327,7 +330,11 @@ impl Component for WindowShell {
         // The window is glass over the desktop (`liquid_glass::window`): its backdrop gradient becomes the glass's
         // tint, at the alpha the person's transparency setting gives it, over the compositor's blur. The gradient is
         // the space's with vim mode off, and with vim mode on the mode's colour, the one its indicator (the statusline
-        // mascot) shows, so a mode change recolours the glass.
+        // mascot) shows, so a mode change recolours the glass. Settings can leave it the space's in vim mode too, and
+        // whoever picks a colour for a space sees that one meanwhile.
+        let by_mode = vim_mode_enabled
+            && vim_window_colour == VimWindowColour::Mode
+            && !space_editing.is_some_and(|spaces| spaces.picks_colour());
         let window_glass = window_glass_enabled();
         let glass_tokens = match theme.scheme {
             ResolvedScheme::Dark => GlassTokens::DARK,
@@ -348,12 +355,12 @@ impl Component for WindowShell {
             }
         };
 
-        let base_target_endpoints = if vim_mode_enabled && window_glass {
+        let base_target_endpoints = if by_mode && window_glass {
             glassy(crate::ui::vim::statusline::vim_mode_glass_endpoints(
                 input_mode,
                 theme.scheme,
             ))
-        } else if vim_mode_enabled {
+        } else if by_mode {
             crate::ui::vim::statusline::vim_mode_backdrop_endpoints_with_opacity(
                 input_mode,
                 theme.scheme,
@@ -380,11 +387,10 @@ impl Component for WindowShell {
         } else {
             base_target_endpoints
         };
-        let gradient_key: (Option<SpaceId>, ResolvedScheme, bool, InputMode, bool) = (
+        let gradient_key: (Option<SpaceId>, ResolvedScheme, Option<InputMode>, bool) = (
             active_space.as_ref().map(|s| s.id),
             theme.scheme,
-            vim_mode_enabled,
-            input_mode,
+            by_mode.then_some(input_mode),
             is_private_window,
         );
 
@@ -411,7 +417,7 @@ impl Component for WindowShell {
                 })
         });
 
-        let crossfade_duration = if vim_mode_enabled {
+        let crossfade_duration = if by_mode {
             motion::VIM_MODE_TINT
         } else {
             SPACE_GRADIENT_CROSSFADE
@@ -593,7 +599,7 @@ impl Component for WindowShell {
         });
 
         let t = crossfade.get().value().clamp(0.0, 1.0);
-        let (mid_stop, overlay_stop) = if vim_mode_enabled || is_private_window {
+        let (mid_stop, overlay_stop) = if by_mode || is_private_window {
             (None, None)
         } else {
             let (mid, overlay) = window_backdrop_extra_stops(effective_appearance, theme.scheme);
@@ -1915,8 +1921,12 @@ pub fn window_glass_enabled() -> bool {
 /// Whether a page shows the window's glass instead of itself: an empty tab (`about:newtab`, `about:blank`, no URL yet)
 /// draws nothing, so the glass shows through its card rather than a sheet of white.
 pub fn page_shows_window_glass(url: &str) -> bool {
-    window_glass_enabled()
-        && (url.is_empty() || url == "about:blank" || url == "about:newtab" || url == "about:privatebrowsing")
+    window_glass_enabled() && is_empty_page(url)
+}
+
+/// Whether nothing is open in a tab with this address yet.
+pub fn is_empty_page(url: &str) -> bool {
+    matches!(url, "" | "about:blank" | "about:newtab" | "about:privatebrowsing")
 }
 
 /// The preview of a tab dragged out of the floating sidebar, drawn by the window (the sidebar slides away during the

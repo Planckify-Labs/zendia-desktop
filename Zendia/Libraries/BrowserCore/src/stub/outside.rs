@@ -157,6 +157,35 @@ pub fn parse_handover(address: &str) -> Option<(String, Option<String>, StartWhe
     Some((url?, folder, start))
 }
 
+/// Asks the browser it's handed to for its window, which comes forward instead of opening a tab. Like the hand-over of
+/// a download, it goes through Ladybird's own, which passes on only addresses.
+const SHOW_ADDRESS: &str = "https://zendia.invalid/show";
+
+/// The address that has a running Zendia bring its window forward, with the token that Wayland wants for that.
+pub fn show_address(token: Option<&str>) -> String {
+    match token {
+        Some(token) => {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query.append_pair("token", token);
+            format!("{SHOW_ADDRESS}?{}", query.finish())
+        }
+        None => SHOW_ADDRESS.to_string(),
+    }
+}
+
+/// Whether `address` asks for the window, and the token that came with it.
+pub fn parse_show(address: &str) -> Option<Option<String>> {
+    let rest = address.strip_prefix(SHOW_ADDRESS)?;
+    match rest.strip_prefix('?') {
+        Some(query) => Some(
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == "token")
+                .map(|(_, token)| token.into_owned()),
+        ),
+        None => rest.is_empty().then_some(None),
+    }
+}
+
 impl StubBackend {
     /// The aria2 RPC's secret token, from the keychain; made (random) when there is none or `fresh` asks for a new
     /// one.
@@ -238,6 +267,16 @@ mod tests {
         assert_eq!(folder.as_deref(), Some("/home/me/Down loads"));
         assert_eq!(start, StartWhen::Later);
         assert!(parse_handover("https://example.org/").is_none());
+    }
+
+    #[test]
+    fn asking_for_the_window_round_trips_and_is_no_download() {
+        let with_token = show_address(Some("kwin-1 & 2"));
+        assert_eq!(parse_show(&with_token), Some(Some("kwin-1 & 2".to_string())));
+        assert_eq!(parse_show(&show_address(None)), Some(None));
+        assert_eq!(parse_show("https://zendia.invalid/shower"), None);
+        assert_eq!(parse_show("https://example.org/show"), None);
+        assert_eq!(parse_handover(&with_token), None);
     }
 
     struct Server;

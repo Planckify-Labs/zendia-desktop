@@ -37,4 +37,4 @@ pub use toolbar::{FloatingTopBar, LocationBar, ToolbarItemView, TopToolbar, Wind
 #[allow(unused_imports)]
 pub use update_prompt::{UpdatePromptCard, UpdatePromptOverlay};
 #[allow(unused_imports)]
-pub use window::{WindowShell, page_shows_window_glass, window_glass_enabled};
+pub use window::{WindowShell, is_empty_page, page_shows_window_glass, window_glass_enabled};

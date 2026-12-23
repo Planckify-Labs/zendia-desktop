@@ -8,6 +8,7 @@
 
 use crate::ui::core_view::CoreView;
 use crate::ui::kit::{PopupHorizontalAlign, anchor_popup_origin};
+use crate::ui::profiles::ProfilesPage;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
@@ -79,6 +80,13 @@ pub struct MenuViewState {
     pub create_new_open: State<bool>,
     pub create_new_anchor: State<AnchorRect>,
     pub about_open: State<bool>,
+    /// Whether the Profiles panel is open in a popup of its own.
+    pub profiles_open: State<bool>,
+    pub profiles_anchor: State<AnchorRect>,
+    /// Whether the Profiles panel stands where the application menu's rows were.
+    pub profiles_in_menu: State<bool>,
+    /// What the Profiles panel shows, in either place.
+    pub profiles_page: State<ProfilesPage>,
     pub context_menu: State<Option<OpenContextMenu>>,
     pub select_dropdown: State<Option<OpenSelectDropdown>>,
     pub select_seq: State<u64>,
@@ -112,11 +120,39 @@ impl MenuViewState {
             }
             self.close_extensions_menu();
             self.close_create_new();
+            self.close_profiles();
             self.close_context_menu();
             self.close_select_dropdown();
             self.close_about();
+            let mut in_menu = self.profiles_in_menu;
+            in_menu.set_if_modified(false);
         }
         open.set(next);
+    }
+
+    /// Opens the Profiles panel: in the application menu while that is open, otherwise in a popup out of the sidebar's
+    /// mark, or of the menu's button when there is no mark.
+    pub fn open_profiles(&self, page: ProfilesPage) {
+        let mut shown = self.profiles_page;
+        shown.set(page);
+        if *self.app_menu_open.peek() {
+            let mut in_menu = self.profiles_in_menu;
+            in_menu.set(true);
+            return;
+        }
+        self.close_all();
+        let mut anchor = self.profiles_anchor;
+        anchor.set(
+            self.toolbar_item_anchor(zendia_browser_core::profiles::MARK_ITEM_ID)
+                .unwrap_or_else(|| *self.app_menu_anchor.peek()),
+        );
+        let mut open = self.profiles_open;
+        open.set(true);
+    }
+
+    pub fn close_profiles(&self) {
+        let mut open = self.profiles_open;
+        open.set_if_modified(false);
     }
 
     /// Toggles the sidebar `+` Create New popup, closing any other open menu.
@@ -128,6 +164,7 @@ impl MenuViewState {
                 let mut anchor_state = self.create_new_anchor;
                 anchor_state.set(rect);
             }
+            self.close_profiles();
             self.close_app_menu();
             self.close_extensions_menu();
             self.close_context_menu();
@@ -148,6 +185,7 @@ impl MenuViewState {
     pub fn open_app_menu(&self, anchor: AnchorRect) {
         let mut anchor_state = self.app_menu_anchor;
         anchor_state.set(anchor);
+        self.close_profiles();
         self.close_extensions_menu();
         self.close_create_new();
         self.close_context_menu();
@@ -168,6 +206,7 @@ impl MenuViewState {
         let mut open = self.extensions_menu_open;
         let next = !*open.peek();
         if next {
+            self.close_profiles();
             self.close_app_menu();
             self.close_create_new();
             self.close_context_menu();
@@ -185,6 +224,7 @@ impl MenuViewState {
 
     /// Opens the About Zendia modal dialog, closing transient menus first.
     pub fn open_about(&self) {
+        self.close_profiles();
         self.close_app_menu();
         self.close_extensions_menu();
         self.close_create_new();
@@ -216,6 +256,7 @@ impl MenuViewState {
         {
             return;
         }
+        self.close_profiles();
         self.close_app_menu();
         self.close_extensions_menu();
         self.close_create_new();
@@ -264,6 +305,7 @@ impl MenuViewState {
 
     /// Opens a `<select>` dropdown popup, closing any other open menu.
     pub fn open_select_dropdown(&self, dropdown: OpenSelectDropdown) {
+        self.close_profiles();
         self.close_app_menu();
         self.close_extensions_menu();
         self.close_create_new();
@@ -293,6 +335,7 @@ impl MenuViewState {
         self.close_context_menu();
         self.close_select_dropdown();
         self.close_about();
+        self.close_profiles();
     }
 
     /// Returns true if any menu, the About dialog or a panel is currently open.
@@ -302,6 +345,7 @@ impl MenuViewState {
             || *self.extensions_menu_open.read()
             || *self.create_new_open.read()
             || *self.about_open.read()
+            || *self.profiles_open.read()
             || self.context_menu.read().is_some()
             || self.select_dropdown.read().is_some()
             || *self.panels.read() > 0
@@ -313,6 +357,7 @@ impl MenuViewState {
             || *self.extensions_menu_open.peek()
             || *self.create_new_open.peek()
             || *self.about_open.peek()
+            || *self.profiles_open.peek()
             || self.context_menu.peek().is_some()
             || self.select_dropdown.peek().is_some()
             || *self.panels.peek() > 0
@@ -328,6 +373,10 @@ pub fn use_provide_menu_state() -> MenuViewState {
     let create_new_open = use_state(|| false);
     let create_new_anchor = use_state(AnchorRect::default);
     let about_open = use_state(|| false);
+    let profiles_open = use_state(|| false);
+    let profiles_anchor = use_state(AnchorRect::default);
+    let profiles_in_menu = use_state(|| false);
+    let profiles_page = use_state(ProfilesPage::default);
     let context_menu = use_state(|| None::<OpenContextMenu>);
     let select_dropdown = use_state(|| None::<OpenSelectDropdown>);
     let select_seq = use_state(|| 0u64);
@@ -343,6 +392,10 @@ pub fn use_provide_menu_state() -> MenuViewState {
         create_new_open,
         create_new_anchor,
         about_open,
+        profiles_open,
+        profiles_anchor,
+        profiles_in_menu,
+        profiles_page,
         context_menu,
         select_dropdown,
         select_seq,

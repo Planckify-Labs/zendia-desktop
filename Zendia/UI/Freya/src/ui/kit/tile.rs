@@ -822,6 +822,8 @@ pub struct CapsuleButton {
     detail: Option<String>,
     icon: Option<String>,
     primary: bool,
+    /// Whether it takes something away, and if so whether this press does it.
+    danger: Option<bool>,
     disabled: bool,
     height: f32,
     on_press: EventHandler<()>,
@@ -841,6 +843,7 @@ impl CapsuleButton {
             detail: None,
             icon: None,
             primary: false,
+            danger: None,
             disabled: false,
             height: 36.0,
             on_press: on_press.into(),
@@ -865,6 +868,12 @@ impl CapsuleButton {
         self
     }
 
+    /// Takes something away for good: its label is red, or the whole capsule once this press does it (`now`).
+    pub fn danger(mut self, now: bool) -> Self {
+        self.danger = Some(now);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -879,12 +888,28 @@ impl CapsuleButton {
 impl Component for CapsuleButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let vivid = use_vivid();
         let enabled = !self.disabled;
         let feedback = use_interactive_feedback(enabled);
         let liquid = use_liquid_press(enabled);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
-        let (rest, hover, pressed, role) = if self.primary {
+        let (rest, hover, pressed, role) = if self.danger == Some(true) {
+            let red = vivid.danger;
+            (
+                red.to_color(),
+                red.with_alpha(0.9).to_color(),
+                red.with_alpha(0.8).to_color(),
+                ThemeRole::Danger,
+            )
+        } else if self.danger == Some(false) {
+            (
+                plate_color(&theme, Plate::Rest),
+                plate_color(&theme, Plate::Hover),
+                plate_color(&theme, Plate::Open),
+                ThemeRole::Danger,
+            )
+        } else if self.primary {
             let solid = theme.rgba(ThemeRole::Accent);
             (
                 solid.to_color(),
@@ -900,10 +925,15 @@ impl Component for CapsuleButton {
                 ThemeRole::Text,
             )
         };
-        let rest_border = if self.primary {
+        let rest_border = if self.primary || self.danger == Some(true) {
             Border::new()
         } else {
             plate_edge(&theme)
+        };
+        let ink = if self.danger == Some(true) {
+            vivid.ink.to_color()
+        } else {
+            theme.color(role)
         };
         let side = if self.height > 30.0 { 16.0 } else { 12.0 };
         let padding = Gaps::new(0.0, side, 0.0, if self.icon.is_some() { side - 3.0 } else { side });
@@ -951,7 +981,7 @@ impl Component for CapsuleButton {
                 .maybe_child(
                     self.icon
                         .as_ref()
-                        .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(role)),
+                        .map(|name| Icon::new(name.clone()).size(IconSize::Regular).color(ink)),
                 )
                 .child(
                     label()
@@ -959,7 +989,7 @@ impl Component for CapsuleButton {
                         .font_size(if self.height > 30.0 { 13.0 } else { 12.0 })
                         .font_weight(FontWeight::SEMI_BOLD)
                         .max_lines(1)
-                        .color(theme.color(role)),
+                        .color(ink),
                 )
                 .maybe_child(self.detail.as_ref().map(|detail| {
                     label()

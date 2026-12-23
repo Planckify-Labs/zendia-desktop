@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! User profiles: one active profile directory for every Zendia store, a persistent registry (`profiles.json`),
-//! Firefox/old-Zendia profile management rules (`nsToolkitProfileService-cpp.patch`, `profileSelection.js`,
-//! `createProfileWizard.js`), and CLI profile selector resolution.
+//! User profiles. A profile is a browser of its own, with its own spaces, logins, extensions and settings
+//! (`Documentation/Profiles.md`). Here are the one active profile's directory for every Zendia store, the list of
+//! profiles (`profiles.json`), and which of them a start of Zendia opens.
 //!
 //! Layout per profile root directory `<profile_root>`:
 //! - `<profile_root>/{config,data,cache,runtime}` — owned by Ladybird's Hub (`--profile-path <profile_root>`).
@@ -15,6 +15,10 @@
 //!   `onboarding.conf`, `layout.conf`, `vim.conf`, `zendia-yank.json`, `persdict.dat`, `upload-dirs.json`,
 //!   `downloads/`, `update-state.json`).
 
+pub mod copy;
+pub mod look;
+
+use look::{ProfileColour, ProfileLook, ProfileSymbol, look_for_name};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,12 +28,21 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Name given to the first profile created by Zendia, matching the old fork (`nsToolkitProfileService-cpp.patch`:
-/// `"Default (%s)"` with channel `"release"`).
-pub const DEFAULT_FIRST_PROFILE_NAME: &str = "Default (release)";
+/// The id of the profile Zendia makes at its first start.
+/// The toolbar item that shows this browser's mark, there once there are profiles to tell apart.
+pub const MARK_ITEM_ID: &str = "builtin.profile";
+const FIRST_PROFILE_ID: &str = "default-release";
+
+/// Its name, until somebody gives it another.
+pub const FIRST_PROFILE_NAME: &str = "Personal";
+
+/// What it was called before profiles had marks. It's renamed when the list is read, and still found by this name.
+const FORMER_FIRST_PROFILE_NAME: &str = "Default (release)";
 
 /// Subdirectory inside a profile root where Zendia stores its own configuration and profile data.
 pub const ZENDIA_SUBDIR: &str = "zendia";
+/// Where the engine keeps its part of a profile.
+const ENGINE_SUBDIR: &str = "engine";
 
 /// Registry file stored under the user's XDG config root (`<config_home>/zendia/profiles.json`).
 pub const PROFILES_REGISTRY_FILE: &str = "profiles.json";
@@ -37,10 +50,17 @@ pub const PROFILES_REGISTRY_FILE: &str = "profiles.json";
 /// Current schema version of `profiles.json`.
 pub const PROFILES_REGISTRY_VERSION: u32 = 1;
 
-/// Characters disallowed in profile names (matching Firefox's `createProfileWizard.js`: `/([\\*:?<>|\/\"])/`).
-const DISALLOWED_NAME_CHARS: &[char] = &['\\', '*', ':', '?', '<', '>', '|', '/', '"'];
+/// The most characters a profile's name has.
+pub const MAX_PROFILE_NAME_CHARS: usize = 40;
 
-/// Salt alphabet matching Firefox's `createProfileWizard.js` (`kSaltTable`).
+/// Lies in a profile that was made and not used yet, with the id of the profile it was made from. Until it's gone, the
+/// profile's first tab offers to copy things from there.
+const NEW_PROFILE_FILE: &str = "new-profile.json";
+
+/// Its modification time is when a window of the profile last came to the front.
+const LAST_USED_FILE: &str = "last-used";
+
+/// Alphabet of the random part of a profile's id.
 const SALT_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz1234567890";
 
 /// Process-wide active profile for the current Zendia instance.
@@ -48,7 +68,7 @@ const SALT_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz1234567890";
 pub struct ActiveProfile {
     /// Registry id when launched from a managed profile, or `"custom"` / `"temporary"`.
     pub id: String,
-    /// Human-readable profile name (e.g. `"Default (release)"`, `"Work"`, `"Temporary"`).
+    /// Human-readable profile name (e.g. `"Personal"`, `"Work"`, `"Temporary"`).
     pub name: String,
     /// Root directory passed to the Hub via `--profile-path` (if applicable).
     pub root_dir: PathBuf,
@@ -61,10 +81,15 @@ pub struct ActiveProfile {
 impl ActiveProfile {
     /// Short deterministic hex scope for segregating OS keyring entries by profile.
     pub fn keyring_scope(&self) -> String {
-        let canonical = fs::canonicalize(&self.zendia_dir).unwrap_or_else(|_| self.zendia_dir.clone());
-        let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
-        digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+        keyring_scope_of(&self.zendia_dir)
     }
+}
+
+/// [`ActiveProfile::keyring_scope`] of the profile whose own files are in `zendia_dir`.
+pub fn keyring_scope_of(zendia_dir: &Path) -> String {
+    let canonical = fs::canonicalize(zendia_dir).unwrap_or_else(|_| zendia_dir.to_path_buf());
+    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 static ACTIVE_PROFILE: RwLock<Option<ActiveProfile>> = RwLock::new(None);
@@ -199,9 +224,16 @@ pub struct ProfileEntry {
     pub is_default: bool,
     #[serde(default)]
     pub created_at_unix: u64,
+    /// Its mark. Missing in a list written before profiles had one, which gets it when it's read.
+    #[serde(default)]
+    pub look: Option<ProfileLook>,
 }
 
 impl ProfileEntry {
+    pub fn look(&self) -> ProfileLook {
+        self.look.unwrap_or_else(|| look_for_name(&self.name, &[]))
+    }
+
     /// Directory inside this profile where Zendia writes its own stores.
     pub fn zendia_dir(&self) -> PathBuf {
         self.path.join(ZENDIA_SUBDIR)
@@ -218,9 +250,31 @@ impl ProfileEntry {
         }
     }
 
-    /// Tooltip matching Firefox's `profileSelection.properties` (`profileTooltip`).
-    pub fn tooltip(&self) -> String {
-        format!("Profile: '{}' — Path: '{}'", self.name, self.path.display())
+    /// Whether a browser has this profile right now.
+    pub fn is_open(&self) -> bool {
+        is_profile_locked_by_another_process(&self.path)
+    }
+
+    /// When a window of this profile last came to the front.
+    fn last_used(&self) -> Option<SystemTime> {
+        fs::metadata(self.zendia_dir().join(LAST_USED_FILE))
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    }
+}
+
+/// The folders that go with the profile in `root`: all of it, or only what a browser put there when somebody else's
+/// files are in it too. Earlier versions let people pick any folder for a profile.
+fn folders_to_delete(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let is_ours = |name: &std::ffi::OsStr| name == ZENDIA_SUBDIR || name == ENGINE_SUBDIR || name == "runtime";
+    let (ours, others): (Vec<_>, Vec<_>) = entries.flatten().partition(|entry| is_ours(&entry.file_name()));
+    if others.is_empty() {
+        vec![root.to_path_buf()]
+    } else {
+        ours.into_iter().map(|entry| entry.path()).collect()
     }
 }
 
@@ -229,8 +283,10 @@ impl ProfileEntry {
 #[serde(default)]
 pub struct ProfilesRegistry {
     pub version: u32,
-    /// Firefox's `"Use the selected profile without asking at startup"` preference.
-    pub start_with_last_profile: bool,
+    /// Whether to ask which profile to open when Zendia starts and none is open. Only counts with several profiles.
+    // NB: Earlier versions kept `start_with_last_profile` here, which making a second profile turned off by itself.
+    //     Nobody asked for that, so it isn't read any more.
+    pub ask_at_startup: bool,
     pub profiles: Vec<ProfileEntry>,
 }
 
@@ -238,94 +294,111 @@ impl Default for ProfilesRegistry {
     fn default() -> Self {
         Self {
             version: PROFILES_REGISTRY_VERSION,
-            start_with_last_profile: true,
+            ask_at_startup: false,
             profiles: Vec::new(),
         }
     }
 }
 
-/// Core-owned snapshot exposed in `BrowserModel` for `about:profiles`, Settings → General, and the picker gallery.
+/// The profiles as the views show them, in `BrowserModel`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileManagerState {
-    pub open: bool,
+    /// The profile this browser has, `"custom"` for a folder that isn't in the list, or `"temporary"`.
     pub active_profile_id: Option<String>,
     pub active_profile_name: String,
     pub active_profile_dir: String,
     pub temporary: bool,
-    pub start_with_last_profile: bool,
+    pub ask_at_startup: bool,
     pub profiles: Vec<ProfileSummary>,
+    /// The profile whose window is being closed so it can be deleted.
+    pub deleting: Option<String>,
     pub last_error: Option<String>,
+    /// Set while this profile was made and not used yet.
+    pub new_start: Option<copy::NewProfileStart>,
 }
 
-/// Lightweight profile row exposed in `BrowserModel`.
+impl ProfileManagerState {
+    /// The profile this browser has, if it is in the list.
+    pub fn active(&self) -> Option<&ProfileSummary> {
+        self.profiles.iter().find(|profile| profile.is_active)
+    }
+
+    pub fn default_profile(&self) -> Option<&ProfileSummary> {
+        self.profiles
+            .iter()
+            .find(|profile| profile.is_default)
+            .or(self.profiles.first())
+    }
+
+    /// Whether there are profiles to tell apart. With only one, nothing in the browser speaks of profiles.
+    pub fn are_several(&self) -> bool {
+        self.profiles.len() > 1
+    }
+
+    /// The profile somebody means by `name`.
+    pub fn named(&self, name: &str) -> Option<&ProfileSummary> {
+        let name = clean_profile_name(name)?.to_lowercase();
+        self.profiles.iter().find(|profile| profile.name.to_lowercase() == name)
+    }
+
+    /// The mark a new profile named `name` gets.
+    pub fn look_for(&self, name: &str) -> ProfileLook {
+        let taken: Vec<_> = self.profiles.iter().map(|profile| profile.look.colour).collect();
+        look_for_name(name, &taken)
+    }
+
+    /// The names offered for a new profile, without those that are taken.
+    pub fn suggested_names(&self) -> Vec<&'static str> {
+        look::SUGGESTED_NAMES
+            .into_iter()
+            .filter(|name| self.named(name).is_none())
+            .take(look::SUGGESTIONS_SHOWN)
+            .collect()
+    }
+}
+
+/// A profile as the views show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileSummary {
     pub id: String,
     pub name: String,
+    pub look: ProfileLook,
     pub path: String,
     pub is_default: bool,
+    /// Whether this browser has it.
     pub is_active: bool,
+    /// Whether any browser has it.
     pub in_use: bool,
 }
 
 impl ProfileSummary {
     pub fn from_entry(entry: &ProfileEntry, active_id: Option<&str>) -> Self {
         let is_active = active_id == Some(entry.id.as_str());
-        let in_use = is_active || is_profile_locked_by_another_process(&entry.path);
         Self {
             id: entry.id.clone(),
             name: entry.name.clone(),
+            look: entry.look(),
             path: entry.path.to_string_lossy().into_owned(),
             is_default: entry.is_default,
             is_active,
-            in_use,
+            in_use: is_active || entry.is_open(),
         }
     }
 }
 
-/// Validates a profile name using Firefox's exact `createProfileWizard.js` / `profileSelection.properties` rules.
-pub fn validate_profile_name(raw: &str, existing: &[ProfileEntry], exclude_id: Option<&str>) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("An empty profile name is not allowed.".to_string());
-    }
-    for ch in trimmed.chars() {
-        if DISALLOWED_NAME_CHARS.contains(&ch) || ch.is_control() {
-            return Err(format!(
-                "The character \"{ch}\" is not allowed in profile names. Please choose a different name."
-            ));
-        }
-    }
-    let lowered = trimmed.to_lowercase();
-    if existing
-        .iter()
-        .any(|p| exclude_id != Some(p.id.as_str()) && p.name.to_lowercase() == lowered)
-    {
-        return Err("A profile with this name already exists. Please choose another name.".to_string());
-    }
-    Ok(trimmed.to_string())
-}
-
-/// Validates a profile name against [`ProfileSummary`] entries (used by UI forms).
-pub fn validate_profile_summary_name(
-    raw: &str,
-    existing: &[ProfileSummary],
-    exclude_id: Option<&str>,
-) -> Result<String, String> {
-    let entries: Vec<ProfileEntry> = existing
-        .iter()
-        .map(|s| ProfileEntry {
-            id: s.id.clone(),
-            name: s.name.clone(),
-            path: PathBuf::from(&s.path),
-            is_default: s.is_default,
-            created_at_unix: 0,
-        })
+/// `raw` as a profile's name, or `None` when nothing is left of it. Any character is welcome: the profile's folder
+/// has a name of its own.
+pub fn clean_profile_name(raw: &str) -> Option<String> {
+    let words: Vec<&str> = raw
+        .split(|character: char| character.is_whitespace() || character.is_control())
+        .filter(|word| !word.is_empty())
         .collect();
-    validate_profile_name(raw, &entries, exclude_id)
+    let name: String = words.join(" ").chars().take(MAX_PROFILE_NAME_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Generates an 8-character lowercase alphanumeric salt like Firefox's `createProfileWizard.js`.
+/// Eight random letters and digits.
 pub fn generate_salt() -> String {
     let mut bytes = [0u8; 8];
     let _ = SystemRandom::new().fill(&mut bytes);
@@ -506,7 +579,7 @@ fn seed_initial_engine_from_legacy(config_root: &Path, data_root: &Path, profile
     };
 
     let id = hub_profile_id(profile_root);
-    let engine = profile_root.join("engine");
+    let engine = profile_root.join(ENGINE_SUBDIR);
     for (from, to) in [
         (legacy_config.join(name), engine.join("config")),
         (legacy_data.join(name), engine.join("data")),
@@ -557,8 +630,8 @@ fn copy_dir_recursive(from: &Path, to: &Path, skip: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
-/// Copies legacy pre-profiles Zendia files from `legacy_dir` into `dest_zendia_dir` once when creating the initial
-/// `"Default (release)"` profile so existing users keep their settings, bookmarks, history, sessions, and shortcuts.
+/// Copies legacy pre-profiles Zendia files from `legacy_dir` into `dest_zendia_dir` once when creating the first
+/// profile so existing users keep their settings, bookmarks, history, sessions, and shortcuts.
 fn seed_initial_profile_from_legacy(legacy_dir: &Path, dest_zendia_dir: &Path) {
     if dest_zendia_dir.exists() || !legacy_dir.is_dir() {
         return;
@@ -617,6 +690,19 @@ fn create_dir_private(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What a new profile is made with. Everything in it has an answer of its own when left out.
+#[derive(Clone, Debug, Default)]
+pub struct NewProfile<'a> {
+    /// Empty for a numbered one, such as "Profile 2".
+    pub name: &'a str,
+    pub symbol: Option<ProfileSymbol>,
+    pub colour: Option<ProfileColour>,
+    /// The folder to keep it in, instead of one of our own.
+    pub directory: Option<PathBuf>,
+    /// The id of the profile it's made from, whose things it can copy. The default one when left out.
+    pub from: Option<&'a str>,
+}
+
 impl ProfilesRegistry {
     /// Path to `profiles.json` inside `config_root`.
     pub fn registry_path(config_root: &Path) -> PathBuf {
@@ -628,7 +714,7 @@ impl ProfilesRegistry {
         data_root.join("profiles")
     }
 
-    /// Loads `profiles.json` or initializes it with `"Default (release)"` if absent or empty.
+    /// Reads `profiles.json`, and makes the first profile when there is none yet.
     pub fn load_or_init(config_root: &Path, data_root: &Path) -> Self {
         let path = Self::registry_path(config_root);
         let mut registry = fs::read_to_string(&path)
@@ -639,7 +725,7 @@ impl ProfilesRegistry {
 
         let mut dirty = false;
         if registry.profiles.is_empty() {
-            let id = "default-release".to_string();
+            let id = FIRST_PROFILE_ID.to_string();
             let root_dir = Self::profiles_dir(data_root).join(&id);
             let _ = create_dir_private(&root_dir);
             seed_initial_profile_from_legacy(config_root, &root_dir.join(ZENDIA_SUBDIR));
@@ -647,21 +733,57 @@ impl ProfilesRegistry {
             let _ = create_dir_private(&root_dir.join(ZENDIA_SUBDIR));
             registry.profiles.push(ProfileEntry {
                 id,
-                name: DEFAULT_FIRST_PROFILE_NAME.to_string(),
+                name: FIRST_PROFILE_NAME.to_string(),
                 path: root_dir,
                 is_default: true,
                 created_at_unix: now_unix_secs(),
+                look: None,
             });
-            registry.start_with_last_profile = true;
             dirty = true;
         } else if !registry.profiles.iter().any(|p| p.is_default) {
             registry.profiles[0].is_default = true;
             dirty = true;
         }
+        if registry.named(FIRST_PROFILE_NAME).is_none()
+            && let Some(first) = registry
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == FIRST_PROFILE_ID && p.name == FORMER_FIRST_PROFILE_NAME)
+        {
+            first.name = FIRST_PROFILE_NAME.to_string();
+            dirty = true;
+        }
+        for index in 0..registry.profiles.len() {
+            if registry.profiles[index].look.is_none() {
+                let look = look_for_name(&registry.profiles[index].name, &registry.colours());
+                registry.profiles[index].look = Some(look);
+                dirty = true;
+            }
+        }
         if dirty {
             let _ = registry.save(config_root);
         }
         registry
+    }
+
+    /// Reads the list, lets `change` change it, and writes it. Every open profile is a process of its own with the same
+    /// list, so only one of them changes it at a time.
+    pub fn update<T>(
+        config_root: &Path,
+        data_root: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _ = fs::create_dir_all(config_root);
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(config_root.join("profiles.lock"))
+            .ok()
+            .filter(|file| file.lock().is_ok());
+        let result = change(&mut Self::load_or_init(config_root, data_root));
+        drop(lock);
+        result
     }
 
     /// Atomically persists `profiles.json`.
@@ -674,7 +796,8 @@ impl ProfilesRegistry {
         fs::rename(&tmp, &path).map_err(|e| format!("unable to commit {}: {e}", path.display()))
     }
 
-    /// Returns the default profile (or the first profile if none is marked).
+    /// The profile that opens by itself: the first one made, until somebody makes another the default. Using a profile
+    /// never changes this.
     pub fn default_profile(&self) -> Option<&ProfileEntry> {
         self.profiles
             .iter()
@@ -682,12 +805,16 @@ impl ProfilesRegistry {
             .or_else(|| self.profiles.first())
     }
 
-    /// Looks up a profile by display name (case-insensitive, matching Firefox `-P <name>`) or by id.
+    /// The profile somebody means by `name` on a command line: by its name in any case, or its id.
     pub fn find_by_name(&self, name: &str) -> Option<&ProfileEntry> {
         let query = name.trim().to_lowercase();
-        self.profiles
-            .iter()
-            .find(|p| p.name.to_lowercase() == query || p.id.to_lowercase() == query)
+        self.named(name)
+            .or_else(|| self.profiles.iter().find(|p| p.id.to_lowercase() == query))
+            .or_else(|| {
+                (query == FORMER_FIRST_PROFILE_NAME.to_lowercase())
+                    .then(|| self.find_by_id(FIRST_PROFILE_ID))
+                    .flatten()
+            })
     }
 
     /// Looks up a profile by id.
@@ -695,33 +822,53 @@ impl ProfilesRegistry {
         self.profiles.iter().find(|p| p.id == id)
     }
 
-    /// Whether startup should show the Profile Picker window.
-    ///
-    /// - Always shown when `-P` / `--ProfileManager` is passed.
-    /// - Shown on bare startup when at least two profiles exist and `"Use the selected profile without asking at
-    ///   startup"` (`start_with_last_profile`) is unchecked.
-    pub fn should_show_picker(&self, explicit_manager_flag: bool) -> bool {
-        if explicit_manager_flag {
-            return true;
-        }
-        self.profiles.len() >= 2 && !self.start_with_last_profile
+    /// The profile named `name`, in any case.
+    pub fn named(&self, name: &str) -> Option<&ProfileEntry> {
+        let name = clean_profile_name(name)?.to_lowercase();
+        self.profiles.iter().find(|p| p.name.to_lowercase() == name)
     }
 
-    /// Creates a new profile, creates its directory on disk, and persists the registry.
-    ///
-    /// When a second profile is added (`1 -> 2`), `start_with_last_profile` flips to `false` so subsequent starts show
-    /// the picker unless the user checks `"Use the selected profile without asking at startup"`.
+    /// The profile that is open and whose window was used last.
+    pub fn last_used_open_profile(&self) -> Option<&ProfileEntry> {
+        self.profiles
+            .iter()
+            .filter(|profile| profile.is_open())
+            .max_by_key(|profile| (profile.last_used(), profile.is_default))
+    }
+
+    fn colours(&self) -> Vec<ProfileColour> {
+        self.profiles
+            .iter()
+            .filter_map(|profile| profile.look.map(|look| look.colour))
+            .collect()
+    }
+
+    /// The next numbered name that is free.
+    fn numbered_name(&self) -> String {
+        (self.profiles.len() + 1..)
+            .map(|number| format!("Profile {number}"))
+            .find(|name| self.named(name).is_none())
+            .unwrap_or_default()
+    }
+
+    /// Makes a profile: its folder, and its place at the end of the list. The default stays the one it was.
     pub fn create_profile(
         &mut self,
         config_root: &Path,
         data_root: &Path,
-        name: &str,
-        custom_dir: Option<PathBuf>,
+        new: NewProfile,
     ) -> Result<ProfileEntry, String> {
-        let valid_name = validate_profile_name(name, &self.profiles, None)?;
-        let slug = sanitize_folder_slug(&valid_name);
-        let id = format!("{}.{slug}", generate_salt());
-        let root_dir = match custom_dir {
+        let name = clean_profile_name(new.name).unwrap_or_else(|| self.numbered_name());
+        if let Some(twin) = self.named(&name) {
+            return Err(already_have(&twin.name));
+        }
+        let guessed = look_for_name(&name, &self.colours());
+        let look = ProfileLook {
+            symbol: new.symbol.unwrap_or(guessed.symbol),
+            colour: new.colour.unwrap_or(guessed.colour),
+        };
+        let id = format!("{}.{}", generate_salt(), sanitize_folder_slug(&name));
+        let root_dir = match new.directory {
             Some(dir) if !dir.as_os_str().is_empty() => {
                 if dir.is_absolute() {
                     dir
@@ -731,46 +878,85 @@ impl ProfilesRegistry {
             }
             _ => Self::profiles_dir(data_root).join(&id),
         };
+        let zendia_dir = root_dir.join(ZENDIA_SUBDIR);
+        // NB: A folder that has a browser's things in it already is taken as it is, and has nothing new about it.
+        let is_new = !zendia_dir.exists();
         create_dir_private(&root_dir)
-            .map_err(|e| format!("Profile couldn't be created. Probably the chosen folder isn't writable. ({e})"))?;
-        create_dir_private(&root_dir.join(ZENDIA_SUBDIR))
-            .map_err(|e| format!("Profile couldn't be created. Probably the chosen folder isn't writable. ({e})"))?;
-        let canonical = fs::canonicalize(&root_dir).unwrap_or(root_dir);
-        let was_single = self.profiles.len() == 1;
-        let is_first = self.profiles.is_empty();
+            .and_then(|()| create_dir_private(&zendia_dir))
+            .map_err(|error| format!("{name} couldn’t be made: {error}."))?;
+        let from = new
+            .from
+            .and_then(|id| self.find_by_id(id))
+            .or_else(|| self.default_profile())
+            .map(|giver| giver.id.clone());
+        if is_new && let Some(from) = from {
+            let record = NewProfileRecord { from };
+            let _ = serde_json::to_vec(&record)
+                .map_err(io::Error::other)
+                .and_then(|bytes| fs::write(zendia_dir.join(NEW_PROFILE_FILE), bytes));
+        }
         let entry = ProfileEntry {
             id,
-            name: valid_name,
-            path: canonical,
-            is_default: is_first,
+            name,
+            path: fs::canonicalize(&root_dir).unwrap_or(root_dir),
+            is_default: self.profiles.is_empty(),
             created_at_unix: now_unix_secs(),
+            look: Some(look),
         };
         self.profiles.push(entry.clone());
-        if was_single {
-            self.start_with_last_profile = false;
-        }
         self.save(config_root)?;
         Ok(entry)
     }
 
-    /// Renames a profile without moving its directory on disk (matching Firefox `profileSelection.js`).
-    pub fn rename_profile(&mut self, config_root: &Path, id: &str, new_name: &str) -> Result<ProfileEntry, String> {
-        if self.find_by_id(id).is_none() {
-            return Err(format!("Profile `{id}` was not found."));
+    /// Changes a profile's name and mark, or what's given of them. Its folder stays where it is.
+    pub fn edit_profile(
+        &mut self,
+        config_root: &Path,
+        id: &str,
+        name: Option<&str>,
+        symbol: Option<ProfileSymbol>,
+        colour: Option<ProfileColour>,
+    ) -> Result<ProfileEntry, String> {
+        let name = match name {
+            Some(name) => Some(clean_profile_name(name).ok_or("A profile needs a name.")?),
+            None => None,
+        };
+        if let Some(twin) = name.as_deref().and_then(|name| self.named(name))
+            && twin.id != id
+        {
+            return Err(already_have(&twin.name));
         }
-        let valid_name = validate_profile_name(new_name, &self.profiles, Some(id))?;
         let entry = self
             .profiles
             .iter_mut()
             .find(|p| p.id == id)
-            .ok_or_else(|| format!("Profile `{id}` was not found."))?;
-        entry.name = valid_name;
-        let updated = entry.clone();
+            .ok_or_else(|| not_found(id))?;
+        if let Some(name) = name {
+            entry.name = name;
+        }
+        let look = entry.look();
+        entry.look = Some(ProfileLook {
+            symbol: symbol.unwrap_or(look.symbol),
+            colour: colour.unwrap_or(look.colour),
+        });
+        let changed = entry.clone();
         self.save(config_root)?;
-        Ok(updated)
+        Ok(changed)
     }
 
-    /// Deletes a profile from the registry and optionally deletes its folder on disk.
+    /// Why the profile `id` can't be deleted by the browser that has `active_id`, if it can't.
+    pub fn reason_to_keep(&self, id: &str, active_id: Option<&str>) -> Option<String> {
+        if self.find_by_id(id).is_none() {
+            return Some(not_found(id));
+        }
+        if self.profiles.len() < 2 {
+            return Some("Your only profile stays.".to_string());
+        }
+        (active_id == Some(id)).then(|| "To delete it, use another profile’s window.".to_string())
+    }
+
+    /// Takes a profile that isn't open off the list, and with `delete_files` its folder with it. The default goes to
+    /// the oldest profile left.
     pub fn delete_profile(
         &mut self,
         config_root: &Path,
@@ -778,32 +964,54 @@ impl ProfilesRegistry {
         delete_files: bool,
         active_profile_id: Option<&str>,
     ) -> Result<(), String> {
-        let Some(index) = self.profiles.iter().position(|p| p.id == id) else {
-            return Err(format!("Profile `{id}` was not found."));
-        };
-        if active_profile_id == Some(id) || is_profile_locked_by_another_process(&self.profiles[index].path) {
-            return Err("Profile couldn't be deleted as it may be in use.".to_string());
+        if let Some(reason) = self.reason_to_keep(id, active_profile_id) {
+            return Err(reason);
+        }
+        let index = self
+            .profiles
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| not_found(id))?;
+        if self.profiles[index].is_open() {
+            return Err(format!("{} is still open.", self.profiles[index].name));
+        }
+        // NB: The folder gets out of the way in one step first, so a profile that can't be deleted is still whole.
+        let mut doomed = Vec::new();
+        for folder in delete_files
+            .then(|| folders_to_delete(&self.profiles[index].path))
+            .unwrap_or_default()
+        {
+            let aside = folder.with_extension("deleted");
+            fs::rename(&folder, &aside)
+                .map_err(|error| format!("{} couldn’t be deleted: {error}.", self.profiles[index].name))?;
+            doomed.push(aside);
         }
         let removed = self.profiles.remove(index);
         if removed.is_default
-            && let Some(first) = self.profiles.first_mut()
+            && let Some(oldest) = self.profiles.iter_mut().min_by_key(|p| p.created_at_unix)
         {
-            first.is_default = true;
+            oldest.is_default = true;
         }
-        if self.profiles.len() <= 1 {
-            self.start_with_last_profile = true;
+        if self.profiles.len() < 2 {
+            self.ask_at_startup = false;
         }
-        if delete_files && removed.path.exists() {
-            fs::remove_dir_all(&removed.path)
-                .map_err(|e| format!("Profile couldn't be deleted as it may be in use. ({e})"))?;
+        self.save(config_root)?;
+        for folder in doomed {
+            fs::remove_dir_all(&folder).map_err(|error| {
+                format!(
+                    "{} is gone, but files of it are left in {}: {error}.",
+                    removed.name,
+                    folder.display()
+                )
+            })?;
         }
-        self.save(config_root)
+        Ok(())
     }
 
     /// Marks `id` as the default profile.
     pub fn set_default(&mut self, config_root: &Path, id: &str) -> Result<(), String> {
-        if !self.profiles.iter().any(|p| p.id == id) {
-            return Err(format!("Profile `{id}` was not found."));
+        if self.find_by_id(id).is_none() {
+            return Err(not_found(id));
         }
         for p in &mut self.profiles {
             p.is_default = p.id == id;
@@ -811,17 +1019,58 @@ impl ProfilesRegistry {
         self.save(config_root)
     }
 
-    /// Updates `"Use the selected profile without asking at startup"` and persists.
-    pub fn set_start_with_last_profile(&mut self, config_root: &Path, enabled: bool) -> Result<(), String> {
-        self.start_with_last_profile = enabled;
+    pub fn set_ask_at_startup(&mut self, config_root: &Path, enabled: bool) -> Result<(), String> {
+        self.ask_at_startup = enabled;
         self.save(config_root)
     }
+}
+
+fn already_have(name: &str) -> String {
+    format!("You already have {name}.")
+}
+
+fn not_found(id: &str) -> String {
+    format!("There is no profile `{id}`.")
+}
+
+/// What [`NEW_PROFILE_FILE`] holds.
+#[derive(Serialize, Deserialize)]
+struct NewProfileRecord {
+    from: String,
+}
+
+/// The id of the profile that the unused one in `zendia_dir` was made from.
+pub fn made_from(zendia_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(zendia_dir.join(NEW_PROFILE_FILE)).ok()?;
+    serde_json::from_str::<NewProfileRecord>(&text)
+        .ok()
+        .map(|record| record.from)
+}
+
+/// The profile in `zendia_dir` is in use from now on.
+pub fn note_no_longer_new(zendia_dir: &Path) {
+    let _ = fs::remove_file(zendia_dir.join(NEW_PROFILE_FILE));
+}
+
+/// A window of the active profile came to the front.
+pub fn note_used() {
+    let Some(file) = active_profile_file(LAST_USED_FILE).and_then(|path| {
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .ok()
+    }) else {
+        return;
+    };
+    let _ = file.set_modified(SystemTime::now());
 }
 
 /// Parsed profile-related CLI selector before launching the Hub.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CliProfileFlags {
-    /// `-P` (without a profile name) or `--ProfileManager` / `--profile-manager`.
+    /// `-P` (without a profile name) or `--ProfileManager` / `--profile-manager`: ask, whatever the setting says.
     pub open_profile_manager: bool,
     /// `--profile <name>` or `-P <name>`.
     pub profile_name: Option<String>,
@@ -829,14 +1078,16 @@ pub struct CliProfileFlags {
     pub profile_path: Option<PathBuf>,
     /// `--temporary-profile`.
     pub temporary_profile: bool,
-    /// Internal flag set after the standalone picker re-execs Zendia.
+    /// Never ask, as when Zendia starts again by itself after an update.
     pub skip_profile_picker: bool,
+    /// Whether this start is to open a link or a file.
+    pub opens_link: bool,
 }
 
 /// Decision made at CLI startup before connecting to the Hub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartupProfileDecision {
-    /// Show the standalone Liquid Glass Profile Picker window first.
+    /// Ask which profile to open.
     ShowPicker,
     /// Connect to the Hub with `--profile-path <active.root_dir>` and use `active.zendia_dir`.
     LaunchProfile(ActiveProfile),
@@ -904,18 +1155,30 @@ pub fn resolve_startup_profile(
             let _ = create_dir_private(&existing.zendia_dir());
             return Ok(StartupProfileDecision::LaunchProfile(existing.to_active()));
         }
-        let created = registry.create_profile(config_root, data_root, name, None)?;
+        let created = registry.create_profile(
+            config_root,
+            data_root,
+            NewProfile {
+                name,
+                ..NewProfile::default()
+            },
+        )?;
         return Ok(StartupProfileDecision::LaunchProfile(created.to_active()));
     }
 
-    if !flags.skip_profile_picker && registry.should_show_picker(false) {
-        return Ok(StartupProfileDecision::ShowPicker);
+    let mut entry = registry.default_profile();
+    if !flags.skip_profile_picker && registry.profiles.len() > 1 {
+        let last_used = registry.last_used_open_profile();
+        if registry.ask_at_startup && last_used.is_none() {
+            return Ok(StartupProfileDecision::ShowPicker);
+        }
+        // A link goes to the window that was used last, as with any other browser. So does a start by somebody who
+        // wants to be asked: there's a window open already, which is no moment to ask.
+        if flags.opens_link || registry.ask_at_startup {
+            entry = last_used.or(entry);
+        }
     }
-
-    let entry = registry
-        .default_profile()
-        .cloned()
-        .ok_or_else(|| "No profiles available.".to_string())?;
+    let entry = entry.cloned().ok_or_else(|| "No profiles available.".to_string())?;
     let _ = create_dir_private(&entry.path);
     let _ = create_dir_private(&entry.zendia_dir());
     Ok(StartupProfileDecision::LaunchProfile(entry.to_active()))
@@ -939,85 +1202,199 @@ mod tests {
         (base, cfg, data)
     }
 
+    fn named(name: &str) -> NewProfile<'_> {
+        NewProfile {
+            name,
+            ..NewProfile::default()
+        }
+    }
+
+    fn opened(flags: &CliProfileFlags, cfg: &Path, data: &Path) -> Option<String> {
+        match resolve_startup_profile(flags, cfg, data, None).unwrap() {
+            StartupProfileDecision::LaunchProfile(profile) => Some(profile.name),
+            _ => None,
+        }
+    }
+
+    /// Leaves the sign of a browser that has `profile`, whose window was used `seconds` after the epoch.
+    fn pretend_open(profile: &ProfileEntry, seconds: u64) {
+        let runtime = profile.path.join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("Hub.pid"), std::process::id().to_string()).unwrap();
+        let used = fs::File::create(profile.zendia_dir().join(LAST_USED_FILE)).unwrap();
+        used.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+            .unwrap();
+    }
+
     #[test]
-    fn first_profile_is_named_default_release_and_skips_picker() {
+    fn the_first_profile_is_the_default_and_opens_without_asking() {
         let (base, cfg, data) = temp_roots("first");
         let reg = ProfilesRegistry::load_or_init(&cfg, &data);
         assert_eq!(reg.profiles.len(), 1);
-        assert_eq!(reg.profiles[0].name, "Default (release)");
+        assert_eq!(reg.profiles[0].name, "Personal");
+        assert_eq!(reg.profiles[0].look().symbol, ProfileSymbol::Home);
         assert!(reg.profiles[0].is_default);
-        assert!(reg.start_with_last_profile);
-        assert!(!reg.should_show_picker(false));
-        assert!(reg.should_show_picker(true));
+        assert!(made_from(&reg.profiles[0].zendia_dir()).is_none());
+        assert_eq!(
+            opened(&CliProfileFlags::default(), &cfg, &data).as_deref(),
+            Some("Personal")
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn adding_second_profile_triggers_picker_until_use_without_asking_checked() {
+    fn a_second_profile_changes_neither_the_default_nor_how_zendia_starts() {
         let (base, cfg, data) = temp_roots("second");
         let mut reg = ProfilesRegistry::load_or_init(&cfg, &data);
-        let work = reg.create_profile(&cfg, &data, "Work", None).unwrap();
-        assert_eq!(work.name, "Work");
-        assert!(work.path.is_dir());
+        let work = reg.create_profile(&cfg, &data, named("Work")).unwrap();
         assert!(work.zendia_dir().is_dir());
-        assert!(!reg.start_with_last_profile);
-        assert!(reg.should_show_picker(false));
+        assert_eq!(made_from(&work.zendia_dir()).as_deref(), Some(FIRST_PROFILE_ID));
+        assert_eq!(
+            opened(&CliProfileFlags::default(), &cfg, &data).as_deref(),
+            Some("Personal")
+        );
 
-        reg.set_start_with_last_profile(&cfg, true).unwrap();
-        assert!(!reg.should_show_picker(false));
-        assert!(reg.should_show_picker(true));
+        // Asking is a choice, and `--profile-manager` asks without it.
+        let manager = CliProfileFlags {
+            open_profile_manager: true,
+            ..Default::default()
+        };
+        assert_eq!(opened(&manager, &cfg, &data), None);
+        reg.set_ask_at_startup(&cfg, true).unwrap();
+        assert_eq!(opened(&CliProfileFlags::default(), &cfg, &data), None);
+        let restart = CliProfileFlags {
+            skip_profile_picker: true,
+            ..Default::default()
+        };
+        assert_eq!(opened(&restart, &cfg, &data).as_deref(), Some("Personal"));
 
-        // Reload from disk and verify persistence.
-        let reloaded = ProfilesRegistry::load_or_init(&cfg, &data);
-        assert_eq!(reloaded.profiles.len(), 2);
-        assert!(reloaded.start_with_last_profile);
+        let mut reg = ProfilesRegistry::load_or_init(&cfg, &data);
+        assert!(reg.ask_at_startup);
+        assert_eq!(reg.default_profile().unwrap().name, "Personal");
+        reg.set_default(&cfg, &work.id).unwrap();
+        assert_eq!(opened(&restart, &cfg, &data).as_deref(), Some("Work"));
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn profile_name_validation_matches_firefox_rules() {
-        let (base, cfg, data) = temp_roots("validate");
+    fn a_link_goes_to_the_window_used_last_and_nothing_asks_while_one_is_open() {
+        let (base, cfg, data) = temp_roots("link");
+        let mut reg = ProfilesRegistry::load_or_init(&cfg, &data);
+        let work = reg.create_profile(&cfg, &data, named("Work")).unwrap();
+        let school = reg.create_profile(&cfg, &data, named("School")).unwrap();
+        let link = CliProfileFlags {
+            opens_link: true,
+            ..Default::default()
+        };
+        let plain = CliProfileFlags::default();
+        assert_eq!(opened(&link, &cfg, &data).as_deref(), Some("Personal"));
+
+        pretend_open(&work, 2000);
+        pretend_open(&school, 1000);
+        assert_eq!(opened(&link, &cfg, &data).as_deref(), Some("Work"));
+        assert_eq!(opened(&plain, &cfg, &data).as_deref(), Some("Personal"));
+
+        reg.set_ask_at_startup(&cfg, true).unwrap();
+        assert_eq!(opened(&link, &cfg, &data).as_deref(), Some("Work"));
+        assert_eq!(opened(&plain, &cfg, &data).as_deref(), Some("Work"));
+        fs::remove_dir_all(work.path.join("runtime")).unwrap();
+        fs::remove_dir_all(school.path.join("runtime")).unwrap();
+        assert_eq!(opened(&link, &cfg, &data), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_name_can_be_anything_or_nothing_but_not_taken() {
+        let (base, cfg, data) = temp_roots("names");
+        let mut reg = ProfilesRegistry::load_or_init(&cfg, &data);
+        let odd = reg.create_profile(&cfg, &data, named("  Zoë & co /  2027?\n")).unwrap();
+        assert_eq!(odd.name, "Zoë & co / 2027?");
+        assert!(odd.path.is_dir());
+        assert_eq!(
+            reg.create_profile(&cfg, &data, named("personal")).unwrap_err(),
+            "You already have Personal."
+        );
+        assert_eq!(reg.create_profile(&cfg, &data, named(" ")).unwrap().name, "Profile 3");
+        assert_eq!(reg.create_profile(&cfg, &data, named("")).unwrap().name, "Profile 4");
+        assert_eq!(clean_profile_name(&"x".repeat(90)).unwrap().chars().count(), 40);
+
+        let looks: Vec<_> = reg.profiles.iter().map(|p| p.look().colour).collect();
+        for (index, colour) in looks.iter().enumerate() {
+            assert!(!looks[..index].contains(colour), "{looks:?}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_list_from_before_marks_gets_them_and_asks_nobody() {
+        let (base, cfg, data) = temp_roots("before");
+        let first = data.join("profiles").join(FIRST_PROFILE_ID);
+        fs::create_dir_all(&first).unwrap();
+        let old = format!(
+            r#"{{"version":1,"start_with_last_profile":false,"profiles":[
+                {{"id":"default-release","name":"Default (release)","path":{first:?},"is_default":true,"created_at_unix":5}},
+                {{"id":"abc.work","name":"Work","path":"/nowhere/abc.work","is_default":false,"created_at_unix":9}}]}}"#
+        );
+        fs::write(ProfilesRegistry::registry_path(&cfg), old).unwrap();
         let reg = ProfilesRegistry::load_or_init(&cfg, &data);
-        assert!(validate_profile_name("   ", &reg.profiles, None).is_err());
-        assert!(validate_profile_name("bad/name", &reg.profiles, None).is_err());
-        assert!(validate_profile_name("bad:name", &reg.profiles, None).is_err());
-        assert!(validate_profile_name("bad*name", &reg.profiles, None).is_err());
-        assert!(validate_profile_name("default (release)", &reg.profiles, None).is_err());
-        assert_eq!(
-            validate_profile_name("Default (RELEASE)", &reg.profiles, Some(&reg.profiles[0].id)).unwrap(),
-            "Default (RELEASE)"
-        );
-        assert_eq!(
-            validate_profile_name("  Personal  ", &reg.profiles, None).unwrap(),
-            "Personal"
-        );
+        assert!(!reg.ask_at_startup);
+        assert_eq!(reg.profiles[0].name, "Personal");
+        assert_eq!(reg.profiles[1].look().symbol, ProfileSymbol::Briefcase);
+        assert_ne!(reg.profiles[0].look().colour, reg.profiles[1].look().colour);
+        assert_eq!(reg.find_by_name("default (RELEASE)").unwrap().id, FIRST_PROFILE_ID);
+        assert_eq!(ProfilesRegistry::load_or_init(&cfg, &data), reg);
         let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn rename_and_delete_profiles_with_and_without_files() {
+    fn deleting_the_default_hands_it_to_the_oldest_left() {
         let (base, cfg, data) = temp_roots("crud");
         let mut reg = ProfilesRegistry::load_or_init(&cfg, &data);
-        let p2 = reg.create_profile(&cfg, &data, "Alpha", None).unwrap();
-        let p3 = reg.create_profile(&cfg, &data, "Beta", None).unwrap();
-        fs::write(p2.zendia_dir().join("marker.txt"), "keep").unwrap();
-        fs::write(p3.zendia_dir().join("marker.txt"), "remove").unwrap();
+        let alpha = reg.create_profile(&cfg, &data, named("Alpha")).unwrap();
+        let beta = reg.create_profile(&cfg, &data, named("Beta")).unwrap();
+        fs::write(alpha.zendia_dir().join("marker.txt"), "keep").unwrap();
 
-        let renamed = reg.rename_profile(&cfg, &p2.id, "Alpha Renamed").unwrap();
-        assert_eq!(renamed.name, "Alpha Renamed");
-        assert_eq!(renamed.path, p2.path);
+        let edited = reg
+            .edit_profile(&cfg, &alpha.id, Some("Office"), None, Some(ProfileColour::Teal))
+            .unwrap();
+        assert_eq!(
+            (edited.name.as_str(), edited.look().colour),
+            ("Office", ProfileColour::Teal)
+        );
+        assert_eq!(edited.look().symbol, alpha.look().symbol);
+        assert_eq!(edited.path, alpha.path);
+        assert!(reg.edit_profile(&cfg, &alpha.id, Some("BETA"), None, None).is_err());
+        assert!(reg.edit_profile(&cfg, &alpha.id, Some("  "), None, None).is_err());
 
-        // Cannot delete active profile.
-        assert!(reg.delete_profile(&cfg, &p2.id, false, Some(&p2.id)).is_err());
+        reg.set_default(&cfg, &beta.id).unwrap();
+        reg.set_ask_at_startup(&cfg, true).unwrap();
+        assert!(reg.delete_profile(&cfg, &beta.id, true, Some(&beta.id)).is_err());
+        pretend_open(&beta, 1);
+        assert!(reg.delete_profile(&cfg, &beta.id, true, None).is_err());
+        fs::remove_dir_all(beta.path.join("runtime")).unwrap();
+        reg.delete_profile(&cfg, &beta.id, true, None).unwrap();
+        assert!(!beta.path.exists());
+        assert_eq!(reg.default_profile().unwrap().id, FIRST_PROFILE_ID);
+        assert!(reg.ask_at_startup);
 
-        // Delete p2 without deleting files.
-        reg.delete_profile(&cfg, &p2.id, false, None).unwrap();
-        assert!(p2.zendia_dir().join("marker.txt").is_file());
+        reg.delete_profile(&cfg, &alpha.id, false, None).unwrap();
+        assert!(alpha.zendia_dir().join("marker.txt").is_file());
+        assert!(!reg.ask_at_startup);
+        assert!(reg.delete_profile(&cfg, FIRST_PROFILE_ID, true, None).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
 
-        // Delete p3 WITH deleting files.
-        reg.delete_profile(&cfg, &p3.id, true, None).unwrap();
-        assert!(!p3.path.exists());
-        assert_eq!(reg.profiles.len(), 1);
+    #[test]
+    fn deleting_a_profile_spares_what_a_browser_did_not_put_there() {
+        let (base, cfg, data) = temp_roots("spares");
+        let mut reg = ProfilesRegistry::load_or_init(&cfg, &data);
+        let picked = reg.create_profile(&cfg, &data, named("Picked")).unwrap();
+        fs::create_dir_all(picked.path.join(ENGINE_SUBDIR)).unwrap();
+        fs::write(picked.path.join("thesis.odt"), "years of work").unwrap();
+        reg.delete_profile(&cfg, &picked.id, true, None).unwrap();
+        assert!(picked.path.join("thesis.odt").is_file());
+        assert!(!picked.zendia_dir().exists());
+        assert!(!picked.path.join(ENGINE_SUBDIR).exists());
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -1131,9 +1508,9 @@ mod tests {
         assert_ne!(a.root_dir, b.root_dir);
         assert_ne!(a.zendia_dir, b.zendia_dir);
 
-        // Bare startup now shows the picker because >1 profile exists.
+        // A plain start still opens the first profile, without asking.
         let bare = resolve_startup_profile(&CliProfileFlags::default(), &cfg, &data, None).unwrap();
-        assert_eq!(bare, StartupProfileDecision::ShowPicker);
+        assert!(matches!(bare, StartupProfileDecision::LaunchProfile(profile) if profile.id == FIRST_PROFILE_ID));
 
         // Explicit --profile-path uses that directory.
         let custom = base.join("custom-prof");

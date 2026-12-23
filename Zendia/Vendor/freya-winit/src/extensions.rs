@@ -91,6 +91,13 @@ pub trait WinitPlatformExt {
     /// ```
     fn focus_window(&self, window_id: WindowId);
 
+    /// Asks for a token that lets another process bring its window forward, on behalf of the press in `window_id` that
+    /// led to it. Only Wayland needs one; no answer comes elsewhere.
+    fn request_activation_token(&self, window_id: WindowId) -> std::sync::mpsc::Receiver<String>;
+
+    /// Brings a window to the front and focuses it, with the token of whoever asked for it if there is one.
+    fn activate_window(&self, window_id: WindowId, token: Option<String>);
+
     /// Set the title of a window, also updating its accessibility label.
     ///
     /// # Example
@@ -256,6 +263,20 @@ impl WinitPlatformExt for Platform {
         self.with_window(window_id, |window| window.focus_window());
     }
 
+    fn request_activation_token(&self, window_id: WindowId) -> std::sync::mpsc::Receiver<String> {
+        let (answer, receiver) = std::sync::mpsc::channel();
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::RequestActivationToken { window_id, answer },
+        ))));
+        receiver
+    }
+
+    fn activate_window(&self, window_id: WindowId, token: Option<String>) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::ActivateWindow { window_id, token },
+        ))));
+    }
+
     fn set_window_title(&self, window_id: WindowId, title: impl Into<String>) {
         let title = title.into();
         self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
@@ -271,7 +292,14 @@ impl WinitPlatformExt for Platform {
         self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
             NativePlatformErasedEventAction::RendererCallback(Box::new(move |context| {
                 if let Some(app) = context.windows.get_mut(&window_id) {
+                    let before = app.window.inner_size();
                     callback(&mut app.window);
+                    // NB: On Wayland a window has the size it asks for at once, and no event tells about it.
+                    let now = app.window.inner_size();
+                    if now != before && let Err(error) = app.take_size(now) {
+                        // Drawing fails as well then, which rebuilds the driver.
+                        tracing::warn!("Graphics driver lost while resizing ({error:?})");
+                    }
                 }
             })),
         ))));

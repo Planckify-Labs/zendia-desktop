@@ -1351,6 +1351,9 @@ feature on top of Glance, not a port. Translation is a separate engine and stays
 > profile hands its URLs to the running one. The first profile, "Default (release)", copies the old Zendia files and
 > the engine's earlier data (cookies, site storage, permissions; the `developer` or `default` engine profile, whichever
 > was used last) once, so nobody is signed out by the update.
+>
+> **Redesigned (2026-12-23):** what people see of profiles is new, and described in [Profiles.md](Profiles.md). The first
+> profile is "Personal" now, and the default is opened without asking unless "Ask at startup" is on.
 
 | Part | Old Zendia | Now |
 | --- | --- | --- |

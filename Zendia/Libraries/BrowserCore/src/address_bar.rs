@@ -184,6 +184,11 @@ impl SearchEngine {
             .collect()
     }
 
+    /// Whether it's one of [`Self::builtin_engines`], which the engine knows by their names too.
+    pub fn is_builtin(&self) -> bool {
+        BUILTIN_SEARCH_ENGINES.iter().any(|(name, _, _)| *name == self.name)
+    }
+
     /// Whether this search engine has a configured suggestions endpoint.
     pub fn supports_suggestions(&self) -> bool {
         self.suggestions_url.as_deref().is_some_and(|u| u.contains("%s"))
@@ -1401,8 +1406,14 @@ pub fn query_address_bar_filtered(
                 ));
             }
         }
-        for dyn_item in dynamic_space_and_extension_actions(model) {
-            let score = fuzzy_score(&dyn_item.title, trimmed);
+        let asked = asked_profile_action(model, trimmed, false);
+        let asked_id = asked.as_ref().map(|item| item.id.clone());
+        let others = dynamic_space_and_extension_actions(model)
+            .into_iter()
+            .filter(|item| Some(&item.id) != asked_id.as_ref())
+            .map(|item| (fuzzy_score(&item.title, trimmed), item));
+        let asked = asked.map(|item| (EXACT_MATCH_SCORE, item));
+        for (score, dyn_item) in asked.into_iter().chain(others) {
             if score > INLINE_ACTION_MIN_SCORE {
                 action_matches.push((
                     score,
@@ -1693,6 +1704,15 @@ pub fn builtin_palette_entries() -> Vec<PaletteEntry> {
             "Window",
             "private-window",
             "window.new_private",
+            Vec::new(),
+        ),
+        palette_entry(
+            "zen.action.new_profile",
+            "New Profile",
+            "Make a separate browser, with its own spaces, logins, extensions and settings",
+            "Profiles",
+            "account",
+            "profiles.new",
             Vec::new(),
         ),
         palette_entry(
@@ -2024,8 +2044,8 @@ pub fn is_palette_entry_available(model: &BrowserModel, entry: &PaletteEntry) ->
     }
 }
 
-/// Synthesizes dynamic workspace-switch (`Focus on <Space>`) and enabled extension (`Extension <Name>`) actions,
-/// matching Zen's `ZenUBActionsProvider`.
+/// Synthesizes dynamic workspace-switch (`Focus on <Space>`), profile-switch (`Switch to <Profile>`) and enabled
+/// extension (`Extension <Name>`) actions, matching Zen's `ZenUBActionsProvider`.
 fn dynamic_space_and_extension_actions(model: &BrowserModel) -> Vec<ResolvedPaletteItem> {
     let mut out = Vec::new();
     for space in &model.spaces {
@@ -2047,6 +2067,12 @@ fn dynamic_space_and_extension_actions(model: &BrowserModel) -> Vec<ResolvedPale
             score: 0,
         });
     }
+    let others = model
+        .profile_manager
+        .profiles
+        .iter()
+        .filter(|profile| !profile.is_active);
+    out.extend(others.map(profile_action));
     for ext in &model.extensions {
         if !ext.enabled {
             continue;
@@ -2066,6 +2092,72 @@ fn dynamic_space_and_extension_actions(model: &BrowserModel) -> Vec<ResolvedPale
         });
     }
     out
+}
+
+/// What somebody asks for by typing `new profile work`: the name they typed, which may be empty. `loosely` takes any
+/// word that starts like "profile", for where nothing but commands is typed.
+fn asked_profile_name(query: &str, loosely: bool) -> Option<&str> {
+    let (verb, rest) = query.trim().split_once(char::is_whitespace)?;
+    if !["new", "add", "create"]
+        .iter()
+        .any(|known| verb.eq_ignore_ascii_case(known))
+    {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (what, name) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let what = what.to_lowercase();
+    let is_meant = what == "profile" || (loosely && what.len() >= 3 && "profile".starts_with(&what));
+    is_meant.then(|| name.trim())
+}
+
+/// The profile that `new profile work` asks for: a new one, or the one that has the name.
+fn asked_profile_action(model: &BrowserModel, query: &str, loosely: bool) -> Option<ResolvedPaletteItem> {
+    let name = asked_profile_name(query, loosely).and_then(crate::profiles::clean_profile_name)?;
+    if let Some(twin) = model.profile_manager.named(&name) {
+        return Some(profile_action(twin));
+    }
+    let mut letters = name.chars();
+    let name: String = letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default();
+    Some(ResolvedPaletteItem {
+        id: "zen.action.new_profile_named".to_string(),
+        title: format!("New profile “{name}”"),
+        detail: Some("Opens its window".to_string()),
+        category: "Profiles".to_string(),
+        icon: Some(model.profile_manager.look_for(&name).icon_name(&name)),
+        command: "profiles.create".to_string(),
+        command_args: vec![("name".to_string(), name)],
+        shortcut_hint: None,
+        badge_text: None,
+        badge_accent: None,
+        score: 0,
+    })
+}
+
+fn profile_action(profile: &crate::profiles::ProfileSummary) -> ResolvedPaletteItem {
+    let (title, detail) = if profile.is_active {
+        (profile.name.clone(), "This window")
+    } else if profile.in_use {
+        (format!("Switch to {}", profile.name), "Open")
+    } else {
+        (format!("Switch to {}", profile.name), "Opens its window")
+    };
+    ResolvedPaletteItem {
+        id: format!("zen.action.profile.{}", profile.id),
+        title,
+        detail: Some(detail.to_string()),
+        category: "Profiles".to_string(),
+        icon: Some(profile.look.icon_name(&profile.name)),
+        command: "profiles.launch".to_string(),
+        command_args: vec![("profile_id".to_string(), profile.id.clone())],
+        shortcut_hint: None,
+        badge_text: None,
+        badge_accent: None,
+        score: 0,
+    }
 }
 
 /// Builds and fuzzy-filters command palette items from contributed palette entries and all registered core commands,
@@ -2155,6 +2247,12 @@ pub fn query_palette(
     }
 
     let mut filtered = Vec::new();
+    // Asked for by name, it is what Enter does.
+    let asked = asked_profile_action(model, trimmed, true);
+    if let Some(asked) = asked {
+        items.retain(|item| item.id != asked.id);
+        filtered.push((i32::MAX, 0, asked));
+    }
     for (idx, mut item) in items.into_iter().enumerate() {
         let title_score = fuzzy_score(&item.title, trimmed);
         let cmd_score = fuzzy_score(&item.command, trimmed) / 2;
@@ -2200,6 +2298,41 @@ mod tests {
                 .record(None, &["action:zen.action.settings".to_string()]);
         }
         assert_eq!(ids(&model)[4], "action:zen.action.settings", "three places lower");
+    }
+
+    #[test]
+    fn a_profile_is_made_or_switched_to_by_name() {
+        let mut model = sample_model(true);
+        let profile = |id: &str, name: &str, is_active: bool| crate::profiles::ProfileSummary {
+            id: id.to_string(),
+            name: name.to_string(),
+            look: Default::default(),
+            path: String::new(),
+            is_default: is_active,
+            is_active,
+            in_use: is_active,
+        };
+        model.profile_manager.profiles = vec![profile("a", "Personal", true), profile("b", "Work", false)];
+        let commands = builtin_command_descriptors();
+        let first = |query: &str| {
+            let item = query_palette(&model, &commands, query, None).swap_remove(0);
+            let argument = item.command_args.first().map(|(_, value)| value.clone());
+            (item.title, item.command, argument.unwrap_or_default())
+        };
+        let made = |name: &str| (format!("New profile “{name}”"), "profiles.create".into(), name.into());
+        let switched = || ("Switch to Work".into(), "profiles.launch".into(), "b".into());
+        assert_eq!(first("new profile bank"), made("Bank"));
+        assert_eq!(first("add prof élan vital"), made("Élan vital"));
+        assert_eq!(first("New Profile WORK"), switched());
+        assert_eq!(first("switch to work"), switched());
+        assert_eq!(first("new profile").1, "profiles.new");
+
+        // What is typed in the address bar may be a search, so Enter still searches.
+        let results = query_address_bar(&model, "new profile bank", None, 10);
+        assert!(results[0].id.starts_with("search:"), "{results:?}");
+        assert_eq!(results[1].id, "action:zen.action.new_profile_named");
+        let results = query_address_bar(&model, "new products bank", None, 10);
+        assert!(results.iter().all(|result| !result.id.contains("profile_named")));
     }
 
     #[test]

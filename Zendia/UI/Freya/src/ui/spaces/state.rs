@@ -196,6 +196,11 @@ impl SpaceEditingState {
         *self.create_form_open.peek() || self.live_icon_picker_space.peek().is_some()
     }
 
+    /// Whether somebody is picking the colour of a space, new or not, which the window shows meanwhile.
+    pub fn picks_colour(&self) -> bool {
+        *self.theme_picker_open.read() || self.active_draft_appearance().is_some()
+    }
+
     /// Returns a live preview appearance when the space creation form is active and has dots or texture set.
     pub fn active_draft_appearance(&self) -> Option<SpaceAppearance> {
         if *self.create_form_open.read() {

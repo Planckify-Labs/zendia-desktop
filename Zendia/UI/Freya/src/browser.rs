@@ -1115,13 +1115,18 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     share_state.close();
                     menu_state.open_about();
                 }
-                ViewRequest::ProfileManagerOpen => {
-                    menu_state.close_all();
+                ViewRequest::ProfileManagerOpen | ViewRequest::ProfileNameNew => {
                     address_bar_state.close();
                     address_bar_state.close_site_panel();
                     share_state.close();
+                    menu_state.open_profiles(if matches!(request, ViewRequest::ProfileNameNew) {
+                        crate::ui::profiles::ProfilesPage::Naming
+                    } else {
+                        crate::ui::profiles::ProfilesPage::List
+                    });
                 }
-                ViewRequest::ProfileManagerClose | ViewRequest::ProfileLaunchRequested { .. } => {}
+                ViewRequest::ProfileManagerClose => menu_state.close_profiles(),
+                ViewRequest::ProfileLaunchRequested { .. } => {}
                 ViewRequest::ClearDataDialogOpen => {
                     menu_state.close_all();
                     address_bar_state.close();
@@ -2164,6 +2169,11 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let app_focused_now = *Platform::get().current_window().is_app_focused.read();
     if !*prev_app_focused.peek() && app_focused_now {
         core.invoke_or_log(Command::WindowFocus { window_id });
+        if stub_core.note_window_used() {
+            let mut arrivals = vim_statusline_state.arrivals;
+            let next = *arrivals.peek() + 1;
+            arrivals.set(next);
+        }
     } else if *prev_app_focused.peek() && !app_focused_now {
         let hold_spec = core.model().peek().settings.dictation_hold_key.clone();
         dictation_ui.release_hold(&hold_spec);
@@ -2603,6 +2613,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             } else {
                 theme.color(ThemeRole::Surface)
             })
+            .maybe_child(
+                crate::ui::profiles::shows_first_tab(&core.model().read(), None)
+                    .then_some(crate::ui::profiles::FirstTabSurface),
+            )
             .into_element()
     };
 
@@ -2656,7 +2670,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         .child(crate::ui::sync::SyncOverlayLayer)
         .child(crate::ui::import::ImportDialogOverlay)
         .child(crate::ui::import::DefaultBrowserPromptOverlay)
-        .child(crate::ui::profiles::ProfileManagerOverlay)
+        .child(crate::ui::profiles::ProfilesPopup)
         .child(crate::ui::privacy::ClearDataDialogOverlay::for_browser())
         .child(UpdatePromptOverlay)
         .child(ExtensionPopupOverlay)

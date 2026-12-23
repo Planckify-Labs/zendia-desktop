@@ -563,6 +563,7 @@ impl BrowserRuntime {
         adapter.start_default_browser_backend();
         adapter.start_import_discovery();
         stub.refresh_profile_manager_state();
+        stub.apply_new_profile_start();
         crate::updater::start_updater(Arc::clone(&stub));
         crate::widevine::start_widevine(Arc::clone(&stub));
         {
@@ -863,15 +864,38 @@ impl BrowserRuntime {
         }
     }
 
-    /// Focuses the OS window associated with `window_id`.
-    fn focus_os_window(&self, window_id: WindowId) {
-        let os_wid = self
-            .windows
+    fn os_window(&self, window_id: WindowId) -> Option<freya::winit::window::WindowId> {
+        self.windows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&window_id)
-            .and_then(|entry| entry.os_window_id);
-        if let Some(os_wid) = os_wid {
+            .and_then(|entry| entry.os_window_id)
+    }
+
+    /// Takes the addresses out of `urls` that ask for this browser's window (`stub::show_address`), and brings the
+    /// window that was used last forward if there is one. Returns whether it did.
+    fn take_show_addresses(&self, urls: &mut Vec<hub_protocol::URL_URL>) -> bool {
+        let mut asked = None;
+        urls.retain(|url| match zendia_browser_core::stub::parse_show(url.as_str()) {
+            Some(token) => {
+                asked = Some(token);
+                false
+            }
+            None => true,
+        });
+        let window = self.core.model().focused_window().and_then(|id| self.os_window(id));
+        match (asked, window) {
+            (Some(token), Some(window)) => {
+                Platform::get().activate_window(window, token);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Focuses the OS window associated with `window_id`.
+    fn focus_os_window(&self, window_id: WindowId) {
+        if let Some(os_wid) = self.os_window(window_id) {
             Platform::get().with_window(os_wid, |window| {
                 window.set_minimized(false);
                 window.focus_window();
@@ -1504,6 +1528,7 @@ impl BrowserRuntime {
                 self.schedule_session_save();
             }
             CoreEvent::TabOpened { .. } | CoreEvent::TabUpdated { .. } => {
+                self.core.note_tabs_of_new_profile();
                 self.ext_adapter.push_browser_state();
                 self.schedule_session_save();
             }
@@ -1913,17 +1938,33 @@ impl BrowserRuntime {
                     self.webchat_controller.remove_container_views(container);
                 }
                 ViewRequest::ProfileLaunchRequested { root_dir, .. } => {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let _ = std::process::Command::new(exe)
-                            .arg("--profile-path")
-                            .arg(root_dir)
-                            .arg("--skip-profile-picker")
-                            .env_remove("ZENDIA_RESTORE_SESSION_ONCE")
-                            .spawn();
-                    }
+                    let pressed_in = self.core.model().focused_window().and_then(|id| self.os_window(id));
+                    let token = match pressed_in {
+                        Some(window) => Platform::get().request_activation_token(window),
+                        None => std::sync::mpsc::channel().1,
+                    };
+                    crate::profile_windows::go_to(root_dir.into(), token);
                 }
                 _ => {}
             },
+            CoreEvent::ProfileCloseRequested {
+                profile_id,
+                zendia_dir,
+                delete_files,
+            } => {
+                let (core, profile_id) = (Arc::clone(&self.core), profile_id.clone());
+                let (zendia_dir, delete_files) = (zendia_dir.clone(), *delete_files);
+                std::thread::spawn(move || {
+                    if !crate::profile_windows::close(&zendia_dir) {
+                        eprintln!("zendia: the browser of the profile {profile_id} could not be closed");
+                    }
+                    let _ = core.finish_profile_delete(&profile_id, delete_files);
+                });
+            }
+            CoreEvent::ProfileCopyRequested { item } => {
+                let (core, item) = (Arc::clone(&self.core), *item);
+                std::thread::spawn(move || core.run_profile_copy(item));
+            }
             CoreEvent::UpdateCheckRequested => {
                 crate::updater::trigger_check(Arc::clone(&self.core));
             }
@@ -2774,8 +2815,11 @@ impl BrowserRuntime {
                 let source = Arc::clone(adapter) as Arc<dyn TabSource>;
                 let _ = core.open_window(kind, Some(url.as_str().to_string()), Some(&source));
             }
-            HubMessage::AppOpenNewTab(client::AppOpenNewTab { urls }) => {
+            HubMessage::AppOpenNewTab(client::AppOpenNewTab { mut urls }) => {
                 crate::single_instance::took_launch();
+                if self.take_show_addresses(&mut urls) && urls.is_empty() {
+                    return;
+                }
                 if urls.is_empty() {
                     let _ = adapter.open_url_tab(None, None, true);
                 }
@@ -2783,8 +2827,11 @@ impl BrowserRuntime {
                     let _ = adapter.open_url_tab(Some(url), None, true);
                 }
             }
-            HubMessage::AppOpenNewWindow(client::AppOpenNewWindow { urls, is_private }) => {
+            HubMessage::AppOpenNewWindow(client::AppOpenNewWindow { mut urls, is_private }) => {
                 crate::single_instance::took_launch();
+                if self.take_show_addresses(&mut urls) && urls.is_empty() {
+                    return;
+                }
                 let first = urls.first().map(|u| u.as_str().to_string());
                 let source = Arc::clone(adapter) as Arc<dyn TabSource>;
                 let kind = if is_private == WebView_IsPrivate::Yes {

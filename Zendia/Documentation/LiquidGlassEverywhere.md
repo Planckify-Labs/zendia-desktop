@@ -212,6 +212,7 @@ name and the state in words, on one sheet of glass. The tiles are fills, never g
 | `FillSlider` (`ui/kit/tile_slider.rs`) | The tall slider of Control Center: it fills from below, stretches past its ends, and takes the arrow keys | A few steps of more and less |
 | `RangeSlider` | A strip with two handles and marks between them | A part of something with a length |
 | `RoundAction`, `CapsuleButton` | A round button with its name under it; a capsule with an icon and a detail | A panel's actions. One of them is `primary` |
+| `HeightGlide` (`ui/kit/height_glide.rs`) | A box that glides to its new height when what it shows becomes something else, and its glass with it | A menu or panel that turns into another page, as the main menu does into the naming card ([Profiles.md](Profiles.md)) |
 | `SteadyCenter` (`ui/kit/steady_center.rs`) | Holds a centred panel's top in place while a drawer opens, and moves it up only to stay in the window | Every centred panel with a `Reveal` in it |
 | `Sheet`, `SheetHead`, `sheet_inside`, `sheet_foot` (`ui/downloads/sheet.rs`) | A panel in the window's middle: its glass, its head (disc, title, facts, close), its tiles that scroll, and its foot | Every centred panel of downloads |
 | `Notice` | A disc, what is wrong or worth knowing, and the words that explain it | An answer that stands in the way |

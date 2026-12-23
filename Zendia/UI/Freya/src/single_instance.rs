@@ -121,13 +121,31 @@ impl RunningUi {
         })
     }
 
-    /// Ends the UI and its Hub, whose profile the next Hub can then take. Returns whether the UI is gone.
+    /// Ends the UI, which is stuck, and its Hub, whose profile the next Hub can then take. Returns whether the UI is
+    /// gone.
     pub fn end(&self) -> bool {
+        // NB: This way the system keeps a report of where the UI was stuck.
+        #[cfg(unix)]
+        let ended = self.end_with(libc::SIGABRT);
+        #[cfg(windows)]
+        let ended = self.end_with(());
+        ended
+    }
+
+    /// Ends the UI and its Hub, which are well. Returns whether the UI is gone.
+    pub fn close(&self) -> bool {
+        #[cfg(unix)]
+        let ended = self.end_with(libc::SIGTERM);
+        #[cfg(windows)]
+        let ended = self.end_with(());
+        ended
+    }
+
+    fn end_with(&self, #[cfg(unix)] first_signal: libc::c_int, #[cfg(windows)] _: ()) -> bool {
         #[cfg(unix)]
         {
-            // NB: This way the system keeps a report of where the UI was stuck. A stopped process only gets to it once
-            //     it continues.
-            signal(self.ui_pid, libc::SIGABRT);
+            // NB: A stopped process only gets to the signal once it continues.
+            signal(self.ui_pid, first_signal);
             signal(self.ui_pid, libc::SIGCONT);
             if !wait_until(EXIT_TIMEOUT, || !self.is_running()) {
                 signal(self.ui_pid, libc::SIGKILL);

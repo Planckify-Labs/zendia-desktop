@@ -195,6 +195,10 @@ impl Component for OverflowMenuRow {
     }
 }
 
+fn is_profile_mark(item: &ToolbarItem) -> bool {
+    item.id.as_str() == zendia_browser_core::profiles::MARK_ITEM_ID
+}
+
 /// Partitions single-toolbar sidebar top-row buttons into `(visible_start, visible_end, overflow)` so `Single + Right`
 /// never crams 8 buttons into a narrow sidebar (`TB-02`).
 pub fn partition_sidebar_top_row(
@@ -224,9 +228,12 @@ pub fn partition_sidebar_top_row(
     let mut vis_end = Vec::new();
     let mut overflow = Vec::new();
 
-    // Always keep the first start button (App Menu `...`) if present.
-    if let Some(first) = start.first() {
-        vis_start.push(first.clone());
+    // Always keep the first start button (App Menu `...`) if present, and the mark that says whose window it is.
+    let stays = |index: usize, item: &ToolbarItem| index == 0 || is_profile_mark(item);
+    for (index, item) in start.iter().enumerate() {
+        if stays(index, item) {
+            vis_start.push(item.clone());
+        }
     }
     let mut remaining = max_visible.saturating_sub(vis_start.len());
 
@@ -239,7 +246,10 @@ pub fn partition_sidebar_top_row(
             overflow.push(item.clone());
         }
     }
-    for item in start.iter().skip(1) {
+    for (index, item) in start.iter().enumerate() {
+        if stays(index, item) {
+            continue;
+        }
         if remaining > 0 {
             vis_start.push(item.clone());
             remaining -= 1;
@@ -247,6 +257,7 @@ pub fn partition_sidebar_top_row(
             overflow.push(item.clone());
         }
     }
+    vis_start.sort_by_key(|item| start.iter().position(|other| other.id == item.id));
 
     (vis_start, vis_end, overflow)
 }
@@ -307,6 +318,9 @@ impl Component for ToolbarItemView {
             0.0
         };
 
+        let profile = is_profile_mark(&self.item)
+            .then(|| core.model().read().profile_manager.active().cloned())
+            .flatten();
         let is_chat_button = self.item.id.as_str() == "zendia.chat";
         let is_agents_button = self.item.id.as_str() == "zendia.agents";
         let is_webchat_button = self.item.id.as_str() == "zendia.webchat";
@@ -415,6 +429,8 @@ impl Component for ToolbarItemView {
                 (None, None)
             };
 
+            let profile_tip = profile.as_ref().map(|profile| format!("Profile: {}", profile.name));
+
             (
                 active.map(|tab| tab.id),
                 active.is_some_and(|tab| tab.can_navigate_back),
@@ -423,7 +439,7 @@ impl Component for ToolbarItemView {
                 model.layout.sidebar_side,
                 chat_dot,
                 wc_dot,
-                chat_tip.or(agents_tip).or(wc_tip),
+                chat_tip.or(agents_tip).or(wc_tip).or(profile_tip),
                 ext_paused,
             )
         };
@@ -469,6 +485,7 @@ impl Component for ToolbarItemView {
         let is_extensions_menu = self.item.id.as_str() == EXTENSIONS_ITEM_ID;
         let popup_open = (is_app_menu && menu_state.is_some_and(|state| *state.app_menu_open.read()))
             || (is_extensions_menu && menu_state.is_some_and(|state| *state.extensions_menu_open.read()))
+            || (profile.is_some() && menu_state.is_some_and(|state| *state.profiles_open.read()))
             || create_new_open;
         let is_pressed = popup_open
             || (is_chat_button && agent_open)
@@ -684,12 +701,9 @@ impl Component for ToolbarItemView {
             28.0
         };
         let icon_size = IconSize::Regular;
-        let radius = if self.floating_bar || is_zendia_capsule {
-            999.0
-        } else {
-            6.0
-        };
-        let lift_corners = if self.floating_bar || is_zendia_capsule {
+        let is_round = is_zendia_capsule || profile.is_some();
+        let radius = if self.floating_bar || is_round { 999.0 } else { 6.0 };
+        let lift_corners = if self.floating_bar || is_round {
             Corners::Capsule
         } else {
             Corners::Fixed(radius)
@@ -886,6 +900,11 @@ impl Component for ToolbarItemView {
                                     16.0,
                                     icon_role,
                                 ))
+                                .into_element()
+                        } else if let Some(profile) = &profile {
+                            crate::ui::profiles::ProfileMark::of(profile)
+                                .size(if self.tight { 18.0 } else { 22.0 })
+                                .lands()
                                 .into_element()
                         } else {
                             // Toolbar icons change state by morphing; the agent's eyes move while it works.

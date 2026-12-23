@@ -625,7 +625,7 @@ def render_desktop_entry(
         f"Exec={exec_command} --private-window %u\n"
         "\n"
         "[Desktop Action profile-manager]\n"
-        "Name=Open the Profile Manager\n"
+        "Name=Pick a Profile\n"
         f"Exec={exec_command} --ProfileManager\n"
     )
 

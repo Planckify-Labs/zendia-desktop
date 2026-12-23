@@ -11,7 +11,7 @@ use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
 use crate::input_state::{
     DEFAULT_ANNOUNCEMENT_TIMEOUT_MS, Mascot, SAMPLE_INPUT_STEP_COUNT, StatuslineAnnouncement, StatuslineShow,
-    sample_input_state, which_key_for_prefix,
+    VimWindowColour, sample_input_state, which_key_for_prefix,
 };
 
 impl StubBackend {
@@ -39,6 +39,16 @@ impl StubBackend {
         let settings = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.statusline.mascot = mascot;
+            state.model.statusline.clone()
+        };
+        self.bus.publish(Event::StatuslineSettingsChanged { settings });
+    }
+
+    /// Sets what the window's colour goes by while vim mode is on.
+    pub fn set_vim_window_colour(&self, colour: VimWindowColour) {
+        let settings = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.statusline.window_colour = colour;
             state.model.statusline.clone()
         };
         self.bus.publish(Event::StatuslineSettingsChanged { settings });
@@ -109,6 +119,10 @@ impl StubBackend {
             }
             Command::StatuslineSetMascot { mascot } => {
                 self.set_mascot(mascot);
+                Ok(())
+            }
+            Command::VimSetWindowColour { colour } => {
+                self.set_vim_window_colour(colour);
                 Ok(())
             }
             Command::StatuslineSetEnabled { enabled } => {

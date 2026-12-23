@@ -43,6 +43,12 @@ pub trait ExtensionSource: Send + Sync {
     /// Installs an unpacked extension directory or packaged `.crx`/`.xpi`/`.zip` archive from `path`.
     fn install_path(&self, path: &str) -> CommandResult;
 
+    /// Installs the package at `path` without a word, for a copy the user asked for. Returns its id. This waits for the
+    /// install, so it isn't for the UI thread.
+    fn install_quietly(&self, _path: &std::path::Path) -> Result<ExtensionId, String> {
+        Err("extensions are not running".to_string())
+    }
+
     /// Answers a pending user consent prompt (install, optional permissions, or uninstall).
     fn answer_prompt(&self, token: u64, accepted: bool) -> CommandResult;
 

@@ -5,6 +5,8 @@
 // multi-device conflicts on compositors such as KDE KWin and GNOME Mutter while enabling
 // native Wayland file hover, motion, leave, and drop events.
 
+mod activation;
+
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -37,6 +39,7 @@ use std::{
 };
 
 use sctk::{
+    activation::ActivationState,
     data_device_manager::{
         DataDeviceManagerState,
         WritePipe,
@@ -210,6 +213,14 @@ enum Command {
     },
     CancelDrag {
         window_id: WindowId,
+    },
+    RequestToken {
+        surface_ptr: usize,
+        answer: MpscSender<String>,
+    },
+    Activate {
+        surface_ptr: usize,
+        token: Option<String>,
     },
     Exit,
 }
@@ -444,6 +455,11 @@ fn worker_impl(
                     Command::CancelDrag { window_id } => {
                         state.cancel_outgoing_drag(window_id);
                     }
+                    Command::RequestToken {
+                        surface_ptr,
+                        answer,
+                    } => state.hand_over_token(surface_ptr, answer),
+                    Command::Activate { surface_ptr, token } => state.raise(surface_ptr, token),
                     Command::Exit => state.exit = true,
                 }
             }
@@ -530,6 +546,7 @@ struct State {
     primary_selection_manager_state: Option<PrimarySelectionManagerState>,
     data_device_manager_state: Option<DataDeviceManagerState>,
     pointer_gestures: Option<ZwpPointerGesturesV1>,
+    activation_state: Option<ActivationState>,
     reply_tx: MpscSender<(LoadId, Result<String>)>,
     event_proxy: EventLoopProxy<NativeEvent>,
     exit: bool,
@@ -584,6 +601,7 @@ impl State {
             primary_selection_manager_state,
             data_device_manager_state,
             pointer_gestures,
+            activation_state: ActivationState::bind(globals, queue_handle).ok(),
             reply_tx,
             event_proxy,
             exit: false,

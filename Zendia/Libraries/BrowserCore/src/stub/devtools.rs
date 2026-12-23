@@ -1558,6 +1558,17 @@ mod tests {
                 .push(format!("suggest:{id}:{engine_name}:{query}"));
             Some(id)
         }
+        fn sync_search_engine_settings(
+            &self,
+            engine: &SearchEngine,
+            custom_engines: &[SearchEngine],
+            _: bool,
+        ) -> CommandResult {
+            let added: Vec<_> = custom_engines.iter().map(|engine| engine.name.as_str()).collect();
+            let call = format!("search:{}+{}", engine.name, added.join(","));
+            self.calls.lock().unwrap().push(call);
+            Ok(())
+        }
         fn cancel_search_suggestions(&self, request_id: u64) -> CommandResult {
             self.calls.lock().unwrap().push(format!("cancel_suggest:{request_id}"));
             Ok(())
@@ -1584,6 +1595,25 @@ mod tests {
             self.calls.lock().unwrap().push(format!("terminate:{pid}"));
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_chosen_search_engine_is_saved_with_the_engine() {
+        let core = StubBackend::new();
+        let source = Arc::new(RecordingDevToolsSource::new());
+        core.attach_tab_source(Arc::clone(&source) as Arc<dyn TabSource>);
+        let choose = |name: &str, search_url: &str| {
+            core.invoke(Command::SettingsSetSearchEngine {
+                name: name.to_string(),
+                search_url: search_url.to_string(),
+            })
+            .unwrap();
+        };
+        choose("Google", "https://www.google.com/search?q=%s");
+        choose("Docs", "https://docs.example/?q=%s");
+        choose("Bing", "https://www.bing.com/search?q=%s");
+        // NB: The engine only takes a name it knows, so one that somebody added goes along with its address.
+        assert_eq!(source.calls(), ["search:Google+", "search:Docs+Docs", "search:Bing+"]);
     }
 
     #[test]

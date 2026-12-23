@@ -661,6 +661,18 @@ pub fn builtin_app_menu_entries(vim_mode_enabled: bool) -> Vec<MenuEntry> {
             "new",
             40,
         ),
+        MenuEntry {
+            keeps_menu_open: true,
+            ..menu_entry(
+                "zendia.app.new_profile",
+                loc,
+                "New Profile",
+                Some("account"),
+                "profiles.new",
+                "new",
+                50,
+            )
+        },
         // Group: library
         submenu_entry("zendia.app.history", loc, "History", Some("history"), "library", 10),
         submenu_entry(
@@ -1402,6 +1414,18 @@ pub fn build_app_menu(model: &BrowserModel, key_table: Option<&KeyTable>) -> Vec
             }
             _ => {}
         }
+    }
+
+    // The profiles, once there are some to choose from.
+    if model.profile_manager.are_several() {
+        let mut profiles = ResolvedMenuItem::action("zendia.app.profiles", "Profiles", "profiles.open");
+        profiles.icon = Some("selectable/people".to_string());
+        profiles.keeps_menu_open = true;
+        let at = items
+            .iter()
+            .position(|item| item.id.as_str() == "zendia.app.history")
+            .unwrap_or(items.len());
+        items.insert(at, profiles);
     }
 
     // One account row beside Settings: the toolbar's account button is the main way in, and the single toolbar layout
@@ -4725,6 +4749,7 @@ mod tests {
                 "New Window",
                 "New Blank Window",
                 "New Private Window",
+                "New Profile",
                 "---",
                 "History",
                 "Bookmarks",

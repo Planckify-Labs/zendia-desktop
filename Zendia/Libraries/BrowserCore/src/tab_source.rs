@@ -473,6 +473,10 @@ pub trait TabSource: Send + Sync {
     fn set_engine_setting(&self, _name: &str, _value_json: &str) -> CommandResult {
         Ok(())
     }
+    /// Changes the engine's settings by the names they have in its `Settings.json`. What isn't named stays.
+    fn change_engine_settings(&self, _changes: serde_json::Value) -> CommandResult {
+        Ok(())
+    }
     /// Requests browsing data disk usage estimate since `since_ms` (`<= 0` for everything) via
     /// `zendia_estimate_browsing_data`.
     fn estimate_browsing_data(&self, _request_id: u64, _since_ms: i64) -> CommandResult {
