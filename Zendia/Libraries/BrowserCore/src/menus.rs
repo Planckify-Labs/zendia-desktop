@@ -241,7 +241,7 @@ const ABOUT_LEGAL_LINKS: &[AboutLink] = &[
     },
     AboutLink {
         label: "Privacy",
-        url: "https://github.com/Planckify-Labs/zendia-desktop",
+        url: "https://github.com/Planckify-Labs/zendia-desktop/blob/main/Zendia/Documentation/Privacy.md",
     },
 ];
 
