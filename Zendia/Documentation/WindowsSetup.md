@@ -32,6 +32,8 @@ Both programs are built for the MSVC target. The launcher has Microsoft's runtim
 
 Set `ZENDIA_VC_REDIST_DIR` to the folder with `msvcp140.dll` and `vcruntime140.dll` unless Visual Studio's environment is there. Without them the packager warns, and Zendia does not start on a PC that has no Microsoft runtime.
 
+On Linux, the scripts in `Meta/windows-cross` build the engine for it, from a Visual Studio tree on the disk (`VS`, by default `~/win-cross/vs2026`) and Wine (`WINE`). Run `setup.sh`, `ports.sh`, `deps.sh` and `engine.sh` in this order; after a change to the engine, `engine.sh` alone is enough. Then load `Build/win-cross/env.sh`, build Zendia's programs with `--target x86_64-pc-windows-msvc`, and package with `--engine-build-dir Build/release-windows`.
+
 `--sign-cert` signs the package and the finished file. The signature goes after the archive, so nothing may be added later. An unsigned file makes Windows warn people before it opens.
 
 ## Without a window
