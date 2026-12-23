@@ -31,7 +31,10 @@
 #include <pipewire/extensions/metadata.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
-#include <spa/param/video/mjpg-utils.h>
+// Older PipeWire has no header of its own for MJPEG and declares it in format-utils.h.
+#if __has_include(<spa/param/video/mjpg-utils.h>)
+#    include <spa/param/video/mjpg-utils.h>
+#endif
 #include <spa/pod/builder.h>
 #include <spa/utils/names.h>
 #include <spa/utils/result.h>

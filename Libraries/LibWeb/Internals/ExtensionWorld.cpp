@@ -5,6 +5,7 @@
  */
 
 #include <AK/HashMap.h>
+#include <AK/NeverDestroyed.h>
 #include <LibGC/Heap.h>
 #include <LibGC/Weak.h>
 #include <LibJS/Runtime/Object.h>
@@ -44,8 +45,8 @@ GC_DEFINE_ALLOCATOR(ExtensionWorld);
 // The world of each world realm, for the places that have a realm only.
 static HashMap<JS::Realm const*, GC::Weak<ExtensionWorld>>& worlds_by_realm()
 {
-    static HashMap<JS::Realm const*, GC::Weak<ExtensionWorld>> s_worlds;
-    return s_worlds;
+    static NeverDestroyed<HashMap<JS::Realm const*, GC::Weak<ExtensionWorld>>> s_worlds;
+    return *s_worlds;
 }
 
 static JS::Object& page_window_proxy(HTML::Window& window)

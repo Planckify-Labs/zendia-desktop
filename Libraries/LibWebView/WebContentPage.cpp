@@ -7,6 +7,7 @@
 #include <AK/Debug.h>
 #include <AK/HashMap.h>
 #include <AK/JsonArray.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/ScopeGuard.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
@@ -1210,8 +1211,8 @@ struct PendingEmbedderFrameEvalRelay {
 
 HashMap<u64, PendingEmbedderFrameEvalRelay>& pending_embedder_frame_eval_relays()
 {
-    static HashMap<u64, PendingEmbedderFrameEvalRelay> s_relays;
-    return s_relays;
+    static NeverDestroyed<HashMap<u64, PendingEmbedderFrameEvalRelay>> s_relays;
+    return *s_relays;
 }
 
 }
@@ -6526,8 +6527,8 @@ struct ExtensionContextLocation {
 
 static HashMap<u64, ExtensionContextLocation>& extension_context_locations()
 {
-    static HashMap<u64, ExtensionContextLocation> s_locations;
-    return s_locations;
+    static NeverDestroyed<HashMap<u64, ExtensionContextLocation>> s_locations;
+    return *s_locations;
 }
 
 void deliver_to_extension_context(u64 context_id, StringView json)
@@ -6667,8 +6668,8 @@ public:
 
 static HashMap<u64, NonnullOwnPtr<PendingInjection>>& pending_injections()
 {
-    static HashMap<u64, NonnullOwnPtr<PendingInjection>> s_pending;
-    return s_pending;
+    static NeverDestroyed<HashMap<u64, NonnullOwnPtr<PendingInjection>>> s_pending;
+    return *s_pending;
 }
 
 static Optional<ViewImplementation&> view_with_id(u64 id)

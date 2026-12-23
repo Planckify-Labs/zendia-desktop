@@ -7,6 +7,7 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
+#include <AK/NeverDestroyed.h>
 #include <LibGC/Heap.h>
 #include <LibJS/Runtime/Error.h>
 #include <LibJS/Runtime/Object.h>
@@ -73,11 +74,11 @@ bool ExtensionBridge::is_extension_origin(URL::Origin const& origin)
 
 void ExtensionBridge::install_for_extension_page(HTML::Window& window)
 {
-    static auto const property_name = "__cgxBridge"_utf16_fly_string;
+    static NeverDestroyed<Utf16FlyString> property_name { "__cgxBridge"_utf16_fly_string };
     auto bridge = create(window, String {});
     window.associated_document().set_extension_bridge(String {}, bridge);
     auto& realm = ExtensionWorld::main_realm_of(window.relevant_settings_object());
-    realm.global_object().define_direct_property(property_name, ExtensionWorld::wrap_in_realm(realm, *bridge), JS::Attribute::Configurable | JS::Attribute::Writable);
+    realm.global_object().define_direct_property(*property_name, ExtensionWorld::wrap_in_realm(realm, *bridge), JS::Attribute::Configurable | JS::Attribute::Writable);
 }
 
 void ExtensionBridge::inject_content_scripts(DOM::Document& document)

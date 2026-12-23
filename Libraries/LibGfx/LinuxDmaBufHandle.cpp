@@ -13,6 +13,10 @@
 
 #ifdef USE_VULKAN_DMABUF_IMAGES
 #    include <libdrm/drm_fourcc.h>
+// Older libdrm, such as Ubuntu 22.04's, names the vendors but has no macro to read one from a modifier.
+#    ifndef fourcc_mod_get_vendor
+#        define fourcc_mod_get_vendor(modifier) (((modifier) >> 56) & 0xff)
+#    endif
 #endif
 
 namespace AK {

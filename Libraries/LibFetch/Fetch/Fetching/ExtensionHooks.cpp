@@ -7,6 +7,7 @@
 #include <AK/Array.h>
 #include <AK/HashMap.h>
 #include <AK/JsonValue.h>
+#include <AK/NeverDestroyed.h>
 #include <LibCore/System.h>
 #include <LibFetch/Fetch/Fetching/ExtensionHooks.h>
 
@@ -25,8 +26,8 @@ static thread_local bool s_is_host_thread { false };
 
 static HashMap<u64, Function<void(JsonObject)>>& waiting()
 {
-    static HashMap<u64, Function<void(JsonObject)>> s_waiting;
-    return s_waiting;
+    static NeverDestroyed<HashMap<u64, Function<void(JsonObject)>>> s_waiting;
+    return *s_waiting;
 }
 
 static constexpr Array s_stages = {

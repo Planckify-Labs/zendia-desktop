@@ -363,8 +363,8 @@ struct ZendiaDecryptionState {
 };
 static HashMap<HTMLMediaElement const*, ZendiaDecryptionState>& zendia_decryption_states()
 {
-    static HashMap<HTMLMediaElement const*, ZendiaDecryptionState> states;
-    return states;
+    static NeverDestroyed<HashMap<HTMLMediaElement const*, ZendiaDecryptionState>> states;
+    return *states;
 }
 
 void HTMLMediaElement::finalize()

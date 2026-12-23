@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/NeverDestroyed.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
@@ -21,20 +22,20 @@ void web_zendia_service_worker_request(HTML::EnvironmentSettingsObject* settings
 }
 
 // NB: Set once, while the process starts, before any agent runs; read from every agent's thread after that.
-static ZendiaServiceWorkerRequestHandler s_request_handler;
+static NeverDestroyed<ZendiaServiceWorkerRequestHandler> s_request_handler;
 
 void set_zendia_service_worker_request_handler(ZendiaServiceWorkerRequestHandler handler)
 {
-    s_request_handler = move(handler);
+    *s_request_handler = move(handler);
 }
 
 void web_zendia_service_worker_request(HTML::EnvironmentSettingsObject* settings_object, u64 request_id, u64 registration_id, ReadonlyBytes kind, ReadonlyBytes details, ReadonlyBytes bytes)
 {
-    if (!s_request_handler)
+    if (!*s_request_handler)
         return;
     auto& settings = *settings_object;
     auto buffer = ByteBuffer::copy(bytes).release_value_but_fixme_should_propagate_errors();
-    s_request_handler(settings.page(), settings.id, request_id, registration_id, String::from_utf8_with_replacement_character(StringView { kind }), String::from_utf8_with_replacement_character(StringView { details }), move(buffer));
+    (*s_request_handler)(settings.page(), settings.id, request_id, registration_id, String::from_utf8_with_replacement_character(StringView { kind }), String::from_utf8_with_replacement_character(StringView { details }), move(buffer));
 }
 
 void zendia_service_worker_request_settled(u64 request_id, StringView answer_json, ReadonlyBytes bytes)

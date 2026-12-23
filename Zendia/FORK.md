@@ -1027,3 +1027,12 @@ video })`, `enumerateDevices()`, and `getDisplayMedia()` work on Windows:
 - `Services/CameraServer/WindowsDisplayStream.h` (new)
 - `Services/Hub/ConnectionFromUI.cpp`
 - `Services/Hub/HubServer.ipc`
+
+### Building on Ubuntu 22.04
+
+Releases for Linux are built on Ubuntu 22.04, the oldest Linux Zendia supports, with `Meta/linux-release`. Its libdrm
+has no `fourcc_mod_get_vendor`, so the engine defines it where it is missing. Its PipeWire declares MJPEG formats in
+`format-utils.h`, so `PipeWireCameraBackend.cpp` includes `mjpg-utils.h` only where there is one.
+
+- `Libraries/LibGfx/LinuxDmaBufHandle.cpp`
+- `Services/CameraServer/PipeWireCameraBackend.cpp`
