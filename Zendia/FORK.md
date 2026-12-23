@@ -770,6 +770,13 @@ posting it to Ladybird's report server. "Send all" is gone, because each crash i
 - `Libraries/LibWebView/WebUI/CrashReportsUI.cpp`
 - `Libraries/LibWebView/WebUI/CrashReportsUI.h`
 
+### The version page links to Zendia's privacy page
+
+`about:version` links to `Zendia/Documentation/Privacy.md` instead of Ladybird's privacy policy, which is about another
+browser.
+
+- `Base/res/ladybird/about-pages/version.html`
+
 ### Font rules of style sheets
 
 Inserting or removing a CSS rule reads the document's font rules again only when the rule is, or holds, an
