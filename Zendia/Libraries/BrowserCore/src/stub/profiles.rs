@@ -77,6 +77,10 @@ impl StubBackend {
             .iter()
             .map(|entry| ProfileSummary::from_entry(entry, active_id))
             .collect();
+        let loose = active
+            .as_ref()
+            .and_then(|active| active.loose_entry())
+            .map(|entry| ProfileSummary::from_entry(&entry, active_id));
         let directory = active
             .as_ref()
             .map(|active| active.root_dir.clone())
@@ -92,6 +96,7 @@ impl StubBackend {
             state.temporary = active.as_ref().is_some_and(|active| active.temporary);
             state.ask_at_startup = registry.ask_at_startup;
             state.profiles = profiles;
+            state.loose = loose;
         });
     }
 
@@ -316,7 +321,16 @@ impl StubBackend {
         symbol: Option<ProfileSymbol>,
         colour: Option<ProfileColour>,
     ) -> CommandResult {
+        let loose = active_profile()
+            .filter(|active| active.id == profile_id)
+            .and_then(|active| active.loose_entry());
         self.change_registry("profiles.edit", |registry, config, _| {
+            if let Some(entry) = loose {
+                return match name {
+                    Some(_) => Err("It has the name of its folder.".to_string()),
+                    None => crate::profiles::edit_loose_look(entry, symbol, colour),
+                };
+            }
             registry
                 .edit_profile(config, profile_id, name, symbol, colour)
                 .map(|_| ())

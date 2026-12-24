@@ -60,6 +60,12 @@ const NEW_PROFILE_FILE: &str = "new-profile.json";
 /// Holds the colour somebody just picked for the profile, until its window has taken it.
 const PICKED_COLOUR_FILE: &str = "picked-colour";
 
+/// [`ActiveProfile::id`] of a folder that isn't in the list of profiles.
+const LOOSE_ID: &str = "custom";
+
+/// The mark of such a folder, once somebody picked one. Profiles in the list have theirs there.
+const LOOSE_LOOK_FILE: &str = "profile-look.json";
+
 /// Its modification time is when a window of the profile last came to the front.
 const LAST_USED_FILE: &str = "last-used";
 
@@ -86,6 +92,34 @@ impl ActiveProfile {
     pub fn keyring_scope(&self) -> String {
         keyring_scope_of(&self.zendia_dir)
     }
+
+    /// The profile as if it were in the list, for a folder given with `--profile-path` that isn't. It's named after the
+    /// folder, and has the mark that goes with that until somebody picks another.
+    pub fn loose_entry(&self) -> Option<ProfileEntry> {
+        let look = || serde_json::from_slice(&fs::read(self.zendia_dir.join(LOOSE_LOOK_FILE)).ok()?).ok();
+        (self.id == LOOSE_ID).then(|| ProfileEntry {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            path: self.root_dir.clone(),
+            is_default: false,
+            created_at_unix: 0,
+            look: look(),
+        })
+    }
+}
+
+/// Changes the mark of a folder that isn't in the list. Its name stays the folder's.
+pub fn edit_loose_look(
+    mut entry: ProfileEntry,
+    symbol: Option<ProfileSymbol>,
+    colour: Option<ProfileColour>,
+) -> Result<(), String> {
+    entry.change_look(symbol, colour);
+    let file = entry.zendia_dir().join(LOOSE_LOOK_FILE);
+    let json = serde_json::to_vec_pretty(&entry.look()).map_err(|error| error.to_string())?;
+    fs::write(&file, json).map_err(|error| format!("unable to write {}: {error}", file.display()))?;
+    entry.note_picked_colour(colour);
+    Ok(())
 }
 
 /// [`ActiveProfile::keyring_scope`] of the profile whose own files are in `zendia_dir`.
@@ -241,6 +275,21 @@ impl ProfileEntry {
         look
     }
 
+    fn change_look(&mut self, symbol: Option<ProfileSymbol>, colour: Option<ProfileColour>) {
+        let look = self.look();
+        self.look = Some(ProfileLook {
+            symbol: symbol.unwrap_or(look.symbol),
+            colour: colour.unwrap_or(look.colour),
+        });
+    }
+
+    /// Its window follows, and that may be another browser's, or open later.
+    fn note_picked_colour(&self, colour: Option<ProfileColour>) {
+        if let Some(colour) = colour {
+            let _ = fs::write(self.zendia_dir().join(PICKED_COLOUR_FILE), colour.as_str());
+        }
+    }
+
     /// Directory inside this profile where Zendia writes its own stores.
     pub fn zendia_dir(&self) -> PathBuf {
         self.path.join(ZENDIA_SUBDIR)
@@ -317,6 +366,8 @@ pub struct ProfileManagerState {
     pub temporary: bool,
     pub ask_at_startup: bool,
     pub profiles: Vec<ProfileSummary>,
+    /// The profile this browser has, if that's a folder that isn't in the list.
+    pub loose: Option<ProfileSummary>,
     /// The profile whose window is being closed so it can be deleted.
     pub deleting: Option<String>,
     pub last_error: Option<String>,
@@ -325,9 +376,12 @@ pub struct ProfileManagerState {
 }
 
 impl ProfileManagerState {
-    /// The profile this browser has, if it is in the list.
+    /// The profile this browser has. None for a temporary one, which has no mark.
     pub fn active(&self) -> Option<&ProfileSummary> {
-        self.profiles.iter().find(|profile| profile.is_active)
+        self.profiles
+            .iter()
+            .find(|profile| profile.is_active)
+            .or(self.loose.as_ref())
     }
 
     pub fn default_profile(&self) -> Option<&ProfileSummary> {
@@ -979,17 +1033,10 @@ impl ProfilesRegistry {
         if let Some(name) = name {
             entry.name = name;
         }
-        let look = entry.look();
-        entry.look = Some(ProfileLook {
-            symbol: symbol.unwrap_or(look.symbol),
-            colour: colour.unwrap_or(look.colour),
-        });
+        entry.change_look(symbol, colour);
         let changed = entry.clone();
         self.save(config_root)?;
-        // Its window follows, and that may be another browser's, or open later.
-        if let Some(colour) = colour {
-            let _ = fs::write(changed.zendia_dir().join(PICKED_COLOUR_FILE), colour.as_str());
-        }
+        changed.note_picked_colour(colour);
         Ok(changed)
     }
 
@@ -1196,7 +1243,7 @@ pub fn resolve_startup_profile(
             return Ok(StartupProfileDecision::LaunchProfile(matched.to_active()));
         }
         return Ok(StartupProfileDecision::LaunchProfile(ActiveProfile {
-            id: "custom".to_string(),
+            id: LOOSE_ID.to_string(),
             name,
             root_dir: canonical,
             zendia_dir,
@@ -1479,6 +1526,46 @@ mod tests {
         assert!(picked.path.join("thesis.odt").is_file());
         assert!(!picked.zendia_dir().exists());
         assert!(!picked.path.join(ENGINE_SUBDIR).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_in_the_list_has_a_mark_of_its_own_and_keeps_the_one_picked() {
+        let (base, cfg, data) = temp_roots("loose");
+        let flags = CliProfileFlags {
+            profile_path: Some(base.join("trying-things")),
+            ..CliProfileFlags::default()
+        };
+        let Ok(StartupProfileDecision::LaunchProfile(active)) = resolve_startup_profile(&flags, &cfg, &data, None)
+        else {
+            panic!("it opens");
+        };
+        let summary = || ProfileSummary::from_entry(&active.loose_entry().unwrap(), Some(&active.id));
+        let first = summary();
+        assert_eq!(first.name, "trying-things");
+        assert!(matches!(first.look.symbol, ProfileSymbol::Avatar(_)));
+        assert_eq!(summary(), first, "it's the same one every time");
+
+        let coin = Some(ProfileSymbol::Coin);
+        edit_loose_look(active.loose_entry().unwrap(), coin, Some(ProfileColour::Coral)).unwrap();
+        edit_loose_look(active.loose_entry().unwrap(), None, None).unwrap();
+        let picked = ProfileLook {
+            symbol: ProfileSymbol::Coin,
+            colour: ProfileColour::Coral,
+        };
+        assert_eq!(summary().look, picked);
+        assert_eq!(take_picked_colour(&active.zendia_dir), Some(ProfileColour::Coral));
+
+        // It stays out of the list, and one that's in there is never loose.
+        let registry = ProfilesRegistry::load_or_init(&cfg, &data);
+        assert_eq!(registry.profiles.len(), 1);
+        assert_eq!(registry.profiles[0].to_active().loose_entry(), None);
+        let state = ProfileManagerState {
+            loose: Some(summary()),
+            ..ProfileManagerState::default()
+        };
+        assert_eq!(state.active(), Some(&summary()));
+        assert!(!state.are_several());
         let _ = fs::remove_dir_all(&base);
     }
 

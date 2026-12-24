@@ -91,6 +91,9 @@ browser to browse. It never asks for anything, a name least of all.
 | Anything else while asking is on | The picker when nothing is open, or else the profile used last |
 | A restart after an update or a crash | The same profile. It never asks |
 
+A folder given with `--profile-path` that isn't in the list stays out of it. It has an avatar all the same, which goes with
+the folder's name, and one that's picked is kept in it (`profile-look.json`).
+
 "Used last" is the time of the file `last-used` in each profile, which its window touches when it comes to the front.
 
 ## Arriving at a window
