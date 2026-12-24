@@ -37,6 +37,16 @@ pub struct Settings {
     pub show_tab_performance_monitor: bool,
 }
 
+/// What a new tab opens where the Hub says `url`. The Hub's own setting may be a blank page, which it also gives as the
+/// address to start with, and Zendia has no such choice: its empty tab is the one page.
+pub fn new_tab_url(url: &str) -> &str {
+    if matches!(url, "" | "about:blank") {
+        DEFAULT_NEW_TAB_PAGE_URL
+    } else {
+        url
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -64,7 +74,7 @@ impl Settings {
         };
 
         if let Some(url) = value.get("newTabPageURL").and_then(Value::as_str) {
-            settings.new_tab_page_url = url.to_string();
+            settings.new_tab_page_url = new_tab_url(url).to_string();
         }
 
         if let Some(search_engine) = value.get("searchEngine") {
@@ -175,6 +185,14 @@ mod tests {
             assert_eq!(settings.search_engine_name.as_ref(), Some(&engine.name));
             assert_eq!(settings.search_url, engine.search_url);
         }
+    }
+
+    #[test]
+    fn a_blank_new_tab_page_is_the_empty_tab() {
+        let page = |json: &str| Settings::from_json(json.as_bytes()).new_tab_page_url;
+        assert_eq!(page("{}"), "about:newtab");
+        assert_eq!(page(r#"{"newTabPageURL":"about:blank"}"#), "about:newtab");
+        assert_eq!(page(r#"{"newTabPageURL":"https://a.example/"}"#), "https://a.example/");
     }
 
     #[test]

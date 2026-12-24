@@ -59,6 +59,8 @@ const SHADOW: f32 = 30.0;
 
 /// The eyes look as far aside as they go at a pointer this far away.
 const FAR: f32 = 220.0;
+const LOOK_ROUND: SpringSpec = SpringSpec::new(0.28, 0.0);
+
 /// The most room there must be over and under all of it while the address bar shows its results.
 const BAR_MARGIN: f32 = 12.0;
 /// The address bar isn't any use narrower than this.
@@ -68,12 +70,11 @@ const RECENTRE: SpringSpec = SpringSpec::new(0.36, 0.0);
 /// How long the results stay fewer before it does so for them, for the bar not to move at every letter.
 const SETTLED: Duration = Duration::from_millis(450);
 
-const LOOK_ROUND: SpringSpec = SpringSpec::new(0.28, 0.0);
-
 /// Whether the empty tab `tab_id` (or the window without a tab) greets whoever opened it. A blank page a site opened
-/// (`about:blank`) isn't one.
+/// (`about:blank`) isn't one, and onboarding ends over the empty tab with a search field of its own.
 pub fn shows_home_tab(model: &BrowserModel, tab_id: Option<TabId>) -> bool {
-    !model.is_private_window()
+    !model.onboarding.active
+        && !model.is_private_window()
         && tab_id.is_none_or(|tab_id| {
             !model.private_tabs.contains(&tab_id) && model.tab(tab_id).is_some_and(|tab| tab.url == "about:newtab")
         })
@@ -652,6 +653,15 @@ mod tests {
         assert_eq!(greeting(5), "Good morning");
         assert_eq!(greeting(12), "Good afternoon");
         assert_eq!(greeting(18), "Good evening");
+    }
+
+    #[test]
+    fn it_waits_for_the_end_of_onboarding() {
+        let mut model = BrowserModel::default();
+        model.onboarding.active = true;
+        assert!(!shows_home_tab(&model, None));
+        model.onboarding.active = false;
+        assert!(shows_home_tab(&model, None));
     }
 
     #[test]

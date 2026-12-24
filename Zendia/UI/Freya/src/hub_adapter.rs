@@ -2335,6 +2335,7 @@ impl HubTabAdapter {
             if url.as_str() == "about:welcome" {
                 continue;
             }
+            let url = URL_URL::from_serialization(crate::settings::new_tab_url(url.as_str()).to_string());
             let _ = self.open_url_tab(Some(url), None, true);
         }
         // Only downloads were asked for: the window still gets a tab.

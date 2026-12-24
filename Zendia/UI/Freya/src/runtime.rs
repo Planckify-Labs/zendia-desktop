@@ -2825,6 +2825,9 @@ impl BrowserRuntime {
                     let _ = adapter.open_url_tab(None, None, true);
                 }
                 for url in urls {
+                    let url = hub_protocol::URL_URL::from_serialization(
+                        crate::settings::new_tab_url(url.as_str()).to_string(),
+                    );
                     let _ = adapter.open_url_tab(Some(url), None, true);
                 }
             }
@@ -2833,7 +2836,11 @@ impl BrowserRuntime {
                 if self.take_show_addresses(&mut urls) && urls.is_empty() {
                     return;
                 }
-                let first = urls.first().map(|u| u.as_str().to_string());
+                // A private window's empty tab is a blank page.
+                let first = urls.first().map(|url| match is_private {
+                    WebView_IsPrivate::Yes => url.as_str().to_string(),
+                    WebView_IsPrivate::No => crate::settings::new_tab_url(url.as_str()).to_string(),
+                });
                 let source = Arc::clone(adapter) as Arc<dyn TabSource>;
                 let kind = if is_private == WebView_IsPrivate::Yes {
                     WindowKind::Private
