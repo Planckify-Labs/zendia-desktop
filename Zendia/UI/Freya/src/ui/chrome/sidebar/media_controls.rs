@@ -116,19 +116,27 @@ impl Component for SidebarMediaControls {
         let mut delay_gen = use_state(|| 0u64);
 
         let (all_live_sessions, tab_favicons, active_tab, active_tab_has_media) = {
-            let model = core.model().read();
-            let sessions: Vec<MediaSession> = media::visible_sessions(&model).into_iter().cloned().collect();
-            let favicons: Vec<(TabId, Option<String>)> = sessions
-                .iter()
-                .map(|s| (s.tab_id, model.tab(s.tab_id).and_then(|t| t.favicon.clone())))
-                .collect();
-            let active_has_media = model.active_tab.is_some_and(|active_id| {
-                model
-                    .media_sessions
+            use crate::ui::core_view::SliceMask;
+            // Subscribe only to MEDIA when no media sessions exist so tab switches do not re-render media controls.
+            let media_model = core.read_slices(SliceMask::MEDIA);
+            if media_model.media_sessions.is_empty() && cached_sessions.peek().is_empty() {
+                (Vec::new(), Vec::new(), media_model.active_tab, false)
+            } else {
+                drop(media_model);
+                let model = core.read_slices(SliceMask::MEDIA | SliceMask::TABS);
+                let sessions: Vec<MediaSession> = media::visible_sessions(&model).into_iter().cloned().collect();
+                let favicons: Vec<(TabId, Option<String>)> = sessions
                     .iter()
-                    .any(|s| !s.dismissed && s.confirmed && !s.in_pip && !s.in_fullscreen && s.tab_id == active_id)
-            });
-            (sessions, favicons, model.active_tab, active_has_media)
+                    .map(|s| (s.tab_id, model.tab(s.tab_id).and_then(|t| t.favicon.clone())))
+                    .collect();
+                let active_has_media = model.active_tab.is_some_and(|active_id| {
+                    model
+                        .media_sessions
+                        .iter()
+                        .any(|s| !s.dismissed && s.confirmed && !s.in_pip && !s.in_fullscreen && s.tab_id == active_id)
+                });
+                (sessions, favicons, model.active_tab, active_has_media)
+            }
         };
 
         // Match Zen's `ZenMediaController`: hide at once when switching TO a card's tab, and delay revealing a tab's

@@ -237,7 +237,7 @@ impl Component for LiquidGlassSection {
             }
             let mut appearance = appearance;
             spawn(async move {
-                let read = thread(GlassAppearance::from_desktop).await;
+                let read = GlassAppearance::load_from_desktop().await;
                 DESKTOP.set(Some((read.increase_contrast, read.reduce_motion)));
                 desktop.set(Some((read.increase_contrast, read.reduce_motion)));
                 let mut now = appearance.write();

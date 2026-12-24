@@ -441,6 +441,8 @@ void CompositorState::destroy_context(Web::CompositorContextId context_id)
     RustFFI::compositor_core_destroy_context(m_core, context_id.value(), now_nanoseconds());
     m_presented_contexts.remove(context_id);
     update_unpainted_video_update_scheduling();
+    if (m_skia_backend_context)
+        m_skia_backend_context->purge_unused_resources_once_idle();
 }
 
 bool CompositorState::describe_display_list_fonts(Web::CompositorContextId context_id, ReadonlySpan<Compositing::DisplayListFontDescription> fonts, Compositing::RegisteredTypefaces const& registered_typefaces)

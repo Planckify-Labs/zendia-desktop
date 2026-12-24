@@ -64,7 +64,8 @@ impl Component for DrmNotificationBar {
         let (tab_id, kind) = if let Some(override_kind) = &self.preview_override {
             (TabId(1), Some(override_kind.clone()))
         } else {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::PAGE | SliceMask::TABS);
             let active = model.active_tab;
             let bar = active.and_then(|tid| model.drm.bar_for_tab(tid).cloned());
             (active.unwrap_or(TabId(0)), bar)

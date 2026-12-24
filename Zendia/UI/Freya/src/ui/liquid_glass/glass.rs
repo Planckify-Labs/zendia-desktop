@@ -335,6 +335,9 @@ uniform float dispersion;
 uniform float bezel_inv_max;
 uniform float band;
 uniform float ring_only;
+uniform float rim_soft;
+uniform float finish_gain;
+uniform float finish_sat;
 
 float squarer_dist(float2 q, float r, float e) {
   float m = max(q.x, q.y);
@@ -369,6 +372,36 @@ float bezel_amount(float t_in) {
   return clamp(tan(incident - refracted) * (0.6 + surface) * bezel_inv_max, 0.0, 1.0);
 }
 
+// Inline 2-tap diagonal bilinear softening when `rim_soft > 0` (large-glass bevel ring), eliminating an entire
+// full-backdrop offscreen Gaussian blur pass while keeping rim texture bandwidth at 2x instead of 4x.
+half4 sample_backdrop(float2 p) {
+  if (rim_soft <= 0.05) {
+    return content.eval(p);
+  }
+  float o = rim_soft * 0.65;
+  return 0.5 * (
+    content.eval(p + float2(-o, -o)) +
+    content.eval(p + float2( o,  o))
+  );
+}
+
+// Inline CSS `brightness(finish_gain) saturate(finish_sat)` on premultiplied RGBA so small glass avoids
+// trailing color-filter render passes completely.
+half4 apply_finish(half4 c) {
+  if (abs(finish_gain - 1.0) <= 1e-4 && abs(finish_sat - 1.0) <= 1e-4) {
+    return c;
+  }
+  half a = c.a;
+  if (a <= 1e-4) {
+    return c;
+  }
+  half3 rgb = clamp((c.rgb / a) * half(finish_gain), half3(0.0), half3(1.0));
+  half s = half(finish_sat);
+  half lum = dot(rgb, half3(0.213, 0.715, 0.072));
+  rgb = clamp(mix(half3(lum), rgb, s), half3(0.0), half3(1.0));
+  return half4(rgb * a, a);
+}
+
 half4 main(float2 coord) {
   float2 half_size = shape * 0.5;
   float2 p = coord * (shape / max(drawn, float2(1e-3))) - half_size;
@@ -389,9 +422,9 @@ half4 main(float2 coord) {
       if (mask <= 0.0) {
         return half4(0.0);
       }
-      return content.eval(coord) * half(mask);
+      return sample_backdrop(coord) * half(mask);
     }
-    return content.eval(coord);
+    return apply_finish(sample_backdrop(coord));
   }
 
   float round_r = clamp(max(r, depth), 0.0, most);
@@ -411,21 +444,21 @@ half4 main(float2 coord) {
   float2 delta = dir * (0.5 * reach * falloff);
   half4 bent;
   if (dispersion <= 0.001) {
-    bent = content.eval(coord - delta);
+    bent = sample_backdrop(coord - delta);
   } else {
-    half4 r_s = content.eval(coord - delta * (1.0 + 0.2 * dispersion));
-    half4 g_s = content.eval(coord - delta * (1.0 + 0.1 * dispersion));
-    half4 b_s = content.eval(coord - delta);
+    half4 r_s = sample_backdrop(coord - delta * (1.0 + 0.2 * dispersion));
+    half4 g_s = sample_backdrop(coord - delta * (1.0 + 0.1 * dispersion));
+    half4 b_s = sample_backdrop(coord - delta);
     bent = half4(r_s.r, g_s.g, b_s.b, (r_s.a + g_s.a + b_s.a) / 3.0);
   }
   if (bend_mask < 1.0) {
-    bent = mix(content.eval(coord), bent, half(bend_mask));
+    bent = mix(sample_backdrop(coord), bent, half(bend_mask));
   }
   if (ring_only > 0.5) {
     float mask = 1.0 - smoothstep(band * 0.35, band * 1.15, depth_in);
     return bent * half(mask);
   }
-  return bent;
+  return apply_finish(bent);
 }
 "#;
 
@@ -435,7 +468,15 @@ thread_local! {
     static BACKDROP_FILTERS: RefCell<Vec<(BackdropFilterKey, Option<ImageFilter>)>> = const { RefCell::new(Vec::new()) };
 }
 
-const BACKDROP_FILTERS_KEPT: usize = 24;
+const BACKDROP_FILTERS_KEPT: usize = 48;
+
+/// Eagerly compiles Liquid Glass SkSL runtime shaders so the first overlay open (palette, menu, compact sidebar)
+/// never pays first-use SkSL compilation latency on the UI thread.
+pub fn prewarm_shaders() {
+    let _ = bezel_inv_max();
+    let _ = rim_effect();
+    let _ = bezel_lens_effect();
+}
 
 /// Drops cached backdrop filter graphs (keeping compiled runtime shaders) when the window goes idle or loses focus.
 pub fn purge_caches() {
@@ -818,7 +859,7 @@ pub fn paint_shaped_glass(
 }
 
 /// Builds a single-pass GPU runtime-shader bezel lens filter over `source`, eliminating CPU RGBA map generation and
-/// multi-pass displacement filter graphs.
+/// multi-pass displacement filter graphs (and for large glass, softening the rim inline without an extra blur FBO).
 #[allow(clippy::too_many_arguments)]
 fn gpu_bezel_lens(
     shape: &Shape,
@@ -828,6 +869,9 @@ fn gpu_bezel_lens(
     dispersion: f32,
     band: f32,
     ring_only: bool,
+    rim_soft: f32,
+    finish_gain: f32,
+    finish_sat: f32,
     source: Option<ImageFilter>,
 ) -> Option<ImageFilter> {
     let effect = bezel_lens_effect()?;
@@ -844,7 +888,10 @@ fn gpu_bezel_lens(
     builder
         .set_uniform_float("ring_only", &[if ring_only { 1.0 } else { 0.0 }])
         .ok()?;
-    let sample_radius = (0.5 * reach * (1.0 + 0.2 * dispersion)).ceil().max(1.0);
+    builder.set_uniform_float("rim_soft", &[rim_soft]).ok()?;
+    builder.set_uniform_float("finish_gain", &[finish_gain]).ok()?;
+    builder.set_uniform_float("finish_sat", &[finish_sat]).ok()?;
+    let sample_radius = (0.5 * reach * (1.0 + 0.2 * dispersion) + rim_soft).ceil().max(1.0);
     image_filters::runtime_shader_with_options(&builder, sample_radius, "content", source, false)
 }
 
@@ -853,8 +900,8 @@ fn build_backdrop_filter(
     drawn: (f32, f32),
     material: &GlassMaterial,
     density: f32,
+    presence: f32,
 ) -> Option<ImageFilter> {
-    let presence = material.presence.clamp(0.0, 1.0);
     let bends = material.refraction && shape.width * shape.height <= VAST && presence > 0.0;
     let input = FitInput {
         page_shine: material.lens_shine,
@@ -877,16 +924,33 @@ fn build_backdrop_filter(
         0.0
     };
     let depth = depth_of(shape, &GLASS) as f32;
+    let gain = 1.0 + (material.gain - 1.0) * presence;
+    let saturate = 1.0 + (material.saturate - 1.0) * presence;
     let large = shape.shorter() > super::adapt::SMALL_GLASS && blur > 4.0;
-    let lens = if reach > 0.0 {
+    let (lens, finish_already_applied) = if reach > 0.0 {
         let band = depth.max(8.0);
         if large {
-            let rim_blur =
-                image_filters::blur((1.2 * presence, 1.2 * presence), skia_safe::TileMode::Clamp, None, None);
-            if let Some(ring) = gpu_bezel_lens(shape, drawn, depth, reach, dispersion, band, true, rim_blur.clone()) {
+            if let Some(ring) = gpu_bezel_lens(
+                shape,
+                drawn,
+                depth,
+                reach,
+                dispersion,
+                band,
+                true,
+                1.2 * presence,
+                1.0,
+                1.0,
+                None,
+            ) {
                 let region = SkRect::from_wh(drawn.0, drawn.1);
-                image_filters::blend(skia_safe::BlendMode::SrcOver, frost.clone(), Some(ring), region)
+                (
+                    image_filters::blend(skia_safe::BlendMode::SrcOver, frost.clone(), Some(ring), region),
+                    false,
+                )
             } else {
+                let rim_blur =
+                    image_filters::blur((1.2 * presence, 1.2 * presence), skia_safe::TileMode::Clamp, None, None);
                 let fit = filters::fit(shape, &GLASS, &input);
                 let rim = fit.as_ref().and_then(|fit| {
                     let placed = Placed {
@@ -902,7 +966,7 @@ fn build_backdrop_filter(
                     let graph = filters::build(&[LensOver { fit, placed }], drawn.0, drawn.1, false)?;
                     Some(compose(graph, rim_blur))
                 });
-                match (rim, rim_band_mask(shape, band, density)) {
+                let merged = match (rim, rim_band_mask(shape, band, density)) {
                     (Some(rim), Some(mask)) => {
                         let region = SkRect::from_wh(drawn.0, drawn.1);
                         let mut matrix =
@@ -922,13 +986,27 @@ fn build_backdrop_filter(
                         image_filters::blend(skia_safe::BlendMode::SrcOver, frost.clone(), ring, region)
                     }
                     _ => frost.clone(),
-                }
+                };
+                (merged, false)
             }
-        } else if let Some(bent) = gpu_bezel_lens(shape, drawn, depth, reach, dispersion, band, false, frost.clone()) {
-            Some(bent)
+        } else if let Some(bent) = gpu_bezel_lens(
+            shape,
+            drawn,
+            depth,
+            reach,
+            dispersion,
+            band,
+            false,
+            0.0,
+            gain,
+            saturate,
+            frost.clone(),
+        ) {
+            (Some(bent), true)
         } else {
             let fit = filters::fit(shape, &GLASS, &input);
-            fit.as_ref()
+            let fallback = fit
+                .as_ref()
                 .and_then(|fit| {
                     let placed = Placed {
                         x: 0.0,
@@ -943,16 +1021,17 @@ fn build_backdrop_filter(
                     let graph = filters::build(&[LensOver { fit, placed }], drawn.0, drawn.1, false)?;
                     Some(compose(graph, frost.clone()))
                 })
-                .or_else(|| frost.clone())
+                .or_else(|| frost.clone());
+            (fallback, false)
         }
     } else {
-        frost
+        (frost, false)
     };
-    filters::finish(
-        1.0 + (material.gain - 1.0) * presence,
-        1.0 + (material.saturate - 1.0) * presence,
-        lens,
-    )
+    if finish_already_applied {
+        lens
+    } else {
+        filters::finish(gain, saturate, lens)
+    }
 }
 
 /// Frosts, bends, brightens and saturates what was drawn behind the glass (Chromium's `backdrop-filter`), in the
@@ -964,22 +1043,27 @@ pub fn paint_backdrop_filtered(
     material: &GlassMaterial,
     density: f32,
 ) {
+    // Quantize animation-varying dimensions & presence so spring micro-steps reuse cached filter DAGs
+    // without thrashing the cache while remaining visually indistinguishable at 60-240 Hz.
+    let presence_step = (material.presence.clamp(0.0, 1.0) * 64.0).round() as u32;
+    let q_presence = presence_step as f32 / 64.0;
+    let q_half_px = |v: f32| (v.max(0.0) * 2.0).round() as u32;
     let key = BackdropFilterKey {
-        shape_w: shape.width.to_bits(),
-        shape_h: shape.height.to_bits(),
-        radii: shape.radii.map(f32::to_bits),
-        exponent: shape.exponent.to_bits(),
-        drawn_w: drawn.0.to_bits(),
-        drawn_h: drawn.1.to_bits(),
-        blur: material.blur.to_bits(),
-        gain: material.gain.to_bits(),
-        saturate: material.saturate.to_bits(),
-        bend: material.bend.map(f32::to_bits),
-        dispersion: material.dispersion.map(f32::to_bits),
+        shape_w: q_half_px(shape.width),
+        shape_h: q_half_px(shape.height),
+        radii: shape.radii.map(q_half_px),
+        exponent: (shape.exponent * 100.0).round() as u32,
+        drawn_w: q_half_px(drawn.0),
+        drawn_h: q_half_px(drawn.1),
+        blur: (material.blur * 4.0).round() as u32,
+        gain: (material.gain * 100.0).round() as u32,
+        saturate: (material.saturate * 100.0).round() as u32,
+        bend: material.bend.map(|v| (v * 100.0).round() as u32),
+        dispersion: material.dispersion.map(|v| (v * 100.0).round() as u32),
         lens_shine_pos: material.lens_shine > 0.0,
         refraction: material.refraction,
-        presence: material.presence.clamp(0.0, 1.0).to_bits(),
-        density: density.to_bits(),
+        presence: presence_step,
+        density: (density * 100.0).round() as u32,
     };
     let filter = BACKDROP_FILTERS.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -994,7 +1078,7 @@ pub fn paint_backdrop_filtered(
     let filter = match filter {
         Some(cached) => cached,
         None => {
-            let built = build_backdrop_filter(shape, drawn, material, density);
+            let built = build_backdrop_filter(shape, drawn, material, density, q_presence);
             BACKDROP_FILTERS.with(|cache| {
                 let mut cache = cache.borrow_mut();
                 cache.push((key, built.clone()));
@@ -1571,7 +1655,7 @@ impl Component for Glass {
         let face = {
             let backdrop = backdrop.clone();
             let probe = probe.clone();
-            let adapts = adaptation.active;
+            let adapts = adaptation.active && presence >= 0.98;
             RenderCallback::new(move |ctx| {
                 let scale_factor = ctx.scale_factor;
                 let shape = shape_of(ctx.size.width, ctx.size.height);

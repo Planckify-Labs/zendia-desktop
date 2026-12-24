@@ -134,6 +134,11 @@ pub trait BrowserCore: Send + Sync {
     /// Returns a snapshot of the current browser model.
     fn model(&self) -> BrowserModel;
 
+    /// Returns a snapshot of the current browser model projected for `window_id` without an intermediate full clone.
+    fn model_for_window(&self, window_id: WindowId) -> BrowserModel {
+        self.model().project_for_window(window_id)
+    }
+
     /// Subscribes to subsequent events published by the core.
     fn subscribe(&self) -> Subscription;
 

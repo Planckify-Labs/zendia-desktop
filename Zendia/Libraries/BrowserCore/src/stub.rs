@@ -6481,6 +6481,10 @@ impl BrowserCore for StubBackend {
             .clone()
     }
 
+    fn model_for_window(&self, window_id: WindowId) -> BrowserModel {
+        StubBackend::model_for_window(self, window_id)
+    }
+
     fn subscribe(&self) -> Subscription {
         self.bus.subscribe()
     }

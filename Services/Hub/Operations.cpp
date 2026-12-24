@@ -212,6 +212,7 @@ static Hub::ViewState empty_view_state()
 
 static void create_view_with_container(Hub::NewViewRequest& request, Optional<String> container, void* reply)
 {
+    Application::the().ensure_compositor_launched();
     auto* view = Application::the().create_view_for_new_tab({
         .is_private = request.is_private,
         .device_pixel_ratio = request.device_pixel_ratio,

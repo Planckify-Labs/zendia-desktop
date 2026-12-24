@@ -38,13 +38,49 @@ impl WindowCorner {
         exponent: 2.0,
     };
 
-    /// What the desktop says, asked once per process; blocks for at most about a second the first time, so call it
-    /// off the UI thread ([`WindowGlass`] does).
+    /// What the desktop says, asked once per process; blocks for at most about a second the first time on Hyprland,
+    /// so call it off the UI thread ([`Self::load_from_desktop`] does).
     pub fn from_desktop() -> Self {
-        static READ: OnceLock<WindowCorner> = OnceLock::new();
-        *READ.get_or_init(|| super::appearance::desktop_window_corner().unwrap_or(Self::SQUARE))
+        *WINDOW_CORNER_CACHE.get_or_init(|| super::appearance::desktop_window_corner().unwrap_or(Self::SQUARE))
+    }
+
+    /// Returns immediately when cached or when no subprocess probe is needed (Windows, or non-Hyprland Linux).
+    pub fn cached_or_instant() -> Option<Self> {
+        if let Some(&cached) = WINDOW_CORNER_CACHE.get() {
+            return Some(cached);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return Some(Self::from_desktop());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+                return Some(Self::from_desktop());
+            }
+            None
+        }
+    }
+
+    /// Loads [`Self::from_desktop`] on a detached one-shot OS thread (avoiding the `blocking` crate thread pool).
+    pub async fn load_from_desktop() -> Self {
+        if let Some(cached) = Self::cached_or_instant() {
+            return cached;
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        let spawned = std::thread::Builder::new()
+            .name("zendia-corner-probe".into())
+            .spawn(move || {
+                let _ = tx.send_blocking(Self::from_desktop());
+            });
+        if spawned.is_err() {
+            return Self::SQUARE;
+        }
+        rx.recv().await.unwrap_or(Self::SQUARE)
     }
 }
+
+static WINDOW_CORNER_CACHE: OnceLock<WindowCorner> = OnceLock::new();
 
 /// How much a window's chrome lets the desktop through at the clearest setting. As macOS's sidebars: mostly the
 /// frosted desktop with a light wash over it, so its colours carry, rather than a coat of grey.
@@ -98,10 +134,13 @@ impl Component for WindowGlass {
             window_focused: true,
             ..use_glass_appearance()
         };
-        let mut corner = use_state(|| None::<WindowCorner>);
+        let mut corner = use_state(WindowCorner::cached_or_instant);
         use_hook(move || {
+            if corner.peek().is_some() {
+                return;
+            }
             spawn(async move {
-                let read = thread(WindowCorner::from_desktop).await;
+                let read = WindowCorner::load_from_desktop().await;
                 corner.set(Some(read));
             });
         });

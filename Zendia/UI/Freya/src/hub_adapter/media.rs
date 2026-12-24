@@ -12,7 +12,7 @@ use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
@@ -48,8 +48,13 @@ pub(super) struct MediaAdapterState {
     pub artwork_seq: u64,
     /// Previous temporary artwork PNG file path so old files are cleaned up on update/shutdown.
     pub last_artwork_path: Option<PathBuf>,
-    /// Guard ensuring [`HubTabAdapter::start_media_poller`] spawns only one background thread.
+    /// Guard ensuring the lazy media poller thread is spawned at most once.
     pub poller_started: bool,
+    /// Weak reference to [`HubTabAdapter`] stored by [`HubTabAdapter::start_media_poller`] so the
+    /// poller thread is only spawned on demand once a media session or PiP becomes active.
+    pub poller_adapter: Option<Weak<HubTabAdapter>>,
+    /// Condvar pair waking the parked media poller when media/PiP activity starts or shuts down.
+    pub poller_wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Drop for MediaAdapterState {
@@ -57,6 +62,9 @@ impl Drop for MediaAdapterState {
         if let Some(path) = self.last_artwork_path.take() {
             let _ = std::fs::remove_file(path);
         }
+        let (lock, cvar) = &*self.poller_wake;
+        *lock.lock().unwrap_or_else(|error| error.into_inner()) = true;
+        cvar.notify_all();
     }
 }
 
@@ -146,6 +154,7 @@ impl HubTabAdapter {
                 },
             );
             self.ensure_media_confirm_scheduled(tab_id);
+            self.wake_media_poller();
         } else {
             // Unconfirmed sessions (< 1 s ping) are discarded immediately; confirmed sessions pause until probed.
             self.core.feed_tab_media_stopped(tab_id, true);
@@ -262,6 +271,7 @@ impl HubTabAdapter {
         );
         if is_playing {
             self.ensure_media_confirm_scheduled(tab_id);
+            self.wake_media_poller();
         }
     }
 
@@ -372,6 +382,7 @@ impl HubTabAdapter {
         if !is_document {
             self.post_automation(owner_view_id, AutomationRequest::MediaSnapshot, false);
         }
+        self.wake_media_poller();
     }
 
     /// Handles `PipSetVideoSize` from Hub.
@@ -412,6 +423,7 @@ impl HubTabAdapter {
         match response {
             AutomationResponse::MediaSnapshot { pip_video_present, .. } => {
                 self.ensure_media_confirm_scheduled(tab_id);
+                self.wake_media_poller();
                 let pip_owner_matches = self
                     .core
                     .model()
@@ -498,48 +510,90 @@ impl HubTabAdapter {
         });
     }
 
-    /// Starts the lightweight 1 Hz background poller that refreshes playback position/state ONLY while a media
-    /// session or Picture-in-Picture window is active.
+    /// Registers the adapter for demand-driven 1 Hz media/PiP polling.
+    ///
+    /// No background thread is spawned until a media session or Picture-in-Picture window actually becomes active,
+    /// and the thread parks indefinitely on a [`Condvar`] whenever nothing needs polling (0 idle wakeups).
     pub fn start_media_poller(self: &Arc<Self>) {
-        {
+        let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
+        state.poller_adapter = Some(Arc::downgrade(self));
+    }
+
+    /// Spawns (once) or wakes the demand-driven media/PiP poller thread.
+    pub(super) fn wake_media_poller(&self) {
+        let (spawn_args, wake) = {
             let mut state = self.media_state.lock().unwrap_or_else(|error| error.into_inner());
-            if state.poller_started {
-                return;
-            }
-            state.poller_started = true;
-        }
-        let weak = Arc::downgrade(self);
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_secs(1));
-                let Some(adapter) = weak.upgrade() else {
-                    break;
-                };
-                let model = adapter.core.model();
-                let active_tab = model.active_tab;
-                let mut views_to_poll: HashSet<u64> = HashSet::new();
-                if let Some(pip) = model.pip.as_ref().filter(|p| !p.hidden) {
-                    views_to_poll.insert(pip.owner_view_id);
+            let wake = Arc::clone(&state.poller_wake);
+            let spawn_args = if !state.poller_started {
+                if let Some(weak) = state.poller_adapter.clone() {
+                    state.poller_started = true;
+                    Some((weak, Arc::clone(&wake)))
+                } else {
+                    None
                 }
-                // Background-tab media cards display live progress in the sidebar; the active tab's card is hidden
-                // (and play/pause/ended/durationchange DOM events push state transitions immediately), so avoid
-                // polling the active tab every second unless Picture-in-Picture is open for it.
-                for session in &model.media_sessions {
-                    if !session.dismissed
-                        && !session.sharing_mic
-                        && !session.sharing_camera
-                        && session.is_playing
-                        && Some(session.tab_id) != active_tab
-                        && let Some(view_id) = model.tab(session.tab_id).and_then(|t| t.view_id)
-                    {
-                        views_to_poll.insert(view_id);
+            } else {
+                None
+            };
+            (spawn_args, wake)
+        };
+        if let Some((weak, poller_wake)) = spawn_args {
+            let _ = std::thread::Builder::new()
+                .name("zendia-media-poller".into())
+                .spawn(move || {
+                    loop {
+                        let Some(adapter) = weak.upgrade() else {
+                            break;
+                        };
+                        let views_to_poll = {
+                            let model = adapter.core.model();
+                            let active_tab = model.active_tab;
+                            let mut views: HashSet<u64> = HashSet::new();
+                            if let Some(pip) = model.pip.as_ref().filter(|p| !p.hidden) {
+                                views.insert(pip.owner_view_id);
+                            }
+                            // Background-tab media cards display live progress in the sidebar; the active tab's card is
+                            // hidden (and play/pause/ended/durationchange DOM events push state transitions immediately),
+                            // so avoid polling the active tab every second unless Picture-in-Picture is open for it.
+                            for session in &model.media_sessions {
+                                if !session.dismissed
+                                    && !session.sharing_mic
+                                    && !session.sharing_camera
+                                    && session.is_playing
+                                    && Some(session.tab_id) != active_tab
+                                    && let Some(view_id) = model.tab(session.tab_id).and_then(|t| t.view_id)
+                                {
+                                    views.insert(view_id);
+                                }
+                            }
+                            views
+                        };
+                        if views_to_poll.is_empty() {
+                            drop(adapter);
+                            let (lock, cvar) = &*poller_wake;
+                            let mut woken = lock.lock().unwrap_or_else(|error| error.into_inner());
+                            while !*woken {
+                                woken = cvar.wait(woken).unwrap_or_else(|error| error.into_inner());
+                            }
+                            *woken = false;
+                            continue;
+                        }
+                        for view_id in views_to_poll {
+                            adapter.post_automation(view_id, AutomationRequest::MediaSnapshot, false);
+                        }
+                        drop(adapter);
+                        let (lock, cvar) = &*poller_wake;
+                        let woken = lock.lock().unwrap_or_else(|error| error.into_inner());
+                        let (mut guard, _) = cvar
+                            .wait_timeout_while(woken, Duration::from_secs(1), |flag| !*flag)
+                            .unwrap_or_else(|error| error.into_inner());
+                        *guard = false;
                     }
-                }
-                for view_id in views_to_poll {
-                    adapter.post_automation(view_id, AutomationRequest::MediaSnapshot, false);
-                }
-            }
-        });
+                });
+        } else {
+            let (lock, cvar) = &*wake;
+            *lock.lock().unwrap_or_else(|error| error.into_inner()) = true;
+            cvar.notify_one();
+        }
     }
 
     /// Implementation of [`TabSource::media_session_control`].
@@ -605,6 +659,9 @@ impl HubTabAdapter {
                         zendia_automation::media_action::PAUSE
                     };
                     element_control(name, None);
+                }
+                if target_playing {
+                    self.wake_media_poller();
                 }
             }
             MediaControl::Previous => {

@@ -64,20 +64,47 @@ pub mod tray {
     pub use crate::tray_icon::*;
 }
 
-/// Pre-warms expensive platform GPU/font singletons on a background thread so they overlap
+/// Wrapper transferring a freshly constructed `SkFontMgr` from the startup prewarm thread onto
+/// the UI thread before any font lookups occur. Skia's `SkFontMgr` uses atomic `SkRefCnt` and
+/// is never shared concurrently here (single producer -> single consumer transfer).
+struct SendFontMgr(freya_engine::prelude::FontMgr);
+// SAFETY: Created exclusively on the prewarm thread and moved once to the UI thread before use.
+unsafe impl Send for SendFontMgr {}
+
+static PREWARMED_FONT_MGR: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::JoinHandle<SendFontMgr>>>> =
+    std::sync::OnceLock::new();
+
+fn take_prewarmed_font_mgr() -> freya_engine::prelude::FontMgr {
+    if let Some(slot) = PREWARMED_FONT_MGR.get()
+        && let Ok(mut guard) = slot.lock()
+        && let Some(handle) = guard.take()
+        && let Ok(SendFontMgr(mgr)) = handle.join()
+    {
+        return mgr;
+    }
+    freya_engine::prelude::FontMgr::default()
+}
+
+/// Pre-warms expensive platform GPU/font singletons on background threads so they overlap
 /// with out-of-process Hub initialization instead of stalling first window creation.
 pub fn prewarm_startup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // Construct and retain the default system `FontMgr` (`SkFontMgr_FontConfig` on Linux,
+        // DirectWrite on Windows) off the critical path, then transfer it into `launch_inner()`
+        // so Fontconfig/DirectWrite scanning overlaps completely with Hub startup with zero throwaway work.
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("freya-font-prewarm".into())
+            .spawn(|| SendFontMgr(freya_engine::prelude::FontMgr::default()))
+        {
+            let _ = PREWARMED_FONT_MGR.set(std::sync::Mutex::new(Some(handle)));
+        }
+
         std::thread::Builder::new()
-            .name("freya-prewarm".into())
+            .name("freya-gpu-prewarm".into())
             .spawn(|| {
-                // On Windows, DirectWrite and ANGLE DLLs / D3D11 EGLDisplay are process-global singletons.
-                // On Linux, `SkFontMgr_FontConfig` builds an isolated `FcConfig` per call (so calling and
-                // dropping it wastes CPU), whereas pre-loading `libvulkan` into `VULKAN_ENTRY` is reused.
                 #[cfg(target_os = "windows")]
                 {
-                    let _ = freya_engine::prelude::FontMgr::default();
                     drivers::prewarm_angle();
                 }
                 #[cfg(target_os = "linux")]
@@ -87,6 +114,13 @@ pub fn prewarm_startup() {
             })
             .ok();
     });
+}
+
+/// Requests a redraw directly within the current `PollFutures` event-loop turn on the UI thread,
+/// skipping an extra `EventLoopProxy` round-trip when incoming page frames arrive from Hub.
+/// Returns `false` if called outside `PollFutures`, in which case callers fall back to `window.request_redraw()`.
+pub fn request_redraw_immediate(window_id: winit::window::WindowId) -> bool {
+    renderer::try_request_redraw_immediate(window_id)
 }
 
 /// Launch the application.
@@ -139,7 +173,7 @@ fn launch_inner(mut launch_config: LaunchConfig) {
     crate::page_ime::maybe_spawn_test_ime_hook(proxy.clone());
 
     let mut font_collection = FontCollection::new();
-    let def_mgr = FontMgr::default();
+    let def_mgr = take_prewarmed_font_mgr();
     let font_mgr = FontMgr::custom_empty().unwrap_or_default();
     let mut provider = TypefaceFontProvider::new();
     for (font_name, font_data) in &launch_config.embedded_fonts {

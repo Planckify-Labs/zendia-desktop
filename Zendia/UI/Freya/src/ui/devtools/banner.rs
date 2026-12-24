@@ -59,7 +59,7 @@ impl Component for DevToolsBanner {
         let (enabled, port, dock_open, show_external_banner) = if let Some(port) = self.port_override {
             (true, Some(port), false, true)
         } else {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::DEVTOOLS);
             (
                 model.devtools.enabled,
                 model.devtools.port,

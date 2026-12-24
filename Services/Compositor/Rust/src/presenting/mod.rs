@@ -57,17 +57,17 @@ const SURPLUS_STORE_RETIREMENT_DELAY: Duration = Duration::from_milliseconds(300
 // A tab the user left is likely to stay in the background for long, so once it was hidden for this long, its context
 // keeps only the store that holds its latest frame. The wait keeps a user who switches back and forth between tabs from
 // paying for new stores each time.
-const TIME_HIDDEN_BEFORE_RETIRING_STORES: Duration = Duration::from_milliseconds(5_000);
+const TIME_HIDDEN_BEFORE_RETIRING_STORES: Duration = Duration::from_milliseconds(1_500);
 // A store that is still rendered into, shown or read when the hidden context retires its stores is retired this much
 // later.
-const HIDDEN_STORE_RETIREMENT_RETRY_DELAY: Duration = Duration::from_milliseconds(3000);
+const HIDDEN_STORE_RETIREMENT_RETRY_DELAY: Duration = Duration::from_milliseconds(1_000);
 // A tab left in the background for this long is unlikely to be the one the user comes back to next, so its context gives
 // up the store that holds its latest frame too. Until the frame it presents once it is shown again, whoever shows the
 // tab shows the background color of its page.
-const TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE: Duration = Duration::from_milliseconds(30 * 1000);
-// The tiles go when the stores do. While the tab that is shown again rasters its tiles anew, the store that is kept
-// shows its latest frame, or the remote layer that shows it goes on showing the frame of the tab it showed before.
-const TIME_HIDDEN_BEFORE_DROPPING_TILES: Duration = TIME_HIDDEN_BEFORE_RETIRING_STORES;
+const TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE: Duration = Duration::from_milliseconds(20 * 1000);
+// The tiles go shortly after the surplus stores do. While the tab that is shown again rasters its tiles anew, the store
+// that is kept shows its latest frame, or the remote layer that shows it goes on showing the frame of the tab it showed before.
+const TIME_HIDDEN_BEFORE_DROPPING_TILES: Duration = Duration::from_milliseconds(2_500);
 
 pub trait NestedContexts: CompositedContexts {
     fn frame_generation_of(&self, child_context_id: CompositorContextId) -> Option<u64>;

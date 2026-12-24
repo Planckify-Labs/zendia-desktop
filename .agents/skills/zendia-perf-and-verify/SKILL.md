@@ -65,7 +65,7 @@ python3 Zendia/Tests/Performance/perf.py run --prefix "$PREFIX" \
   size startup ui page memory idle
 rm -rf "$PREFIX"
 python3 Zendia/Tests/Performance/perf.py compare --all \
-  Zendia/Tests/Performance/Results/2026-12-25-round4.json \
+  Zendia/Tests/Performance/Results/2026-12-25-round5.json \
   Zendia/Tests/Performance/Results/YYYY-MM-DD-label.json
 ```
 
@@ -81,7 +81,7 @@ python3 Zendia/Tests/Performance/perf.py compare --all \
 - **`Gfx::SharedImage` variant visitors**: Adding or changing a backing type in `Libraries/LibGfx/SharedImage.{h,cpp}` requires updating `SharedImageBuffer::import_from_shared_image` in `Libraries/LibGfx/SharedImageBuffer.cpp` and `Zendia/Libraries/HubProtocol/src/ipc_types.rs`.
 - **`freya-engine` vs `freya-skia-safe` exports**: `freya_engine::prelude` does not re-export `skia_safe::image::CachingHint`. For GPU `SkImage` readback inside `freya-winit`, render to a temporary `freya_engine::prelude::render_target` and call `surface.read_pixels(...)`.
 - **`windows-sys` symbols**: Use `SetProcessWorkingSetSize` (not `SetProcessWorkingSetSizeEx`) under `windows_sys::Win32::System::Threading`.
-- **Startup prewarming (`freya_winit::prewarm_startup`)**: On Linux, `SkFontMgr::default()` creates and drops an isolated `FcConfig`, wasting CPU; prewarm `libvulkan` (`VULKAN_ENTRY`) on Linux and DirectWrite + ANGLE DLLs/D3D11 on Windows.
+- **Startup prewarming (`freya_winit::prewarm_startup`)**: Pre-construct `SkFontMgr::default()` on `freya-font-prewarm` and transfer it via `SendFontMgr` into `launch_inner()` (never construct and drop it on Linux, which wastes an isolated `FcConfig`), alongside `libvulkan` (`VULKAN_ENTRY`) on Linux and ANGLE DLLs/D3D11 on Windows.
 - **Unloaded tabs & folders RAM invariants**:
   - Keep `FaviconImage` deflate-compressed and content-interned at rest (capped at `MAX_FAVICON_SIDE = 64`), decoding RGBA lazily only on render.
   - Keep `SessionHistoryBlob` deflate-compressed in a shared `Arc<[u8]>` and strip `tab_session_history` in `BrowserModel::project_for_window()` so UI windows never clone it.

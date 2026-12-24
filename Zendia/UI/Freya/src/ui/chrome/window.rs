@@ -186,7 +186,15 @@ impl Component for WindowShell {
             is_private_window,
             vim_window_colour,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(
+                SliceMask::TABS
+                    | SliceMask::SPACES
+                    | SliceMask::LAYOUT
+                    | SliceMask::SETTINGS
+                    | SliceMask::VIM
+                    | SliceMask::PANELS,
+            );
             let cur_stage_w = *stage_width.read();
             let resolved_panels = dock_state
                 .map(|ds| resolve_open_dock_panels(&model, ds, cur_stage_w))
@@ -715,6 +723,7 @@ impl Component for WindowShell {
                 };
                 if compact_single_top_bar {
                     rect()
+                        .key("shell-floating-top-bar")
                         .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
                         .position(
                             Position::new_absolute()
@@ -726,6 +735,7 @@ impl Component for WindowShell {
                         .into_element()
                 } else {
                     rect()
+                        .key("shell-floating-top-bar")
                         .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
                         .position(Position::new_absolute().top(floating_bar_top_y).left(0.0).right(0.0))
                         .padding(Gaps::new(0.0, card_right, 0.0, card_left))
@@ -853,11 +863,12 @@ impl Component for WindowShell {
 
         // An empty tab shows the glass through its card; a shadow under a see-through card would show through too.
         let glass_page = !dom_fs && !active_in_split && {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
             let shown = model.active_tab.and_then(|tab| model.tab(tab));
             page_shows_window_glass(shown.map_or("", |tab| tab.url.as_str()))
         };
         let page_card_inner = rect()
+            .key("shell-page-card-inner")
             .width(Size::flex(1.0))
             .height(Size::fill())
             .corner_radius(CornerRadius::new_all(card_radius))
@@ -973,7 +984,8 @@ impl Component for WindowShell {
         } else {
             dock_state
                 .map(|ds| {
-                    let model = core.model().read();
+                    use crate::ui::core_view::SliceMask;
+                    let model = core.read_slices(SliceMask::PANELS | SliceMask::SETTINGS | SliceMask::LAYOUT);
                     build_dock_slide_handles(
                         &model,
                         ds,
@@ -1054,13 +1066,19 @@ impl Component for WindowShell {
         } else {
             (in_flow_top_bar, None)
         };
-        let devtools_dock_side = core.model().read().devtools.dock_side;
-        let devtools_dock_open = !dom_fs && core.model().read().devtools.dock_open;
+        let (devtools_dock_side, devtools_dock_open) = {
+            let dt = &core.read_slices(crate::ui::core_view::SliceMask::DEVTOOLS).devtools;
+            (dt.dock_side, !dom_fs && dt.dock_open)
+        };
         let page_and_devtools = if devtools_dock_open {
             use zendia_browser_core::devtools::DevToolsDockSide;
-            let page_slot = page_card.width(Size::flex(1.0)).height(Size::flex(1.0));
+            let page_slot = page_card
+                .key("shell-page-slot")
+                .width(Size::flex(1.0))
+                .height(Size::flex(1.0));
             let dock_slot = crate::ui::devtools::DevToolsDockPane::new();
             let row_or_col = rect()
+                .key("shell-page-and-devtools")
                 .width(Size::fill())
                 .height(Size::flex(1.0))
                 .content(Content::Flex)
@@ -1076,16 +1094,30 @@ impl Component for WindowShell {
             }
         } else {
             rect()
+                .key("shell-page-and-devtools")
                 .width(Size::fill())
                 .height(Size::flex(1.0))
                 .content(Content::Flex)
-                .child(page_card.width(Size::fill()).height(Size::flex(1.0)))
+                .direction(Direction::Horizontal)
+                .child(
+                    page_card
+                        .key("shell-page-slot")
+                        .width(Size::fill())
+                        .height(Size::flex(1.0)),
+                )
         };
         let page_card = rect()
+            .key("shell-page-card")
             .width(Size::flex(1.0))
             .height(Size::fill())
             .content(Content::Flex)
-            .maybe_child(column_top_bar.map(|bar| rect().width(Size::fill()).opacity(chrome_opacity).child(bar)))
+            .maybe_child(column_top_bar.map(|bar| {
+                rect()
+                    .key("shell-col-top-bar")
+                    .width(Size::fill())
+                    .opacity(chrome_opacity)
+                    .child(bar)
+            }))
             .maybe_child((!dom_fs).then(crate::ui::devtools::DevToolsBanner::new))
             .maybe_child((!dom_fs).then(crate::ui::devtools::PerformanceMonitorBar::new))
             .maybe_child((!dom_fs).then(crate::ui::page::DrmNotificationBar::new))
@@ -1131,6 +1163,7 @@ impl Component for WindowShell {
                 ),
             };
             rect()
+                .key("shell-floating-sidebar")
                 .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
                 .position(position)
                 .height(Size::percent(100.0))
@@ -1155,6 +1188,7 @@ impl Component for WindowShell {
         let top_controls_t = top_controls_anim.get().value().clamp(0.0, 1.0);
         let floating_window_controls = (needs_hover_window_controls && top_controls_t > 0.01).then(|| {
             rect()
+                .key("shell-floating-win-ctrls")
                 .layer(Layer::OverlayLevel(COMPACT_CHROME_OVERLAY_LEVEL))
                 .position(
                     Position::new_absolute()
@@ -1200,6 +1234,7 @@ impl Component for WindowShell {
             0.0
         };
         let toasts = rect()
+            .key("shell-toasts")
             .layer(Layer::OverlayLevel(CHROME_OVERLAY_LEVEL))
             .position(match sidebar_side {
                 SidebarSide::Left => Position::new_absolute()
@@ -1224,15 +1259,23 @@ impl Component for WindowShell {
             });
 
         let docked_margin_factor = compact_margin_anim.get().value().clamp(0.0, 1.0);
-        let body = if dom_fs {
-            rect()
-                .width(Size::fill())
-                .height(Size::flex(1.0))
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .child(page_card)
-        } else if library_visible {
-            let space_count = core.model().read().spaces.len();
+        // Keep `side_slot` and `page_card` at stable keyed positions across normal, compact-animating,
+        // compact-collapsed, library-open, and DOM fullscreen states so toggling Library or Compact Mode
+        // never unmounts/remounts `PageCard` or `SidebarFrame`.
+        let full_w = sidebar_width + RESIZE_HANDLE_WIDTH;
+        let is_collapsed_slot = dom_fs || (!library_visible && compact_sidebar && docked_margin_factor <= 0.005);
+        let is_normal_docked = !dom_fs && !library_visible && !compact_sidebar && docked_margin_factor >= 0.995;
+
+        let (
+            slot_w,
+            slot_overflow,
+            show_docked_sidebar,
+            sidebar_opacity,
+            sidebar_offset_x,
+            sidebar_interactive,
+            library_el,
+        ) = if library_visible {
+            let space_count = core.read_slices(crate::ui::core_view::SliceMask::SPACES).spaces.len();
             let shell_w = shell_area.read().2.max(800.0);
             if let Some(lib) = library_state {
                 let mut vw = lib.viewport_width;
@@ -1243,11 +1286,7 @@ impl Component for WindowShell {
             let total_lib_w = library_state
                 .map(|state| state.total_width_for(space_count, shell_w))
                 .unwrap_or(420.0);
-            let base_w = if compact_sidebar {
-                0.0
-            } else {
-                sidebar_width + RESIZE_HANDLE_WIDTH
-            };
+            let base_w = if compact_sidebar { 0.0 } else { full_w };
             let clamped_progress = library_progress.clamp(0.0, 1.0);
             let slot_w = (base_w + (total_lib_w - base_w) * library_progress).max(0.0);
             // Keep the library's inner edge flush against the moving page card as it slides in.
@@ -1258,114 +1297,109 @@ impl Component for WindowShell {
             };
             let toolbox_opacity = (1.0 - clamped_progress * 4.0).clamp(0.0, 1.0);
             let lib_opacity = ((clamped_progress - 0.15) * 3.0).clamp(0.0, 1.0);
-            let fading_sidebar = (!compact_sidebar && toolbox_opacity > 0.01).then(|| {
-                let sb_pos = match layout.sidebar_side {
-                    SidebarSide::Left => Position::new_absolute().top(0.0).left(0.0),
-                    SidebarSide::Right => Position::new_absolute().top(0.0).right(0.0),
-                };
-                rect()
-                    .position(sb_pos)
-                    .height(Size::percent(100.0))
-                    .opacity(toolbox_opacity)
-                    .child(sidebar.clone())
-            });
-            let dnd_for_lib = drag_ctx.clone();
-            let library_slot = rect()
-                .width(Size::px(slot_w))
-                .height(Size::fill())
-                .overflow(Overflow::Clip)
-                .on_sized(move |e: Event<SizedEventData>| {
-                    if let Some(ref dnd) = dnd_for_lib {
-                        dnd.register_library_panel(Some(crate::ui::dnd::RectBounds::from_area(e.area)));
-                    }
-                })
-                .maybe_child(fading_sidebar)
-                .child(
-                    rect()
-                        .position(lib_pos)
-                        .width(Size::px(total_lib_w))
-                        .height(Size::percent(100.0))
-                        .opacity(lib_opacity)
-                        .child(Library),
-                );
-            match layout.sidebar_side {
-                SidebarSide::Left => rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .child(library_slot)
-                    .child(page_card),
-                SidebarSide::Right => rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .child(page_card)
-                    .child(library_slot),
-            }
-        } else if compact_sidebar && docked_margin_factor <= 0.005 {
-            rect()
-                .width(Size::fill())
-                .height(Size::flex(1.0))
-                .direction(Direction::Horizontal)
-                .content(Content::Flex)
-                .child(page_card)
+            let lib_overlay = rect()
+                .key("shell-library-overlay")
+                .position(lib_pos)
+                .width(Size::px(total_lib_w))
+                .height(Size::percent(100.0))
+                .opacity(lib_opacity)
+                .child(Library);
+            (
+                slot_w,
+                Overflow::Clip,
+                !compact_sidebar && toolbox_opacity > 0.01,
+                toolbox_opacity,
+                0.0,
+                false,
+                Some(lib_overlay),
+            )
+        } else if is_collapsed_slot {
+            (0.0, Overflow::Clip, false, 0.0, 0.0, false, None)
         } else if docked_margin_factor < 0.995 {
             // CM-06: 100ms margin collapse/expand transition between docked and compact layouts.
-            let full_w = sidebar_width + RESIZE_HANDLE_WIDTH;
             let slot_w = (full_w * docked_margin_factor).max(0.0);
             let slide_x = match layout.sidebar_side {
                 SidebarSide::Left => -(full_w - slot_w),
                 SidebarSide::Right => full_w - slot_w,
             };
-            let animated_slot = rect()
-                .width(Size::px(slot_w))
-                .height(Size::fill())
-                .overflow(Overflow::Clip)
-                .child(
-                    rect()
-                        .width(Size::px(full_w))
-                        .height(Size::fill())
-                        .direction(Direction::Horizontal)
-                        .offset_x(slide_x)
-                        .child(sidebar),
-                );
-            match layout.sidebar_side {
-                SidebarSide::Left => rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .child(animated_slot)
-                    .child(page_card),
-                SidebarSide::Right => rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .child(page_card)
-                    .child(animated_slot),
-            }
+            (slot_w, Overflow::Clip, true, 1.0, slide_x, false, None)
         } else {
+            (full_w, Overflow::None, true, 1.0, 0.0, true, None)
+        };
+
+        let docked_sidebar_el = show_docked_sidebar.then(|| {
+            let sb_pos = match layout.sidebar_side {
+                SidebarSide::Left => Position::new_absolute().top(0.0).left(0.0),
+                SidebarSide::Right => Position::new_absolute().top(0.0).right(0.0),
+            };
+            let sidebar_slot = rect().key("shell-sidebar-slot").height(Size::fill()).child(sidebar);
+            let resize_slot = if is_normal_docked {
+                rect()
+                    .key("shell-resize-slot")
+                    .height(Size::fill())
+                    .child(resize_handle)
+            } else {
+                rect()
+                    .key("shell-resize-slot")
+                    .width(Size::px(RESIZE_HANDLE_WIDTH))
+                    .height(Size::fill())
+                    .interactive(Interactive::No)
+            };
+            let container = rect()
+                .key("shell-docked-sidebar")
+                .position(sb_pos)
+                .width(Size::px(full_w))
+                .height(Size::percent(100.0))
+                .direction(Direction::Horizontal)
+                .offset_x(sidebar_offset_x)
+                .opacity(sidebar_opacity)
+                .interactive(if sidebar_interactive {
+                    Interactive::Yes
+                } else {
+                    Interactive::No
+                });
             match layout.sidebar_side {
-                SidebarSide::Left => rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .child(sidebar)
-                    .child(resize_handle)
-                    .child(page_card),
-                SidebarSide::Right => rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.0))
-                    .direction(Direction::Horizontal)
-                    .content(Content::Flex)
-                    .child(page_card)
-                    .child(resize_handle)
-                    .child(sidebar),
+                SidebarSide::Left => container.child(sidebar_slot).child(resize_slot),
+                SidebarSide::Right => container.child(resize_slot).child(sidebar_slot),
             }
+        });
+
+        let dnd_for_lib = drag_ctx.clone();
+        let side_slot = rect()
+            .key("shell-side-slot")
+            .width(Size::px(slot_w))
+            .height(Size::fill())
+            .overflow(slot_overflow)
+            .interactive(if is_collapsed_slot {
+                Interactive::No
+            } else {
+                Interactive::Yes
+            })
+            .on_sized(move |e: Event<SizedEventData>| {
+                if library_visible && let Some(ref dnd) = dnd_for_lib {
+                    dnd.register_library_panel(Some(crate::ui::dnd::RectBounds::from_area(e.area)));
+                }
+            })
+            .maybe_child(docked_sidebar_el)
+            .maybe_child(library_el);
+
+        let body = match layout.sidebar_side {
+            SidebarSide::Left => rect()
+                .key("shell-body")
+                .width(Size::fill())
+                .height(Size::flex(1.0))
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .child(side_slot)
+                .child(page_card),
+            SidebarSide::Right => rect()
+                .key("shell-body")
+                .width(Size::fill())
+                .height(Size::flex(1.0))
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .child(page_card)
+                .child(side_slot),
         };
 
         // Compact mode & top-edge hover controller:
@@ -1784,10 +1818,16 @@ impl Component for WindowShell {
             .on_global_key_up(on_global_key_up)
             .on_wheel(on_window_wheel)
             .on_pointer_out(on_pointer_out)
-            .maybe_child(third_stop_overlay)
+            .maybe_child(third_stop_overlay.map(|r| r.key("shell-third-stop")))
             .maybe_child(texture_overlay)
-            .maybe_child(top_drag_strip)
-            .maybe_child(window_top_bar.map(|tb| rect().width(Size::fill()).opacity(chrome_opacity).child(tb)))
+            .maybe_child(top_drag_strip.map(|r| r.key("shell-top-drag")))
+            .maybe_child(window_top_bar.map(|tb| {
+                rect()
+                    .key("shell-win-top-bar")
+                    .width(Size::fill())
+                    .opacity(chrome_opacity)
+                    .child(tb)
+            }))
             .child(body)
             .child(toasts)
             .maybe_child(floating_sidebar)

@@ -9,6 +9,7 @@
 #include <AK/NonnullOwnPtr.h>
 #include <AK/RefPtr.h>
 #include <AK/Time.h>
+#include <AK/kmalloc.h>
 #include <Compositor/PaintingSurface.h>
 #include <LibGfx/Bitmap.h>
 #ifdef USE_DIRECTX
@@ -206,6 +207,7 @@ void SkiaBackendContext::purge_unused_resources_once_idle()
             auto& context = *sk_context();
             context.checkAsyncWorkCompletion();
             context.purgeUnlockedResources(GrPurgeResourceOptions::kAllResources);
+            ak_kmalloc_collect();
         });
     }
     m_idle_cleanup_timer->restart();

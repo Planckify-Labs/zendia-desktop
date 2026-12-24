@@ -778,6 +778,24 @@ mod linux {
         }
 
         pub fn probe_available() -> bool {
+            let has_override = std::env::var_os("ZENDIA_GEOCLUE_BUS").is_some_and(|v| !v.is_empty())
+                || std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").is_some_and(|v| !v.is_empty());
+            if !has_override {
+                static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                return *CACHED.get_or_init(Self::probe_available_uncached);
+            }
+            Self::probe_available_uncached()
+        }
+
+        fn probe_available_uncached() -> bool {
+            let has_override = std::env::var_os("ZENDIA_GEOCLUE_BUS").is_some_and(|v| !v.is_empty())
+                || std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").is_some_and(|v| !v.is_empty());
+            if !has_override
+                && !std::path::Path::new("/run/dbus/system_bus_socket").exists()
+                && !std::path::Path::new("/var/run/dbus/system_bus_socket").exists()
+            {
+                return false;
+            }
             let Ok(conn) = connect_geoclue_bus() else {
                 return false;
             };

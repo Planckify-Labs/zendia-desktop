@@ -1,11 +1,11 @@
 # Performance
 
 What we measure, how, and where Zendia stands. On 2026-12-22 we recorded the first baseline and fixes; on 2026-12-25 we
-ran a multi-round startup, memory, high-refresh, UI snappiness, Windows zero-copy GPU, and folder/unloaded-tab
-optimization pass and recorded before (`2026-12-25-baseline.json`), Round 1+2 (`2026-12-25-after-optimizations.json`),
-Round 3 (`2026-12-25-round3.json`), and Round 4 (`2026-12-25-round4.json`). Compare later changes with
-`Tests/Performance/Results/2026-12-25-round4.json`; its baseline is in `2026-12-25-baseline.json`, and the earlier
-2026-12-22 pair stays beside them.
+ran a five-round startup, memory, VRAM, high-refresh, UI snappiness, idle-efficiency, Windows zero-copy GPU, and
+folder/unloaded-tab optimization pass and recorded before (`2026-12-25-baseline.json`), Round 1+2
+(`2026-12-25-after-optimizations.json`), Round 3 (`2026-12-25-round3.json`), Round 4 (`2026-12-25-round4.json`), and
+Round 5 (`2026-12-25-round5.json`). Compare later changes with `Tests/Performance/Results/2026-12-25-round5.json`; its
+baseline is in `2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside them.
 
 ## Measuring
 
@@ -13,7 +13,7 @@ Round 3 (`2026-12-25-round3.json`), and Round 4 (`2026-12-25-round4.json`). Comp
 Zendia/Meta/zendia.py build
 Zendia/Tests/Performance/perf.py install ~/zendia-perf/copy
 Zendia/Tests/Performance/perf.py run --prefix ~/zendia-perf/copy --out after.json            # about 6 minutes
-Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-25-round4.json after.json
+Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-25-round5.json after.json
 ```
 
 - Name suites to run only those: `size startup ui page memory idle engine`.
@@ -31,72 +31,72 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
 
-## 2026-12-25: Full-stack optimization pass (Rounds 1–4)
+## 2026-12-25: Full-stack optimization pass (Rounds 1–5)
 
 Base commit `70dbee71ed5`, before (`2026-12-25-baseline.json`), Round 1+2 (`2026-12-25-after-optimizations.json`),
-Round 3 (`2026-12-25-round3.json`), and Round 4 (`2026-12-25-round4.json`). Ryzen 7 8845HS, Radeon 780M, 12 GB, Linux
-7.3.7, `power-saver`, on mains. Virtual 1600x1000 at 60 Hz (KWin), new profile, vim mode off, no extensions, ad blocking
-off. Medians.
+Round 3 (`2026-12-25-round3.json`), Round 4 (`2026-12-25-round4.json`), and Round 5 (`2026-12-25-round5.json`).
+Ryzen 7 8845HS, Radeon 780M, 12 GB, Linux 7.3.7, `power-saver`, on mains. Virtual 1600x1000 at 60 Hz (KWin), new
+profile, vim mode off, no extensions, ad blocking off. Medians.
 
 ### Starting, quitting and size
 
-| | Baseline | Round 1+2 | Round 3 | Round 4 | Total Delta |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| First-ever start: first frame | 692.1 ms | 527.4 ms | 541.2 ms | **509.9 ms** | **−26.3%** |
-| First-ever start: answers a key | 872.6 ms | 552.2 ms | 575.9 ms | **552.0 ms** | **−36.7%** |
-| Cold start: engine ready | 335.4 ms | 221.9 ms | 220.1 ms | **222.0 ms** | −33.8% |
-| Cold start: window created | 561.7 ms | 384.1 ms | 391.4 ms | **391.2 ms** | −30.4% |
-| Cold start: first frame | 626.3 ms | 435.1 ms | 443.5 ms | **449.8 ms** | −28.2% |
-| Cold start: answers a key | 818.0 ms | 449.1 ms | 468.0 ms | **473.5 ms** | −42.1% |
-| Cold start: longest stall | 165.5 ms | 0.0 ms | 0.0 ms | **0.0 ms** | −100.0% |
-| Warm start: Hub spawned | 45.6 ms | 37.2 ms | 37.8 ms | **36.9 ms** | −19.1% |
-| Warm start: engine ready | 181.1 ms | 76.9 ms | 76.9 ms | **78.8 ms** | −56.5% |
-| Warm start: window created | 296.0 ms | 211.1 ms | 197.4 ms | **205.9 ms** | −30.4% |
-| Warm start: first frame | 349.1 ms | 252.2 ms | 238.6 ms | **251.1 ms** | −28.1% |
-| Warm start: answers a key | 411.9 ms | 260.3 ms | 253.5 ms | **264.3 ms** | −35.8% |
-| Warm start with page: first frame | 340.6 ms | 260.1 ms | 260.4 ms | **290.3 ms** | −14.8% |
-| Warm start with page: page shown | 453.0 ms | 378.8 ms | 374.4 ms | **414.5 ms** | −8.5% |
-| Quitting: services stopped | 109.2 ms | 23.0 ms | 17.2 ms | **18.5 ms** | −83.1% |
-| Quitting: Hub stopped | 119.4 ms | 33.1 ms | 27.4 ms | **28.6 ms** | −76.0% |
-| Quitting: process ended | 134.1 ms | 51.7 ms | 35.5 ms | **35.8 ms** | −73.3% |
-| Installed size | 472.5 MB | 472.9 MB | 473.1 MB | 473.1 MB | +0.1% |
+| | Baseline | Round 1+2 | Round 3 | Round 4 | Round 5 | Total Delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First-ever start: first frame | 692.1 ms | 527.4 ms | 541.2 ms | 509.9 ms | **517.3 ms** | **−25.3%** |
+| First-ever start: answers a key | 872.6 ms | 552.2 ms | 575.9 ms | 552.0 ms | **553.1 ms** | **−36.6%** |
+| Cold start: engine ready | 335.4 ms | 221.9 ms | 220.1 ms | 222.0 ms | **208.4 ms** | **−37.8%** |
+| Cold start: window created | 561.7 ms | 384.1 ms | 391.4 ms | 391.2 ms | **341.0 ms** | **−39.3%** |
+| Cold start: first frame | 626.3 ms | 435.1 ms | 443.5 ms | 449.8 ms | **392.0 ms** | **−37.4%** |
+| Cold start: answers a key | 818.0 ms | 449.1 ms | 468.0 ms | 473.5 ms | **412.6 ms** | **−49.6%** |
+| Cold start: longest stall | 165.5 ms | 0.0 ms | 0.0 ms | 0.0 ms | **0.0 ms** | **−100.0%** |
+| Warm start: Hub spawned | 45.6 ms | 37.2 ms | 37.8 ms | 36.9 ms | **18.2 ms** | **−60.1%** |
+| Warm start: engine ready | 181.1 ms | 76.9 ms | 76.9 ms | 78.8 ms | **53.1 ms** | **−70.7%** |
+| Warm start: window created | 296.0 ms | 211.1 ms | 197.4 ms | 205.9 ms | **134.5 ms** | **−54.6%** |
+| Warm start: first frame | 349.1 ms | 252.2 ms | 238.6 ms | 251.1 ms | **177.9 ms** | **−49.0%** |
+| Warm start: answers a key | 411.9 ms | 260.3 ms | 253.5 ms | 264.3 ms | **189.2 ms** | **−54.1%** |
+| Warm start with page: first frame | 340.6 ms | 260.1 ms | 260.4 ms | 290.3 ms | **257.4 ms** | **−24.4%** |
+| Warm start with page: page shown | 453.0 ms | 378.8 ms | 374.4 ms | 414.5 ms | **363.4 ms** | **−19.8%** |
+| Quitting: services stopped | 109.2 ms | 23.0 ms | 17.2 ms | 18.5 ms | **18.6 ms** | **−83.0%** |
+| Quitting: Hub stopped | 119.4 ms | 33.1 ms | 27.4 ms | 28.6 ms | **28.7 ms** | **−76.0%** |
+| Quitting: process ended | 134.1 ms | 51.7 ms | 35.5 ms | 35.8 ms | **35.8 ms** | **−73.3%** |
+| Installed size | 472.5 MB | 472.9 MB | 473.1 MB | 473.1 MB | 473.2 MB | +0.1% |
 
 ### UI response
 
-| Action | Answer (Base -> R4) | Slowest frame (Base -> R4) | Notes |
+| Action | Answer (Base -> R5) | Slowest frame (Base -> R5) | Notes |
 | --- | --- | --- | --- |
-| Open the command palette | 18.7 -> **15.3 ms** | 17.8 -> **14.4 ms** | done 793.6 -> **704.8 ms** (−11.2%) |
-| Search in the palette | 19.0 -> **10.1 ms** | 18.0 -> **9.2 ms** | **−46.7%** answer; keys over 16.7 ms: 70.37% -> **3.70%** (−94.7%) |
-| Type in the palette | 18.6 -> **8.8 ms** | 17.7 -> **7.7 ms** | **−52.9%** answer, done 30.0 -> **8.8 ms** (−70.8%), 0.0% late frames |
-| Open the new-tab bar | 10.8 -> 12.7 ms | 15.0 -> **11.3 ms** | done 809.1 -> **699.8 ms** (−13.5%), slowest frame −24.3% |
-| Open the app menu | 14.2 -> 14.6 ms | 21.0 -> **14.1 ms** | slowest frame **−32.9%**, late frames 4.62% -> **1.06%** (−77.0%) |
-| Open the library | 23.7 -> **22.1 ms** | 22.2 -> **20.8 ms** | p95 work 16.8 -> **14.9 ms** |
-| Toggle compact mode | 17.9 -> **15.3 ms** | 15.7 -> 17.0 ms | done 313.4 -> **225.8 ms** (−27.9%) |
-| Switch tabs | 17.2 -> **16.4 ms** | 15.6 -> **13.6 ms** | p95 work 6.68 -> **4.07 ms** (−39.1%), late frames 0.21% -> **0.0%** |
-| Open a new window | created 59.8 -> **32.0 ms** | first frame 75.8 -> **37.1 ms** | **−51.0%** first frame |
-| Hover sidebar | 60.5 -> **62.0 fps** | 7.1 -> **4.8 ms** | −32.8% slowest frame; **0** UI stalls >50 ms (was 206.7 ms) |
+| Open the command palette | 18.7 -> **13.4 ms** | 17.8 -> **12.0 ms** | **−27.9%** answer, **−32.9%** slowest frame, p95 work 15.9 -> **11.5 ms** |
+| Search in the palette | 19.0 -> **10.1 ms** | 18.0 -> **8.9 ms** | **−47.1%** answer; keys over 16.7 ms: 70.37% -> **3.70%** (−94.7%) |
+| Type in the palette | 18.6 -> **8.3 ms** | 17.7 -> **7.6 ms** | **−55.5%** answer, done 30.0 -> **8.7 ms** (−70.9%), 0.0% late frames |
+| Open the new-tab bar | 10.8 -> **10.8 ms** | 15.0 -> **9.1 ms** | done 809.1 -> **709.0 ms** (−12.4%), slowest frame **−39.4%**, p95 work **7.3 ms** |
+| Open the app menu | 14.2 -> **11.1 ms** | 21.0 -> **13.1 ms** | **−21.9%** answer, **−37.6%** slowest frame, late frames 4.62% -> **0.36%** (−92.2%) |
+| Open the library | 23.7 -> **10.8 ms** | 22.2 -> **9.5 ms** | **−54.6%** answer, **−57.4%** slowest frame, p95 work 16.8 -> **9.2 ms** (−45.0%) |
+| Toggle compact mode | 17.9 -> **17.8 ms** | 15.7 -> 15.9 ms | done 313.4 -> **227.3 ms** (−27.5%), median work 4.35 -> **3.57 ms** (−18.0%) |
+| Switch tabs | 17.2 -> **15.8 ms** | 15.6 -> **12.9 ms** | p95 work 6.68 -> **4.11 ms** (−38.5%), late frames 0.21% -> **0.0%** |
+| Open a new window | created 59.8 -> **27.5 ms** | first frame 75.8 -> **32.2 ms** | **−54.0%** created, **−57.5%** first frame |
+| Hover sidebar | 60.5 -> **60.5 fps** | 7.1 -> **5.3 ms** | p95 work 5.28 -> **4.00 ms** (−24.3%), **0.0%** late frames, **0** UI stalls >50 ms (was 206.7 ms) |
 
 ### Left open, pages and memory
 
-| | Baseline | Round 1+2 | Round 3 | Round 4 | Total Delta |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Empty: total RAM | 339.5 MB | 304.4 MB | 139.6 MB | **138.5 MB** | **−59.2%** |
-| Empty: Zendia UI / Hub / GPU | 86.0 / 40.6 / 56.2 MB | 77.8 / 41.3 / 50.7 MB | 73.3 / 35.2 / 31.1 MB | **72.1 / 35.6 / 30.7 MB** | −16.1% / −12.2% / **−45.4%** |
-| Empty: VRAM | 95.1 MB | 63.2 MB | 45.4 MB | **45.4 MB** | **−52.3%** |
-| Empty: processes | 11 | 6 | 3 | **3** | **−72.7%** |
-| 10 tabs: total RAM | 910.7 MB | 861.1 MB | 715.5 MB | **712.7 MB** | **−21.7%** |
-| 10 tabs: render / net / hub / UI | 640.1 / 55.9 / 34.0 / 96.4 MB | 640.6 / 48.2 / 36.2 / 83.3 MB | 509.3 / 43.2 / 31.1 / 83.4 MB | **509.8 / 43.1 / 31.1 / 80.6 MB** | **−20.4%** / −22.9% / −8.6% / **−16.4%** |
-| 10 tabs: VRAM / processes | 297.4 MB / 30 | 206.5 MB / 23 | 206.6 MB / 23 | **205.9 MB / 23** | **−30.8%** / −23.3% |
-| 9 tabs closed: total RAM | 404.8 MB | 326.7 MB | 295.9 MB | **293.1 MB** | **−27.6%** |
-| 9 tabs closed: `net` / `hub` / `zendia` | 57.3 / 37.1 / 96.8 MB | 17.6 / 40.6 / 83.9 MB | 16.6 / 31.8 / 80.2 MB | **16.3 / 31.9 / 80.0 MB** | **−71.6%** / −14.0% / −17.3% |
-| 9 tabs closed: VRAM / processes | 99.4 MB / 21 | 89.7 MB / 7 | 89.8 MB / 7 | **89.2 MB / 7** | −10.3% / **−66.7%** |
-| Idle (empty / page): wakeups per second | 30.9 / 25.6 | 22.2 / 18.9 | 21.0 / 17.6 | **19.5 / 18.3** | −36.9% / −28.5% |
-| Idle (empty): CPU (of one core) | 0.3 % | 0.4 % | 0.2 % | **0.3 %** | +0.0% |
-| Palette left open: CPU (of one core) | 8.9 % | 1.5 % | 1.4 % | **1.4 %** | **−84.3%** |
-| Palette left open: wakeups per second | 167.5 | 42.5 | 43.1 | **43.2** | −74.2% |
-| Palette left open: GPU busy | 4.54 % | 0.58 % | 0.57 % | **0.58 %** | **−87.3%** |
-| Palette left open: frames per second | 15.3 | 1.9 | 1.9 | **1.9** | −87.6% |
-| Page scroll: frames per second / late frames | 59.20 fps / 2.25% | 59.81 fps / 5.00% | 59.47 fps / 2.79% | **59.50 fps / 2.24%** | +0.5% |
+| | Baseline | Round 1+2 | Round 3 | Round 4 | Round 5 | Total Delta |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty: total RAM | 339.5 MB | 304.4 MB | 139.6 MB | 138.5 MB | **119.1 MB** | **−64.9%** |
+| Empty: Zendia UI / Hub / GPU | 86.0 / 40.6 / 56.2 MB | 77.8 / 41.3 / 50.7 MB | 73.3 / 35.2 / 31.1 MB | 72.1 / 35.6 / 30.7 MB | **76.5 / 42.6 / 0.0 MB** | −11.0% / +5.0% / **−100.0%** |
+| Empty: VRAM | 95.1 MB | 63.2 MB | 45.4 MB | 45.4 MB | **43.2 MB** | **−54.6%** |
+| Empty: processes | 11 | 6 | 3 | 3 | **2** | **−81.8%** |
+| 10 tabs: total RAM | 910.7 MB | 861.1 MB | 715.5 MB | 712.7 MB | **689.7 MB** | **−24.3%** |
+| 10 tabs: render / net / hub / UI | 640.1 / 55.9 / 34.0 / 96.4 MB | 640.6 / 48.2 / 36.2 / 83.3 MB | 509.3 / 43.2 / 31.1 / 83.4 MB | 509.8 / 43.1 / 31.1 / 80.6 MB | **486.5 / 43.2 / 31.2 / 81.6 MB** | **−24.0%** / −22.7% / −8.4% / **−15.3%** |
+| 10 tabs: VRAM / processes | 297.4 MB / 30 | 206.5 MB / 23 | 206.6 MB / 23 | 205.9 MB / 23 | **181.1 MB / 23** | **−39.1%** / −23.3% |
+| 9 tabs closed: total RAM | 404.8 MB | 326.7 MB | 295.9 MB | 293.1 MB | **298.1 MB** | **−26.4%** |
+| 9 tabs closed: `net` / `hub` / `zendia` | 57.3 / 37.1 / 96.8 MB | 17.6 / 40.6 / 83.9 MB | 16.6 / 31.8 / 80.2 MB | 16.3 / 31.9 / 80.0 MB | **16.5 / 32.0 / 84.1 MB** | **−71.2%** / −13.8% / −13.2% |
+| 9 tabs closed: VRAM / processes | 99.4 MB / 21 | 89.7 MB / 7 | 89.8 MB / 7 | 89.2 MB / 7 | **89.2 MB / 7** | −10.2% / **−66.7%** |
+| Idle (empty / page): wakeups per second | 30.9 / 25.6 | 22.2 / 18.9 | 21.0 / 17.6 | 19.5 / 18.3 | **16.6 / 13.6** | **−46.3%** / **−46.9%** |
+| Idle (empty): CPU (of one core) | 0.3 % | 0.4 % | 0.2 % | 0.3 % | **0.2 %** | −33.3% |
+| Palette left open: CPU (of one core) | 8.9 % | 1.5 % | 1.4 % | 1.4 % | **1.4 %** | **−84.3%** |
+| Palette left open: wakeups per second | 167.5 | 42.5 | 43.1 | 43.2 | **37.4** | **−77.7%** |
+| Palette left open: GPU busy | 4.54 % | 0.58 % | 0.57 % | 0.58 % | **0.52 %** | **−88.5%** |
+| Palette left open: frames per second | 15.3 | 1.9 | 1.9 | 1.9 | **1.9** | −87.6% |
+| Page scroll: frames per second / script p95 | 59.20 fps / 16.7 ms | 59.81 fps / 16.7 ms | 59.47 fps / 16.7 ms | 59.50 fps / 33.3 ms | **59.86 fps / 16.7 ms** | +1.1% |
 
 ### Many folders with many unloaded tabs (25 folders × 20 unloaded tabs = 500 unloaded tabs)
 
@@ -170,6 +170,32 @@ tabs, 3 processes):
    collapsed child construction from `FolderGroup`/`FolderHeaderRow`, and adding quantized-viewport virtualization
    across sidebar pinned tabs, folders, expanded folder bodies, and normal tabs (cutting 500 expanded unloaded folder
    tabs from `289.9 -> 173.6 MB` total PSS, `−85.7%` overhead).
+7. **Round 5 lazy Compositor, cached GPU probe, parallel FontMgr transfer, zero-unmount `WindowShell`, fused
+   LiquidGlass passes, reactive `CoreView` slices, and idle wakeup elimination.** Kept `Compositor` (`ladybird-gpu`)
+   deferred on empty graphical launches (`m_browser_options.raw_urls.is_empty()` in `LibWebView/Application.cpp`,
+   launching on demand on first view/renderer creation via `ensure_compositor_launched()`), dropping empty RAM to
+   **119.1 MB** (`−64.9%`, **2 processes**) and warm first frame to **177.9 ms** (`−49.0%`). Moved
+   `freya_winit::prewarm_startup()` to the top of `main()`, transferred a background-constructed `FontMgr` directly
+   into `launch_inner()` on Linux and Windows (zero wasted `FcConfig`), and disk-cached Linux DRM/Vulkan probe results
+   keyed by GPU PCI/driver/env fingerprint (`gpu-probe-v1.txt`). Tightened Compositor hidden-tab store/tile retirement
+   (`5 s -> 1.5 s` / `30 s -> 20 s` / `2.5 s` tiles), triggered `purge_unused_resources_once_idle()` on
+   `destroy_context()` with `ak_kmalloc_collect()` after idle Skia purges, and lowered hidden `WebContent` release
+   delay (`3 s -> 2 s`), cutting 10-tab RAM to **689.7 MB** (`−24.3%`) and VRAM to **181.1 MB** (`−39.1%`). Stabilized
+   `WindowShell` with keyed `side_slot`/`page_card`/`body` slots so toggling Library or Compact Mode never unmounts
+   `PageCard` or `SidebarFrame` (`library_open` answer `22.1 -> 10.8 ms`, slowest frame `20.8 -> 9.5 ms`, **−54.5%**).
+   Eliminated LiquidGlass's full-backdrop `rim_blur` FBO pass (2-tap inline bevel softening), composed
+   brightness+saturation into one `ColorFilter` (inline in `BEZEL_LENS_SKSL` for small glass), quantized
+   `BackdropFilterKey`, eagerly pre-compiled SkSL post-startup, and gated `adapt.rs` GPU `read_pixels()` until
+   `presence >= 0.98` (cutting `palette_open` slowest frame `14.4 -> 12.0 ms`, `new_tab_bar_open` `11.3 -> 9.1 ms`,
+   `app_menu_open` answer `14.6 -> 11.1 ms`, with **0** UI stalls >50 ms). Added 14-domain `SliceMask` reactive slices,
+   event-burst coalescing, and single-clone `BrowserCore::model_for_window()` in `CoreView`, migrated always-mounted
+   chrome components (`WindowShell`, `TabRow`, `ToastHost`, `WebNotificationHost`, `ExtensionInstallCard`,
+   `DevToolsBanner`, `PerformanceMonitorBar`, `DrmNotificationBar`, `FullscreenNoticeLayer`, `SidebarMediaControls`,
+   `HomeTab`, theme/glass providers), and added zero-hop `freya_winit::request_redraw_immediate()` for incoming Hub page
+   frames. Eliminated idle wakeups from `media_poller` (lazy `Condvar`-parked thread), `freya::prelude::thread`
+   `blocking-1/2` desktop probes (cached `OnceLock` + one-shot OS threads + instant Windows/non-Hyprland corner checks),
+   GeoClue2 D-Bus fast path, and the 2 s clipboard timer when disabled (`idle.empty` wakeups `30.9 -> 16.6/s`,
+   `idle.page` `25.6 -> 13.6/s`).
 
 ## 2026-12-22: Initial baseline and fixes
 

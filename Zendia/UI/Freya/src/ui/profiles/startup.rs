@@ -110,10 +110,20 @@ impl App for StartupPicker {
             theme.set(now);
         }
         use_provide_theme_state(theme);
-        let mut appearance = use_provide_glass_appearance(GlassAppearance::default);
+        let mut appearance = use_provide_glass_appearance(|| {
+            let mut base = GlassAppearance::default();
+            if let Some(read) = GlassAppearance::cached_from_desktop() {
+                base.increase_contrast = read.increase_contrast;
+                base.reduce_motion = read.reduce_motion;
+            }
+            base
+        });
         use_hook(move || {
+            if GlassAppearance::cached_from_desktop().is_some() {
+                return;
+            }
             spawn(async move {
-                let read = freya::prelude::thread(GlassAppearance::from_desktop).await;
+                let read = GlassAppearance::load_from_desktop().await;
                 let mut wished = *appearance.peek();
                 wished.increase_contrast = read.increase_contrast;
                 wished.reduce_motion = read.reduce_motion;

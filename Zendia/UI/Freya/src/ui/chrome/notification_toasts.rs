@@ -35,7 +35,7 @@ impl Component for WebNotificationHost {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let fallback_items: Vec<WebNotification> = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::OVERLAYS);
             model
                 .web_notifications
                 .iter()

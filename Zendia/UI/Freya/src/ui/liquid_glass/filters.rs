@@ -579,30 +579,40 @@ pub fn build(lenses: &[LensOver], across: f32, down: f32, stand_in: bool) -> Opt
 }
 
 /// A brightness and saturation filter, as CSS's `brightness(gain) saturate(saturation)`.
+/// Composes both matrices into a single `ColorFilter` so Skia evaluates brightness + saturation
+/// in one GPU pass instead of allocating two separate offscreen image-filter passes.
 pub fn finish(gain: f32, saturation: f32, input: Option<ImageFilter>) -> Option<ImageFilter> {
-    let brightness = rows(
-        [gain, 0.0, 0.0, 0.0, 0.0],
-        [0.0, gain, 0.0, 0.0, 0.0],
-        [0.0, 0.0, gain, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0, 0.0],
-    );
-    let s = saturation;
-    let saturate = rows(
-        [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0.0, 0.0],
-        [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0.0, 0.0],
-        [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0, 0.0],
-    );
-    let bright = if gain != 1.0 {
-        image_filters::color_filter(color_filters::matrix_row_major(&brightness, None), input, None)
-    } else {
-        input
-    };
-    if saturation != 1.0 {
-        image_filters::color_filter(color_filters::matrix_row_major(&saturate, None), bright, None)
-    } else {
-        bright
+    let has_gain = (gain - 1.0).abs() > 1e-4;
+    let has_sat = (saturation - 1.0).abs() > 1e-4;
+    if !has_gain && !has_sat {
+        return input;
     }
+    let brightness = has_gain.then(|| {
+        let matrix = rows(
+            [gain, 0.0, 0.0, 0.0, 0.0],
+            [0.0, gain, 0.0, 0.0, 0.0],
+            [0.0, 0.0, gain, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0],
+        );
+        color_filters::matrix_row_major(&matrix, None)
+    });
+    let saturate = has_sat.then(|| {
+        let s = saturation;
+        let matrix = rows(
+            [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0.0, 0.0],
+            [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0.0, 0.0],
+            [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0, 0.0],
+        );
+        color_filters::matrix_row_major(&matrix, None)
+    });
+    let combined = match (brightness, saturate) {
+        (Some(b), Some(s)) => color_filters::compose(s, b)?,
+        (Some(b), None) => b,
+        (None, Some(s)) => s,
+        (None, None) => return input,
+    };
+    image_filters::color_filter(combined, input, None)
 }
 
 /// The bezel's width for glass of this shape: what `--lg-glass-depth` and the glass's own lens give.

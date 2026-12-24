@@ -613,7 +613,11 @@ impl Component for HomeTabSurface {
             }
         });
 
-        let profile = core.model().read().profile_manager.active().cloned();
+        let profile = core
+            .read_slices(crate::ui::core_view::SliceMask::PROFILES)
+            .profile_manager
+            .active()
+            .cloned();
         let fits = Sizes::of(*room.read(), profile.is_some()).takes_bar(*room.read());
         if in_front && let Some(mut home_field) = bar.map(|bar| bar.home_field) {
             home_field.set_if_modified(field.read().filter(|_| fits));

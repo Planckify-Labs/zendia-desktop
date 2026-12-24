@@ -66,10 +66,16 @@ impl Component for PerformanceMonitorBar {
         let (visible, stats) = if let Some(stats) = &self.stats_override {
             (true, stats.clone())
         } else {
-            let model = core.model().read();
-            if !model.devtools.shows_tab_performance_monitor {
+            use crate::ui::core_view::SliceMask;
+            // Subscribe only to DEVTOOLS while hidden so tab switches and page stats never re-render this bar.
+            let enabled = core
+                .read_slices(SliceMask::DEVTOOLS)
+                .devtools
+                .shows_tab_performance_monitor;
+            if !enabled {
                 return rect().width(Size::px(0.0)).height(Size::px(0.0)).into_element();
             }
+            let model = core.read_slices(SliceMask::TABS | SliceMask::PAGE);
             let stats = model
                 .active_tab
                 .and_then(|id| model.tab_performance_stats.get(&id).cloned())

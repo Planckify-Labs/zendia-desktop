@@ -828,6 +828,10 @@ fn main() {
         exit_now(0);
     }
 
+    // Start warming system FontMgr (Fontconfig / DirectWrite) and GPU loader (libvulkan / ANGLE)
+    // immediately so they run completely in parallel with Hub process startup and IPC handshake.
+    freya_winit::prewarm_startup();
+
     let launch_time = std::time::SystemTime::now();
     let cli = parse_cli_args();
     let mut hub_process = match connect_to_hub(&cli) {

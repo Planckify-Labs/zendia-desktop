@@ -31,7 +31,7 @@ pub use data::{
     Shadows, Spacing, ThemeRole,
 };
 
-use crate::ui::core_view::CoreView;
+use crate::ui::core_view::{CoreView, SliceMask};
 use freya::prelude::*;
 
 /// Freya context wrapper carrying the reactive resolved theme.
@@ -59,7 +59,7 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
 
     // Keep resolved theme synchronized whenever the core's ThemeSettings or OS dark-mode preference changes.
     let system_is_dark = matches!(*preferred.read(), PreferredTheme::Dark);
-    let next = ResolvedTheme::resolve(&model.read().theme, system_is_dark);
+    let next = ResolvedTheme::resolve(&core.read_slices(SliceMask::THEME).theme, system_is_dark);
     if *theme.peek() != next {
         theme.set(next);
     }
@@ -102,23 +102,28 @@ fn appearance_from_settings(
 /// Provides [`GlassAppearance`](crate::ui::liquid_glass::GlassAppearance) synchronized with both the desktop portal
 /// (`high_contrast`, `reduced_motion`) and `core`'s persisted `BrowserSettings` (`glass.*`).
 pub fn use_browser_glass_appearance(core: &CoreView) -> State<crate::ui::liquid_glass::GlassAppearance> {
+    let cached_desktop = crate::ui::liquid_glass::GlassAppearance::cached_from_desktop();
+    let initial_flags = cached_desktop.map_or((false, false), |r| (r.increase_contrast, r.reduce_motion));
     let mut appearance = crate::ui::liquid_glass::use_provide_glass_appearance(|| {
         let model = core.model().peek();
-        appearance_from_settings(&model.settings, false, false, true)
+        appearance_from_settings(&model.settings, initial_flags.0, initial_flags.1, true)
     });
-    let desktop_flags = use_state(|| (false, false));
+    let desktop_flags = use_state(|| initial_flags);
     use_hook(move || {
+        if cached_desktop.is_some() {
+            return;
+        }
         let mut desktop_flags = desktop_flags;
         spawn(async move {
-            let read = thread(crate::ui::liquid_glass::GlassAppearance::from_desktop).await;
-            desktop_flags.set((read.increase_contrast, read.reduce_motion));
+            let read = crate::ui::liquid_glass::GlassAppearance::load_from_desktop().await;
+            desktop_flags.set_if_modified((read.increase_contrast, read.reduce_motion));
         });
     });
 
     let (desktop_contrast, desktop_motion) = *desktop_flags.read();
     let current = *appearance.peek();
     let desired = {
-        let model = core.model().read();
+        let model = core.read_slices(SliceMask::SETTINGS);
         appearance_from_settings(
             &model.settings,
             desktop_contrast,

@@ -13,7 +13,7 @@
 //! [`use_glass_appearance`], which also folds in the window's real focus. [`GlassAppearance::from_desktop`] reads what
 //! the desktop says about contrast and motion.
 
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use freya::prelude::*;
 
@@ -73,23 +73,55 @@ impl GlassAppearance {
 
     /// The settings the desktop states, over the defaults: high contrast from the freedesktop portal's
     /// `org.freedesktop.appearance contrast` (or GNOME's `high-contrast`), reduced motion from the portal's
-    /// `reduced-motion` (or GNOME's `enable-animations`, or KDE's animation speed). Blocks for at most about a second;
-    /// call it off the UI thread ([`use_desktop_glass_appearance`] does).
+    /// `reduced-motion` (or GNOME's `enable-animations`, or KDE's animation speed). Cached once per process;
+    /// call off the UI thread on Linux ([`Self::load_from_desktop`] does without spawning `blocking` pool threads).
     pub fn from_desktop() -> Self {
-        let mut appearance = Self::default();
-        // NB: One question at a time, over all who ask (the Hub's start and the first window do at once): a slow portal
-        //     that answers in turn would take longer than the deadline for the last of them, and that answer be lost.
-        static ASKING: Mutex<()> = Mutex::new(());
-        let _turn = ASKING.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(contrast) = desktop::high_contrast() {
-            appearance.increase_contrast = contrast;
+        *DESKTOP_APPEARANCE.get_or_init(|| {
+            let mut appearance = Self::default();
+            if let Some(contrast) = desktop::high_contrast() {
+                appearance.increase_contrast = contrast;
+            }
+            if let Some(reduced) = desktop::reduced_motion() {
+                appearance.reduce_motion = reduced;
+            }
+            appearance
+        })
+    }
+
+    /// Returns the cached desktop glass appearance immediately if already queried, or on Windows where
+    /// `SystemParametersInfoW` is a sub-millisecond in-process syscall.
+    pub fn cached_from_desktop() -> Option<Self> {
+        #[cfg(target_os = "windows")]
+        {
+            Some(Self::from_desktop())
         }
-        if let Some(reduced) = desktop::reduced_motion() {
-            appearance.reduce_motion = reduced;
+        #[cfg(not(target_os = "windows"))]
+        {
+            DESKTOP_APPEARANCE.get().copied()
         }
-        appearance
+    }
+
+    /// Reads [`Self::from_desktop`] asynchronously using a detached one-shot OS thread instead of `freya::prelude::thread`,
+    /// avoiding persistent 500 ms polling threads in the `blocking` crate pool.
+    pub async fn load_from_desktop() -> Self {
+        if let Some(cached) = Self::cached_from_desktop() {
+            return cached;
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        let spawned = std::thread::Builder::new()
+            .name("zendia-desktop-probe".into())
+            .spawn(move || {
+                let read = Self::from_desktop();
+                let _ = tx.send_blocking(read);
+            });
+        if spawned.is_err() {
+            return Self::default();
+        }
+        rx.recv().await.unwrap_or_default()
     }
 }
+
+static DESKTOP_APPEARANCE: OnceLock<GlassAppearance> = OnceLock::new();
 
 /// Provides glass settings to everything inside, starting from `initial`; returns the state to change them by.
 pub fn use_provide_glass_appearance(initial: impl FnOnce() -> GlassAppearance) -> State<GlassAppearance> {
@@ -99,18 +131,29 @@ pub fn use_provide_glass_appearance(initial: impl FnOnce() -> GlassAppearance) -
 /// Provides glass settings read from the desktop: the defaults at first, then what the desktop says once it has been
 /// asked (off the UI thread). Settings changed through the returned state before the answer comes are kept.
 pub fn use_desktop_glass_appearance() -> State<GlassAppearance> {
-    let appearance = use_provide_glass_appearance(|| GlassAppearance {
-        // `ZENDIA_GLASS_TINTING=0.6`: the transparency slider until the browser's settings offer it.
-        tinting: std::env::var("ZENDIA_GLASS_TINTING")
-            .ok()
-            .and_then(|value| value.parse::<f32>().ok())
-            .map_or(DEFAULT_TINTING, |value| value.clamp(0.0, 1.0)),
-        ..GlassAppearance::default()
+    let initial_desktop = GlassAppearance::cached_from_desktop();
+    let appearance = use_provide_glass_appearance(|| {
+        let mut base = GlassAppearance {
+            // `ZENDIA_GLASS_TINTING=0.6`: the transparency slider until the browser's settings offer it.
+            tinting: std::env::var("ZENDIA_GLASS_TINTING")
+                .ok()
+                .and_then(|value| value.parse::<f32>().ok())
+                .map_or(DEFAULT_TINTING, |value| value.clamp(0.0, 1.0)),
+            ..GlassAppearance::default()
+        };
+        if let Some(read) = initial_desktop {
+            base.increase_contrast |= read.increase_contrast;
+            base.reduce_motion |= read.reduce_motion;
+        }
+        base
     });
     use_hook(move || {
+        if initial_desktop.is_some() {
+            return;
+        }
         let mut appearance = appearance;
         spawn(async move {
-            let read = thread(GlassAppearance::from_desktop).await;
+            let read = GlassAppearance::load_from_desktop().await;
             let mut now = appearance.write();
             now.increase_contrast |= read.increase_contrast;
             now.reduce_motion |= read.reduce_motion;
@@ -178,6 +221,11 @@ mod desktop {
 
     /// A setting from the freedesktop settings portal, as `gdbus` prints it: `(<uint32 1>,)`.
     fn portal(namespace: &str, key: &str) -> Option<u32> {
+        let has_session_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
+        if !has_session_bus {
+            return None;
+        }
         let out = run(
             "gdbus",
             &[

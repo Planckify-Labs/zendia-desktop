@@ -3754,6 +3754,7 @@ impl TabSource for HubTabAdapter {
     }
 
     fn activate_tab(&self, tab_id: TabId) -> CommandResult {
+        let has_media_sessions = !self.core.model().media_sessions.is_empty();
         if self
             .core
             .model()
@@ -3762,14 +3763,23 @@ impl TabSource for HubTabAdapter {
         {
             hub::connection().post_or_log(server::ActiveViewChanged { view_id: None });
             self.core.feed_tab_activated(Some(tab_id));
+            if has_media_sessions {
+                self.wake_media_poller();
+            }
             return Ok(());
         }
         if let Some((new_view_id, _)) = self.wake_tab_view(tab_id, true)? {
             self.activate_view_for_tab(new_view_id, tab_id);
+            if has_media_sessions {
+                self.wake_media_poller();
+            }
             return Ok(());
         }
         let view_id = self.view_id_for_tab(tab_id, "tab.activate")?;
         self.activate_view_for_tab(view_id, tab_id);
+        if has_media_sessions {
+            self.wake_media_poller();
+        }
         Ok(())
     }
 

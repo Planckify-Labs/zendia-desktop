@@ -42,7 +42,8 @@ impl Component for ExtensionInstallCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let (current, installed_info) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::OVERLAYS | SliceMask::EXTENSIONS);
             // The consent prompt takes the card's place while it is open.
             let install = model
                 .extension_install

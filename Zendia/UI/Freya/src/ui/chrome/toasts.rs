@@ -36,7 +36,10 @@ pub struct ToastHost {
 impl Component for ToastHost {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let active_toasts = core.model().read().toasts.clone();
+        let active_toasts = core
+            .read_slices(crate::ui::core_view::SliceMask::OVERLAYS)
+            .toasts
+            .clone();
         let mut visible = use_state(|| {
             active_toasts
                 .iter()

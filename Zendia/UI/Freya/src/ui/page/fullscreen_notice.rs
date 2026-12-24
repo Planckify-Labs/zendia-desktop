@@ -57,7 +57,10 @@ impl Component for FullscreenNoticeLayer {
         let theme = use_theme();
         let reduce_motion = use_glass_appearance().reduce_motion;
 
-        let active_notice = core.model().read().fullscreen.active_notice();
+        let active_notice = core
+            .read_slices(crate::ui::core_view::SliceMask::LAYOUT)
+            .fullscreen
+            .active_notice();
 
         let mut shown = use_state(|| self.pinned_visible.unwrap_or(false));
         let mut shown_from_top_edge = use_state(|| false);

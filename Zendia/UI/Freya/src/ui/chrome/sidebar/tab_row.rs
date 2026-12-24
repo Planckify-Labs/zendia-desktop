@@ -282,7 +282,10 @@ impl Component for VerticalTabRow {
             pinned_close_behavior,
             tab_sharing,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(
+                SliceMask::TABS | SliceMask::VIM | SliceMask::PANELS | SliceMask::SETTINGS | SliceMask::PAGE,
+            );
             let base_border = if is_group_merge_target {
                 Border::new()
                     .width(1.5)
@@ -517,9 +520,17 @@ impl Component for VerticalTabRow {
         };
         // A page in the background waiting on a dialog asks for attention, as the old Zendia's tabs did
         // (`tab.attention`): a dot on its icon until the tab is shown.
-        let wants_attention = !self.active && core.model().read().page_dialogs.contains_key(&tab_id);
+        let wants_attention = !self.active
+            && core
+                .read_slices(crate::ui::core_view::SliceMask::OVERLAYS)
+                .page_dialogs
+                .contains_key(&tab_id);
         let favicon_tile: Element = if wants_attention {
-            let [dot] = crate::ui::theme::fill_roles(&core.model().read().theme, theme.scheme, [ThemeRole::Accent]);
+            let [dot] = crate::ui::theme::fill_roles(
+                &core.read_slices(crate::ui::core_view::SliceMask::THEME).theme,
+                theme.scheme,
+                [ThemeRole::Accent],
+            );
             // NB: Sized like the icon, so the dot's place is measured from the icon and not from the row.
             rect()
                 .width(Size::px(18.0))
@@ -585,7 +596,7 @@ impl Component for VerticalTabRow {
         let row_opacity = enter_opacity * if is_being_dragged { 0.42 } else { 1.0 };
         let row_scale = enter_scale * feedback.scale() * rename_pulse.get().value();
 
-        let key_pointed = is_explorer_cursor(&core.model().read(), &focus_target);
+        let key_pointed = is_explorer_cursor(&core.read_slices(crate::ui::core_view::SliceMask::VIM), &focus_target);
         let title = self.tab.display_title();
         let tooltip_label = if !self.tab.url.is_empty() && self.tab.url != "about:blank" {
             format!("{title}\n{}", self.tab.url)

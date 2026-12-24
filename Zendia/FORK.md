@@ -1058,18 +1058,21 @@ rendering fidelity:
   between collections, and lowers `ProcessManager::default_web_content_memory_limit` (`8–16 GiB` → `2–4 GiB`, capped at
   `max(1 GiB, physical_memory / 4)`) so `async_release_memory()` triggers promptly under pressure.
 - **Compositor GPU/VRAM trimming**: lowers D3D12 kept-heap retention (`256 MiB` → `64 MiB`), Skia GPU resource cache
-  (`96 MiB` → `64 MiB`), hidden-tab backing-store retirement (`10 s / 5 min` → `5 s / 30 s`), max tile plan layers
-  (`16` → `10`), and spare tile/surface budgets (`1×` → `0.5×`).
-- **Pipelined graphical Hub startup & idle RequestServer reclamation**: graphical Hub launches (`!headless &&
-  !webdriver`) defer spawning `Compositor` and `RequestServer` (and the initial 24h automatic content-blocker check)
-  until immediately after `hub_initialize` replies to the UI, overlapping helper startup with UI window creation while
-  skipping an unused `RequestServer` process on empty-tab launches; `RequestServerOptions` caps per-site
-  `RequestServer` processes at `8` and lowers their idle timeout from `60 s` to `5 s`.
+  (`96 MiB` → `64 MiB`), hidden-tab backing-store retirement (`10 s / 5 min` → `1.5 s / 20 s`) and hidden tile drop
+  (`5 s` → `2.5 s`), max tile plan layers (`16` → `10`), spare tile/surface budgets (`1×` → `0.5×`), triggers
+  `purge_unused_resources_once_idle()` on `CompositorState::destroy_context()`, and calls `ak_kmalloc_collect()` after
+  Skia idle purges.
+- **Pipelined graphical Hub startup, lazy Compositor & idle RequestServer reclamation**: graphical Hub launches
+  (`!headless && !webdriver`) keep `Compositor` (`ladybird-gpu`) and `RequestServer` unspawned on empty-tab launches
+  until the first real view/renderer is created (`Application::ensure_compositor_launched()`), deferring initial helper
+  spawns (and the 24h automatic content-blocker check) until immediately after `hub_initialize` replies when URLs are
+  present; `RequestServerOptions` caps per-site `RequestServer` processes at `8` and lowers their idle timeout from
+  `60 s` to `5 s`.
 - **Mimalloc OS page return, proactive memory pressure & TabDiscarder, PerSite isolation, and Hub SQLite trimming**:
   disables eager segment/arena commit and enables abandoned-page purging in mimalloc on Linux and Windows, switches
   `ak_kmalloc_collect()` to decommit (`MADV_DONTNEED` on Linux, `SetProcessWorkingSetSizeEx` on Windows) so explicit
   reclaim drops RSS/PSS immediately, purges zygote temporary CSS parser allocations before `fork()`, releases Rust
-  per-thread pools on `WebContent::release_memory`, trims hidden tabs after `3 s` and shared renderers on tab close,
+  per-thread pools on `WebContent::release_memory`, trims hidden tabs after `2 s` and shared renderers on tab close,
   adds `MemoryPressure::Warning` at ≤15% available RAM on Linux and Windows, teaches `TabDiscarder` to trim hidden
   renderers and discard old background tabs under warning/critical pressure (`5 min` / `1 min`), sets default
   inactivity discard to `30 min` and `TabProcesses::PerSite`, caps disk SQLite page caches at `1 MiB` (`PRAGMA

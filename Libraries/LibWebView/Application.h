@@ -632,6 +632,7 @@ public:
     void dump_cookies() const;
     void crash_compositor_process();
     bool has_compositor_process() const { return m_compositor_client; }
+    void ensure_compositor_launched();
     void ensure_deferred_helpers_launched();
 
     FileDownloader& file_downloader() { return m_file_downloader; }

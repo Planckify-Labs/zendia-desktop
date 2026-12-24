@@ -448,7 +448,7 @@ void WebContentClient::die()
 // A tab the user left is likely to stay in the background for long, and its process keeps much that only makes it
 // faster: compiled code, decoded images, caches. Once every tab of a process was hidden for this long, the process is
 // asked to let go of all that. The wait keeps a user who switches back and forth between tabs from paying for it.
-static constexpr auto time_hidden_before_releasing_memory = AK::Duration::from_seconds(3);
+static constexpr auto time_hidden_before_releasing_memory = AK::Duration::from_seconds(2);
 
 bool WebContentClient::all_tabs_are_hidden() const
 {

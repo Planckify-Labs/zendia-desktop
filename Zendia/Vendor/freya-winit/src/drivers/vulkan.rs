@@ -282,20 +282,164 @@ pub fn supports_dmabuf_presentation() -> bool {
 /// and importable DRM format modifiers for `Hub_UIInfo`.
 #[cfg(target_os = "linux")]
 pub fn probe_presentation_gpu() -> Option<PresentationGpuInfo> {
-    PROBED_GPU_INFO.get_or_init(probe_presentation_gpu_uncached).clone()
+    PROBED_GPU_INFO
+        .get_or_init(|| {
+            let env_renderer = std::env::var("FREYA_RENDERER").unwrap_or_default().to_ascii_lowercase();
+            if matches!(env_renderer.as_str(), "software" | "opengl") {
+                tracing::info!(
+                    renderer = %env_renderer,
+                    "Skipping Vulkan DMA-BUF probe due to FREYA_RENDERER"
+                );
+                return None;
+            }
+            let fingerprint = gpu_probe_cache_fingerprint(&env_renderer);
+            if let Some(cached) = load_cached_gpu_probe(&fingerprint) {
+                return cached;
+            }
+            let probed = probe_presentation_gpu_uncached();
+            save_cached_gpu_probe(&fingerprint, probed.as_ref());
+            probed
+        })
+        .clone()
+}
+
+#[cfg(target_os = "linux")]
+fn gpu_probe_cache_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
+    Some(base.join("zendia").join("gpu-probe-v1.txt"))
+}
+
+#[cfg(target_os = "linux")]
+fn gpu_probe_cache_fingerprint(env_renderer: &str) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("r={env_renderer}"));
+    parts.push(format!("wl={}", std::env::var("WAYLAND_DISPLAY").unwrap_or_default()));
+    parts.push(format!("x={}", std::env::var("DISPLAY").unwrap_or_default()));
+    parts.push(format!(
+        "vk_icd={}",
+        std::env::var("VK_ICD_FILENAMES").unwrap_or_default()
+    ));
+    parts.push(format!(
+        "vk_drv={}",
+        std::env::var("VK_DRIVER_FILES").unwrap_or_default()
+    ));
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        let mut nodes = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("renderD") {
+                continue;
+            }
+            let dev_dir = entry.path().join("device");
+            let vendor = std::fs::read_to_string(dev_dir.join("vendor")).unwrap_or_default();
+            let device = std::fs::read_to_string(dev_dir.join("device")).unwrap_or_default();
+            let driver = std::fs::read_link(dev_dir.join("driver"))
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            nodes.push(format!("{name}:{}:{}:{driver}", vendor.trim(), device.trim()));
+        }
+        nodes.sort();
+        parts.push(format!("drm={}", nodes.join(",")));
+    }
+    parts.join("|")
+}
+
+#[cfg(target_os = "linux")]
+fn load_cached_gpu_probe(expected_fingerprint: &str) -> Option<Option<PresentationGpuInfo>> {
+    let path = gpu_probe_cache_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.trim() != expected_fingerprint {
+        return None;
+    }
+    let status = lines.next()?.trim();
+    if status == "none" {
+        return Some(None);
+    }
+    if status != "some" {
+        return None;
+    }
+    let id_hex = lines.next()?.trim();
+    if id_hex.len() != 64 {
+        return None;
+    }
+    let mut device_identity = [0u8; 32];
+    for (idx, slot) in device_identity.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&id_hex[idx * 2..idx * 2 + 2], 16).ok()?;
+    }
+    let render_line = lines.next()?.trim();
+    let render_node = if render_line == "none" {
+        None
+    } else {
+        let (maj, min) = render_line.split_once(':')?;
+        Some((maj.parse::<u32>().ok()?, min.parse::<u32>().ok()?))
+    };
+    let mods_line = lines.next()?.trim();
+    let mut drm_format_modifiers = Vec::new();
+    if !mods_line.is_empty() {
+        for token in mods_line.split(',') {
+            drm_format_modifiers.push(u64::from_str_radix(token, 16).ok()?);
+        }
+    }
+    if drm_format_modifiers.is_empty() {
+        return None;
+    }
+    Some(Some(PresentationGpuInfo {
+        device_identity,
+        render_node,
+        drm_format_modifiers,
+    }))
+}
+
+#[cfg(target_os = "linux")]
+fn save_cached_gpu_probe(fingerprint: &str, info: Option<&PresentationGpuInfo>) {
+    let Some(path) = gpu_probe_cache_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut body = String::with_capacity(256);
+    body.push_str(fingerprint);
+    body.push('\n');
+    match info {
+        None => body.push_str("none\n"),
+        Some(info) => {
+            body.push_str("some\n");
+            for byte in info.device_identity {
+                use std::fmt::Write as _;
+                let _ = write!(&mut body, "{byte:02x}");
+            }
+            body.push('\n');
+            match info.render_node {
+                Some((maj, min)) => {
+                    use std::fmt::Write as _;
+                    let _ = writeln!(&mut body, "{maj}:{min}");
+                }
+                None => body.push_str("none\n"),
+            }
+            for (idx, modifier) in info.drm_format_modifiers.iter().enumerate() {
+                use std::fmt::Write as _;
+                if idx > 0 {
+                    body.push(',');
+                }
+                let _ = write!(&mut body, "{modifier:x}");
+            }
+            body.push('\n');
+        }
+    }
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 #[cfg(target_os = "linux")]
 fn probe_presentation_gpu_uncached() -> Option<PresentationGpuInfo> {
-    let env_renderer = std::env::var("FREYA_RENDERER").unwrap_or_default().to_ascii_lowercase();
-    if matches!(env_renderer.as_str(), "software" | "opengl") {
-        tracing::info!(
-            renderer = %env_renderer,
-            "Skipping Vulkan DMA-BUF probe due to FREYA_RENDERER"
-        );
-        return None;
-    }
-
     let wayland_info = crate::drivers::wayland_gpu::query_wayland_gpu_info();
     let compositor_device = wayland_info.as_ref().map(|info| info.device);
 

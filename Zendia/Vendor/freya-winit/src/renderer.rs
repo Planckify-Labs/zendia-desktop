@@ -422,6 +422,26 @@ impl From<accesskit_winit::Event> for NativeEvent {
     }
 }
 
+thread_local! {
+    static IN_POLL_FUTURES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PENDING_IMMEDIATE_REDRAWS: std::cell::RefCell<Vec<WindowId>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Requests a redraw directly within the active `PollFutures` turn (avoiding an extra `EventLoopProxy`
+/// round-trip for incoming page frames). Returns `true` if queued for immediate dispatch.
+pub(crate) fn try_request_redraw_immediate(window_id: WindowId) -> bool {
+    if !IN_POLL_FUTURES.with(|flag| flag.get()) {
+        return false;
+    }
+    PENDING_IMMEDIATE_REDRAWS.with(|pending| {
+        let mut list = pending.borrow_mut();
+        if !list.contains(&window_id) {
+            list.push(window_id);
+        }
+    });
+    true
+}
+
 impl ApplicationHandler<NativeEvent> for WinitRenderer {
     fn resumed(&mut self, active_event_loop: &winit::event_loop::ActiveEventLoop) {
         if !self.resumed {
@@ -537,7 +557,16 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
     fn user_event(&mut self, active_event_loop: &winit::event_loop::ActiveEventLoop, event: NativeEvent) {
         match event {
             NativeEvent::Generic(NativeGenericEvent::PollFutures) => {
+                IN_POLL_FUTURES.with(|flag| flag.set(true));
                 GlobalTasks::get().poll();
+                IN_POLL_FUTURES.with(|flag| flag.set(false));
+                PENDING_IMMEDIATE_REDRAWS.with(|pending| {
+                    for window_id in pending.borrow_mut().drain(..) {
+                        if let Some(app) = self.windows.get(&window_id) {
+                            app.window.request_redraw();
+                        }
+                    }
+                });
             }
             NativeEvent::Preferences(prefs) => {
                 crate::window::update_cached_preferences(prefs);

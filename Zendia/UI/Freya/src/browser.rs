@@ -801,19 +801,23 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             }
             CoreEvent::TabActivated { tab_id } => {
                 let win_model = stub_core.model_for_window(window_id);
-                if win_model.active_tab == *tab_id && stub_core.model().focused_window() == Some(window_id) {
+                if win_model.active_tab == *tab_id && win_model.focused_window() == Some(window_id) {
                     let _ = stub_core.invoke_in(window_id, Command::Vim(VimCommand::SyncPageMode));
                     page_ctx.focus_effective_model_surface(&win_model);
                 }
             }
             CoreEvent::GlanceChanged { .. } => {
-                if stub_core.model().focused_window() == Some(window_id) {
-                    page_ctx.focus_effective_model_surface(&stub_core.model_for_window(window_id));
+                let win_model = stub_core.model_for_window(window_id);
+                if win_model.focused_window() == Some(window_id) {
+                    page_ctx.focus_effective_model_surface(&win_model);
                 }
             }
             CoreEvent::FocusChanged { focus } => {
-                if focus.surface.is_none() && stub_core.model().focused_window() == Some(window_id) {
-                    page_ctx.focus_effective_model_surface(&stub_core.model_for_window(window_id));
+                if focus.surface.is_none() {
+                    let win_model = stub_core.model_for_window(window_id);
+                    if win_model.focused_window() == Some(window_id) {
+                        page_ctx.focus_effective_model_surface(&win_model);
+                    }
                 }
             }
             CoreEvent::PageMoved { tab_id, scrolled } => {

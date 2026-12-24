@@ -1937,6 +1937,7 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
     auto initial_environment_id = Web::HTML::EnvironmentId::generate();
 
     auto client = TRY(WebView::launch_web_content_process(session, initial_page_id, root_navigable_id));
+    ensure_compositor_launched();
     // A process launched while there is no Compositor is connected to it along with every other process once it is up.
     // That goes for a Compositor that died too, whether we know of its death yet or learn of it from this connection.
     if (m_compositor_client && m_compositor_client->is_open()) {
@@ -2545,6 +2546,7 @@ void Application::connect_worker_to_compositor(WebWorkerClient& worker)
 
 void Application::register_compositor_context(WebContentClient& web_content_client, Web::CompositorContextId context_id, Optional<Web::PageId> page_id)
 {
+    ensure_compositor_launched();
     if (!can_send_compositor_process_ipc(m_compositor_client))
         return;
 
@@ -2554,6 +2556,7 @@ void Application::register_compositor_context(WebContentClient& web_content_clie
 
 ErrorOr<void> Application::try_register_compositor_context(WebContentClient& web_content_client, Web::CompositorContextId context_id, Optional<Web::PageId> page_id)
 {
+    ensure_compositor_launched();
     if (!m_compositor_client)
         return Error::from_string_literal("Compositor process is not available");
     if (!web_content_client.is_open())
@@ -2638,6 +2641,7 @@ void Application::update_compositor_context_visibility(Web::CompositorContextId 
 
 Optional<Application::RemoteLayer> Application::create_remote_layer()
 {
+    ensure_compositor_launched();
     if (!m_compositor_presentation_client || !can_send_compositor_process_ipc(m_compositor_client))
         return {};
     VERIFY(m_compositor_client);
@@ -3291,7 +3295,12 @@ ErrorOr<void> Application::launch_services()
     } else {
         // Pages opened in the meantime are attached to the Compositor once it is up, as after a crash.
         when_platform_features_are_current([this] {
-            bring_up_compositor_process();
+            if (defers_helper_launches_until_ui_ready() && m_browser_options.raw_urls.is_empty() && m_web_content_clients.is_empty()) {
+                m_compositor_launch_deferred = true;
+                return;
+            }
+            if (!m_compositor_client)
+                bring_up_compositor_process();
         });
     }
 
@@ -3603,6 +3612,7 @@ void Application::when_compositor_gpu_device_is_known(CompositorGpuDeviceCallbac
         callback(*m_compositor_gpu_device);
         return;
     }
+    ensure_compositor_launched();
     m_callbacks_awaiting_compositor_gpu_device.append(move(callback));
 }
 
@@ -3824,10 +3834,19 @@ ErrorOr<void> Application::launch_request_server()
     return {};
 }
 
-void Application::ensure_deferred_helpers_launched()
+void Application::ensure_compositor_launched()
 {
     if (exchange(m_compositor_launch_deferred, false) && !m_compositor_client)
         bring_up_compositor_process();
+}
+
+void Application::ensure_deferred_helpers_launched()
+{
+    // On an empty graphical launch (no CLI URLs; native `about:newtab` with zero web pages), keep the
+    // Compositor deferred until the first real WebView/WebContent process is created so empty startup
+    // stays at 2 processes (~31 MB RAM and ~25 MB VRAM saved). When CLI URLs are present, bring it up now.
+    if (!m_browser_options.raw_urls.is_empty() || !m_web_content_clients.is_empty())
+        ensure_compositor_launched();
 
     if (m_request_server_manager && m_default_session
         && any_of(m_browser_options.urls, [](URL::URL const& url) {

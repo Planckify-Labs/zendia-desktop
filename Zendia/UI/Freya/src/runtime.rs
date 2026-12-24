@@ -1201,6 +1201,13 @@ impl BrowserRuntime {
             });
         }
 
+        // One-shot post-startup SkSL prewarm on the UI thread so the first Liquid Glass overlay open
+        // (address palette, app menu, floating sidebar) never pays SkSL compilation latency on Frame 1.
+        spawn_global(async move {
+            timer(std::time::Duration::from_millis(250)).await;
+            crate::ui::liquid_glass::glass::prewarm_shaders();
+        });
+
         // A setup that replaces Zendia's files closes it first. It has asked the user already.
         {
             let core = Arc::clone(&self.core);
@@ -1392,11 +1399,16 @@ impl BrowserRuntime {
                 // What was on the clipboard before we watched it is not news.
                 let mut last_clip: Option<String> = None;
                 let mut skip_reads = 0u32;
-                let mut ticks = 0u32;
+                let mut elapsed_since_tick = 0u32;
                 loop {
-                    timer(std::time::Duration::from_secs(2)).await;
-                    ticks += 1;
-                    if ticks.is_multiple_of(10) {
+                    let watching = core.model().download_prefs.general.clipboard.enabled;
+                    // Sleep 20 s when clipboard watching is disabled (matching the download-scheduler cadence)
+                    // instead of waking the UI event loop every 2 s while idle.
+                    let step_secs = if watching { 2 } else { 20 };
+                    timer(std::time::Duration::from_secs(step_secs)).await;
+                    elapsed_since_tick += step_secs as u32;
+                    if elapsed_since_tick >= 20 {
+                        elapsed_since_tick = 0;
                         core.tick_downloads(zendia_browser_core::downloads::current_unix_seconds());
                     }
                     let watching = core.model().download_prefs.general.clipboard.enabled;
@@ -2552,7 +2564,9 @@ impl BrowserRuntime {
                     }
                     let platform = Platform::get();
                     for os_wid in os_windows_for_view(present.view_id) {
-                        if let Some(window) = platform.try_window(os_wid) {
+                        if !freya_winit::request_redraw_immediate(os_wid)
+                            && let Some(window) = platform.try_window(os_wid)
+                        {
                             window.request_redraw();
                         }
                     }
