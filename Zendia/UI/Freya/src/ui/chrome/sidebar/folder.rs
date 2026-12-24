@@ -36,11 +36,13 @@ use freya::animation::*;
 use freya::engine::prelude as sk;
 use freya::prelude::*;
 use skia_safe::Color4f;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::focus::FocusTarget;
 use zendia_browser_core::model::{
-    BrowserModel, Folder, FolderId, MAX_FOLDER_DEPTH, SpaceId, Tab, TabId, TabMoveTarget,
+    BrowserModel, FaviconImage, Folder, FolderId, MAX_FOLDER_DEPTH, SpaceId, Tab, TabId, TabMoveTarget,
 };
 
 /// Folder expand/collapse duration matching Zen's `ZenFolders.mjs` (`0.18s`).
@@ -67,22 +69,118 @@ fn is_emoji_icon(icon: &str) -> bool {
     !icon.is_ascii()
 }
 
-/// One folder as the sidebar draws it: its own tabs, then its subfolders.
+/// Visible vertical window (in tab-list content coordinates) used to virtualize offscreen
+/// folders and tab rows while keeping total scroll height and layout geometry identical.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SidebarViewport {
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl SidebarViewport {
+    /// Overscan above and below the visible sidebar viewport (~7 rows) so fast scrolling never exposes blank space.
+    pub const OVERSCAN_PX: f32 = 280.0;
+    /// Quantization step (~2 rows) so smooth-scroll ticks do not re-diff virtualized folders every pixel.
+    const QUANTIZE_STEP_PX: f32 = 80.0;
+
+    pub fn quantized(scroll_top: f32, viewport_h: f32) -> Self {
+        let raw_top = (scroll_top - Self::OVERSCAN_PX).max(0.0);
+        let raw_bottom = scroll_top + viewport_h.max(120.0) + Self::OVERSCAN_PX;
+        let top = (raw_top / Self::QUANTIZE_STEP_PX).floor() * Self::QUANTIZE_STEP_PX;
+        let bottom = (raw_bottom / Self::QUANTIZE_STEP_PX).ceil() * Self::QUANTIZE_STEP_PX;
+        Self { top, bottom }
+    }
+
+    pub fn intersects(self, y: f32, height: f32) -> bool {
+        y + height >= self.top && y <= self.bottom
+    }
+}
+
+/// Height of one contiguous run of `skipped_count` offscreen children inside a container with `spacing(TAB_ROW_GAP)`.
+pub fn virtual_spacer_height(skipped_sum: f32, skipped_count: usize) -> f32 {
+    if skipped_count == 0 {
+        0.0
+    } else {
+        skipped_sum + (skipped_count.saturating_sub(1) as f32) * TAB_ROW_GAP
+    }
+}
+
+/// Padding around a folder card (`depth == 0` gets a frosted card, nested subfolders sit flush).
+pub fn folder_card_pad(depth: usize, compact: bool, floating: bool) -> f32 {
+    if depth == 0 {
+        if compact && floating { 3.0 } else { FOLDER_CARD_PADDING }
+    } else {
+        0.0
+    }
+}
+
+/// Exact rendered height of `node` in its settled state, matching [`FolderGroup`]'s layout.
+pub fn folder_node_height(
+    node: &FolderNode,
+    active_tab: Option<TabId>,
+    compact: bool,
+    floating: bool,
+    depth: usize,
+) -> f32 {
+    let pad = folder_card_pad(depth, compact, floating);
+    let mut h = 2.0 * pad + TAB_ROW_HEIGHT;
+    if !node.folder.collapsed {
+        let mut child_count = node.tabs.len();
+        let mut child_sum = (node.tabs.len() as f32) * TAB_ROW_HEIGHT;
+        for child in &node.children {
+            child_sum += folder_node_height(child, active_tab, compact, floating, depth + 1);
+            child_count += 1;
+        }
+        if child_count == 0 && !compact {
+            child_sum += FOLDER_EMPTY_ROW_HEIGHT;
+            child_count = 1;
+        }
+        if child_count > 0 {
+            h += 2.0 + virtual_spacer_height(child_sum, child_count);
+        }
+    } else if active_tab.is_some_and(|aid| node.contains_tab(aid)) {
+        h += 2.0 + TAB_ROW_HEIGHT;
+    }
+    h
+}
+
+/// One folder as the sidebar draws it: its own tabs, then its subfolders, plus precomputed header
+/// summary metadata so collapsed headers never clone or retain every descendant `Tab` in VDOM state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderNode {
     pub folder: Folder,
     pub tabs: Vec<Tab>,
     pub children: Vec<FolderNode>,
+    pub total_tab_count: usize,
+    pub has_loaded_child: bool,
+    pub stack_favicons: Vec<(Option<FaviconImage>, Option<String>)>,
 }
 
 impl FolderNode {
-    /// Every tab in this folder and its subfolders, in drawn order.
-    pub fn deep_tabs(&self) -> Vec<&Tab> {
-        let mut out: Vec<&Tab> = self.tabs.iter().collect();
-        for child in &self.children {
-            out.extend(child.deep_tabs());
+    /// Whether `tab_id` lives in this folder or any descendant subfolder.
+    pub fn contains_tab(&self, tab_id: TabId) -> bool {
+        self.tabs.iter().any(|tab| tab.id == tab_id) || self.children.iter().any(|child| child.contains_tab(tab_id))
+    }
+
+    /// Finds `tab_id` anywhere in this folder subtree without allocating a `Vec`.
+    pub fn find_tab(&self, tab_id: TabId) -> Option<&Tab> {
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) {
+            return Some(tab);
         }
-        out
+        self.children.iter().find_map(|child| child.find_tab(tab_id))
+    }
+
+    /// Whether `folder_id` is this folder or any descendant subfolder.
+    pub fn contains_folder(&self, folder_id: FolderId) -> bool {
+        self.folder.id == folder_id || self.children.iter().any(|child| child.contains_folder(folder_id))
+    }
+
+    /// Collects every `TabId` in this folder subtree into `out`.
+    pub fn collect_tab_ids(&self, out: &mut HashSet<TabId>) {
+        out.extend(self.tabs.iter().map(|tab| tab.id));
+        for child in &self.children {
+            child.collect_tab_ids(out);
+        }
     }
 
     /// The folder directly holding `tab_id`, searching this subtree.
@@ -102,28 +200,84 @@ impl FolderNode {
     }
 }
 
-/// The space's folders as a tree, top-level folders first in sidebar order.
+/// The space's folders as a tree, top-level folders first in sidebar order (single O(N) pass over tabs).
 pub fn build_folder_tree(model: &BrowserModel, space_id: SpaceId) -> Vec<FolderNode> {
-    fn node(model: &BrowserModel, folder: &Folder, depth: usize) -> FolderNode {
-        let children = if depth + 1 < MAX_FOLDER_DEPTH {
+    let mut tabs_by_folder: HashMap<FolderId, Vec<&Tab>> = HashMap::new();
+    for tab in &model.tabs {
+        if let Some(fid) = tab.folder_id
+            && !model.is_glance_tab(tab.id)
+        {
+            tabs_by_folder.entry(fid).or_default().push(tab);
+        }
+    }
+
+    fn build_node(
+        model: &BrowserModel,
+        folder: &Folder,
+        tabs_by_folder: &HashMap<FolderId, Vec<&Tab>>,
+        depth: usize,
+    ) -> FolderNode {
+        let children: Vec<FolderNode> = if depth + 1 < MAX_FOLDER_DEPTH {
             model
                 .child_folders(folder.space_id, Some(folder.id))
                 .into_iter()
-                .map(|child| node(model, child, depth + 1))
+                .map(|child| build_node(model, child, tabs_by_folder, depth + 1))
                 .collect()
         } else {
             Vec::new()
         };
+
+        // Preserve `folder.tab_ids` ordering (matching `BrowserModel::folder_tabs`).
+        let mut tabs: Vec<Tab> = Vec::new();
+        if let Some(bucket) = tabs_by_folder.get(&folder.id) {
+            tabs.reserve(bucket.len());
+            for id in &folder.tab_ids {
+                if let Some(tab) = bucket.iter().find(|tab| tab.id == *id) {
+                    tabs.push((*tab).clone());
+                }
+            }
+            for tab in bucket {
+                if !folder.tab_ids.contains(&tab.id) {
+                    tabs.push((*tab).clone());
+                }
+            }
+        }
+
+        let total_tab_count = tabs.len() + children.iter().map(|c| c.total_tab_count).sum::<usize>();
+        let has_loaded_child =
+            tabs.iter().any(|tab| !model.is_tab_unloaded(tab.id)) || children.iter().any(|c| c.has_loaded_child);
+        let mut stack_favicons = Vec::with_capacity(FOLDER_STACK_MAX);
+        for tab in &tabs {
+            if stack_favicons.len() >= FOLDER_STACK_MAX {
+                break;
+            }
+            stack_favicons.push((tab.favicon_image.clone(), tab.favicon.clone()));
+        }
+        if stack_favicons.len() < FOLDER_STACK_MAX {
+            for child in &children {
+                for fav in &child.stack_favicons {
+                    if stack_favicons.len() >= FOLDER_STACK_MAX {
+                        break;
+                    }
+                    stack_favicons.push(fav.clone());
+                }
+            }
+        }
+
         FolderNode {
             folder: folder.clone(),
-            tabs: model.folder_tabs(folder.id).into_iter().cloned().collect(),
+            tabs,
             children,
+            total_tab_count,
+            has_loaded_child,
+            stack_favicons,
         }
     }
+
     model
         .child_folders(space_id, None)
         .into_iter()
-        .map(|folder| node(model, folder, 0))
+        .map(|folder| build_node(model, folder, &tabs_by_folder, 0))
         .collect()
 }
 
@@ -132,41 +286,48 @@ pub fn build_folder_tree(model: &BrowserModel, space_id: SpaceId) -> Vec<FolderN
 pub fn folder_tree_row_offsets(
     nodes: &[FolderNode],
     active_tab: Option<TabId>,
+    compact: bool,
+    floating: bool,
     y: &mut f32,
     out: &mut Vec<(FocusTarget, f32)>,
 ) {
-    walk_row_offsets(nodes, active_tab, y, out, 0);
+    walk_row_offsets(nodes, active_tab, compact, floating, y, out, 0);
 }
 
 fn walk_row_offsets(
     nodes: &[FolderNode],
     active_tab: Option<TabId>,
+    compact: bool,
+    floating: bool,
     y: &mut f32,
     out: &mut Vec<(FocusTarget, f32)>,
     depth: usize,
 ) {
-    let row_step = TAB_ROW_HEIGHT + TAB_ROW_GAP;
-    let padding = if depth == 0 { FOLDER_CARD_PADDING } else { 0.0 };
     for node in nodes {
-        *y += padding;
-        out.push((FocusTarget::Folder(node.folder.id), *y));
-        *y += TAB_ROW_HEIGHT;
+        let start_y = *y;
+        let pad = folder_card_pad(depth, compact, floating);
+        let header_y = start_y + pad;
+        out.push((FocusTarget::Folder(node.folder.id), header_y));
+        let mut inner_y = header_y + TAB_ROW_HEIGHT;
         if !node.folder.collapsed {
-            *y += 2.0;
+            inner_y += 2.0;
             for tab in &node.tabs {
-                out.push((FocusTarget::Tab(tab.id), *y));
-                *y += row_step;
+                out.push((FocusTarget::Tab(tab.id), inner_y));
+                inner_y += TAB_ROW_HEIGHT + TAB_ROW_GAP;
             }
-            walk_row_offsets(&node.children, active_tab, y, out, depth + 1);
-            if node.tabs.is_empty() && node.children.is_empty() {
-                *y += FOLDER_EMPTY_ROW_HEIGHT;
-            }
-        } else if let Some(tab) = node.deep_tabs().into_iter().find(|tab| active_tab == Some(tab.id)) {
-            *y += 2.0;
-            out.push((FocusTarget::Tab(tab.id), *y));
-            *y += row_step;
+            walk_row_offsets(
+                &node.children,
+                active_tab,
+                compact,
+                floating,
+                &mut inner_y,
+                out,
+                depth + 1,
+            );
+        } else if let Some(active) = active_tab.and_then(|aid| node.find_tab(aid)) {
+            out.push((FocusTarget::Tab(active.id), inner_y + 2.0));
         }
-        *y += padding + TAB_ROW_GAP;
+        *y = start_y + folder_node_height(node, active_tab, compact, floating, depth) + TAB_ROW_GAP;
     }
 }
 
@@ -228,6 +389,9 @@ pub struct FolderGroup {
     pub collapsed_sidebar: bool,
     pub floating: bool,
     pub depth: usize,
+    pub content_y: f32,
+    pub viewport: Option<SidebarViewport>,
+    pub newly_opened_tabs: Option<Arc<HashSet<TabId>>>,
     key: DiffKey,
 }
 
@@ -247,12 +411,26 @@ impl FolderGroup {
             collapsed_sidebar,
             floating: false,
             depth: 0,
+            content_y: 0.0,
+            viewport: None,
+            newly_opened_tabs: None,
             key,
         }
     }
 
     pub fn floating(mut self, floating: bool) -> Self {
         self.floating = floating;
+        self
+    }
+
+    pub fn viewport(mut self, content_y: f32, viewport: Option<SidebarViewport>) -> Self {
+        self.content_y = content_y;
+        self.viewport = viewport;
+        self
+    }
+
+    pub fn newly_opened_tabs(mut self, newly_opened: Option<Arc<HashSet<TabId>>>) -> Self {
+        self.newly_opened_tabs = newly_opened;
         self
     }
 
@@ -286,16 +464,28 @@ impl Component for FolderGroup {
         // Only top-level folders get a card; subfolders are only indented.
         let draws_card = self.depth == 0;
         let child_inset = if compact { 0.0 } else { FOLDER_INDENT_PX };
-        let deep_tabs = self.node.deep_tabs();
-        let active_inside = deep_tabs.iter().any(|tab| active_tab == Some(tab.id));
+        let active_inside = active_tab.is_some_and(|aid| self.node.contains_tab(aid));
+        let card_pad = folder_card_pad(self.depth, compact, self.floating);
 
         // Drop feedback: a tab arriving from outside, or a folder dropped into, before or after this one.
-        let (is_tab_dragging, suppress_insert_bars, tab_arriving, active_drag_target, folder_drop) = match sidebar_state
-        {
+        let (
+            is_tab_dragging,
+            dragged_tab_id,
+            suppress_insert_bars,
+            tab_arriving,
+            active_drag_target,
+            folder_drop,
+            renaming_tab,
+            dragging_folder_id,
+            renaming_folder,
+            active_flyout_folder,
+            searching_folder,
+        ) = match sidebar_state {
             Some(state) => {
                 let group_merge_active = state.group_merge_target.read().is_some();
                 let drag = state.drag_state.read().clone();
                 let is_tab_dragging = drag.as_ref().is_some_and(|d| !d.is_preview);
+                let dragged_tab_id = drag.as_ref().filter(|d| !d.is_preview).map(|d| d.tab_id);
                 let page_drop_active = drag
                     .as_ref()
                     .is_some_and(|d| d.page_drop.is_some() || d.panel_drop.is_some());
@@ -306,30 +496,45 @@ impl Component for FolderGroup {
                         && matches!(drag.target, Some(TabMoveTarget::Folder { folder_id: id, .. }) if id == folder_id)
                         && !self.node.tabs.iter().any(|tab| tab.id == drag.tab_id)
                 });
-                let folder_drop = state
-                    .dragging_folder
-                    .read()
+                let folder_drag = state.dragging_folder.read();
+                let dragging_folder_id = folder_drag.as_ref().map(|drag| drag.folder_id);
+                let folder_drop = folder_drag
                     .as_ref()
                     .and_then(|drag| drag.drop)
                     .filter(|drop| drop.folder() == folder_id);
+                let renaming_tab = *state.renaming_tab.read();
+                let renaming_folder = *state.renaming_folder.read();
+                let active_flyout_folder = match *state.flyout.read() {
+                    Some(SidebarFlyout::Folder(id)) => Some(id),
+                    _ => None,
+                };
+                let searching_folder = *state.folder_search.read();
                 (
                     is_tab_dragging,
+                    dragged_tab_id,
                     suppress_insert_bars,
                     tab_arriving,
                     active_drag_target,
                     folder_drop,
+                    renaming_tab,
+                    dragging_folder_id,
+                    renaming_folder,
+                    active_flyout_folder,
+                    searching_folder,
                 )
             }
-            None => (false, false, false, None, None),
+            None => (false, None, false, false, None, None, None, None, None, None, None),
         };
         let accent = theme.rgba(ThemeRole::Accent);
         let highlighted = tab_arriving || matches!(folder_drop, Some(FolderDrop::Into(_)));
 
         let header = FolderHeaderRow {
             folder: self.node.folder.clone(),
-            deep_tabs: deep_tabs.iter().map(|tab| (*tab).clone()).collect(),
+            tab_count: self.node.total_tab_count,
+            stack_favicons: self.node.stack_favicons.clone(),
             active_tab,
             has_active_child: active_inside,
+            has_loaded_child: self.node.has_loaded_child,
             collapsed_sidebar: compact,
             floating: self.floating,
             key: DiffKey::from(&("folder-header", folder_id.0)),
@@ -337,56 +542,110 @@ impl Component for FolderGroup {
 
         let own_tab_count = self.node.tabs.len();
         let floating = self.floating;
-        let mut items: Vec<Element> = self
-            .node
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(idx, tab)| {
-                VerticalTabRow::new(
-                    tab.clone(),
-                    active_tab == Some(tab.id),
-                    compact,
-                    0.0,
-                    TabMoveTarget::Folder { folder_id, index: idx },
-                )
-                .floating(floating)
-                .into_element()
-            })
-            .collect();
-        if is_tab_dragging && !compact && own_tab_count > 0 {
-            let tail_target = TabMoveTarget::Folder {
-                folder_id,
-                index: own_tab_count,
-            };
-            let tail_targeted = !suppress_insert_bars && active_drag_target == Some(tail_target);
-            items.push(
-                rect()
-                    .key(("folder-tail", folder_id.0))
-                    .width(Size::fill())
-                    .height(Size::px(8.0))
-                    .on_pointer_over(move |_| {
-                        if let Some(state) = sidebar_state {
-                            state.set_drag_target(tail_target);
-                        }
-                    })
-                    .maybe_child(tail_targeted.then_some(DropIndicatorBar { indent: 0.0 }))
-                    .into_element(),
-            );
-        }
-        items.extend(self.node.children.iter().map(|child| {
-            FolderGroup::new(child.clone(), active_tab, compact)
-                .floating(floating)
-                .nested(self.depth + 1)
-                .into_element()
-        }));
-        if items.is_empty() && !compact {
-            items.push(EmptyFolderHint { folder_id }.into_element());
-        }
 
         let body: Option<Element> = if factor > 0.001 {
             let settled = factor >= 0.999;
             let measured = *content_height.read();
+            let viewport = self.viewport;
+            let mut items: Vec<Element> = Vec::new();
+            let mut child_y = self.content_y + card_pad + TAB_ROW_HEIGHT + 2.0;
+            let mut skipped_count = 0usize;
+            let mut skipped_sum = 0.0f32;
+            let mut skip_run = 0usize;
+            let flush_spacer = |items: &mut Vec<Element>, count: &mut usize, sum: &mut f32, run: &mut usize| {
+                if *count > 0 {
+                    let h = virtual_spacer_height(*sum, *count);
+                    items.push(
+                        rect()
+                            .key(("fskip", folder_id.0, *run))
+                            .width(Size::fill())
+                            .height(Size::px(h))
+                            .interactive(Interactive::No)
+                            .into_element(),
+                    );
+                    *count = 0;
+                    *sum = 0.0;
+                    *run += 1;
+                }
+            };
+
+            for (idx, tab) in self.node.tabs.iter().enumerate() {
+                let row_h = TAB_ROW_HEIGHT;
+                let must_mount = dragged_tab_id == Some(tab.id) || renaming_tab == Some(tab.id);
+                let visible = must_mount || viewport.is_none_or(|vp| vp.intersects(child_y, row_h));
+                if visible {
+                    flush_spacer(&mut items, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+                    let animate_enter = self.newly_opened_tabs.as_ref().is_some_and(|set| set.contains(&tab.id));
+                    items.push(
+                        VerticalTabRow::new(
+                            tab.clone(),
+                            active_tab == Some(tab.id),
+                            compact,
+                            0.0,
+                            TabMoveTarget::Folder { folder_id, index: idx },
+                        )
+                        .floating(floating)
+                        .animate_enter(animate_enter)
+                        .into_element(),
+                    );
+                } else {
+                    skipped_count += 1;
+                    skipped_sum += row_h;
+                }
+                child_y += row_h + TAB_ROW_GAP;
+            }
+            if is_tab_dragging && !compact && own_tab_count > 0 {
+                flush_spacer(&mut items, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+                let tail_target = TabMoveTarget::Folder {
+                    folder_id,
+                    index: own_tab_count,
+                };
+                let tail_targeted = !suppress_insert_bars && active_drag_target == Some(tail_target);
+                items.push(
+                    rect()
+                        .key(("folder-tail", folder_id.0))
+                        .width(Size::fill())
+                        .height(Size::px(8.0))
+                        .on_pointer_over(move |_| {
+                            if let Some(state) = sidebar_state {
+                                state.set_drag_target(tail_target);
+                            }
+                        })
+                        .maybe_child(tail_targeted.then_some(DropIndicatorBar { indent: 0.0 }))
+                        .into_element(),
+                );
+            }
+            for child in &self.node.children {
+                let sub_h = folder_node_height(child, active_tab, compact, floating, self.depth + 1);
+                let must_mount = dragging_folder_id.is_some_and(|id| child.contains_folder(id))
+                    || renaming_folder.is_some_and(|id| child.contains_folder(id))
+                    || active_flyout_folder.is_some_and(|id| child.contains_folder(id))
+                    || searching_folder.is_some_and(|id| child.contains_folder(id))
+                    || dragged_tab_id.is_some_and(|id| child.contains_tab(id))
+                    || renaming_tab.is_some_and(|id| child.contains_tab(id));
+                let visible = must_mount || viewport.is_none_or(|vp| vp.intersects(child_y, sub_h));
+                if visible {
+                    flush_spacer(&mut items, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+                    let child_vp = (!child.folder.collapsed).then_some(viewport).flatten();
+                    items.push(
+                        FolderGroup::new(child.clone(), active_tab, compact)
+                            .floating(floating)
+                            .nested(self.depth + 1)
+                            .viewport(if child_vp.is_some() { child_y } else { 0.0 }, child_vp)
+                            .newly_opened_tabs(self.newly_opened_tabs.clone())
+                            .into_element(),
+                    );
+                } else {
+                    skipped_count += 1;
+                    skipped_sum += sub_h;
+                }
+                child_y += sub_h + TAB_ROW_GAP;
+            }
+            flush_spacer(&mut items, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+            if items.is_empty() && !compact {
+                items.push(EmptyFolderHint { folder_id }.into_element());
+            }
+
             Some(
                 rect()
                     .width(Size::fill())
@@ -409,7 +668,7 @@ impl Component for FolderGroup {
                     )
                     .into_element(),
             )
-        } else if let Some(active) = deep_tabs.iter().find(|tab| active_tab == Some(tab.id)) {
+        } else if let Some(active) = active_tab.and_then(|aid| self.node.find_tab(aid)) {
             // Zen: a collapsed folder keeps its active tab, from any depth, visible under its header.
             let target = match self.node.owner_of(active.id) {
                 Some((owner, index)) => TabMoveTarget::Folder {
@@ -418,11 +677,19 @@ impl Component for FolderGroup {
                 },
                 None => TabMoveTarget::Folder { folder_id, index: 0 },
             };
+            let animate_enter = self
+                .newly_opened_tabs
+                .as_ref()
+                .is_some_and(|set| set.contains(&active.id));
             Some(
                 rect()
                     .width(Size::fill())
                     .padding(Gaps::new(2.0, 0.0, 0.0, child_inset))
-                    .child(VerticalTabRow::new((*active).clone(), true, compact, 0.0, target).floating(floating))
+                    .child(
+                        VerticalTabRow::new(active.clone(), true, compact, 0.0, target)
+                            .floating(floating)
+                            .animate_enter(animate_enter),
+                    )
                     .into_element(),
             )
         } else {
@@ -493,11 +760,6 @@ impl Component for FolderGroup {
         };
 
         let compact_floating = compact && floating;
-        let card_pad = if draws_card {
-            if compact_floating { 3.0 } else { FOLDER_CARD_PADDING }
-        } else {
-            0.0
-        };
         let card_radius = if compact_floating && draws_card {
             // Concentric inside the 52px floating capsule rail (`26px - 4px = 22px`).
             22.0
@@ -622,7 +884,7 @@ impl Component for FolderChevron {
 /// A collapsed folder's preview: its first favicons, overlapping, and how many tabs it holds.
 #[derive(Clone, PartialEq)]
 struct FolderFaviconStack {
-    tabs: Vec<Tab>,
+    favicons: Vec<(Option<FaviconImage>, Option<String>)>,
     count: usize,
 }
 
@@ -630,8 +892,8 @@ impl Component for FolderFaviconStack {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let palette = ChromePalette::for_theme(&theme);
-        let tiles = self.tabs.iter().take(FOLDER_STACK_MAX).map(|tab| {
-            TabFavicon::new(tab.favicon_image.clone(), tab.favicon.clone())
+        let tiles = self.favicons.iter().take(FOLDER_STACK_MAX).map(|(image, icon)| {
+            TabFavicon::new(image.clone(), icon.clone())
                 .tile(16.0, 10.0, 4.0)
                 .into_element()
         });
@@ -702,10 +964,12 @@ impl Component for FolderDragGhost {
 #[derive(Clone, PartialEq)]
 struct FolderHeaderRow {
     folder: Folder,
-    /// Every tab inside the folder, subfolders included, for the popup, the favicon stack and the count.
-    deep_tabs: Vec<Tab>,
+    tab_count: usize,
+    /// First `FOLDER_STACK_MAX` favicons for the collapsed preview stack (avoids cloning every descendant `Tab`).
+    stack_favicons: Vec<(Option<FaviconImage>, Option<String>)>,
     active_tab: Option<TabId>,
     has_active_child: bool,
+    has_loaded_child: bool,
     collapsed_sidebar: bool,
     floating: bool,
     key: DiffKey,
@@ -759,7 +1023,8 @@ impl Component for FolderHeaderRow {
 
         let folder_id = self.folder.id;
         let folder_collapsed = self.folder.collapsed;
-        let tab_count = self.deep_tabs.len();
+        let tab_count = self.tab_count;
+        let has_loaded_child = self.has_loaded_child;
         let is_renaming = sidebar_state.is_some_and(|s| *s.renaming_folder.read() == Some(folder_id));
 
         if ((!folder_collapsed && !self.collapsed_sidebar) || is_renaming || tab_count == 0) && *popup_open.peek() {
@@ -930,7 +1195,7 @@ impl Component for FolderHeaderRow {
             palette.text_muted
         };
 
-        let (bg, border, hint_badge, has_loaded_child) = {
+        let (bg, border, hint_badge) = {
             let model = core.model().read();
             let base_bg = if is_renaming {
                 palette.tab_selected_bg
@@ -953,12 +1218,10 @@ impl Component for FolderHeaderRow {
                 Border::new().width(0.0).fill(Color::TRANSPARENT)
             };
             let focus_target = FocusTarget::Folder(folder_id);
-            let any_loaded = self.deep_tabs.iter().any(|t| !model.is_tab_unloaded(t.id));
             (
                 apply_explorer_background(base_bg, &model, &focus_target, &theme),
                 apply_explorer_border(base_border, &model, &focus_target, &theme),
                 hint_badge_for_row(&model, &focus_target, TAB_ROW_HEIGHT, &theme),
-                any_loaded,
             )
         };
 
@@ -1108,7 +1371,6 @@ impl Component for FolderHeaderRow {
         let tabs_popup = tabs_popup_mounted.then(|| FolderTabsPopup {
             folder_id,
             shown: tabs_popup_shown,
-            tabs: self.deep_tabs.clone(),
             active_tab: self.active_tab,
             anchor: *header_anchor.read(),
             query: search_query,
@@ -1226,13 +1488,13 @@ impl Component for FolderHeaderRow {
         // On hover the row's actions take the stack's place, so the name keeps its room.
         let stack = (folder_collapsed && tab_count > 0 && !is_renaming && unload_button.is_none()).then(|| {
             FolderFaviconStack {
-                tabs: self.deep_tabs.iter().take(FOLDER_STACK_MAX).cloned().collect(),
+                favicons: self.stack_favicons.clone(),
                 count: tab_count,
             }
         });
 
         // The name shrinks to fit so the chevron can sit right after it, as in the mockup, until the row runs out.
-        let shown_icons = stack.as_ref().map_or(0, |s| s.tabs.len()) as f32;
+        let shown_icons = stack.as_ref().map_or(0, |s| s.favicons.len()) as f32;
         let stack_width = if stack.is_some() {
             shown_icons * 16.0 + (shown_icons - 1.0).max(0.0) * 3.0 + 6.0 + 7.0 * tab_count.to_string().len() as f32
         } else {
@@ -1447,7 +1709,6 @@ impl Component for AnimatedFolderIcon {
 struct FolderTabsPopup {
     folder_id: FolderId,
     shown: bool,
-    tabs: Vec<Tab>,
     active_tab: Option<TabId>,
     anchor: AnchorRect,
     query: State<String>,
@@ -1471,8 +1732,11 @@ impl Component for FolderTabsPopup {
         let mut scroll = use_scroll_controller(ScrollConfig::default);
 
         let query_text = self.query.read().trim().to_ascii_lowercase();
-        let filtered: Vec<&Tab> = self
-            .tabs
+        let tabs: Vec<Tab> = {
+            let model = core.model().read();
+            model.folder_tabs_deep(folder_id).into_iter().cloned().collect()
+        };
+        let filtered: Vec<&Tab> = tabs
             .iter()
             .filter(|tab| {
                 query_text.is_empty()
@@ -1787,5 +2051,84 @@ impl Component for FolderTabsPopup {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zendia_browser_core::model::{Folder, TabKind};
+
+    fn dummy_tab(id: u64, folder_id: FolderId) -> Tab {
+        Tab {
+            id: TabId(id),
+            view_id: None,
+            space_id: Some(SpaceId(1)),
+            folder_id: Some(folder_id),
+            split_group_id: None,
+            kind: TabKind::Pinned,
+            title: format!("Tab {id}"),
+            custom_title: None,
+            url: format!("https://example.org/{id}"),
+            favicon: None,
+            favicon_image: None,
+            is_loading: false,
+            can_navigate_back: false,
+            can_navigate_forward: false,
+            can_undo: false,
+            can_redo: false,
+            is_node_picker_active: false,
+            is_audible: false,
+            is_muted: false,
+            closing: false,
+        }
+    }
+
+    #[test]
+    fn virtual_spacer_matches_skipped_children_plus_gaps() {
+        // 3 rows of height 36 separated by 4px gaps occupy 36+4+36+4+36 = 116px.
+        assert_eq!(virtual_spacer_height(3.0 * TAB_ROW_HEIGHT, 3), 116.0);
+        assert_eq!(virtual_spacer_height(TAB_ROW_HEIGHT, 1), TAB_ROW_HEIGHT);
+        assert_eq!(virtual_spacer_height(0.0, 0), 0.0);
+    }
+
+    #[test]
+    fn folder_node_height_matches_expanded_and_collapsed_layouts() {
+        let fid = FolderId(1);
+        let tabs: Vec<Tab> = (1..=5).map(|i| dummy_tab(i, fid)).collect();
+        let expanded = FolderNode {
+            folder: Folder {
+                id: fid,
+                space_id: SpaceId(1),
+                name: "Docs".into(),
+                icon: "folder".into(),
+                collapsed: false,
+                tab_ids: tabs.iter().map(|t| t.id).collect(),
+            },
+            tabs: tabs.clone(),
+            children: Vec::new(),
+            total_tab_count: 5,
+            has_loaded_child: false,
+            stack_favicons: Vec::new(),
+        };
+        // Top-level card: 2*4 pad + 36 header + 2 body top pad + 5*36 tabs + 4*4 gaps = 242px.
+        assert_eq!(folder_node_height(&expanded, None, false, false, 0), 242.0);
+
+        let mut collapsed = expanded.clone();
+        collapsed.folder.collapsed = true;
+        // Collapsed without active tab: 2*4 pad + 36 header = 44px.
+        assert_eq!(folder_node_height(&collapsed, None, false, false, 0), 44.0);
+        // Collapsed with active tab inside: 2*4 pad + 36 header + 2 + 36 active tab = 82px.
+        assert_eq!(folder_node_height(&collapsed, Some(TabId(3)), false, false, 0), 82.0);
+    }
+
+    #[test]
+    fn quantized_viewport_preserves_generous_overscan() {
+        let vp = SidebarViewport::quantized(530.0, 600.0);
+        assert!(vp.top <= 530.0 - 200.0);
+        assert!(vp.bottom >= 530.0 + 600.0 + 200.0);
+        // Nearby scroll position inside same 80px bucket yields identical window (no churn).
+        let vp2 = SidebarViewport::quantized(545.0, 600.0);
+        assert_eq!(vp, vp2);
     }
 }

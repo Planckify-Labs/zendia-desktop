@@ -11,6 +11,7 @@
 #include <AK/Atomic.h>
 #include <AK/FFIHelpers.h>
 #include <AK/Platform.h>
+#include <AK/ScopeGuard.h>
 #include <AK/StdLibExtras.h>
 #include <AK/kmalloc.h>
 
@@ -24,6 +25,11 @@
 #    include <mimalloc.h>
 #    ifdef AK_OS_MACOS
 #        include <mach/vm_statistics.h>
+#    elif defined(AK_OS_WINDOWS)
+#        ifndef WIN32_LEAN_AND_MEAN
+#            define WIN32_LEAN_AND_MEAN
+#        endif
+#        include <windows.h>
 #    endif
 #endif
 
@@ -127,9 +133,16 @@ static struct MimallocConfiguration {
         mi_option_set_default(mi_option_arena_eager_commit, 0);
         mi_option_set_default(mi_option_abandoned_page_purge, 1);
 #        elif defined(AK_OS_WINDOWS)
+        // Avoid eagerly committing unused segments/arenas and purge abandoned pages promptly when threads exit.
         mi_option_set_default(mi_option_eager_commit, 0);
-        mi_option_set_default(mi_option_purge_delay, 100);
+        mi_option_set_default(mi_option_arena_eager_commit, 0);
+        mi_option_set_default(mi_option_abandoned_page_purge, 1);
+        mi_option_set_default(mi_option_purge_delay, 50);
 #        else
+        // Avoid eagerly committing unused segments/arenas and purge abandoned pages promptly when threads exit.
+        mi_option_set_default(mi_option_eager_commit, 0);
+        mi_option_set_default(mi_option_arena_eager_commit, 0);
+        mi_option_set_default(mi_option_abandoned_page_purge, 1);
         // mimalloc otherwise purges with MADV_DONTNEED, and every later reuse of a purged page takes a page fault.
         mi_option_set_default(mi_option_purge_decommits, 0);
 #        endif
@@ -287,30 +300,9 @@ void ak_kfree(void* ptr)
     mi_free(ptr);
 }
 
-void ak_kmalloc_collect()
-{
-    // mi_collect() only visits the calling thread's default heap, so its partitions have to be collected separately.
-    for (auto* heap : s_partition_heaps) {
-        if (heap)
-            mi_heap_collect(heap, true);
-    }
-
-    mi_collect(true);
-#    ifdef ENABLE_ALLOCATION_TRACING
-    Trace::record(Trace::Operation::Collect, HeapPartition::General, nullptr, 0);
-#    endif
-}
-
-void ak_kmalloc_did_fork()
-{
-    // mimalloc scrambles the links between free blocks with keys that it takes from a random number generator of each
-    // heap. The fork copied the state of those generators, so this process would give its new pages the same keys as
-    // every other copy.
-    mi_thread_reseed_heaps();
-}
-
 // MADV_FREE leaves the pages in this process until the system runs short of memory. That pays off when they get reused
-// soon, which is not what happens to the memory of a thread that ended. mimalloc reads this option each time it purges.
+// soon, which is not what happens to the memory of a thread that ended or a process explicitly reclaiming memory.
+// mimalloc reads this option each time it purges.
 // NB: A thread that starts while another ends can leave the wrong value behind, until the next one of them. All that
 //     costs is the choice between two ways to purge.
 #    ifdef AK_OS_LINUX
@@ -331,6 +323,41 @@ extern "C" void ladybird_did_end_short_lived_thread()
     if (s_short_lived_thread_count.fetch_sub(1) == 1)
         mi_option_set(mi_option_purge_decommits, 0);
 #    endif
+}
+
+void ak_kmalloc_collect()
+{
+#    ifdef AK_OS_LINUX
+    // Explicit collection runs on hidden/closed tabs, zygote pre-fork, and memory pressure, where returning freed
+    // physical pages to Linux immediately (MADV_DONTNEED) matters more than avoiding a later soft fault.
+    ladybird_did_start_short_lived_thread();
+    AK::ScopeGuard restore_purge_mode = [] {
+        ladybird_did_end_short_lived_thread();
+    };
+#    endif
+    // mi_collect() only visits the calling thread's default heap, so its partitions have to be collected separately.
+    for (auto* heap : s_partition_heaps) {
+        if (heap)
+            mi_heap_collect(heap, true);
+    }
+
+    mi_collect(true);
+#    ifdef AK_OS_WINDOWS
+    // Ask Windows to trim freed pages from the working set right away so idle helpers and hidden tabs drop their
+    // Private Working Set immediately instead of waiting for system-wide paging pressure.
+    SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
+#    endif
+#    ifdef ENABLE_ALLOCATION_TRACING
+    Trace::record(Trace::Operation::Collect, HeapPartition::General, nullptr, 0);
+#    endif
+}
+
+void ak_kmalloc_did_fork()
+{
+    // mimalloc scrambles the links between free blocks with keys that it takes from a random number generator of each
+    // heap. The fork copied the state of those generators, so this process would give its new pages the same keys as
+    // every other copy.
+    mi_thread_reseed_heaps();
 }
 
 #endif

@@ -2,83 +2,39 @@ use std::{
     borrow::Cow,
     fmt,
     rc::Rc,
-    time::{
-        Duration,
-        Instant,
-    },
+    time::{Duration, Instant},
 };
 
 #[cfg(feature = "accessibility")]
 use accesskit_winit::WindowEvent as AccessibilityWindowEvent;
 use freya_components::cache::AssetCacher;
-use freya_core::{
-    integration::*,
-    metrics::Metrics,
-    prelude::GlobalTasks,
-};
-use freya_engine::prelude::{
-    FontCollection,
-    FontMgr,
-    SkData,
-    TypefaceFontProvider,
-    register_font_typeface,
-};
+use freya_core::{integration::*, metrics::Metrics, prelude::GlobalTasks};
+use freya_engine::prelude::{FontCollection, FontMgr, SkData, TypefaceFontProvider, register_font_typeface};
 use rustc_hash::FxHashMap;
 use torin::prelude::CursorPoint;
 #[cfg(feature = "tray")]
 use tray_icon::TrayIcon;
 use winit::{
     application::ApplicationHandler,
-    event::{
-        ElementState,
-        Ime,
-        MouseScrollDelta,
-        Touch,
-        TouchPhase,
-        WindowEvent,
-    },
-    event_loop::{
-        ActiveEventLoop,
-        ControlFlow,
-        EventLoopProxy,
-    },
-    window::{
-        Theme,
-        WindowId,
-    },
+    event::{ElementState, Ime, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
+    window::{Theme, WindowId},
 };
 
 #[cfg(feature = "accessibility")]
 use crate::integration::is_ime_role;
 use crate::{
     accessibility::AccessibilityTask,
-    config::{
-        CloseDecision,
-        WindowConfig,
-    },
-    drivers::{
-        GraphicsContext,
-        GraphicsDriver,
-    },
-    plugins::{
-        PluginEvent,
-        PluginHandle,
-        PluginsManager,
-    },
-    window::{
-        AppWindow,
-        input_coalesce_interval,
-    },
-    winit_mappings::{
-        self,
-        map_winit_mouse_button,
-        map_winit_touch_force,
-        map_winit_touch_phase,
-    },
+    config::{CloseDecision, WindowConfig},
+    drivers::{GraphicsContext, GraphicsDriver},
+    plugins::{PluginEvent, PluginHandle, PluginsManager},
+    window::{AppWindow, input_coalesce_interval},
+    winit_mappings::{self, map_winit_mouse_button, map_winit_touch_force, map_winit_touch_phase},
 };
 
 /// How long a window whose frame was skipped waits before it tries again, so that other windows and events get a turn.
-const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(8);
+/// Kept at 2 ms so 120/144/165/240 Hz displays recover on the very next refresh interval instead of dropping an extra frame.
+const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(2);
 /// Interval between periodic Skia deferred GPU cache cleanups during active rendering.
 const GPU_DEFERRED_CLEANUP_INTERVAL: Duration = Duration::from_secs(2);
 /// Idle duration after the last present before purging unlocked Skia GPU resources.
@@ -175,12 +131,7 @@ impl WinitRenderer {
         let now = Instant::now();
         for app in self.windows.values_mut() {
             let immediate = std::mem::take(&mut app.immediate_events_pending);
-            if !immediate
-                && !app
-                    .event_buffer
-                    .deadline()
-                    .is_some_and(|deadline| deadline <= now)
-            {
+            if !immediate && !app.event_buffer.deadline().is_some_and(|deadline| deadline <= now) {
                 continue;
             }
             app.event_buffer.interval = input_coalesce_interval(&app.window);
@@ -311,11 +262,9 @@ impl LaunchProxy {
         });
         let _ = self
             .0
-            .send_event(NativeEvent::Generic(NativeGenericEvent::User(
-                GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
-                    NativePlatformErasedEventAction::RendererCallback(cb),
-                ))),
-            )));
+            .send_event(NativeEvent::Generic(NativeGenericEvent::User(GlobalUserEvent::Erased(
+                SingleThreadErasedEvent(Box::new(NativePlatformErasedEventAction::RendererCallback(cb))),
+            ))));
         rx
     }
 }
@@ -422,10 +371,7 @@ pub enum NativeEvent {
 
 #[cfg(target_os = "linux")]
 fn x11_window_id(window: &winit::window::Window) -> Option<u32> {
-    use raw_window_handle::{
-        HasWindowHandle,
-        RawWindowHandle,
-    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
         RawWindowHandle::Xlib(h) => Some(h.window as u32),
@@ -436,10 +382,7 @@ fn x11_window_id(window: &winit::window::Window) -> Option<u32> {
 
 #[cfg(target_os = "linux")]
 fn wayland_surface_ptr(window: &winit::window::Window) -> Option<usize> {
-    use raw_window_handle::{
-        HasWindowHandle,
-        RawWindowHandle,
-    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle().ok()?;
     match handle.as_raw() {
         RawWindowHandle::Wayland(h) => Some(h.surface.as_ptr() as usize),
@@ -450,10 +393,7 @@ fn wayland_surface_ptr(window: &winit::window::Window) -> Option<usize> {
 #[cfg(target_os = "linux")]
 impl WinitRenderer {
     fn window_id_for_wayland_surface(&self, surface_ptr: usize) -> Option<WindowId> {
-        use raw_window_handle::{
-            HasWindowHandle,
-            RawWindowHandle,
-        };
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         for (&wid, app) in &self.windows {
             if let Ok(handle) = app.window.window_handle()
                 && let RawWindowHandle::Wayland(wl) = handle.as_raw()
@@ -594,20 +534,15 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
         }
     }
 
-    fn user_event(
-        &mut self,
-        active_event_loop: &winit::event_loop::ActiveEventLoop,
-        event: NativeEvent,
-    ) {
+    fn user_event(&mut self, active_event_loop: &winit::event_loop::ActiveEventLoop, event: NativeEvent) {
         match event {
             NativeEvent::Generic(NativeGenericEvent::PollFutures) => {
                 GlobalTasks::get().poll();
             }
             NativeEvent::Preferences(prefs) => {
+                crate::window::update_cached_preferences(prefs);
                 for app in self.windows.values_mut() {
-                    app.platform
-                        .accent_color
-                        .set_if_modified(prefs.accent_color);
+                    app.platform.accent_color.set_if_modified(prefs.accent_color);
                 }
             }
             #[cfg(feature = "tray")]
@@ -630,10 +565,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     (tray_handler)(event, renderer_context);
                 }
             }
-            NativeEvent::Generic(NativeGenericEvent::User(GlobalUserEvent::LoadFont {
-                font_name,
-                font_data,
-            })) => {
+            NativeEvent::Generic(NativeGenericEvent::User(GlobalUserEvent::LoadFont { font_name, font_data })) => {
                 let Some(typeface) = FontMgr::custom_empty()
                     .unwrap_or_default()
                     .new_from_data(SkData::new_copy(&font_data), None)
@@ -697,12 +629,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             }
                             #[cfg(target_os = "windows")]
                             crate::windows_dnd::register_windows_drop_target(&app_window.window, self.proxy.clone());
-                            let _ = self
-                                .proxy
-                                .send_event(NativeEvent::Window(NativeWindowEvent {
-                                    window_id,
-                                    action: NativeWindowEventAction::PollRunner,
-                                }));
+                            let _ = self.proxy.send_event(NativeEvent::Window(NativeWindowEvent {
+                                window_id,
+                                action: NativeWindowEventAction::PollRunner,
+                            }));
                             self.windows.insert(window_id, app_window);
                             let _ = ack.send(window_id);
                         }
@@ -765,22 +695,13 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             }
                             #[cfg(target_os = "macos")]
                             if let Some(app) = self.windows.get(&window_id) {
-                                if crate::macos_dnd::start_macos_drag(
-                                    window_id,
-                                    &app.window,
-                                    &payload,
-                                    &self.proxy,
-                                ) {
+                                if crate::macos_dnd::start_macos_drag(window_id, &app.window, &payload, &self.proxy) {
                                     self.active_outgoing_drag_window = Some(window_id);
                                 }
                             }
                             #[cfg(target_os = "windows")]
                             if self.windows.contains_key(&window_id) {
-                                if crate::windows_dnd::start_windows_drag(
-                                    window_id,
-                                    &payload,
-                                    &self.proxy,
-                                ) {
+                                if crate::windows_dnd::start_windows_drag(window_id, &payload, &self.proxy) {
                                     self.active_outgoing_drag_window = Some(window_id);
                                 }
                             }
@@ -798,11 +719,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 && let Some(x11_win) = x11_window_id(&app.window)
                             {
                                 let scale = app.effective_scale_factor().max(0.1);
-                                x11_dnd.update_drag_pointer(
-                                    x11_win,
-                                    logical_x * scale,
-                                    logical_y * scale,
-                                );
+                                x11_dnd.update_drag_pointer(x11_win, logical_x * scale, logical_y * scale);
                             }
                             #[cfg(not(target_os = "linux"))]
                             let _ = (window_id, logical_x, logical_y);
@@ -816,11 +733,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 if let Some(x11_dnd) = &self.x11_dnd
                                     && let Some(x11_win) = x11_window_id(&app.window)
                                 {
-                                    x11_dnd.finish_drag(
-                                        x11_win,
-                                        Some((app.position.x, app.position.y)),
-                                        cancel,
-                                    );
+                                    x11_dnd.finish_drag(x11_win, Some((app.position.x, app.position.y)), cancel);
                                 } else if let Some(wl_dnd) = &self.wayland_dnd
                                     && cancel
                                 {
@@ -917,19 +830,15 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         ) => {
                             app.screen_reader.set(false);
                             self.plugins.send(
-                                PluginEvent::AccessibilityDeactivated {
-                                    window: &app.window,
-                                },
+                                PluginEvent::AccessibilityDeactivated { window: &app.window },
                                 PluginHandle::new(&self.proxy),
                             );
                         }
                         #[cfg(feature = "accessibility")]
-                        NativeWindowEventAction::Accessibility(
-                            accesskit_winit::WindowEvent::ActionRequested(request),
-                        ) => {
-                            if let Some((view_id, engine_node_id)) =
-                                app.page_a11y.resolve_action(request.target_node)
-                            {
+                        NativeWindowEventAction::Accessibility(accesskit_winit::WindowEvent::ActionRequested(
+                            request,
+                        )) => {
+                            if let Some((view_id, engine_node_id)) = app.page_a11y.resolve_action(request.target_node) {
                                 self.plugins.send(
                                     PluginEvent::PageAccessibilityAction {
                                         window: &app.window,
@@ -942,25 +851,20 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                     },
                                     PluginHandle::new(&self.proxy),
                                 );
-                            } else if app.accessibility.handle_action(
-                                request,
-                                &mut app.tree,
-                                &app.events_sender,
-                            ) {
+                            } else if app
+                                .accessibility
+                                .handle_action(request, &mut app.tree, &app.events_sender)
+                            {
                                 app.accessibility_tasks_for_next_render |=
                                     AccessibilityTask::ProcessUpdate { mode: None };
                                 app.window.request_redraw();
                             }
                         }
                         #[cfg(feature = "accessibility")]
-                        NativeWindowEventAction::Accessibility(
-                            accesskit_winit::WindowEvent::InitialTreeRequested,
-                        ) => {
+                        NativeWindowEventAction::Accessibility(accesskit_winit::WindowEvent::InitialTreeRequested) => {
                             app.accessibility_tasks_for_next_render = AccessibilityTask::Init;
                             self.plugins.send(
-                                PluginEvent::AccessibilityActivated {
-                                    window: &app.window,
-                                },
+                                PluginEvent::AccessibilityActivated { window: &app.window },
                                 PluginHandle::new(&self.proxy),
                             );
                             app.window.request_redraw();
@@ -978,11 +882,9 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 }
                                 let task = match strategy {
                                     AccessibilityFocusStrategy::Backward(_)
-                                    | AccessibilityFocusStrategy::Forward(_) => {
-                                        AccessibilityTask::ProcessUpdate {
-                                            mode: Some(NavigationMode::Keyboard),
-                                        }
-                                    }
+                                    | AccessibilityFocusStrategy::Forward(_) => AccessibilityTask::ProcessUpdate {
+                                        mode: Some(NavigationMode::Keyboard),
+                                    },
                                     _ => AccessibilityTask::ProcessUpdate { mode: None },
                                 };
                                 if let AccessibilityFocusStrategy::Node(id) = &strategy {
@@ -1006,10 +908,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             NativeEvent::WaylandDnd(dnd_event) => {
                 use crate::{
                     dnd::{
-                        ExternalDndEvent,
-                        ExternalDndOfferKind,
-                        ExternalDndPayload,
-                        ExternalDndPhase,
+                        ExternalDndEvent, ExternalDndOfferKind, ExternalDndPayload, ExternalDndPhase,
                         file_paths_for_platform_event,
                     },
                     wayland_dnd::WaylandDndEvent,
@@ -1104,9 +1003,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                         phase: ExternalDndPhase::Leave,
                                         logical_x: cursor.x / eff,
                                         logical_y: cursor.y / eff,
-                                        payload: ExternalDndPayload::Pending(
-                                            ExternalDndOfferKind::default(),
-                                        ),
+                                        payload: ExternalDndPayload::Pending(ExternalDndOfferKind::default()),
                                     },
                                 },
                                 PluginHandle::new(&self.proxy),
@@ -1167,10 +1064,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             #[cfg(target_os = "linux")]
             NativeEvent::X11Dnd(ev) => {
                 use crate::dnd::{
-                    ExternalDndEvent,
-                    ExternalDndPayload,
-                    ExternalDndPhase,
-                    file_paths_for_platform_event,
+                    ExternalDndEvent, ExternalDndPayload, ExternalDndPhase, file_paths_for_platform_event,
                 };
                 if let Some(app) = self.windows.get_mut(&ev.window_id) {
                     let scale = app.effective_scale_factor().max(0.1);
@@ -1241,10 +1135,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             #[cfg(target_os = "windows")]
             NativeEvent::WindowsDnd(ev) => {
                 use crate::dnd::{
-                    ExternalDndEvent,
-                    ExternalDndPayload,
-                    ExternalDndPhase,
-                    file_paths_for_platform_event,
+                    ExternalDndEvent, ExternalDndPayload, ExternalDndPhase, file_paths_for_platform_event,
                 };
                 if let Some(app) = self.windows.get_mut(&ev.window_id) {
                     let scale = app.effective_scale_factor().max(0.1);
@@ -1313,10 +1204,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
             }
             NativeEvent::OutgoingDragStatus(status) => {
-                if matches!(
-                    status,
-                    crate::dnd::OutgoingDragStatus::Finished { .. }
-                ) {
+                if matches!(status, crate::dnd::OutgoingDragStatus::Finished { .. }) {
                     self.active_outgoing_drag_window = None;
                 }
                 self.plugins.send(
@@ -1430,6 +1318,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 let due = last + GPU_IDLE_PURGE_DELAY;
                 if now >= due {
                     app.driver.purge_unlocked_resources(false);
+                    trim_allocator();
                     app.gpu_cache_purged_idle = true;
                 } else {
                     next_idle_purge = Some(next_idle_purge.map_or(due, |prev| prev.min(due)));
@@ -1478,10 +1367,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
                 }
                 WindowEvent::CloseRequested => {
-                    let mut on_close_hook = self
-                        .windows
-                        .get_mut(&window_id)
-                        .and_then(|app| app.on_close.take());
+                    let mut on_close_hook = self.windows.get_mut(&window_id).and_then(|app| app.on_close.take());
 
                     let decision = if let Some(ref mut on_close) = on_close_hook {
                         let renderer_context = RendererContext {
@@ -1558,11 +1444,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 WindowEvent::Focused(is_focused) => {
                     app.platform.is_app_focused.set_if_modified(is_focused);
                     if is_focused {
-                        Self::emit_display_metadata_if_changed(
-                            app,
-                            &mut self.plugins,
-                            &self.proxy,
-                        );
+                        Self::emit_display_metadata_if_changed(app, &mut self.plugins, &self.proxy);
                         self.plugins.send(
                             PluginEvent::ModifiersChanged {
                                 window: &app.window,
@@ -1574,6 +1456,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         // Window switches (e.g. Alt+Tab, Super+workspace) swallow key, modifier, and mouse
                         // releases, so reset them unconditionally on focus loss.
                         app.driver.purge_unlocked_resources(true);
+                        trim_allocator();
                         app.mouse_state = ElementState::Released;
                         app.modifiers_state = winit::keyboard::ModifiersState::default();
                         self.plugins.send(
@@ -1622,73 +1505,64 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         );
 
                         let resource_cache = app.driver.resource_cache_usage();
-                        let present_result = app.driver.present(
-                            app.window.inner_size().cast(),
-                            &app.window,
-                            |surface| {
-                                self.plugins.send(
-                                    PluginEvent::BeforeRender {
-                                        window: &app.window,
-                                        canvas: surface.canvas(),
-                                        font_collection: &self.font_collection,
+                        let present_result =
+                            app.driver
+                                .present(app.window.inner_size().cast(), &app.window, |surface| {
+                                    self.plugins.send(
+                                        PluginEvent::BeforeRender {
+                                            window: &app.window,
+                                            canvas: surface.canvas(),
+                                            font_collection: &self.font_collection,
+                                            tree: &app.tree,
+                                        },
+                                        PluginHandle::new(&self.proxy),
+                                    );
+
+                                    let render_pipeline = RenderPipeline {
+                                        font_collection: &mut self.font_collection,
+                                        font_manager: &self.font_manager,
                                         tree: &app.tree,
-                                    },
-                                    PluginHandle::new(&self.proxy),
-                                );
+                                        canvas: surface.canvas(),
+                                        scale_factor,
+                                        background: app.background,
+                                    };
 
-                                let render_pipeline = RenderPipeline {
-                                    font_collection: &mut self.font_collection,
-                                    font_manager: &self.font_manager,
-                                    tree: &app.tree,
-                                    canvas: surface.canvas(),
-                                    scale_factor,
-                                    background: app.background,
-                                };
+                                    render_pipeline.render();
 
-                                render_pipeline.render();
+                                    let cached_assets = app.runner.with_root_context(|| {
+                                        AssetCacher::try_get()
+                                            .map(|asset_cacher| asset_cacher.cached_size())
+                                            .unwrap_or_default()
+                                    });
+                                    let metrics = Metrics::new(&app.runner, &app.tree, cached_assets, resource_cache);
 
-                                let cached_assets = app.runner.with_root_context(|| {
-                                    AssetCacher::try_get()
-                                        .map(|asset_cacher| asset_cacher.cached_size())
-                                        .unwrap_or_default()
+                                    self.plugins.send(
+                                        PluginEvent::AfterRender {
+                                            window: &app.window,
+                                            canvas: surface.canvas(),
+                                            font_collection: &self.font_collection,
+                                            tree: &app.tree,
+                                            animation_clock: &app.animation_clock,
+                                            metrics,
+                                        },
+                                        PluginHandle::new(&self.proxy),
+                                    );
+
+                                    for render_callback in app.render_callbacks.drain(..) {
+                                        render_callback(&mut *surface);
+                                    }
+
+                                    self.plugins.send(
+                                        PluginEvent::BeforePresenting {
+                                            window: &app.window,
+                                            font_collection: &self.font_collection,
+                                            tree: &app.tree,
+                                        },
+                                        PluginHandle::new(&self.proxy),
+                                    );
                                 });
-                                let metrics = Metrics::new(
-                                    &app.runner,
-                                    &app.tree,
-                                    cached_assets,
-                                    resource_cache,
-                                );
-
-                                self.plugins.send(
-                                    PluginEvent::AfterRender {
-                                        window: &app.window,
-                                        canvas: surface.canvas(),
-                                        font_collection: &self.font_collection,
-                                        tree: &app.tree,
-                                        animation_clock: &app.animation_clock,
-                                        metrics,
-                                    },
-                                    PluginHandle::new(&self.proxy),
-                                );
-
-                                for render_callback in app.render_callbacks.drain(..) {
-                                    render_callback(&mut *surface);
-                                }
-
-                                self.plugins.send(
-                                    PluginEvent::BeforePresenting {
-                                        window: &app.window,
-                                        font_collection: &self.font_collection,
-                                        tree: &app.tree,
-                                    },
-                                    PluginHandle::new(&self.proxy),
-                                );
-                            },
-                        );
                         if let Err(error) = present_result {
-                            tracing::warn!(
-                                "Graphics driver lost ({error:?}), rebuilding on the same window"
-                            );
+                            tracing::warn!("Graphics driver lost ({error:?}), rebuilding on the same window");
                             needs_recovery = true;
                         }
                         if app.driver.take_skipped_frame() {
@@ -1698,8 +1572,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             .last_gpu_cleanup
                             .is_none_or(|last| now.duration_since(last) >= GPU_DEFERRED_CLEANUP_INTERVAL)
                         {
-                            app.driver
-                                .perform_deferred_cleanup(Duration::from_secs(3));
+                            app.driver.perform_deferred_cleanup(Duration::from_secs(3));
                             app.last_gpu_cleanup = Some(now);
                         }
 
@@ -1729,21 +1602,13 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             AccessibilityTask::Init => {
                                 let title = app.window.title();
                                 let mut update = app.accessibility.init(&mut app.tree, &title);
-                                app.platform
-                                    .focused_accessibility_id
-                                    .set_if_modified(update.focus);
+                                app.platform.focused_accessibility_id.set_if_modified(update.focus);
                                 let node_id = app.accessibility.focused_node_id().unwrap();
                                 let layout_node = app.tree.layout.get(&node_id).unwrap();
-                                let focused_node = AccessibilityTree::create_node(
-                                    node_id,
-                                    layout_node,
-                                    &app.tree,
-                                    &title,
-                                );
+                                let focused_node =
+                                    AccessibilityTree::create_node(node_id, layout_node, &app.tree, &title);
                                 app.last_freya_ime_allowed = is_ime_role(focused_node.role());
-                                app.platform
-                                    .focused_accessibility_node
-                                    .set_if_modified(focused_node);
+                                app.platform.focused_accessibility_node.set_if_modified(focused_node);
 
                                 let area = layout_node.visible_area();
                                 app.last_freya_ime_area = Some((
@@ -1803,9 +1668,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
 
                 WindowEvent::MouseInput { state, button, .. } => {
                     app.mouse_state = state;
-                    app.platform
-                        .navigation_mode
-                        .set(NavigationMode::NotKeyboard);
+                    app.platform.navigation_mode.set(NavigationMode::NotKeyboard);
 
                     #[cfg(target_os = "linux")]
                     if state == ElementState::Released
@@ -1816,11 +1679,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         if let Some(x11_dnd) = &self.x11_dnd
                             && let Some(x11_win) = x11_window_id(&app.window)
                         {
-                            x11_dnd.finish_drag(
-                                x11_win,
-                                Some((app.position.x, app.position.y)),
-                                false,
-                            );
+                            x11_dnd.finish_drag(x11_win, Some((app.position.x, app.position.y)), false);
                         }
                     }
 
@@ -1837,9 +1696,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
 
                 WindowEvent::KeyboardInput {
-                    event,
-                    is_synthetic,
-                    ..
+                    event, is_synthetic, ..
                 } => {
                     // Ignore synthetic presses (e.g. Tab on alt-tab) but keep synthetic releases so keys don't get stuck.
                     if is_synthetic && event.state == ElementState::Pressed {
@@ -1869,8 +1726,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         }
                     }
 
-                    app.pressed_keys
-                        .retain(|(_, pressed_code)| *pressed_code != code);
+                    app.pressed_keys.retain(|(_, pressed_code)| *pressed_code != code);
                     if event.state.is_pressed() {
                         app.pressed_keys.push((key.clone(), code));
                     }
@@ -1949,13 +1805,9 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 }
 
                 WindowEvent::CursorLeft { .. } => {
-                    if std::mem::replace(&mut app.mouse_state, ElementState::Released)
-                        == ElementState::Released
-                    {
+                    if std::mem::replace(&mut app.mouse_state, ElementState::Released) == ElementState::Released {
                         app.cursor_in_window = false;
-                        app.queue_platform_events(vec![PlatformEvent::PointerExit {
-                            cursor: app.position,
-                        }]);
+                        app.queue_platform_events(vec![PlatformEvent::PointerExit { cursor: app.position }]);
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
@@ -1987,9 +1839,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                     phase: crate::dnd::ExternalDndPhase::Drop,
                                     logical_x: app.position.x / scale,
                                     logical_y: app.position.y / scale,
-                                    payload: crate::dnd::ExternalDndPayload::Files(
-                                        file_paths.clone(),
-                                    ),
+                                    payload: crate::dnd::ExternalDndPayload::Files(file_paths.clone()),
                                 },
                             },
                             PluginHandle::new(&self.proxy),
@@ -2044,9 +1894,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 phase: crate::dnd::ExternalDndPhase::Move,
                                 logical_x: app.position.x / scale,
                                 logical_y: app.position.y / scale,
-                                payload: crate::dnd::ExternalDndPayload::Files(vec![
-                                    file_path.clone(),
-                                ]),
+                                payload: crate::dnd::ExternalDndPayload::Files(vec![file_path.clone()]),
                             },
                         },
                         PluginHandle::new(&self.proxy),
@@ -2115,3 +1963,28 @@ fn subscribe_preferences(proxy: EventLoopProxy<NativeEvent>) {
     });
     std::mem::forget(subscription);
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_allocator() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    // SAFETY: `malloc_trim(0)` is a thread-safe glibc call returning free top-of-heap arena pages to the OS.
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn trim_allocator() {
+    unsafe extern "C" {
+        fn _heapmin() -> std::ffi::c_int;
+    }
+    // SAFETY: `_heapmin()` is a thread-safe CRT call releasing unused heap regions back to Windows.
+    unsafe {
+        let _ = _heapmin();
+    }
+}
+
+#[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "windows")))]
+fn trim_allocator() {}

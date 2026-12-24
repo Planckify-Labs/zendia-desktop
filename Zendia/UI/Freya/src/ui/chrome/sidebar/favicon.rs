@@ -20,10 +20,10 @@ use zendia_browser_core::onboarding::SITE_MARK;
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
-const FAVICON_CACHE_CAP: usize = 128;
+const FAVICON_CACHE_CAP: usize = 96;
 
 struct CachedFavicon {
-    rgba: Weak<[u8]>,
+    key: Weak<[u8]>,
     width: u32,
     height: u32,
     handle: ImageHandle,
@@ -33,15 +33,17 @@ thread_local! {
     static FAVICON_HANDLES: RefCell<Vec<CachedFavicon>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Turns a favicon into an image Freya can draw, caching the decoded `ImageHandle` per `Arc<[u8]>`
-/// so sidebar re-renders do not allocate new `SkImage` unique IDs and re-upload GPU textures.
+/// Turns a favicon into an image Freya can draw, caching the decoded `ImageHandle` per interned
+/// compressed payload `Arc<[u8]>` so identical site favicons share one decoded `SkImage` / GPU
+/// texture and offscreen or collapsed-folder tabs never inflate RGBA pixels until drawn.
 pub fn favicon_image_handle(favicon: &FaviconImage) -> Option<ImageHandle> {
+    let key_arc = favicon.compressed_arc();
     if let Some(hit) = FAVICON_HANDLES.with(|cache| {
         let mut cache = cache.borrow_mut();
         let pos = cache.iter().position(|entry| {
             entry.width == favicon.width
                 && entry.height == favicon.height
-                && entry.rgba.upgrade().is_some_and(|arc| Arc::ptr_eq(&arc, &favicon.rgba))
+                && entry.key.upgrade().is_some_and(|arc| Arc::ptr_eq(&arc, key_arc))
         })?;
         let entry = cache.remove(pos);
         let handle = entry.handle.clone();
@@ -51,7 +53,8 @@ pub fn favicon_image_handle(favicon: &FaviconImage) -> Option<ImageHandle> {
         return Some(hit);
     }
 
-    let bytes = Bytes::copy_from_slice(&favicon.rgba);
+    let rgba = favicon.decode_rgba()?;
+    let bytes = Bytes::from(rgba);
     let info = ImageInfo::new(
         ISize::new(favicon.width as i32, favicon.height as i32),
         ColorType::RGBA8888,
@@ -65,18 +68,34 @@ pub fn favicon_image_handle(favicon: &FaviconImage) -> Option<ImageHandle> {
 
     FAVICON_HANDLES.with(|cache| {
         let mut cache = cache.borrow_mut();
-        cache.retain(|entry| entry.rgba.strong_count() > 0);
+        cache.retain(|entry| entry.key.strong_count() > 0);
         if cache.len() >= FAVICON_CACHE_CAP {
             cache.remove(0);
         }
         cache.push(CachedFavicon {
-            rgba: Arc::downgrade(&favicon.rgba),
+            key: Arc::downgrade(key_arc),
             width: favicon.width,
             height: favicon.height,
             handle: handle.clone(),
         });
     });
     Some(handle)
+}
+
+/// Drops cached favicon GPU/raster handles whose owning tab favicons have been closed or replaced,
+/// and trims excess cold entries during idle memory reclamation.
+pub fn purge_dead_entries() {
+    FAVICON_HANDLES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|entry| entry.key.strong_count() > 0);
+        if cache.len() > 64 {
+            let excess = cache.len() - 64;
+            cache.drain(..excess);
+        }
+        if cache.capacity() > cache.len().saturating_mul(2).max(16) {
+            cache.shrink_to_fit();
+        }
+    });
 }
 
 /// The favicon of a tab the user unloaded, as Firefox's `.tab-icon-image[pending][discarded]`.

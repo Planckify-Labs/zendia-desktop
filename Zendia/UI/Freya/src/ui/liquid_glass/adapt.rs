@@ -34,8 +34,12 @@ use super::appearance::GlassAppearance;
 use super::spring::{EASE, EASE_IN_OUT, Transition, use_transition};
 use super::tokens::{GlassScheme, GlassTokens};
 
-/// The least time between two reads of one probe.
+/// The least time between two reads of one probe during continuous motion or page updates.
 pub const PROBE_INTERVAL: Duration = Duration::from_millis(80);
+/// Least interval between reads of a stationary glass panel during sparse wakeups (such as a blinking
+/// text caret or typing inside a fixed-size palette), avoiding both GPU readback stalls on keystrokes
+/// and doubled idle frame rates from catch-up frames.
+const STATIONARY_IDLE_REPROBE: Duration = Duration::from_millis(1200);
 
 /// Glass whose shorter side is at most this is small: it flips light and dark. Larger glass adapts without flipping.
 pub const SMALL_GLASS: f32 = 80.0;
@@ -92,12 +96,25 @@ pub fn lightness(r: u8, g: u8, b: u8) -> f32 {
 thread_local! {
     /// Counts the frames asked for to catch up. All windows are drawn on this thread.
     static CATCH_UPS: Cell<u64> = const { Cell::new(0) };
+    /// Reusable CPU staging buffer for `canvas.read_pixels()` so probes never allocate megabytes per read.
+    static READ_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Drops the reusable GPU readback scratch buffer when the window goes idle or loses focus.
+pub fn purge_caches() {
+    READ_SCRATCH.with(|buf| {
+        let mut buf = buf.borrow_mut();
+        buf.clear();
+        buf.shrink_to_fit();
+    });
 }
 
 #[derive(Default)]
 struct ProbeState {
     /// When it last read, and where (device px).
     read_at: Option<Instant>,
+    /// When this probe was last drawn (whether it read or deferred).
+    last_seen_at: Option<Instant>,
     read_where: Option<SkRect>,
     /// The catch-up it last read in.
     caught_up: u64,
@@ -113,18 +130,48 @@ struct ProbeState {
 impl ProbeState {
     /// Whether to read in the frame drawn at `now` with the glass at `device`.
     fn reads(&mut self, now: Instant, device: SkRect, catch_ups: u64) -> bool {
-        let due = self.read_at.is_none_or(|at| now.duration_since(at) >= PROBE_INTERVAL);
-        // Never bypass `PROBE_INTERVAL` during continuous motion/animations: doing so forces a
-        // synchronous GPU `read_pixels()` stall on every animation frame. Instead, schedule a
-        // catch-up read once `PROBE_INTERVAL` elapses (or when motion settles).
-        if !due && self.caught_up == catch_ups {
-            if self.unread_since.is_none() {
-                self.unread_since = Some(now);
-                self.wake();
+        let prev_seen = self.last_seen_at.replace(now);
+        let is_catch_up = self.caught_up != catch_ups;
+        if !is_catch_up {
+            // Frame 1 of newly mounted glass never stalls on a synchronous GPU readback (`paint_glass`
+            // only consumes probe readings on the next render anyway); defer to the quiet catch-up frame.
+            let Some(read_at) = self.read_at else {
+                if self.unread_since.is_none() {
+                    self.unread_since = Some(now);
+                    self.wake();
+                }
+                return false;
+            };
+            let stationary = self.read_where == Some(device);
+            let resuming_from_idle = prev_seen.is_none_or(|seen| now.duration_since(seen) >= PROBE_INTERVAL);
+            if resuming_from_idle {
+                if stationary {
+                    // Sparse wakeups on stationary glass (typing into a fixed-size palette or a blinking
+                    // caret) skip readback without spawning extra catch-up frames, and only re-check
+                    // in-place occasionally in case a slow timer changed the backdrop behind the panel.
+                    if now.duration_since(read_at) < STATIONARY_IDLE_REPROBE {
+                        return false;
+                    }
+                } else {
+                    // Glass moved or resized after a quiet pause (e.g. palette results grew on a keystroke):
+                    // defer the readback off the interactive frame onto the catch-up frame.
+                    if self.unread_since.is_none() {
+                        self.unread_since = Some(now);
+                        self.wake();
+                    }
+                    return false;
+                }
+            } else if now.duration_since(read_at) < PROBE_INTERVAL {
+                if self.unread_since.is_none() {
+                    self.unread_since = Some(now);
+                    self.wake();
+                }
+                return false;
             }
-            return false;
         }
-        self.read_at = Some(now);
+        // Anchor a catch-up read to the frame it caught up to so subsequent continuous animation frames
+        // stay in phase and avoid spawning extra catch-up timers.
+        self.read_at = Some(if is_catch_up { prev_seen.unwrap_or(now) } else { now });
         self.read_where = Some(device);
         self.caught_up = catch_ups;
         self.unread_since = None;
@@ -210,8 +257,10 @@ impl Future for Next<'_> {
     }
 }
 
-/// Each read waits for the GPU to finish what it was given, which takes longer than copying this many pixels.
-const MOST_PIXELS_AT_ONCE: usize = 1024 * 1024;
+/// Each read waits for the GPU to finish what it was given, which takes much longer than copying pixels.
+/// 4M pixels covers large overlays (such as the Library at 1600×1000..2560×1600) in a single GPU readback
+/// instead of falling back to up to 9 separate synchronous GPU pipeline flushes.
+const MOST_PIXELS_AT_ONCE: usize = 4 * 1024 * 1024;
 
 /// Rows of pixels across `device`, read from the canvas's surface: as many as one every 6px, from 3 to 9, each as wide
 /// as the glass (up to 1024 px, the rest skipped evenly).
@@ -232,13 +281,6 @@ fn rows_behind(canvas: &Canvas, device: SkRect, most_at_once: usize) -> Option<V
     let step = (width as usize).div_ceil(1024).max(1);
     let row_bytes = width as usize * 4;
     let at = |index: i32| (area.top + area.height() * (index as f32 + 0.5) / rows as f32).floor() as i32;
-    let read = |top: i32, height: i32| {
-        let info = ImageInfo::new(ISize::new(width, height), ColorType::RGBA8888, AlphaType::Premul, None);
-        let mut pixels = vec![0u8; row_bytes * height as usize];
-        canvas
-            .read_pixels(&info, &mut pixels, row_bytes, IPoint::new(left, top))
-            .then_some(pixels)
-    };
     let thin = |row: &[u8]| -> Vec<u8> {
         if step > 1 {
             row.as_chunks::<4>().0.iter().step_by(step).flatten().copied().collect()
@@ -248,12 +290,34 @@ fn rows_behind(canvas: &Canvas, device: SkRect, most_at_once: usize) -> Option<V
     };
 
     let (first, last) = (at(0), at(rows - 1));
-    if width as usize * (last - first + 1) as usize <= most_at_once {
-        let pixels = read(first, last - first + 1)?;
-        let row = |index| &pixels[(at(index) - first) as usize * row_bytes..][..row_bytes];
-        return Some((0..rows).map(|index| thin(row(index))).collect());
-    }
-    (0..rows).map(|index| Some(thin(&read(at(index), 1)?))).collect()
+    READ_SCRATCH.with(|scratch| {
+        let mut pixels = scratch.borrow_mut();
+        if width as usize * (last - first + 1) as usize <= most_at_once {
+            let height = last - first + 1;
+            let needed = row_bytes * height as usize;
+            if pixels.len() < needed {
+                pixels.resize(needed, 0);
+            }
+            let info = ImageInfo::new(ISize::new(width, height), ColorType::RGBA8888, AlphaType::Premul, None);
+            if !canvas.read_pixels(&info, &mut pixels[..needed], row_bytes, IPoint::new(left, first)) {
+                return None;
+            }
+            let row = |index| &pixels[(at(index) - first) as usize * row_bytes..][..row_bytes];
+            return Some((0..rows).map(|index| thin(row(index))).collect());
+        }
+        if pixels.len() < row_bytes {
+            pixels.resize(row_bytes, 0);
+        }
+        let info = ImageInfo::new(ISize::new(width, 1), ColorType::RGBA8888, AlphaType::Premul, None);
+        let mut out = Vec::with_capacity(rows as usize);
+        for index in 0..rows {
+            if !canvas.read_pixels(&info, &mut pixels[..row_bytes], row_bytes, IPoint::new(left, at(index))) {
+                return None;
+            }
+            out.push(thin(&pixels[..row_bytes]));
+        }
+        Some(out)
+    })
 }
 
 /// A probe and the reading it last gave, kept in the component; a task takes each new reading into state, and asks
@@ -512,6 +576,32 @@ mod tests {
         let found = Underneath::of_rows(&[row(&values)]).unwrap();
         assert!(found.busy > 0.9, "{found:?}");
         assert!(found.light > 0.8);
+    }
+
+    #[test]
+    fn stationary_caret_blinks_do_not_double_frame_rate() {
+        let start = Instant::now();
+        let rect = SkRect::from_wh(400.0, 200.0);
+        let mut probe = ProbeState::default();
+        // Frame 1 defers to catch-up, catch-up performs initial read at +80 ms.
+        assert!(!probe.reads(start, rect, 0));
+        assert!(probe.unread_since.is_some());
+        assert!(probe.reads(start + Duration::from_millis(80), rect, 1));
+        assert!(probe.unread_since.is_none());
+
+        // Subsequent 530 ms caret blinks never schedule catch-up frames and only re-read in-place >= 1200 ms.
+        let mut reads = 0usize;
+        for blink in 1..=6 {
+            let t = start + Duration::from_millis(80 + blink * 530);
+            if probe.reads(t, rect, 1) {
+                reads += 1;
+            }
+            assert!(
+                probe.unread_since.is_none(),
+                "caret blink {blink} must not schedule an extra catch-up frame"
+            );
+        }
+        assert!(reads <= 2, "expected <= 2 in-place reads over 6 blinks, got {reads}");
     }
 
     #[test]

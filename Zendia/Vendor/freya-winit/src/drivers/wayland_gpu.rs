@@ -1,26 +1,9 @@
-use std::{
-    os::fd::AsRawFd,
-    ptr,
-    sync::OnceLock,
-};
+use std::{os::fd::AsRawFd, ptr, sync::OnceLock};
 
-use raw_window_handle::{
-    HasDisplayHandle,
-    RawDisplayHandle,
-};
-use wayland_client::{
-    Connection,
-    Dispatch,
-    QueueHandle,
-    backend::Backend,
-    delegate_noop,
-    protocol::wl_registry,
-};
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use wayland_client::{Connection, Dispatch, QueueHandle, backend::Backend, delegate_noop, protocol::wl_registry};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_dmabuf_feedback_v1::{
-        self,
-        ZwpLinuxDmabufFeedbackV1,
-    },
+    zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 use winit::window::Window;
@@ -74,9 +57,7 @@ fn query_feedback(connection: &Connection) -> Option<WaylandGpuInfo> {
     let mut queue = connection.new_event_queue();
     let _registry = connection.display().get_registry(&queue.handle(), ());
     let mut state = WaylandFeedback::default();
-    let result = queue
-        .roundtrip(&mut state)
-        .and_then(|_| queue.roundtrip(&mut state));
+    let result = queue.roundtrip(&mut state).and_then(|_| queue.roundtrip(&mut state));
 
     if let Some(feedback) = state.feedback.take() {
         feedback.destroy();
@@ -210,8 +191,7 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for WaylandFeedback {
             zwp_linux_dmabuf_feedback_v1::Event::TrancheFormats { indices } => {
                 // Each entry in the format table is 16 bytes: u32 format, u32 padding, u64 modifier.
                 const ENTRY_SIZE: usize = 16;
-                let Some(table) = state.format_table.as_ref().map(MappedFormatTable::as_slice)
-                else {
+                let Some(table) = state.format_table.as_ref().map(MappedFormatTable::as_slice) else {
                     return;
                 };
                 for chunk in indices.chunks_exact(2) {
@@ -222,8 +202,7 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for WaylandFeedback {
                     };
                     let format = u32::from_ne_bytes([entry[0], entry[1], entry[2], entry[3]]);
                     let modifier = u64::from_ne_bytes([
-                        entry[8], entry[9], entry[10], entry[11], entry[12], entry[13], entry[14],
-                        entry[15],
+                        entry[8], entry[9], entry[10], entry[11], entry[12], entry[13], entry[14], entry[15],
                     ]);
                     if format == DRM_FORMAT_XRGB8888 || format == DRM_FORMAT_ARGB8888 {
                         state.tranche_modifiers.push(modifier);

@@ -430,7 +430,10 @@ impl StubBackend {
         if state.model.tab(tab_id).is_none() {
             return;
         }
-        state.model.tab_session_history.insert(tab_id, snapshot_hex);
+        state
+            .model
+            .tab_session_history
+            .insert(tab_id, crate::model::SessionHistoryBlob::from_hex(&snapshot_hex));
     }
 
     /// Requests closing `window_id` (or the invoking/focused window), running warnings BEFORE `beforeunload` preflight.
@@ -1005,7 +1008,7 @@ impl StubBackend {
             state.model.focused_window = Some(window.id);
             state.model.active_space = window.active_space;
             state.model.active_tab = active_tab;
-            let histories: Vec<(TabId, String)> = state
+            let histories: Vec<(TabId, crate::model::SessionHistoryBlob)> = state
                 .model
                 .tabs
                 .iter()
@@ -1016,7 +1019,7 @@ impl StubBackend {
                         .tab_session_history
                         .get(&t.id)
                         .cloned()
-                        .map(|hex| (t.id, hex))
+                        .map(|blob| (t.id, blob))
                 })
                 .collect();
             (
@@ -1029,8 +1032,8 @@ impl StubBackend {
         };
 
         if let Some(source) = tab_source {
-            for (tab_id, hex) in restored_histories {
-                source.set_restored_session_history_hex(tab_id, hex);
+            for (tab_id, blob) in restored_histories {
+                source.set_restored_session_history(tab_id, blob);
             }
         }
         self.bus.publish(Event::ClosedWindowsChanged {

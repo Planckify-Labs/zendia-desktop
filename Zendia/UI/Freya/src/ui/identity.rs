@@ -17,7 +17,9 @@ pub fn window_config(app: impl App + 'static) -> WindowConfig {
 }
 
 fn png_icon() -> freya::winit::window::Icon {
-    LaunchConfig::window_icon(include_bytes!("../../../../Base/res/brand/zendia-128.png"))
+    static ICON: std::sync::OnceLock<freya::winit::window::Icon> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| LaunchConfig::window_icon(include_bytes!("../../../../Base/res/brand/zendia-128.png")))
+        .clone()
 }
 
 #[cfg(not(windows))]

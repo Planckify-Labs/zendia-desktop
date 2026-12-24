@@ -19,6 +19,7 @@
 #include <AK/Utf16FlyString.h>
 #include <AK/Utf16String.h>
 #include <AK/Utf16StringBuilder.h>
+#include <AK/kmalloc.h>
 #include <LibCompositing/FontServiceClient.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Process.h>
@@ -186,6 +187,8 @@ void ConnectionFromClient::die()
 static void release_memory_of_this_thread()
 {
     Web::Fetch::Fetching::clear_http_memory_cache();
+    // Release per-thread Rust scratch pools before GC/allocator collection returns freed pages to the OS.
+    ak_release_idle_thread_memory();
     // NB: This comes last, so that what the steps before it let go of goes back to the system as well.
     GC::Heap::the().collect_garbage_and_return_memory_to_system();
 }

@@ -2,30 +2,16 @@ use std::num::NonZeroU32;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::time::Instant;
 
-use freya_engine::prelude::{
-    AlphaType,
-    ColorType,
-    ImageInfo,
-    Surface as SkiaSurface,
-};
+use freya_engine::prelude::{AlphaType, ColorType, ImageInfo, Surface as SkiaSurface};
 use raw_window_handle::{
-    DisplayHandle,
-    HandleError,
-    HasDisplayHandle,
-    HasWindowHandle,
-    RawDisplayHandle,
-    RawWindowHandle,
-    WindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle, WindowHandle,
 };
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use winit::{
     dpi::PhysicalSize,
     event_loop::ActiveEventLoop,
-    window::{
-        Window,
-        WindowAttributes,
-    },
+    window::{Window, WindowAttributes},
 };
 
 use crate::drivers::surface::wrap_software_pixels;
@@ -77,9 +63,7 @@ impl SoftwareDriver {
             .map_err(|err| format!("Could not create softbuffer surface: {err}"))?;
 
         let size = window.inner_size();
-        if let (Some(width), Some(height)) =
-            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        {
+        if let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
             surface
                 .resize(width, height)
                 .map_err(|err| format!("Could not size softbuffer surface: {err}"))?;
@@ -104,12 +88,7 @@ impl SoftwareDriver {
         crate::drivers::wait_for_display(window, &mut self.last_present);
     }
 
-    pub fn present(
-        &mut self,
-        size: PhysicalSize<u32>,
-        window: &Window,
-        render: impl FnOnce(&mut SkiaSurface),
-    ) {
+    pub fn present(&mut self, size: PhysicalSize<u32>, window: &Window, render: impl FnOnce(&mut SkiaSurface)) {
         self.present_frame(size, window, render);
 
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -117,15 +96,8 @@ impl SoftwareDriver {
     }
 
     /// Draw the frame and blit it, skipped whenever there is no surface to draw into.
-    fn present_frame(
-        &mut self,
-        size: PhysicalSize<u32>,
-        window: &Window,
-        render: impl FnOnce(&mut SkiaSurface),
-    ) {
-        let (Some(width), Some(height)) =
-            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        else {
+    fn present_frame(&mut self, size: PhysicalSize<u32>, window: &Window, render: impl FnOnce(&mut SkiaSurface)) {
+        let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return;
         };
 
@@ -146,9 +118,8 @@ impl SoftwareDriver {
         let row_bytes = width.get() as usize * 4;
         let pixels: &mut [u32] = &mut buffer;
         // SAFETY: u32 is 4-aligned and we own the buffer for the full borrow.
-        let bytes: &mut [u8] = unsafe {
-            std::slice::from_raw_parts_mut(pixels.as_mut_ptr() as *mut u8, pixels.len() * 4)
-        };
+        let bytes: &mut [u8] =
+            unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr() as *mut u8, pixels.len() * 4) };
 
         match wrap_software_pixels(&info, bytes, row_bytes) {
             Some(mut wrapped_surface) => render(&mut wrapped_surface),
@@ -165,9 +136,7 @@ impl SoftwareDriver {
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
-        let (Some(width), Some(height)) =
-            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        else {
+        let (Some(width), Some(height)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return;
         };
         if let Err(err) = self.surface.resize(width, height) {

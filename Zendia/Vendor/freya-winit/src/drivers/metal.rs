@@ -1,42 +1,19 @@
 use freya_engine::prelude::{
-    ColorType,
-    DirectContext,
-    Surface as SkiaSurface,
-    SurfaceOrigin,
-    backend_render_targets,
-    direct_contexts,
-    gpu::PurgeResourceOptions,
-    mtl,
+    ColorType, DirectContext, Surface as SkiaSurface, SurfaceOrigin, backend_render_targets, direct_contexts,
+    gpu::PurgeResourceOptions, mtl,
 };
-use objc2::{
-    rc::Retained,
-    runtime::ProtocolObject,
-};
+use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::NSView;
 use objc2_core_foundation::CGSize;
 use objc2_metal::{
-    MTLCommandBuffer,
-    MTLCommandQueue,
-    MTLCreateSystemDefaultDevice,
-    MTLDevice,
-    MTLDrawable,
-    MTLPixelFormat,
+    MTLCommandBuffer, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLPixelFormat,
 };
-use objc2_quartz_core::{
-    CAMetalDrawable,
-    CAMetalLayer,
-};
-use raw_window_handle::{
-    HasWindowHandle,
-    RawWindowHandle,
-};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::{
     dpi::PhysicalSize,
     event_loop::ActiveEventLoop,
-    window::{
-        Window,
-        WindowAttributes,
-    },
+    window::{Window, WindowAttributes},
 };
 
 use crate::drivers::surface::wrap_render_target;
@@ -83,15 +60,12 @@ impl MetalDriver {
                 layer.setOpaque(false);
             }
 
-            let raw_handle = window
-                .window_handle()
-                .expect("Could not get window handle")
-                .as_raw();
+            let raw_handle = window.window_handle().expect("Could not get window handle").as_raw();
 
             match raw_handle {
                 RawWindowHandle::AppKit(appkit) => {
-                    let view = unsafe { (appkit.ns_view.as_ptr() as *mut NSView).as_ref() }
-                        .expect("NSView pointer is null");
+                    let view =
+                        unsafe { (appkit.ns_view.as_ptr() as *mut NSView).as_ref() }.expect("NSView pointer is null");
 
                     view.setWantsLayer(true);
                     view.setLayer(Some(&layer));
@@ -102,9 +76,7 @@ impl MetalDriver {
             layer
         };
 
-        let command_queue = device
-            .newCommandQueue()
-            .expect("Could not create Metal command queue");
+        let command_queue = device.newCommandQueue().expect("Could not create Metal command queue");
 
         let backend = unsafe {
             mtl::BackendContext::new(
@@ -113,8 +85,7 @@ impl MetalDriver {
             )
         };
 
-        let mut gr_context =
-            direct_contexts::make_metal(&backend, None).expect("Could not create Metal context");
+        let mut gr_context = direct_contexts::make_metal(&backend, None).expect("Could not create Metal context");
 
         gr_context.set_resource_cache_limit(gpu_resource_cache_limit);
 
@@ -127,12 +98,7 @@ impl MetalDriver {
         (driver, window)
     }
 
-    pub fn present(
-        &mut self,
-        _size: PhysicalSize<u32>,
-        window: &Window,
-        render: impl FnOnce(&mut SkiaSurface),
-    ) {
+    pub fn present(&mut self, _size: PhysicalSize<u32>, window: &Window, render: impl FnOnce(&mut SkiaSurface)) {
         let Some(drawable) = self.metal_layer.nextDrawable() else {
             // No drawable available, skip this frame
             return;
@@ -143,11 +109,9 @@ impl MetalDriver {
             (size.width as i32, size.height as i32)
         };
 
-        let texture_info =
-            unsafe { mtl::TextureInfo::new(Retained::as_ptr(&drawable.texture()) as mtl::Handle) };
+        let texture_info = unsafe { mtl::TextureInfo::new(Retained::as_ptr(&drawable.texture()) as mtl::Handle) };
 
-        let backend_render_target =
-            backend_render_targets::make_mtl((drawable_width, drawable_height), &texture_info);
+        let backend_render_target = backend_render_targets::make_mtl((drawable_width, drawable_height), &texture_info);
 
         let mut surface = wrap_render_target(
             &mut self.gr_context,

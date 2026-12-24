@@ -6,6 +6,7 @@
 
 #include <AK/ByteBuffer.h>
 #include <AK/ByteString.h>
+#include <AK/NumericLimits.h>
 #include <AK/String.h>
 #include <AK/Time.h>
 #include <AK/Utf16String.h>
@@ -13,7 +14,9 @@
 #include <LibDatabase/Database.h>
 #include <LibDatabase/ResultRow.h>
 
+#include <mutex>
 #include <sqlite3.h>
+#include <thread>
 
 namespace Database {
 
@@ -78,6 +81,26 @@ ErrorOr<NonnullRefPtr<Database>> Database::create(ByteString const& directory, S
     return create(sql_database, options, database_path);
 }
 
+namespace {
+
+struct LiveDatabaseEntry {
+    Database* database { nullptr };
+    std::thread::id owner_thread;
+};
+
+struct LiveDatabaseRegistry {
+    std::mutex mutex;
+    Vector<LiveDatabaseEntry> entries;
+};
+
+LiveDatabaseRegistry& live_database_registry()
+{
+    static auto* s_registry = new LiveDatabaseRegistry();
+    return *s_registry;
+}
+
+}
+
 ErrorOr<NonnullRefPtr<Database>> Database::create(sqlite3* sql_database, Options options, Optional<LexicalPath> database_path)
 {
     auto database = TRY(adopt_nonnull_ref_or_enomem(new (nothrow) Database(sql_database, move(database_path))));
@@ -85,6 +108,12 @@ ErrorOr<NonnullRefPtr<Database>> Database::create(sqlite3* sql_database, Options
     options.journal_mode = TRY(database->set_journal_mode_pragma(options.journal_mode));
     TRY(database->set_synchronous_pragma(options.synchronous));
     TRY(database->set_foreign_keys_pragma(options.foreign_keys));
+    if (database->m_database_path.has_value()) {
+        // Cap SQLite's per-connection page cache at 1 MiB (down from the 2 MiB default) and keep large
+        // temporary B-trees out of resident memory across idle browsing sessions.
+        TRY(database->execute_raw("PRAGMA cache_size=-1024;"));
+        TRY(database->execute_raw("PRAGMA temp_store=FILE;"));
+    }
     database->m_options = options;
 
     return database;
@@ -95,14 +124,44 @@ Database::Database(sqlite3* database, Optional<LexicalPath> database_path)
     , m_database(database)
 {
     VERIFY(m_database);
+    auto& registry = live_database_registry();
+    std::lock_guard lock { registry.mutex };
+    registry.entries.append({ this, std::this_thread::get_id() });
 }
 
 Database::~Database()
 {
+    {
+        auto& registry = live_database_registry();
+        std::lock_guard lock { registry.mutex };
+        registry.entries.remove_first_matching([this](auto const& entry) { return entry.database == this; });
+    }
     for (auto& prepared : m_prepared_statements)
         sqlite3_finalize(prepared.statement);
 
     sqlite3_close(m_database);
+}
+
+void Database::release_memory()
+{
+    sqlite3_db_release_memory(m_database);
+}
+
+void Database::release_thread_memory()
+{
+    auto current_thread = std::this_thread::get_id();
+    Vector<Database*> thread_databases;
+    {
+        auto& registry = live_database_registry();
+        std::lock_guard lock { registry.mutex };
+        for (auto const& entry : registry.entries) {
+            if (entry.owner_thread == current_thread)
+                thread_databases.append(entry.database);
+        }
+    }
+    for (auto* database : thread_databases)
+        database->release_memory();
+    sqlite3_release_memory(NumericLimits<int>::max());
 }
 
 ErrorOr<StatementID> Database::prepare_statement(StringView statement)

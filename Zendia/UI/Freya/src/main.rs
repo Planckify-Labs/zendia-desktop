@@ -588,6 +588,8 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, info.clone(), &hub_extra_env)
         .map_err(|error| format!("{} could not be started: {error}", hub_path.display()))?;
     zendia::perf::mark("hub_spawned");
+    // Warm Fontconfig / DirectWrite and Windows ANGLE DLLs + D3D11 in parallel while Hub initializes.
+    freya_winit::prewarm_startup();
 
     let (sender, receiver) = async_channel::unbounded();
     let connection = HubConnection::new(socket, move |incoming| {

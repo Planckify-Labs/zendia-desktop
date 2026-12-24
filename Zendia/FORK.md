@@ -1065,13 +1065,45 @@ rendering fidelity:
   until immediately after `hub_initialize` replies to the UI, overlapping helper startup with UI window creation while
   skipping an unused `RequestServer` process on empty-tab launches; `RequestServerOptions` caps per-site
   `RequestServer` processes at `8` and lowers their idle timeout from `60 s` to `5 s`.
+- **Mimalloc OS page return, proactive memory pressure & TabDiscarder, PerSite isolation, and Hub SQLite trimming**:
+  disables eager segment/arena commit and enables abandoned-page purging in mimalloc on Linux and Windows, switches
+  `ak_kmalloc_collect()` to decommit (`MADV_DONTNEED` on Linux, `SetProcessWorkingSetSizeEx` on Windows) so explicit
+  reclaim drops RSS/PSS immediately, purges zygote temporary CSS parser allocations before `fork()`, releases Rust
+  per-thread pools on `WebContent::release_memory`, trims hidden tabs after `3 s` and shared renderers on tab close,
+  adds `MemoryPressure::Warning` at ≤15% available RAM on Linux and Windows, teaches `TabDiscarder` to trim hidden
+  renderers and discard old background tabs under warning/critical pressure (`5 min` / `1 min`), sets default
+  inactivity discard to `30 min` and `TabProcesses::PerSite`, caps disk SQLite page caches at `1 MiB` (`PRAGMA
+  cache_size=-1024; temp_store=FILE`), and schedules a debounced Hub SQLite + allocator trim after views or helpers
+  exit.
 
+- **Zero-copy Windows D3D12 -> ANGLE D3D11 backing stores**: extends `Gfx::SharedImage` with a `D3DSharedTextureHandle`
+  variant (`SharedImage.h`, `SharedImage.cpp`), exports `D3DSharedTexture` NT handles from
+  `Compositor/BackingStoreFactory.cpp` when `presents_from_cpu_memory` is false on DirectX, and adds optional LCD
+  text antialiasing props to `PaintingSurface::create_from_d3d_texture_also_drawn_from` so Windows frames stay in VRAM
+  from `ladybird-gpu` through `zendia.exe` ANGLE without GPU->CPU->GPU copies.
+
+- `AK/kmalloc.cpp`
+- `Libraries/LibCore/Platform/MemoryPressureLinux.cpp`
+- `Libraries/LibCore/Platform/MemoryPressureWindows.cpp`
+- `Libraries/LibDatabase/Database.cpp`
+- `Libraries/LibDatabase/Database.h`
 - `Libraries/LibGC/Heap.cpp`
+- `Libraries/LibGfx/SharedImage.cpp`
+- `Libraries/LibGfx/SharedImage.h`
+- `Libraries/LibGfx/SharedImageBuffer.cpp`
 - `Libraries/LibWeb/HTML/EventLoop/EventLoop.cpp`
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/ExtensionPopup.cpp`
 - `Libraries/LibWebView/Options.h`
 - `Libraries/LibWebView/ProcessManager.cpp`
+- `Libraries/LibWebView/Settings.h`
+- `Libraries/LibWebView/TabDiscarder.cpp`
+- `Libraries/LibWebView/WebContentClient.cpp`
+- `Libraries/LibWebView/WebContentClient.h`
+- `Services/Compositor/BackingStoreFactory.cpp`
+- `Services/Compositor/PaintingSurface.cpp`
+- `Services/Compositor/PaintingSurface.h`
 - `Services/Compositor/Rust/src/backing_stores.rs`
 - `Services/Compositor/Rust/src/presenting/layers.rs`
 - `Services/Compositor/Rust/src/presenting/mod.rs`
@@ -1080,3 +1112,13 @@ rendering fidelity:
 - `Services/Compositor/SkiaDirect3DMemoryAllocator.cpp`
 - `Services/Hub/Application.h`
 - `Services/Hub/Operations.cpp`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/main.cpp`
+
+### Coding agent rules and skills
+
+Project-level Antigravity coding-agent guardrails (`AGENTS.md`) and the Zendia build, cross-check, and `perf.py`
+verification runbook (`.agents/skills/zendia-perf-and-verify/SKILL.md`). Upstream has neither path.
+
+- `AGENTS.md`
+- `.agents/skills/zendia-perf-and-verify/SKILL.md`

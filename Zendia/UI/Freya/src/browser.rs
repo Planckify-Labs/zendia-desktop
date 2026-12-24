@@ -2193,6 +2193,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             tracker.release_all_pressed_buttons();
         }
         stub_core.on_window_blur_for_fullscreen();
+        crate::ui::liquid_glass::purge_caches();
+        crate::ui::chrome::sidebar::favicon::purge_dead_entries();
+        crate::runtime::trim_process_memory();
     }
     prev_app_focused.set_if_modified(app_focused_now);
 

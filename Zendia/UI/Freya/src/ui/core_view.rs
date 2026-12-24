@@ -113,7 +113,11 @@ pub fn use_provide_core_with_observer(
     core: Arc<dyn BrowserCore>,
     mut on_event: impl FnMut(&Event) + 'static,
 ) -> CoreView {
-    let mut model = use_state(|| core.model());
+    let mut model = use_state(|| {
+        let mut m = core.model();
+        m.tab_session_history.clear();
+        m
+    });
     let window = use_hook(|| model.peek().focused_window());
 
     use_hook({
@@ -134,7 +138,9 @@ pub fn use_provide_core_with_observer(
                             }
                         }
                         Event::ModelReplaced => {
-                            model.set(core.model());
+                            let mut m = core.model();
+                            m.tab_session_history.clear();
+                            model.set(m);
                         }
                         _ => {
                             writable.write_if(|mut m| m.apply_event(&event));

@@ -225,6 +225,7 @@ public:
     void when_extension_popup_state_changes_for_testing(ViewImplementation const& owner_view, String state, Function<void(String)>);
     void extension_popup_state_may_have_changed(u64 owner_view_id);
     void view_will_be_destroyed(u64 view_id);
+    void schedule_idle_memory_trim();
     JsonValue const& site_compatibility_data() const { return m_site_compatibility_data; }
     bool blocks_pop_ups() const { return m_blocks_pop_ups; }
     ErrorOr<void> reload_site_compatibility_data();
@@ -898,6 +899,7 @@ private:
     Optional<Core::AnonymousBuffer> m_content_blocker_list_buffer;
     RefPtr<Core::Timer> m_content_blocker_list_update_timer;
     RefPtr<Core::Timer> m_deferred_content_blocker_update_timer;
+    RefPtr<Core::Timer> m_idle_memory_trim_timer;
     ByteString m_instance_data_directory;
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     OwnPtr<UpdateChecker> m_update_checker;

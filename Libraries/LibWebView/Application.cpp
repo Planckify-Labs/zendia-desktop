@@ -16,6 +16,7 @@
 #include <AK/StringBuilder.h>
 #include <AK/TemporaryChange.h>
 #include <AK/Time.h>
+#include <AK/kmalloc.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/Directory.h>
@@ -4281,11 +4282,26 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
         VERIFY_NOT_REACHED();
     }
 
+    schedule_idle_memory_trim();
+
     if (report_name.is_empty())
         return;
 
     // A report waits until it is answered, on a tab's crash screen or in the list of reports.
     CrashReportOutbox::the().reports_changed();
+}
+
+void Application::schedule_idle_memory_trim()
+{
+    if (!m_event_loop || m_event_loop->was_exit_requested())
+        return;
+    if (!m_idle_memory_trim_timer) {
+        m_idle_memory_trim_timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(2), [] {
+            Database::Database::release_thread_memory();
+            ak_kmalloc_collect();
+        });
+    }
+    m_idle_memory_trim_timer->restart();
 }
 
 static bool download_path_is_available(LexicalPath const& path)

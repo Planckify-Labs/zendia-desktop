@@ -77,6 +77,9 @@ pub struct VerticalTabRow {
     pub floating: bool,
     pub indent: f32,
     pub drop_target: TabMoveTarget,
+    /// Plays the 120 ms tab-open entrance animation on mount (`true` for newly opened tabs, `false` when mounting
+    /// restored tabs or virtualized rows scrolled back into view).
+    pub animate_enter: bool,
     key: DiffKey,
 }
 
@@ -96,12 +99,18 @@ impl VerticalTabRow {
             floating: false,
             indent,
             drop_target,
+            animate_enter: true,
             key,
         }
     }
 
     pub fn floating(mut self, floating: bool) -> Self {
         self.floating = floating;
+        self
+    }
+
+    pub fn animate_enter(mut self, animate: bool) -> Self {
+        self.animate_enter = animate;
         self
     }
 }
@@ -147,8 +156,13 @@ impl Component for VerticalTabRow {
 
         // TAB-05: 120ms tab entrance animation (opacity 0->1, scale 0.95->1) + :active 0.98 press feedback.
         let feedback = use_interactive_feedback(!is_renaming);
-        let enter_anim = use_animation(|conf| {
-            conf.on_creation(OnCreation::Run);
+        let animate_enter = self.animate_enter;
+        let enter_anim = use_animation(move |conf| {
+            conf.on_creation(if animate_enter {
+                OnCreation::Run
+            } else {
+                OnCreation::Finish
+            });
             (
                 AnimNum::new(0.0, 1.0)
                     .duration(motion::TAB_OPEN)

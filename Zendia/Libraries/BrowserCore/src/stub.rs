@@ -166,8 +166,8 @@ struct StubState {
     pending_region_target: crate::region::RegionCaptureTarget,
     live_mode: bool,
     last_session: Option<crate::session::SessionSnapshot>,
-    /// The previous run's session file, for `session.restore` when the start didn't restore it.
-    last_session_file: Option<crate::session_store::SessionFile>,
+    /// The previous run's session file, deflate-compressed JSON for `session.restore` when the start didn't restore it.
+    last_session_file: Option<Vec<u8>>,
     session_restored: bool,
     is_private: bool,
     user_customized_compact: bool,
@@ -354,6 +354,15 @@ impl StubState {
 }
 
 impl StubBackend {
+    /// Allocates a guaranteed-unique `TabId` for a tab that does not yet have a Hub view
+    /// (such as a lazy empty `about:newtab` tab).
+    pub fn allocate_lazy_tab_id(&self) -> TabId {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .alloc_unloaded_tab_id()
+    }
+
     /// Returns `TabId(view_id)` when it does not collide with any existing or unloaded tab, otherwise allocates a
     /// guaranteed-unique id above `RESTORED_TAB_IDS`.
     pub fn allocate_tab_id_for_view(&self, view_id: u64) -> TabId {
@@ -632,7 +641,7 @@ impl StubBackend {
             state.next_folder_id = next_folder;
             state.next_split_id = next_split;
             state.session_restored = true;
-            let histories: Vec<(TabId, String)> = state
+            let histories: Vec<(TabId, crate::model::SessionHistoryBlob)> = state
                 .model
                 .tab_session_history
                 .iter()
@@ -642,8 +651,8 @@ impl StubBackend {
             (summary, histories, extra_windows)
         };
         if let Some(source) = self.current_tab_source() {
-            for (tab_id, hex) in restored_histories {
-                source.set_restored_session_history_hex(tab_id, hex);
+            for (tab_id, blob) in restored_histories {
+                source.set_restored_session_history(tab_id, blob);
             }
         }
         for window in extra_windows {
@@ -653,12 +662,19 @@ impl StubBackend {
         summary
     }
 
-    /// Keeps the previous run's session for `session.restore` (the start didn't restore it).
+    /// Keeps the previous run's session (deflate-compressed) for `session.restore` when startup did not restore it.
     pub fn set_last_session_file(&self, file: Option<crate::session_store::SessionFile>) {
+        use std::io::Write as _;
+        let compressed = file.and_then(|session| {
+            let json = serde_json::to_vec(&session).ok()?;
+            let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            enc.write_all(&json).ok()?;
+            enc.finish().ok()
+        });
         self.state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .last_session_file = file;
+            .last_session_file = compressed;
     }
 
     /// The session as it stands, for writing to the profile.

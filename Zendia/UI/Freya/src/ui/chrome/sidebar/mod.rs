@@ -36,7 +36,9 @@ use crate::ui::chrome::layout::{
 };
 use crate::ui::chrome::menus::{open_sidebar_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::essentials::EssentialsGrid;
-use crate::ui::chrome::sidebar::folder::{FolderGroup, build_folder_tree, folder_tree_row_offsets};
+use crate::ui::chrome::sidebar::folder::{
+    FolderGroup, SidebarViewport, build_folder_tree, folder_node_height, folder_tree_row_offsets, virtual_spacer_height,
+};
 use crate::ui::chrome::sidebar::media_controls::SidebarMediaControls;
 use crate::ui::chrome::sidebar::notification::SidebarNotificationCard;
 use crate::ui::chrome::sidebar::pinned_separator::PinnedSeparator;
@@ -60,6 +62,8 @@ use crate::ui::spaces::{
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::ToolbarItem;
@@ -300,6 +304,13 @@ impl Component for SidebarFrame {
         // Where the `»` menu and its button are, as `(x, y, width, height)`.
         let mut top_overflow_area = use_state(|| (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32));
         let mut top_overflow_button_area = use_state(|| (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32));
+        // Tracks tabs already present in this sidebar so restored tabs and virtualized rows scrolling
+        // back into view do not replay the 120 ms new-tab entrance animation.
+        let seen_tabs = use_hook(|| {
+            std::rc::Rc::new(std::cell::RefCell::new(
+                None::<(Option<zendia_browser_core::model::SpaceId>, HashSet<TabId>)>,
+            ))
+        });
         let top_overflow_fb = use_interactive_feedback(true);
         let top_overflow_fb_liquid = use_liquid_press(true);
         let overflow_btn_feedback = use_interactive_feedback(true);
@@ -681,8 +692,76 @@ impl Component for SidebarFrame {
             has_pinned_tabs: !pinned_tabs.is_empty() || !folder_tree.is_empty(),
         };
 
-        // XSB-02 & VIM-EX-05: Compute row Y-spans inside the vertical ScrollView so switching tabs and moving the
-        // Explorer focus cursor both keep their target row scrolled into view.
+        // XSB-02 & VIM-EX-05: Compute row Y-spans inside the vertical ScrollView so switching tabs, moving the
+        // Explorer focus cursor, and viewport virtualization all share exact row coordinates.
+        let (_, scroll_y_i32): (i32, i32) = tab_scroll.into();
+        let scroll_top = (-scroll_y_i32 as f32).max(0.0);
+        let viewport_h = (*tab_viewport_h.read()).max(120.0);
+        let list_viewport = SidebarViewport::quantized(scroll_top, viewport_h);
+
+        let newly_opened_tabs: Option<Arc<HashSet<TabId>>> = {
+            let mut current_ids = HashSet::with_capacity(pinned_tabs.len() + normal_tabs.len());
+            for tab in &pinned_tabs {
+                current_ids.insert(tab.id);
+            }
+            for node in &folder_tree {
+                node.collect_tab_ids(&mut current_ids);
+            }
+            for tab in &normal_tabs {
+                current_ids.insert(tab.id);
+            }
+            let mut seen_guard = seen_tabs.borrow_mut();
+            let newly = match seen_guard.as_ref() {
+                Some((prev_space, prev_ids)) if *prev_space == active_space_id => {
+                    let diff: HashSet<TabId> = current_ids.difference(prev_ids).copied().collect();
+                    // Only animate genuine single/small tab opens, not bulk session restores or imports.
+                    if !diff.is_empty() && diff.len() <= 4 {
+                        Some(Arc::new(diff))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            *seen_guard = Some((active_space_id, current_ids));
+            newly
+        };
+
+        let (
+            pinned_dragged_tab,
+            pinned_renaming_tab,
+            pinned_dragging_folder,
+            pinned_renaming_folder,
+            pinned_flyout_folder,
+            pinned_searching_folder,
+        ) = match sidebar_state {
+            Some(state) => {
+                let drag_tab = state
+                    .drag_state
+                    .read()
+                    .as_ref()
+                    .filter(|d| !d.is_preview)
+                    .map(|d| d.tab_id);
+                let rename_tab = *state.renaming_tab.read();
+                let drag_folder = state.dragging_folder.read().as_ref().map(|d| d.folder_id);
+                let rename_folder = *state.renaming_folder.read();
+                let flyout_folder = match *state.flyout.read() {
+                    Some(state::SidebarFlyout::Folder(id)) => Some(id),
+                    _ => None,
+                };
+                let search_folder = *state.folder_search.read();
+                (
+                    drag_tab,
+                    rename_tab,
+                    drag_folder,
+                    rename_folder,
+                    flyout_folder,
+                    search_folder,
+                )
+            }
+            None => (None, None, None, None, None, None),
+        };
+
         let show_new_tab_row = settings.show_new_tab_on_tab_list;
         let new_tab_on_top = settings.new_tab_button_top;
         let row_step = TAB_ROW_HEIGHT + TAB_ROW_GAP;
@@ -692,6 +771,8 @@ impl Component for SidebarFrame {
         let mut active_tab_y: Option<f32> = None;
         let mut explorer_focus_y: Option<f32> = None;
         let mut scroll_target_ys: Vec<(FocusTarget, f32)> = Vec::new();
+        let pinned_section_start_y = cursor_y;
+        let mut folder_section_start_y = cursor_y;
 
         if !pinned_collapsed_for_space {
             for tab in &pinned_tabs {
@@ -705,8 +786,16 @@ impl Component for SidebarFrame {
                 }
                 cursor_y += row_step;
             }
+            folder_section_start_y = cursor_y;
             let mut folder_rows_y = Vec::new();
-            folder_tree_row_offsets(&folder_tree, active_tab_id, &mut cursor_y, &mut folder_rows_y);
+            folder_tree_row_offsets(
+                &folder_tree,
+                active_tab_id,
+                is_collapsed_visual,
+                floating_collapsed,
+                &mut cursor_y,
+                &mut folder_rows_y,
+            );
             for (target, y) in folder_rows_y {
                 if let FocusTarget::Tab(tab_id) = target
                     && active_tab_id == Some(tab_id)
@@ -719,12 +808,14 @@ impl Component for SidebarFrame {
                 scroll_target_ys.push((target, y));
             }
         }
-        cursor_y += 24.0; // PinnedSeparator
+        let has_normal_tabs = !normal_tabs.is_empty();
+        if has_normal_tabs {
+            cursor_y += if is_collapsed_visual { 14.0 } else { 22.0 } + TAB_ROW_GAP;
+        }
         if show_new_tab_row && new_tab_on_top {
             cursor_y += row_step;
         }
 
-        let has_normal_tabs = !normal_tabs.is_empty();
         let pinned_count = pinned_tabs.len();
         let normal_count = normal_tabs.len();
         let active_tab_favicon = active_tab_id.and_then(|aid| {
@@ -737,37 +828,105 @@ impl Component for SidebarFrame {
         let pinned_rows: Vec<Element> = if pinned_collapsed_for_space {
             Vec::new()
         } else {
-            pinned_tabs
-                .into_iter()
-                .enumerate()
-                .map(|(idx, tab)| {
-                    VerticalTabRow::new(
-                        tab.clone(),
-                        active_tab_id == Some(tab.id),
-                        is_collapsed_visual,
-                        0.0,
-                        TabMoveTarget::Pinned {
-                            space_id: active_space_id,
-                            index: idx,
-                        },
-                    )
-                    .floating(floating_collapsed)
-                    .into_element()
-                })
-                .collect()
+            let mut rows = Vec::new();
+            let mut y = pinned_section_start_y;
+            let mut skipped_count = 0usize;
+            let mut skipped_sum = 0.0f32;
+            let mut skip_run = 0usize;
+            let flush = |rows: &mut Vec<Element>, count: &mut usize, sum: &mut f32, run: &mut usize| {
+                if *count > 0 {
+                    rows.push(
+                        rect()
+                            .key(("virt-pinned", *run))
+                            .width(Size::fill())
+                            .height(Size::px(virtual_spacer_height(*sum, *count)))
+                            .interactive(Interactive::No)
+                            .into_element(),
+                    );
+                    *count = 0;
+                    *sum = 0.0;
+                    *run += 1;
+                }
+            };
+            for (idx, tab) in pinned_tabs.into_iter().enumerate() {
+                let must_mount = pinned_dragged_tab == Some(tab.id) || pinned_renaming_tab == Some(tab.id);
+                if must_mount || list_viewport.intersects(y, TAB_ROW_HEIGHT) {
+                    flush(&mut rows, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+                    let animate_enter = newly_opened_tabs.as_ref().is_some_and(|set| set.contains(&tab.id));
+                    rows.push(
+                        VerticalTabRow::new(
+                            tab.clone(),
+                            active_tab_id == Some(tab.id),
+                            is_collapsed_visual,
+                            0.0,
+                            TabMoveTarget::Pinned {
+                                space_id: active_space_id,
+                                index: idx,
+                            },
+                        )
+                        .floating(floating_collapsed)
+                        .animate_enter(animate_enter)
+                        .into_element(),
+                    );
+                } else {
+                    skipped_count += 1;
+                    skipped_sum += TAB_ROW_HEIGHT;
+                }
+                y += row_step;
+            }
+            flush(&mut rows, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+            rows
         };
 
         let folder_rows: Vec<Element> = if pinned_collapsed_for_space {
             Vec::new()
         } else {
-            folder_tree
-                .into_iter()
-                .map(|node| {
-                    FolderGroup::new(node, active_tab_id, is_collapsed_visual)
-                        .floating(floating_collapsed)
-                        .into_element()
-                })
-                .collect()
+            let mut rows = Vec::new();
+            let mut y = folder_section_start_y;
+            let mut skipped_count = 0usize;
+            let mut skipped_sum = 0.0f32;
+            let mut skip_run = 0usize;
+            let flush = |rows: &mut Vec<Element>, count: &mut usize, sum: &mut f32, run: &mut usize| {
+                if *count > 0 {
+                    rows.push(
+                        rect()
+                            .key(("virt-folder", *run))
+                            .width(Size::fill())
+                            .height(Size::px(virtual_spacer_height(*sum, *count)))
+                            .interactive(Interactive::No)
+                            .into_element(),
+                    );
+                    *count = 0;
+                    *sum = 0.0;
+                    *run += 1;
+                }
+            };
+            for node in folder_tree {
+                let fh = folder_node_height(&node, active_tab_id, is_collapsed_visual, floating_collapsed, 0);
+                let must_mount = pinned_dragging_folder.is_some_and(|id| node.contains_folder(id))
+                    || pinned_renaming_folder.is_some_and(|id| node.contains_folder(id))
+                    || pinned_flyout_folder.is_some_and(|id| node.contains_folder(id))
+                    || pinned_searching_folder.is_some_and(|id| node.contains_folder(id))
+                    || pinned_dragged_tab.is_some_and(|id| node.contains_tab(id))
+                    || pinned_renaming_tab.is_some_and(|id| node.contains_tab(id));
+                if must_mount || list_viewport.intersects(y, fh) {
+                    flush(&mut rows, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+                    let child_vp = (!node.folder.collapsed).then_some(list_viewport);
+                    rows.push(
+                        FolderGroup::new(node, active_tab_id, is_collapsed_visual)
+                            .floating(floating_collapsed)
+                            .viewport(if child_vp.is_some() { y } else { 0.0 }, child_vp)
+                            .newly_opened_tabs(newly_opened_tabs.clone())
+                            .into_element(),
+                    );
+                } else {
+                    skipped_count += 1;
+                    skipped_sum += fh;
+                }
+                y += fh + TAB_ROW_GAP;
+            }
+            flush(&mut rows, &mut skipped_count, &mut skipped_sum, &mut skip_run);
+            rows
         };
 
         let separator = PinnedSeparator {
@@ -788,6 +947,24 @@ impl Component for SidebarFrame {
         // A split group draws as one row where its first tab sits; its other tabs are left out of the list.
         let mut drawn_groups = Vec::new();
         let mut normal_rows = Vec::new();
+        let mut normal_skipped_count = 0usize;
+        let mut normal_skipped_sum = 0.0f32;
+        let mut normal_skip_run = 0usize;
+        let flush_normal = |rows: &mut Vec<Element>, count: &mut usize, sum: &mut f32, run: &mut usize| {
+            if *count > 0 {
+                rows.push(
+                    rect()
+                        .key(("virt-normal", *run))
+                        .width(Size::fill())
+                        .height(Size::px(virtual_spacer_height(*sum, *count)))
+                        .interactive(Interactive::No)
+                        .into_element(),
+                );
+                *count = 0;
+                *sum = 0.0;
+                *run += 1;
+            }
+        };
         for (idx, tab) in normal_tabs.iter().enumerate() {
             if let Some(group) = split_groups.iter().find(|group| group.tab_ids.contains(&tab.id)) {
                 if drawn_groups.contains(&group.id) {
@@ -803,6 +980,12 @@ impl Component for SidebarFrame {
                     explorer_focus_y = Some(cursor_y);
                 }
                 cursor_y += row_step;
+                flush_normal(
+                    &mut normal_rows,
+                    &mut normal_skipped_count,
+                    &mut normal_skipped_sum,
+                    &mut normal_skip_run,
+                );
                 let tabs = group
                     .tab_ids
                     .iter()
@@ -821,35 +1004,54 @@ impl Component for SidebarFrame {
                 continue;
             }
             let n_target = FocusTarget::Tab(tab.id);
-            scroll_target_ys.push((n_target.clone(), cursor_y));
+            let row_y = cursor_y;
+            scroll_target_ys.push((n_target.clone(), row_y));
             if active_tab_id == Some(tab.id) {
-                active_tab_y = Some(cursor_y);
+                active_tab_y = Some(row_y);
             }
             if explorer_cursor.as_ref() == Some(&n_target) {
-                explorer_focus_y = Some(cursor_y);
+                explorer_focus_y = Some(row_y);
             }
             cursor_y += row_step;
-            normal_rows.push(
-                VerticalTabRow::new(
-                    tab.clone(),
-                    active_tab_id == Some(tab.id),
-                    is_collapsed_visual,
-                    0.0,
-                    TabMoveTarget::Normal {
-                        space_id: active_space_id,
-                        index: idx,
-                    },
-                )
-                .floating(floating_collapsed)
-                .into_element(),
-            );
+            let must_mount = pinned_dragged_tab == Some(tab.id) || pinned_renaming_tab == Some(tab.id);
+            if must_mount || list_viewport.intersects(row_y, TAB_ROW_HEIGHT) {
+                flush_normal(
+                    &mut normal_rows,
+                    &mut normal_skipped_count,
+                    &mut normal_skipped_sum,
+                    &mut normal_skip_run,
+                );
+                let animate_enter = newly_opened_tabs.as_ref().is_some_and(|set| set.contains(&tab.id));
+                normal_rows.push(
+                    VerticalTabRow::new(
+                        tab.clone(),
+                        active_tab_id == Some(tab.id),
+                        is_collapsed_visual,
+                        0.0,
+                        TabMoveTarget::Normal {
+                            space_id: active_space_id,
+                            index: idx,
+                        },
+                    )
+                    .floating(floating_collapsed)
+                    .animate_enter(animate_enter)
+                    .into_element(),
+                );
+            } else {
+                normal_skipped_count += 1;
+                normal_skipped_sum += TAB_ROW_HEIGHT;
+            }
         }
+        flush_normal(
+            &mut normal_rows,
+            &mut normal_skipped_count,
+            &mut normal_skipped_sum,
+            &mut normal_skip_run,
+        );
         if show_new_tab_row && !new_tab_on_top {
             cursor_y += row_step;
         }
         let total_tab_content_h = cursor_y + 6.0;
-
-        let viewport_h = (*tab_viewport_h.peek()).max(120.0);
         // Scrolls once this render is laid out, so a row that just moved or appeared is where it will stay. The sum of
         // row heights above stands in for a row that reports no place.
         let edge = if is_collapsed_visual { 0.0 } else { SOFT_EDGE };
@@ -1227,24 +1429,18 @@ impl Component for SidebarFrame {
             }
         };
 
-        // SPC-05: Show floating "Scroll to active tab" pill when the active tab is scrolled out of view.
-        let (_, scroll_y_i32): (i32, i32) = tab_scroll.into();
-        let scroll_top = (-scroll_y_i32 as f32).max(0.0);
-
-        // EXP-06 & EXP-15: Report measured visible row capacity and visible target slice to BrowserCore.
+        // EXP-06 & EXP-15: Report measured visible row capacity and visible target slice to BrowserCore (O(N) lookup).
         {
             let visible_rows = ((viewport_h / row_step).floor() as usize).max(1);
+            let target_y_map: HashMap<&FocusTarget, f32> = scroll_target_ys.iter().map(|(t, y)| (t, *y)).collect();
             let mut first_vis = None;
             let mut last_vis = None;
             for (idx, target) in explorer_targets_list.iter().enumerate() {
                 let is_vis = match target {
                     FocusTarget::EssentialsButton | FocusTarget::Essential(_) => true,
-                    _ => scroll_target_ys
-                        .iter()
-                        .find(|(t, _)| t == target)
-                        .is_some_and(|(_, y)| {
-                            *y + TAB_ROW_HEIGHT > scroll_top + 2.0 && *y < scroll_top + viewport_h - 2.0
-                        }),
+                    _ => target_y_map
+                        .get(target)
+                        .is_some_and(|y| *y + TAB_ROW_HEIGHT > scroll_top + 2.0 && *y < scroll_top + viewport_h - 2.0),
                 };
                 if is_vis {
                     if first_vis.is_none() {

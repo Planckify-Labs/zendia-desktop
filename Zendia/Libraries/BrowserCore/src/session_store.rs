@@ -12,8 +12,9 @@
 //! private tabs are never written.
 
 use crate::model::{
-    BrowserModel, Essential, FaviconImage, Folder, FolderId, HistoryEntry, HistoryEntryId, PinnedTab, Space,
-    SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId, Tab, TabId, TabKind, Window, WindowId,
+    BrowserModel, Essential, FaviconImage, Folder, FolderId, HistoryEntry, HistoryEntryId, MAX_FAVICON_SIDE, PinnedTab,
+    SessionHistoryBlob, Space, SpaceGradient, SpaceId, SplitDirection, SplitGroup, SplitGroupId, Tab, TabId, TabKind,
+    Window, WindowId,
 };
 use crate::space_appearance::SpaceAppearance;
 use crate::windows::{ClosedWindowEntry, WindowKind};
@@ -246,89 +247,46 @@ fn build_tab_record(
         pinned_url: model.pinned_urls.get(&tab.id).cloned(),
         muted: tab.is_muted,
         unloaded: model.unloaded_tabs.contains(&tab.id),
-        history_snapshot: model.tab_session_history.get(&tab.id).cloned(),
+        history_snapshot: model.tab_session_history.get(&tab.id).map(SessionHistoryBlob::to_hex),
         favicon: tab.favicon_image.as_ref().and_then(encode_favicon),
     }
 }
 
 /// The largest side a favicon is kept at in the session: the sidebar draws it at 16 to 18 px, 36 at twice the scale.
-const SESSION_FAVICON_MAX_SIDE: u32 = 64;
+const SESSION_FAVICON_MAX_SIDE: u32 = MAX_FAVICON_SIDE;
 
 /// A favicon as [`TabRecord::favicon`] keeps it, shrunk to [`SESSION_FAVICON_MAX_SIDE`] if larger.
+/// Favicons already within the size cap reuse their stored deflate bytes without recompressing.
 fn encode_favicon(image: &FaviconImage) -> Option<String> {
     use base64::Engine as _;
-    use std::io::Write as _;
-    let (width, height, rgba) = shrink_favicon(image);
-    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(&rgba).ok()?;
-    let packed = encoder.finish().ok()?;
+    if image.width <= SESSION_FAVICON_MAX_SIDE && image.height <= SESSION_FAVICON_MAX_SIDE {
+        return Some(format!(
+            "{}x{}:{}",
+            image.width,
+            image.height,
+            base64::engine::general_purpose::STANDARD.encode(image.deflated_bytes())
+        ));
+    }
+    let rgba = image.decode_rgba()?;
+    let shrunk = FaviconImage::new_capped(image.width, image.height, rgba, SESSION_FAVICON_MAX_SIDE)?;
     Some(format!(
-        "{width}x{height}:{}",
-        base64::engine::general_purpose::STANDARD.encode(packed)
+        "{}x{}:{}",
+        shrunk.width,
+        shrunk.height,
+        base64::engine::general_purpose::STANDARD.encode(shrunk.deflated_bytes())
     ))
 }
 
 fn decode_favicon(text: &str) -> Option<FaviconImage> {
     use base64::Engine as _;
-    use std::io::Read as _;
     let (size, data) = text.split_once(':')?;
     let (width, height) = size.split_once('x')?;
     let (width, height): (u32, u32) = (width.parse().ok()?, height.parse().ok()?);
-    if width > SESSION_FAVICON_MAX_SIDE || height > SESSION_FAVICON_MAX_SIDE {
+    if width == 0 || height == 0 || width > SESSION_FAVICON_MAX_SIDE || height > SESSION_FAVICON_MAX_SIDE {
         return None;
     }
     let packed = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
-    let mut rgba = Vec::new();
-    let limit = u64::from(width) * u64::from(height) * 4 + 1;
-    flate2::read::DeflateDecoder::new(packed.as_slice())
-        .take(limit)
-        .read_to_end(&mut rgba)
-        .ok()?;
-    FaviconImage::new(width, height, rgba)
-}
-
-/// Averages the favicon down so neither side passes [`SESSION_FAVICON_MAX_SIDE`], keeping its shape.
-fn shrink_favicon(image: &FaviconImage) -> (u32, u32, Vec<u8>) {
-    let (width, height) = (image.width, image.height);
-    let largest = width.max(height);
-    if largest <= SESSION_FAVICON_MAX_SIDE {
-        return (width, height, image.rgba.to_vec());
-    }
-    let out_w = (u64::from(width) * u64::from(SESSION_FAVICON_MAX_SIDE) / u64::from(largest)).max(1) as u32;
-    let out_h = (u64::from(height) * u64::from(SESSION_FAVICON_MAX_SIDE) / u64::from(largest)).max(1) as u32;
-    let mut out = Vec::with_capacity((out_w * out_h * 4) as usize);
-    for oy in 0..out_h {
-        let (y0, y1) = (
-            oy * height / out_h,
-            ((oy + 1) * height / out_h).max(oy * height / out_h + 1),
-        );
-        for ox in 0..out_w {
-            let (x0, x1) = (
-                ox * width / out_w,
-                ((ox + 1) * width / out_w).max(ox * width / out_w + 1),
-            );
-            // Premultiplied sums, so transparent pixels don't darken the edges.
-            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
-            for y in y0..y1.min(height) {
-                for x in x0..x1.min(width) {
-                    let i = ((y * width + x) * 4) as usize;
-                    let alpha = u64::from(image.rgba[i + 3]);
-                    r += u64::from(image.rgba[i]) * alpha;
-                    g += u64::from(image.rgba[i + 1]) * alpha;
-                    b += u64::from(image.rgba[i + 2]) * alpha;
-                    a += alpha;
-                    n += 1;
-                }
-            }
-            match (r.checked_div(a), g.checked_div(a), b.checked_div(a)) {
-                (Some(r), Some(g), Some(b)) => {
-                    out.extend_from_slice(&[r as u8, g as u8, b as u8, (a / n.max(1)) as u8])
-                }
-                _ => out.extend_from_slice(&[0, 0, 0, 0]),
-            }
-        }
-    }
-    (out_w, out_h, out)
+    FaviconImage::from_deflated(width, height, packed)
 }
 
 /// Captures a single closing normal window into a [`ClosedWindowEntry`] if it has saveable non-pinned tabs.
@@ -772,7 +730,9 @@ pub fn restore(
             if let Some(snapshot) = &record.history_snapshot
                 && !snapshot.is_empty()
             {
-                model.tab_session_history.insert(*id, snapshot.clone());
+                model
+                    .tab_session_history
+                    .insert(*id, SessionHistoryBlob::from_hex(snapshot));
             }
             Tab {
                 id: *id,
@@ -978,7 +938,9 @@ pub fn restore(
             if let Some(snapshot) = &record.history_snapshot
                 && !snapshot.is_empty()
             {
-                model.tab_session_history.insert(*id, snapshot.clone());
+                model
+                    .tab_session_history
+                    .insert(*id, SessionHistoryBlob::from_hex(snapshot));
             }
             model.tabs.push(Tab {
                 id: *id,
@@ -1143,7 +1105,9 @@ pub fn restore_closed_window(
         if let Some(snapshot) = &tab_rec.history_snapshot
             && !snapshot.is_empty()
         {
-            model.tab_session_history.insert(*id, snapshot.clone());
+            model
+                .tab_session_history
+                .insert(*id, SessionHistoryBlob::from_hex(snapshot));
         }
         model.tabs.push(Tab {
             id: *id,
@@ -1240,15 +1204,38 @@ mod tests {
         let small = FaviconImage::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128]).unwrap();
         let text = encode_favicon(&small).unwrap();
         assert!(text.starts_with("2x1:"));
-        assert_eq!(decode_favicon(&text), Some(small));
+        assert_eq!(decode_favicon(&text), Some(small.clone()));
 
         let big = FaviconImage::new(256, 128, [10u8, 20, 30, 255].repeat(256 * 128)).unwrap();
         let back = decode_favicon(&encode_favicon(&big).unwrap()).unwrap();
         assert_eq!((back.width, back.height), (64, 32));
-        assert_eq!(&back.rgba[..4], &[10, 20, 30, 255]);
+        let back_rgba = back.decode_rgba().unwrap();
+        assert_eq!(&back_rgba[..4], &[10, 20, 30, 255]);
+
+        // Identical favicons share one interned payload allocation across tabs.
+        let dup_a = decode_favicon(&encode_favicon(&small).unwrap()).unwrap();
+        let dup_b = decode_favicon(&encode_favicon(&small).unwrap()).unwrap();
+        assert!(std::sync::Arc::ptr_eq(dup_a.compressed_arc(), dup_b.compressed_arc()));
 
         assert_eq!(decode_favicon("65x1:AA=="), None);
         assert_eq!(decode_favicon("garbage"), None);
+    }
+
+    #[test]
+    fn session_history_blob_compresses_and_round_trips() {
+        let large_hex = "0123456789abcdef".repeat(1024);
+        let blob = SessionHistoryBlob::from_hex(&large_hex);
+        assert!(
+            blob.compressed_len() < large_hex.len() / 8,
+            "expected strong compression, got {}B for {}B hex",
+            blob.compressed_len(),
+            large_hex.len()
+        );
+        assert_eq!(blob.to_hex(), large_hex);
+
+        let mixed = "DeadBEEF-non-hex-payload-".repeat(64);
+        let mixed_blob = SessionHistoryBlob::from_hex(&mixed);
+        assert_eq!(mixed_blob.to_hex(), mixed);
     }
 
     #[test]
@@ -1343,7 +1330,9 @@ mod tests {
             closing: false,
         });
         model.tab_windows.insert(win2_tab, win2);
-        model.tab_session_history.insert(win2_tab, "deadbeef".to_string());
+        model
+            .tab_session_history
+            .insert(win2_tab, SessionHistoryBlob::from_hex("deadbeef"));
         model
             .windows
             .push(Window::new_normal(win2, Some(space2), Some(win2_tab)));
@@ -1416,7 +1405,11 @@ mod tests {
             "https://example.org/second"
         );
         assert_eq!(
-            restored.tab_session_history.get(&restored_win2_tab).map(String::as_str),
+            restored
+                .tab_session_history
+                .get(&restored_win2_tab)
+                .map(SessionHistoryBlob::to_hex)
+                .as_deref(),
             Some("deadbeef")
         );
         assert!(!restored.unloaded_tabs.contains(&restored_win2_tab));

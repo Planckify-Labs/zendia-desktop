@@ -51,6 +51,15 @@ impl std::fmt::Debug for ShapeField {
 const FIELDS_KEPT: usize = 32;
 const MAX_FIELD_BYTES: usize = 8 * 1024 * 1024;
 
+/// Drops cached signed-distance shape fields when the window goes idle or loses focus.
+pub fn purge_caches() {
+    FIELDS.with(|fields| {
+        let mut list = fields.borrow_mut();
+        list.clear();
+        list.shrink_to_fit();
+    });
+}
+
 /// The field of what `draw` paints (any colour, on a canvas set to the shape's own `size` in logical px), at a face
 /// of `face` pixels; kept under `key`, which must name the shape and its size.
 pub fn shape_field(

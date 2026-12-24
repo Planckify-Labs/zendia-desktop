@@ -1,123 +1,48 @@
 use std::{
     any::Any,
     cell::RefCell,
-    ffi::{
-        CStr,
-        CString,
-        c_char,
-    },
+    ffi::{CStr, CString, c_char},
     mem::ManuallyDrop,
     ptr,
-    rc::{
-        Rc,
-        Weak,
-    },
+    rc::{Rc, Weak},
     sync::{
         OnceLock,
-        atomic::{
-            AtomicBool,
-            Ordering,
-        },
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
 use ash::{
-    Device,
-    Entry,
-    Instance,
-    khr::{
-        surface::Instance as InstanceSurfaceFns,
-        swapchain::Device as DeviceSwapchainFns,
-    },
+    Device, Entry, Instance,
+    khr::{surface::Instance as InstanceSurfaceFns, swapchain::Device as DeviceSwapchainFns},
     vk::{
-        API_VERSION_1_0,
-        API_VERSION_1_1,
-        AccessFlags,
-        ApplicationInfo,
-        ColorSpaceKHR,
-        CommandBuffer,
-        CommandBufferAllocateInfo,
-        CommandBufferBeginInfo,
-        CommandBufferLevel,
-        CommandPool,
-        CommandPoolCreateFlags,
-        CommandPoolCreateInfo,
-        CompositeAlphaFlagsKHR,
-        DependencyFlags,
-        DeviceCreateInfo,
-        DeviceQueueCreateInfo,
-        Extent2D,
-        Fence,
-        FenceCreateFlags,
-        FenceCreateInfo,
-        Format,
-        Handle,
-        Image,
-        ImageAspectFlags,
-        ImageLayout,
-        ImageMemoryBarrier,
-        ImageSubresourceRange,
-        ImageUsageFlags,
-        InstanceCreateInfo,
-        KHR_SWAPCHAIN_NAME,
-        PhysicalDevice,
-        PhysicalDeviceFeatures,
-        PhysicalDeviceType,
-        PipelineStageFlags,
-        PresentInfoKHR,
-        PresentModeKHR,
-        Queue,
-        QueueFlags,
-        Semaphore,
-        SemaphoreCreateInfo,
-        SharingMode,
-        SubmitInfo,
-        SurfaceKHR,
-        SwapchainCreateInfoKHR,
-        SwapchainKHR,
-        api_version_major,
-        api_version_minor,
-        api_version_patch,
-        make_api_version,
+        API_VERSION_1_0, API_VERSION_1_1, AccessFlags, ApplicationInfo, ColorSpaceKHR, CommandBuffer,
+        CommandBufferAllocateInfo, CommandBufferBeginInfo, CommandBufferLevel, CommandPool, CommandPoolCreateFlags,
+        CommandPoolCreateInfo, CompositeAlphaFlagsKHR, DependencyFlags, DeviceCreateInfo, DeviceQueueCreateInfo,
+        Extent2D, Fence, FenceCreateFlags, FenceCreateInfo, Format, Handle, Image, ImageAspectFlags, ImageLayout,
+        ImageMemoryBarrier, ImageSubresourceRange, ImageUsageFlags, InstanceCreateInfo, KHR_SWAPCHAIN_NAME,
+        PhysicalDevice, PhysicalDeviceFeatures, PhysicalDeviceType, PipelineStageFlags, PresentInfoKHR, PresentModeKHR,
+        Queue, QueueFlags, Semaphore, SemaphoreCreateInfo, SharingMode, SubmitInfo, SurfaceKHR, SwapchainCreateInfoKHR,
+        SwapchainKHR, api_version_major, api_version_minor, api_version_patch, make_api_version,
     },
 };
 use ash_window::enumerate_required_extensions;
 use freya_engine::prelude::{
-    ColorType,
-    DirectContext,
-    SkImage,
-    Surface as SkiaSurface,
-    SurfaceOrigin,
-    backend_render_targets,
-    direct_contexts,
-    gpu::{
-        self,
-        ContextOptions,
-    },
+    ColorType, DirectContext, SkImage, Surface as SkiaSurface, SurfaceOrigin, backend_render_targets, direct_contexts,
+    gpu::{self, ContextOptions},
     vk,
 };
-use raw_window_handle::{
-    HasDisplayHandle,
-    HasWindowHandle,
-    RawDisplayHandle,
-};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle};
 use rustc_hash::FxHashMap;
 use winit::{
     dpi::PhysicalSize,
     event_loop::ActiveEventLoop,
-    window::{
-        Window,
-        WindowAttributes,
-    },
+    window::{Window, WindowAttributes},
 };
 
 use crate::{
     config::GpuPreference,
-    drivers::{
-        DriverError,
-        surface::wrap_render_target,
-    },
+    drivers::{DriverError, surface::wrap_render_target},
 };
 
 /// Vulkan device extensions always enabled for swapchain presentation.
@@ -228,12 +153,9 @@ impl ImportedDmaBuf {
         let Some(sk_image) = self.sk_image.as_ref() else {
             return;
         };
-        if let Some((mut backend_tex, _)) = gpu::images::get_backend_texture_from_image(sk_image, false)
-        {
-            let state = vk::mutable_texture_states::new_vulkan(
-                vk::ImageLayout::GENERAL,
-                ash::vk::QUEUE_FAMILY_EXTERNAL,
-            );
+        if let Some((mut backend_tex, _)) = gpu::images::get_backend_texture_from_image(sk_image, false) {
+            let state =
+                vk::mutable_texture_states::new_vulkan(vk::ImageLayout::GENERAL, ash::vk::QUEUE_FAMILY_EXTERNAL);
             backend_tex.set_mutable_state(&state);
         }
     }
@@ -267,13 +189,9 @@ impl ImportedDmaBuf {
             let mut gr_context = self.shared.gr_context.borrow_mut();
             let raster = sk_image.make_non_texture_image(&mut **gr_context)?;
             // Hand the texture back to external layout immediately after Skia reads from it.
-            if let Some((backend_tex, _)) =
-                gpu::images::get_backend_texture_from_image(sk_image, false)
-            {
-                let release_state = vk::mutable_texture_states::new_vulkan(
-                    vk::ImageLayout::GENERAL,
-                    ash::vk::QUEUE_FAMILY_EXTERNAL,
-                );
+            if let Some((backend_tex, _)) = gpu::images::get_backend_texture_from_image(sk_image, false) {
+                let release_state =
+                    vk::mutable_texture_states::new_vulkan(vk::ImageLayout::GENERAL, ash::vk::QUEUE_FAMILY_EXTERNAL);
                 gr_context.set_backend_texture_state(&backend_tex, &release_state);
                 gr_context.flush_and_submit();
             }
@@ -305,9 +223,24 @@ impl ImportedDmaBuf {
     }
 }
 
+static VULKAN_ENTRY: OnceLock<Result<Entry, String>> = OnceLock::new();
 static PROBED_GPU_INFO: OnceLock<Option<PresentationGpuInfo>> = OnceLock::new();
 static ACTIVE_DRIVER_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_DRIVER_DMABUF: AtomicBool = AtomicBool::new(false);
+
+fn load_vulkan_entry() -> Result<&'static Entry, String> {
+    VULKAN_ENTRY
+        .get_or_init(|| unsafe { Entry::load() }.map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Pre-loads `libvulkan` into [`VULKAN_ENTRY`] on a background thread so `VulkanDriver::new`
+/// avoids dynamic loader latency on the UI thread during startup.
+#[cfg(target_os = "linux")]
+pub(crate) fn prewarm_entry() {
+    let _ = load_vulkan_entry();
+}
 
 thread_local! {
     static ACTIVE_VULKAN: RefCell<Option<Weak<VulkanInner>>> = const { RefCell::new(None) };
@@ -349,16 +282,12 @@ pub fn supports_dmabuf_presentation() -> bool {
 /// and importable DRM format modifiers for `Hub_UIInfo`.
 #[cfg(target_os = "linux")]
 pub fn probe_presentation_gpu() -> Option<PresentationGpuInfo> {
-    PROBED_GPU_INFO
-        .get_or_init(probe_presentation_gpu_uncached)
-        .clone()
+    PROBED_GPU_INFO.get_or_init(probe_presentation_gpu_uncached).clone()
 }
 
 #[cfg(target_os = "linux")]
 fn probe_presentation_gpu_uncached() -> Option<PresentationGpuInfo> {
-    let env_renderer = std::env::var("FREYA_RENDERER")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let env_renderer = std::env::var("FREYA_RENDERER").unwrap_or_default().to_ascii_lowercase();
     if matches!(env_renderer.as_str(), "software" | "opengl") {
         tracing::info!(
             renderer = %env_renderer,
@@ -370,7 +299,7 @@ fn probe_presentation_gpu_uncached() -> Option<PresentationGpuInfo> {
     let wayland_info = crate::drivers::wayland_gpu::query_wayland_gpu_info();
     let compositor_device = wayland_info.as_ref().map(|info| info.device);
 
-    let entry = unsafe { Entry::load() }.ok()?;
+    let entry = load_vulkan_entry().ok()?;
     let api_version = unsafe { entry.try_enumerate_instance_version() }
         .ok()
         .flatten()
@@ -380,13 +309,11 @@ fn probe_presentation_gpu_uncached() -> Option<PresentationGpuInfo> {
         return None;
     }
 
-    let instance = create_instance(&entry, &[], api_version).ok()?;
+    let instance = create_instance(entry, &[], api_version).ok()?;
     let result = probe_physical_device_dmabuf(
         &instance,
         compositor_device,
-        wayland_info
-            .as_ref()
-            .map(|info| info.xrgb8888_modifiers.as_slice()),
+        wayland_info.as_ref().map(|info| info.xrgb8888_modifiers.as_slice()),
     );
     unsafe {
         instance.destroy_instance(None);
@@ -413,12 +340,11 @@ fn probe_physical_device_dmabuf(
                 _ => return None,
             };
 
-            let extensions =
-                unsafe { instance.enumerate_device_extension_properties(physical_device) }.ok()?;
+            let extensions = unsafe { instance.enumerate_device_extension_properties(physical_device) }.ok()?;
             let supports_extension = |name: &CStr| {
-                extensions.iter().any(|ext| {
-                    (unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) }) == name
-                })
+                extensions
+                    .iter()
+                    .any(|ext| (unsafe { CStr::from_ptr(ext.extension_name.as_ptr()) }) == name)
             };
             if !supports_extension(KHR_SWAPCHAIN_NAME) {
                 return None;
@@ -427,18 +353,17 @@ fn probe_physical_device_dmabuf(
                 return None;
             }
 
+            let has_drm_ext = supports_extension(ash::vk::EXT_PHYSICAL_DEVICE_DRM_NAME);
             if let Some(DrmDevice(major, minor)) = compositor_device {
-                if !supports_extension(ash::vk::EXT_PHYSICAL_DEVICE_DRM_NAME) {
+                if !has_drm_ext {
                     return None;
                 }
                 let mut drm = ash::vk::PhysicalDeviceDrmPropertiesEXT::default();
                 let mut props2 = ash::vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
                 unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
                 let target = (i64::from(major), i64::from(minor));
-                let matches_primary =
-                    drm.has_primary != 0 && (drm.primary_major, drm.primary_minor) == target;
-                let matches_render =
-                    drm.has_render != 0 && (drm.render_major, drm.render_minor) == target;
+                let matches_primary = drm.has_primary != 0 && (drm.primary_major, drm.primary_minor) == target;
+                let matches_render = drm.has_render != 0 && (drm.render_major, drm.render_minor) == target;
                 if !matches_primary && !matches_render {
                     return None;
                 }
@@ -454,10 +379,11 @@ fn probe_physical_device_dmabuf(
                 return None;
             }
 
-            Some((rank, physical_device))
+            Some((rank, physical_device, has_drm_ext))
         })
-        .min_by_key(|(rank, _)| *rank)
-        .map(|(_, dev)| dev)?;
+        .min_by_key(|(rank, _, _)| *rank)?;
+
+    let (_, physical_device, has_drm_ext) = physical_device;
 
     let mut id_props = ash::vk::PhysicalDeviceIDProperties::default();
     let mut props2 = ash::vk::PhysicalDeviceProperties2::default().push_next(&mut id_props);
@@ -466,87 +392,75 @@ fn probe_physical_device_dmabuf(
     device_identity[..16].copy_from_slice(&id_props.device_uuid);
     device_identity[16..].copy_from_slice(&id_props.driver_uuid);
 
-    let render_node = unsafe { instance.enumerate_device_extension_properties(physical_device) }
-        .ok()
-        .filter(|exts| {
-            exts.iter().any(|ext| {
-                let name = unsafe { std::ffi::CStr::from_ptr(ext.extension_name.as_ptr()) };
-                name == ash::vk::EXT_PHYSICAL_DEVICE_DRM_NAME
-            })
-        })
-        .and_then(|_| {
+    let render_node = has_drm_ext
+        .then(|| {
             let mut drm = ash::vk::PhysicalDeviceDrmPropertiesEXT::default();
             let mut drm_props2 = ash::vk::PhysicalDeviceProperties2::default().push_next(&mut drm);
             unsafe { instance.get_physical_device_properties2(physical_device, &mut drm_props2) };
             (drm.has_render != 0 && drm.render_major >= 0 && drm.render_minor >= 0)
                 .then_some((drm.render_major as u32, drm.render_minor as u32))
-        });
+        })
+        .flatten();
 
     let mut mod_list = ash::vk::DrmFormatModifierPropertiesListEXT::default();
     let mut format_props = ash::vk::FormatProperties2::default().push_next(&mut mod_list);
     unsafe {
-        instance.get_physical_device_format_properties2(
-            physical_device,
-            Format::B8G8R8A8_UNORM,
-            &mut format_props,
-        );
+        instance.get_physical_device_format_properties2(physical_device, Format::B8G8R8A8_UNORM, &mut format_props);
     }
     let mut mod_props =
         vec![ash::vk::DrmFormatModifierPropertiesEXT::default(); mod_list.drm_format_modifier_count as usize];
     if !mod_props.is_empty() {
-        let mut mod_list = ash::vk::DrmFormatModifierPropertiesListEXT::default()
-            .drm_format_modifier_properties(&mut mod_props);
+        let mut mod_list =
+            ash::vk::DrmFormatModifierPropertiesListEXT::default().drm_format_modifier_properties(&mut mod_props);
         let mut format_props = ash::vk::FormatProperties2::default().push_next(&mut mod_list);
         unsafe {
-            instance.get_physical_device_format_properties2(
-                physical_device,
-                Format::B8G8R8A8_UNORM,
-                &mut format_props,
-            );
+            instance.get_physical_device_format_properties2(physical_device, Format::B8G8R8A8_UNORM, &mut format_props);
         }
     }
 
     let usage = dmabuf_import_usage();
-    let mut importable_modifiers = Vec::new();
-    for prop in &mod_props {
-        if prop.drm_format_modifier_plane_count != 1 {
-            continue;
+    let probe_modifiers = |only_wayland_shared: bool| -> Vec<u64> {
+        let mut found = Vec::new();
+        for prop in &mod_props {
+            if prop.drm_format_modifier_plane_count != 1 {
+                continue;
+            }
+            if !prop
+                .drm_format_modifier_tiling_features
+                .contains(ash::vk::FormatFeatureFlags::SAMPLED_IMAGE)
+            {
+                continue;
+            }
+            if only_wayland_shared && !wayland_modifiers.is_some_and(|wl| wl.contains(&prop.drm_format_modifier)) {
+                continue;
+            }
+            if found.contains(&prop.drm_format_modifier) {
+                continue;
+            }
+            if !can_import_dmabuf_image(
+                instance,
+                physical_device,
+                Format::B8G8R8A8_UNORM,
+                prop.drm_format_modifier,
+                usage,
+            ) {
+                continue;
+            }
+            found.push(prop.drm_format_modifier);
         }
-        if !prop
-            .drm_format_modifier_tiling_features
-            .contains(ash::vk::FormatFeatureFlags::SAMPLED_IMAGE)
-        {
-            continue;
-        }
-        if !can_import_dmabuf_image(
-            instance,
-            physical_device,
-            Format::B8G8R8A8_UNORM,
-            prop.drm_format_modifier,
-            usage,
-        ) {
-            continue;
-        }
-        if !importable_modifiers.contains(&prop.drm_format_modifier) {
-            importable_modifiers.push(prop.drm_format_modifier);
-        }
-    }
+        found
+    };
 
-    // Prefer modifiers also accepted by the Wayland compositor when available, while still
-    // keeping all Vulkan-importable modifiers if intersection would be empty (since Freya
-    // composites page DMA-BUFs into its own Vulkan swapchain rather than handing them to the
-    // compositor directly).
-    if let Some(wl_mods) = wayland_modifiers
-        && !wl_mods.is_empty()
-    {
-        let shared: Vec<u64> = importable_modifiers
-            .iter()
-            .copied()
-            .filter(|m| wl_mods.contains(m))
-            .collect();
-        if !shared.is_empty() {
-            importable_modifiers = shared;
-        }
+    // Probe modifiers accepted by the Wayland compositor first to avoid dozens of unnecessary
+    // Vulkan image-format queries for unsupported modifiers on boot; fall back to all modifiers
+    // if the intersection is empty.
+    let mut importable_modifiers = if wayland_modifiers.is_some_and(|wl| !wl.is_empty()) {
+        probe_modifiers(true)
+    } else {
+        Vec::new()
+    };
+    if importable_modifiers.is_empty() {
+        importable_modifiers = probe_modifiers(false);
     }
 
     if importable_modifiers.is_empty() {
@@ -587,15 +501,10 @@ fn can_import_dmabuf_image(
         .push_next(&mut modifier_info);
 
     let mut external_props = ash::vk::ExternalImageFormatProperties::default();
-    let mut format_props =
-        ash::vk::ImageFormatProperties2::default().push_next(&mut external_props);
+    let mut format_props = ash::vk::ImageFormatProperties2::default().push_next(&mut external_props);
 
     let ok = unsafe {
-        instance.get_physical_device_image_format_properties2(
-            physical_device,
-            &image_format_info,
-            &mut format_props,
-        )
+        instance.get_physical_device_image_format_properties2(physical_device, &image_format_info, &mut format_props)
     }
     .is_ok();
     ok && external_props
@@ -849,10 +758,8 @@ impl SharedVulkan {
 
         #[cfg(target_os = "linux")]
         let compositor_device = if gpu_preference == GpuPreference::Auto
-            && matches!(
-                window.display_handle()?.as_raw(),
-                RawDisplayHandle::Wayland(_)
-            ) {
+            && matches!(window.display_handle()?.as_raw(), RawDisplayHandle::Wayland(_))
+        {
             Some(
                 self.compositor_device
                     .get_or_init(|| crate::drivers::wayland_gpu::preferred_device(window))
@@ -866,12 +773,7 @@ impl SharedVulkan {
 
         tracing::info!(?gpu_preference, ?compositor_device, "Selecting Vulkan GPU");
 
-        let (inner, surface) = VulkanInner::new(
-            window,
-            gpu_resource_cache_limit,
-            gpu_preference,
-            compositor_device,
-        )?;
+        let (inner, surface) = VulkanInner::new(window, gpu_resource_cache_limit, gpu_preference, compositor_device)?;
         self.contexts.insert(gpu_preference, Rc::downgrade(&inner));
 
         Ok((inner, surface))
@@ -880,7 +782,7 @@ impl SharedVulkan {
 
 /// Shared Vulkan and Skia state.
 struct VulkanInner {
-    entry: Entry,
+    entry: &'static Entry,
     instance: Instance,
     surface_fns: InstanceSurfaceFns,
     swapchain_fns: DeviceSwapchainFns,
@@ -915,21 +817,20 @@ impl VulkanInner {
         gpu_preference: GpuPreference,
         compositor_device: Option<DrmDevice>,
     ) -> Result<(Rc<Self>, SurfaceKHR), Box<dyn std::error::Error>> {
-        let entry = unsafe { Entry::load()? };
+        let entry = load_vulkan_entry()?;
 
         // Use the Vulkan loader's API version for Skia.
-        let api_version =
-            unsafe { entry.try_enumerate_instance_version() }?.unwrap_or(API_VERSION_1_0);
+        let api_version = unsafe { entry.try_enumerate_instance_version() }?.unwrap_or(API_VERSION_1_0);
         if compositor_device.is_some() && api_version < ash::vk::API_VERSION_1_1 {
             return Err("Matching Wayland's GPU requires Vulkan 1.1".into());
         }
 
         let instance_extensions = enumerate_required_extensions(window.display_handle()?.as_raw())?;
-        let instance = create_instance(&entry, instance_extensions, api_version)?;
-        let surface_fns = InstanceSurfaceFns::new(&entry, &instance);
+        let instance = create_instance(entry, instance_extensions, api_version)?;
+        let surface_fns = InstanceSurfaceFns::new(entry, &instance);
         let surface = unsafe {
             ash_window::create_surface(
-                &entry,
+                entry,
                 &instance,
                 window.display_handle()?.as_raw(),
                 window.window_handle()?.as_raw(),
@@ -937,22 +838,17 @@ impl VulkanInner {
             )?
         };
 
-        let (physical_device, queue_family_index, gpu_name) = match pick_physical_device(
-            &instance,
-            &surface_fns,
-            surface,
-            gpu_preference,
-            compositor_device,
-        ) {
-            Ok(device) => device,
-            Err(error) => {
-                unsafe {
-                    surface_fns.destroy_surface(surface, None);
-                    instance.destroy_instance(None);
+        let (physical_device, queue_family_index, gpu_name) =
+            match pick_physical_device(&instance, &surface_fns, surface, gpu_preference, compositor_device) {
+                Ok(device) => device,
+                Err(error) => {
+                    unsafe {
+                        surface_fns.destroy_surface(surface, None);
+                        instance.destroy_instance(None);
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
 
         let enabled_device_extensions = select_device_extensions(&instance, physical_device);
         #[cfg(target_os = "linux")]
@@ -971,7 +867,7 @@ impl VulkanInner {
         )?;
 
         let gr_context = create_gr_context(
-            &entry,
+            entry,
             &instance,
             physical_device,
             &device,
@@ -1017,10 +913,7 @@ impl VulkanInner {
     }
 
     /// Create a presentable window surface.
-    fn create_presentable_surface(
-        &self,
-        window: &Window,
-    ) -> Result<SurfaceKHR, Box<dyn std::error::Error>> {
+    fn create_presentable_surface(&self, window: &Window) -> Result<SurfaceKHR, Box<dyn std::error::Error>> {
         let surface = self.create_surface(window)?;
         let supported = unsafe {
             self.surface_fns.get_physical_device_surface_support(
@@ -1041,7 +934,7 @@ impl VulkanInner {
     fn create_surface(&self, window: &Window) -> Result<SurfaceKHR, Box<dyn std::error::Error>> {
         Ok(unsafe {
             ash_window::create_surface(
-                &self.entry,
+                self.entry,
                 &self.instance,
                 window.display_handle()?.as_raw(),
                 window.window_handle()?.as_raw(),
@@ -1109,9 +1002,7 @@ impl Drop for VulkanDriver {
                 device.destroy_command_pool(self.cmd_pool, None);
             }
             if self.swapchain != SwapchainKHR::null() {
-                self.shared
-                    .swapchain_fns
-                    .destroy_swapchain(self.swapchain, None);
+                self.shared.swapchain_fns.destroy_swapchain(self.swapchain, None);
             }
             if self.surface != SurfaceKHR::null() {
                 self.shared.surface_fns.destroy_surface(self.surface, None);
@@ -1137,12 +1028,8 @@ impl VulkanDriver {
         let transparent = window_attributes.transparent;
         let window = event_loop.create_window(window_attributes)?;
 
-        let (shared, surface) =
-            shared_context.acquire(&window, gpu_resource_cache_limit, gpu_preference)?;
-        let wayland = matches!(
-            window.display_handle()?.as_raw(),
-            RawDisplayHandle::Wayland(_)
-        );
+        let (shared, surface) = shared_context.acquire(&window, gpu_resource_cache_limit, gpu_preference)?;
+        let wayland = matches!(window.display_handle()?.as_raw(), RawDisplayHandle::Wayland(_));
 
         let initial_size = window.inner_size();
         // Initialize handles for partial cleanup.
@@ -1169,24 +1056,16 @@ impl VulkanDriver {
             skipped_frame: false,
         };
 
-        let (swapchain, swapchain_images, swapchain_extent) = create_swapchain(
-            &driver.shared,
-            surface,
-            initial_size,
-            None,
-            transparent,
-            wayland,
-        )?;
+        let (swapchain, swapchain_images, swapchain_extent) =
+            create_swapchain(&driver.shared, surface, initial_size, None, transparent, wayland)?;
         driver.swapchain = swapchain;
         driver.swapchain_images = swapchain_images;
         driver.swapchain_extent = swapchain_extent;
 
         driver.cmd_pool = unsafe {
             driver.shared.device.create_command_pool(
-                &CommandPoolCreateInfo::default().flags(
-                    CommandPoolCreateFlags::TRANSIENT
-                        | CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
-                ),
+                &CommandPoolCreateInfo::default()
+                    .flags(CommandPoolCreateFlags::TRANSIENT | CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
                 None,
             )?
         };
@@ -1201,14 +1080,12 @@ impl VulkanDriver {
         };
 
         for (i, frame) in driver.frames.iter_mut().enumerate() {
-            let (image_available_semaphore, in_flight_fence) =
-                create_frame_sync_objects(&driver.shared.device)?;
+            let (image_available_semaphore, in_flight_fence) = create_frame_sync_objects(&driver.shared.device)?;
             frame.image_available_semaphore = image_available_semaphore;
             frame.in_flight_fence = in_flight_fence;
             frame.cmd_buf = cmd_bufs[i];
         }
-        driver.render_finished_semaphores =
-            create_semaphores(&driver.shared.device, driver.swapchain_images.len())?;
+        driver.render_finished_semaphores = create_semaphores(&driver.shared.device, driver.swapchain_images.len())?;
 
         Ok((driver, window))
     }
@@ -1244,10 +1121,7 @@ impl VulkanDriver {
         } else {
             gpu::PurgeResourceOptions::AllResources
         };
-        self.shared
-            .gr_context
-            .borrow_mut()
-            .purge_unlocked_resources(opts);
+        self.shared.gr_context.borrow_mut().purge_unlocked_resources(opts);
     }
 
     /// Whether [`Self::present`] drew nothing since the last call, as the GPU or the compositor was not done with the
@@ -1257,9 +1131,7 @@ impl VulkanDriver {
     }
 
     pub fn has_in_flight_resources(&self) -> bool {
-        self.frames
-            .iter()
-            .any(|frame| !frame.in_flight_resources.is_empty())
+        self.frames.iter().any(|frame| !frame.in_flight_resources.is_empty())
     }
 
     fn clear_all_in_flight_resources(&mut self) {
@@ -1299,17 +1171,13 @@ impl VulkanDriver {
                     self.shared.device.destroy_semaphore(sem, None);
                 }
             }
-            self.shared
-                .swapchain_fns
-                .destroy_swapchain(old_swapchain, None);
+            self.shared.swapchain_fns.destroy_swapchain(old_swapchain, None);
         }
         self.render_finished_semaphores =
-            create_semaphores(&self.shared.device, self.swapchain_images.len()).map_err(
-                |error| {
-                    tracing::error!("Failed to recreate Vulkan present semaphores: {error}");
-                    DriverError::DeviceLost
-                },
-            )?;
+            create_semaphores(&self.shared.device, self.swapchain_images.len()).map_err(|error| {
+                tracing::error!("Failed to recreate Vulkan present semaphores: {error}");
+                DriverError::DeviceLost
+            })?;
         Ok(())
     }
 
@@ -1403,10 +1271,7 @@ impl VulkanDriver {
             )
         };
         let render_target = backend_render_targets::make_vk(
-            (
-                self.swapchain_extent.width as i32,
-                self.swapchain_extent.height as i32,
-            ),
+            (self.swapchain_extent.width as i32, self.swapchain_extent.height as i32),
             &sk_image_info,
         );
 
@@ -1434,10 +1299,8 @@ impl VulkanDriver {
             let mut gr_context = self.shared.gr_context.borrow_mut();
             #[cfg(target_os = "linux")]
             if !drawn_dmabufs.is_empty() {
-                let release_state = vk::mutable_texture_states::new_vulkan(
-                    vk::ImageLayout::GENERAL,
-                    ash::vk::QUEUE_FAMILY_EXTERNAL,
-                );
+                let release_state =
+                    vk::mutable_texture_states::new_vulkan(vk::ImageLayout::GENERAL, ash::vk::QUEUE_FAMILY_EXTERNAL);
                 let mut seen_vk_images = Vec::with_capacity(drawn_dmabufs.len());
                 for drawn in &drawn_dmabufs {
                     if !seen_vk_images.contains(&drawn.vk_image_raw) {
@@ -1562,11 +1425,7 @@ impl VulkanDriver {
     }
 
     /// Recreate the surface and its swapchain after the surface was lost.
-    fn recreate_surface(
-        &mut self,
-        window: &Window,
-        size: PhysicalSize<u32>,
-    ) -> Result<(), DriverError> {
+    fn recreate_surface(&mut self, window: &Window, size: PhysicalSize<u32>) -> Result<(), DriverError> {
         unsafe {
             self.shared
                 .device
@@ -1578,9 +1437,7 @@ impl VulkanDriver {
                     self.shared.device.destroy_semaphore(sem, None);
                 }
             }
-            self.shared
-                .swapchain_fns
-                .destroy_swapchain(self.swapchain, None);
+            self.shared.swapchain_fns.destroy_swapchain(self.swapchain, None);
             self.shared.surface_fns.destroy_surface(self.surface, None);
         }
         // Initialize handles for partial cleanup.
@@ -1605,8 +1462,9 @@ impl VulkanDriver {
     /// Map Vulkan errors to driver errors.
     fn vulkan_to_driver_error(error: ash::vk::Result) -> DriverError {
         match error {
-            ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
-            | ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY => DriverError::OutOfMemory,
+            ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY | ash::vk::Result::ERROR_OUT_OF_HOST_MEMORY => {
+                DriverError::OutOfMemory
+            }
             ash::vk::Result::ERROR_DEVICE_LOST => DriverError::DeviceLost,
             other => {
                 tracing::error!("Unexpected Vulkan error, treating as device loss: {other:?}");
@@ -1658,18 +1516,29 @@ fn pick_physical_device(
             );
 
             let rank = match properties.device_type {
-                PhysicalDeviceType::INTEGRATED_GPU => if prefer_discrete { 1 } else { 0 },
-                PhysicalDeviceType::DISCRETE_GPU => if prefer_discrete { 0 } else { 1 },
+                PhysicalDeviceType::INTEGRATED_GPU => {
+                    if prefer_discrete {
+                        1
+                    } else {
+                        0
+                    }
+                }
+                PhysicalDeviceType::DISCRETE_GPU => {
+                    if prefer_discrete {
+                        0
+                    } else {
+                        1
+                    }
+                }
                 PhysicalDeviceType::VIRTUAL_GPU => 2,
                 PhysicalDeviceType::OTHER => 3,
                 _ => return None,
             };
-            let extensions =
-                unsafe { instance.enumerate_device_extension_properties(physical_device) }.ok()?;
+            let extensions = unsafe { instance.enumerate_device_extension_properties(physical_device) }.ok()?;
             let supports_extension = |name| {
-                extensions.iter().any(|extension| {
-                    (unsafe { CStr::from_ptr(extension.extension_name.as_ptr()) }) == name
-                })
+                extensions
+                    .iter()
+                    .any(|extension| (unsafe { CStr::from_ptr(extension.extension_name.as_ptr()) }) == name)
             };
             if !supports_extension(KHR_SWAPCHAIN_NAME) {
                 tracing::info!(
@@ -1694,10 +1563,8 @@ fn pick_physical_device(
 
                 let device = (i64::from(major), i64::from(minor));
                 // Wayland may identify the same GPU by its primary (display/rendering) or render-only DRM node.
-                let matches_primary = drm.has_primary != 0
-                    && (drm.primary_major, drm.primary_minor) == device;
-                let matches_render = drm.has_render != 0
-                    && (drm.render_major, drm.render_minor) == device;
+                let matches_primary = drm.has_primary != 0 && (drm.primary_major, drm.primary_minor) == device;
+                let matches_render = drm.has_render != 0 && (drm.render_major, drm.render_minor) == device;
                 if !matches_primary && !matches_render {
                     tracing::info!(
                         gpu = ?gpu_name,
@@ -1715,11 +1582,7 @@ fn pick_physical_device(
                     .find_map(|(index, props)| {
                         let supports_graphics = props.queue_flags.contains(QueueFlags::GRAPHICS);
                         let supports_surface = surface_fns
-                            .get_physical_device_surface_support(
-                                physical_device,
-                                index as u32,
-                                surface,
-                            )
+                            .get_physical_device_surface_support(physical_device, index as u32, surface)
                             .unwrap_or(false);
                         (supports_graphics && supports_surface).then_some(index as u32)
                     })
@@ -1750,14 +1613,10 @@ fn pick_physical_device(
         .ok_or_else(|| "No suitable Vulkan physical device found, GPU-less software implementations are skipped".into())
 }
 
-fn select_device_extensions(
-    instance: &Instance,
-    physical_device: PhysicalDevice,
-) -> Vec<&'static CStr> {
+fn select_device_extensions(instance: &Instance, physical_device: PhysicalDevice) -> Vec<&'static CStr> {
     let mut enabled = BASE_DEVICE_EXTENSIONS.to_vec();
     #[cfg(target_os = "linux")]
-    if let Ok(available) = unsafe { instance.enumerate_device_extension_properties(physical_device) }
-    {
+    if let Ok(available) = unsafe { instance.enumerate_device_extension_properties(physical_device) } {
         let supports = |name: &CStr| {
             available
                 .iter()
@@ -1825,9 +1684,7 @@ fn create_swapchain(
 
     let format = surface_formats
         .iter()
-        .find(|f| {
-            f.format == Format::B8G8R8A8_UNORM && f.color_space == ColorSpaceKHR::SRGB_NONLINEAR
-        })
+        .find(|f| f.format == Format::B8G8R8A8_UNORM && f.color_space == ColorSpaceKHR::SRGB_NONLINEAR)
         .ok_or("No suitable Vulkan surface format found")?;
 
     // Prefer low-latency MAILBOX whenever supported (both Wayland and X11), falling back to FIFO.
@@ -1980,9 +1837,7 @@ fn create_gr_context(
     Ok(gr_context)
 }
 
-fn create_frame_sync_objects(
-    device: &Device,
-) -> Result<(Semaphore, Fence), Box<dyn std::error::Error>> {
+fn create_frame_sync_objects(device: &Device) -> Result<(Semaphore, Fence), Box<dyn std::error::Error>> {
     let semaphore_info = SemaphoreCreateInfo::default();
     let fence_info = FenceCreateInfo::default().flags(FenceCreateFlags::SIGNALED);
 
@@ -1992,10 +1847,7 @@ fn create_frame_sync_objects(
     Ok((image_available_semaphore, in_flight_fence))
 }
 
-fn create_semaphores(
-    device: &Device,
-    count: usize,
-) -> Result<Vec<Semaphore>, Box<dyn std::error::Error>> {
+fn create_semaphores(device: &Device, count: usize) -> Result<Vec<Semaphore>, Box<dyn std::error::Error>> {
     let semaphore_info = SemaphoreCreateInfo::default();
     let mut out = Vec::with_capacity(count.max(1));
     for _ in 0..count.max(1) {

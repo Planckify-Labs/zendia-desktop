@@ -9,13 +9,15 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/TabDiscarder.h>
 #include <LibWebView/ViewImplementation.h>
+#include <LibWebView/WebContentClient.h>
 
 namespace WebView {
 
 static constexpr auto check_interval = AK::Duration::from_seconds(5);
 
 // A tab that the user saw a short while ago is likely to be one they come back to soon.
-static constexpr auto minimum_time_hidden_under_memory_pressure = AK::Duration::from_seconds(10 * 60);
+static constexpr auto minimum_time_hidden_under_warning_memory_pressure = AK::Duration::from_seconds(5 * 60);
+static constexpr auto minimum_time_hidden_under_critical_memory_pressure = AK::Duration::from_seconds(60);
 
 static TabDiscarder* s_the;
 
@@ -69,14 +71,26 @@ void TabDiscarder::check_tabs()
     // NB: The memory of a discarded tab comes back as its processes exit, so one tab is discarded at a time, and the
     //     next check sees whether the system still needs more. The tab the user saw least recently goes first, but a
     //     tab whose processes all host other tabs too frees little, so one that lets a process exit goes before it.
-    if (Core::Platform::system_memory_pressure() == Core::Platform::MemoryPressure::Critical) {
+    auto memory_pressure = Core::Platform::system_memory_pressure();
+    if (memory_pressure == Core::Platform::MemoryPressure::Warning || memory_pressure == Core::Platform::MemoryPressure::Critical) {
+        // Reclaim caches and heap pages in every hidden renderer (skipping tabs playing/recording audio) and Hub.
+        WebContentClient::for_each_client([](WebContentClient& client) {
+            if (client.is_open() && !client.has_requested_close() && client.all_tabs_are_hidden())
+                client.release_memory_of_hidden_tabs();
+            return IterationDecision::Continue;
+        });
+        Application::the().schedule_idle_memory_trim();
+
+        auto pressure_hidden_threshold = memory_pressure == Core::Platform::MemoryPressure::Critical
+            ? minimum_time_hidden_under_critical_memory_pressure
+            : minimum_time_hidden_under_warning_memory_pressure;
         ViewImplementation* least_recently_seen = nullptr;
         ViewImplementation* least_recently_seen_ending_a_process = nullptr;
         auto seen_less_recently = [](ViewImplementation& view, ViewImplementation* other) {
             return !other || *view.hidden_since() < *other->hidden_since();
         };
         ViewImplementation::for_each_view([&](ViewImplementation& view) {
-            if (!view.may_be_discarded(ViewImplementation::DiscardReason::MemoryPressure, minimum_time_hidden_under_memory_pressure, now))
+            if (!view.may_be_discarded(ViewImplementation::DiscardReason::MemoryPressure, pressure_hidden_threshold, now))
                 return IterationDecision::Continue;
             if (seen_less_recently(view, least_recently_seen))
                 least_recently_seen = &view;
@@ -85,7 +99,9 @@ void TabDiscarder::check_tabs()
             return IterationDecision::Continue;
         });
         if (auto* view = least_recently_seen_ending_a_process ? least_recently_seen_ending_a_process : least_recently_seen) {
-            dbgln("Discarding tab {}, as the system is about to run out of memory", view->url());
+            dbgln("Discarding tab {}, as the system is under {} memory pressure",
+                view->url(),
+                memory_pressure == Core::Platform::MemoryPressure::Critical ? "critical"sv : "warning"sv);
             view->request_discard(ViewImplementation::DiscardReason::MemoryPressure);
         }
     }

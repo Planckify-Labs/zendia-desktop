@@ -50,6 +50,32 @@ use zendia_browser_core::sync_source::SyncSource;
 use zendia_browser_core::tab_source::TabSource;
 use zendia_browser_core::windows::WindowKind;
 
+/// Hints the OS allocator to return freed heap pages and trims the process working set when idle or after closing tabs.
+pub fn trim_process_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim(0)` is a thread-safe glibc call returning free top-of-heap arena pages to Linux.
+    unsafe {
+        let _ = libc::malloc_trim(0);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        unsafe extern "C" {
+            fn _heapmin() -> std::ffi::c_int;
+        }
+        // SAFETY: `_heapmin()` and `SetProcessWorkingSetSize(..., usize::MAX, usize::MAX)` are standard Win32
+        // hints asking the CRT and memory manager to release unused pages from the working set.
+        unsafe {
+            let _ = _heapmin();
+            let _ = windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                usize::MAX,
+                usize::MAX,
+            );
+        }
+    }
+}
+
 /// Latest surface metadata cached per live Hub `view_id` so newly opened windows inherit
 /// background/cursor/overlay state immediately. Pixel frames themselves live in [`crate::frames`].
 #[derive(Clone, Default)]
@@ -911,6 +937,8 @@ impl BrowserRuntime {
             });
         self.core.note_spaces_are_here();
         self.hub_adapter.open_initial_tabs(restored);
+        // Reclaim transient JSON/session-file parsing buffers immediately after startup restore.
+        trim_process_memory();
     }
 
     /// Launches a real OS Freya window for `window` if one is not already registered/launching.
@@ -1095,6 +1123,8 @@ impl BrowserRuntime {
                 let snap = zendia_browser_core::session::snapshot_from_model(&core.model());
                 let _ = zendia_browser_core::session::save_session_to(&session_path, &snap);
             }
+            // Return transient session JSON serialization buffers to the OS (especially with large tab/folder trees).
+            trim_process_memory();
         });
     }
 
@@ -2528,7 +2558,13 @@ impl BrowserRuntime {
                     }
                 }
             }
-            HubMessage::ViewAcceptPresentedBackingStore(_) => {}
+            HubMessage::ViewAcceptPresentedBackingStore(client::ViewAcceptPresentedBackingStore {
+                view_id,
+                bitmap_id,
+                damage_rect,
+            }) => {
+                frames::record_view_damage_rect(view_id, bitmap_id, damage_rect);
+            }
             HubMessage::ZendiaScreenshotTaken(client::ZendiaScreenshotTaken { request_id, bitmap, .. }) => {
                 let rgba = bitmap
                     .and_then(|bitmap| bitmap.0)
@@ -2610,7 +2646,9 @@ impl BrowserRuntime {
                 let image = favicon
                     .and_then(|bitmap| bitmap.0)
                     .and_then(|bitmap| crate::frames::read_bitmap_as_rgba(&bitmap))
-                    .and_then(|(width, height, rgba)| FaviconImage::new(width, height, rgba));
+                    .and_then(|(width, height, rgba)| {
+                        FaviconImage::new_capped(width, height, rgba, zendia_browser_core::model::MAX_FAVICON_SIDE)
+                    });
                 adapter.on_favicon_changed(view_id, image);
             }
             HubMessage::ViewUrlChange(client::ViewUrlChange { view_id, url }) => {

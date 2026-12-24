@@ -116,6 +116,18 @@ pub fn cached_image(key: &str, draw: impl FnOnce() -> Option<Image>) -> Option<I
     Some(image)
 }
 
+/// Drops all cached displacement/rim map images so idle or unfocused windows release their backing buffers.
+pub fn purge_caches() {
+    MAPS.with(|maps| {
+        let mut cache = maps.borrow_mut();
+        cache.images.clear();
+        cache.images.shrink_to_fit();
+        cache.order.clear();
+        cache.order.shrink_to_fit();
+        cache.total_bytes = 0;
+    });
+}
+
 /// Draws `image` stretched over `rect`, as CSS draws a `background-size: 100% 100%` picture.
 pub fn draw_stretched(canvas: &Canvas, image: &Image, rect: Rect, opacity: f32) {
     if opacity <= 0.0 {

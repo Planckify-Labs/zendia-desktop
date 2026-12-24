@@ -6,21 +6,13 @@ use std::sync::Arc;
 
 use freya_core::{
     integration::GlobalContexts,
-    prelude::{
-        GlobalTasks,
-        Platform,
-    },
+    prelude::{GlobalTasks, Platform},
 };
 
 use crate::{
     config::LaunchConfig,
     drivers::GraphicsContext,
-    renderer::{
-        LaunchProxy,
-        NativeEvent,
-        NativeGenericEvent,
-        WinitRenderer,
-    },
+    renderer::{LaunchProxy, NativeEvent, NativeGenericEvent, WinitRenderer},
 };
 mod accessibility;
 pub mod backdrop;
@@ -43,30 +35,19 @@ pub(crate) mod wayland_dnd;
 mod window;
 pub mod windows_dnd;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
+pub use drivers::{DmaBufImportParams, ImportedDmaBuf, import_dmabuf};
+#[cfg(all(target_os = "windows", feature = "gpu"))]
+pub use drivers::{ImportedD3DTexture, import_d3d_shared_texture, supports_d3d_shared_texture_presentation};
 pub use drivers::{
-    DmaBufImportParams,
-    ImportedDmaBuf,
-    import_dmabuf,
+    PresentationGpuInfo, probe_presentation_gpu, supports_dmabuf_presentation, supports_gpu_presentation,
 };
-pub use drivers::{
-    PresentationGpuInfo,
-    probe_presentation_gpu,
-    supports_dmabuf_presentation,
-};
-pub use window::{
-    display_metadata,
-    display_refresh_rate,
-    set_frame_rate_cap,
-};
+pub use window::{display_metadata, display_refresh_rate, set_frame_rate_cap};
 mod winit_mappings;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11_dnd;
 
 pub use extensions::*;
-use futures_util::task::{
-    ArcWake,
-    waker,
-};
+use futures_util::task::{ArcWake, waker};
 
 use crate::winit::event_loop::EventLoopProxy;
 
@@ -81,6 +62,31 @@ pub mod tray {
     pub use tray_icon::*;
 
     pub use crate::tray_icon::*;
+}
+
+/// Pre-warms expensive platform GPU/font singletons on a background thread so they overlap
+/// with out-of-process Hub initialization instead of stalling first window creation.
+pub fn prewarm_startup() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::Builder::new()
+            .name("freya-prewarm".into())
+            .spawn(|| {
+                // On Windows, DirectWrite and ANGLE DLLs / D3D11 EGLDisplay are process-global singletons.
+                // On Linux, `SkFontMgr_FontConfig` builds an isolated `FcConfig` per call (so calling and
+                // dropping it wastes CPU), whereas pre-loading `libvulkan` into `VULKAN_ENTRY` is reused.
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = freya_engine::prelude::FontMgr::default();
+                    drivers::prewarm_angle();
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    drivers::prewarm_vulkan();
+                }
+            })
+            .ok();
+    });
 }
 
 /// Launch the application.
@@ -120,13 +126,7 @@ pub fn launch(#[allow(unused_mut)] mut launch_config: LaunchConfig) {
 fn launch_inner(mut launch_config: LaunchConfig) {
     use std::collections::HashMap;
 
-    use freya_engine::prelude::{
-        FontCollection,
-        FontMgr,
-        SkData,
-        TypefaceFontProvider,
-        register_font_typeface,
-    };
+    use freya_engine::prelude::{FontCollection, FontMgr, SkData, TypefaceFontProvider, register_font_typeface};
     use winit::event_loop::EventLoop;
 
     let event_loop = launch_config.event_loop.take().unwrap_or_else(|| {
@@ -175,27 +175,18 @@ fn launch_inner(mut launch_config: LaunchConfig) {
             let _ = proxy.send_event(NativeEvent::Generic(NativeGenericEvent::User(event)));
         }
     }));
-    let clipboard_bundle =
-        crate::clipboard::create_clipboard(event_loop.owned_display_handle(), proxy.clone());
+    let clipboard_bundle = crate::clipboard::create_clipboard(event_loop.owned_display_handle(), proxy.clone());
     global_contexts.insert_context(clipboard_bundle.clipboard);
     #[cfg(target_os = "linux")]
     let wayland_dnd = clipboard_bundle.wayland_dnd;
     #[cfg(target_os = "linux")]
     let x11_dnd = {
-        use raw_window_handle::{
-            HasDisplayHandle,
-            RawDisplayHandle,
-        };
+        use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
         let is_x11 = event_loop
             .owned_display_handle()
             .display_handle()
             .ok()
-            .is_some_and(|h| {
-                matches!(
-                    h.as_raw(),
-                    RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)
-                )
-            });
+            .is_some_and(|h| matches!(h.as_raw(), RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)));
         if is_x11 {
             crate::x11_dnd::X11DndManager::new(proxy.clone())
         } else {
@@ -238,11 +229,7 @@ fn launch_inner(mut launch_config: LaunchConfig) {
 
     #[cfg(feature = "tray")]
     {
-        use crate::tray::{
-            TrayEvent,
-            TrayIconEvent,
-            menu::MenuEvent,
-        };
+        use crate::tray::{TrayEvent, TrayIconEvent, menu::MenuEvent};
 
         let proxy = renderer.proxy.clone();
         MenuEvent::set_event_handler(Some(move |event| {

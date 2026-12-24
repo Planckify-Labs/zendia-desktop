@@ -17,6 +17,12 @@
 #    include <libdrm/drm_fourcc.h>
 #endif
 
+#ifdef USE_DIRECTX
+#    include <LibGfx/D3DSharedTexture.h>
+#    include <LibGfx/Direct3DContext.h>
+#    include <gpu/ganesh/GrDirectContext.h>
+#endif
+
 namespace Compositor {
 
 #if defined(USE_DIRECTX) || defined(USE_VULKAN)
@@ -154,6 +160,18 @@ static ErrorOr<NewBackingStore> create_shared_gpu_image_backing_store([[maybe_un
         .window_server_surface = nullptr,
         .shared_image_buffer = nullptr,
         .shared_image = move(store.shared_image),
+    };
+#elif defined(USE_DIRECTX)
+    if (!skia_backend_context || !skia_backend_context->sk_context() || skia_backend_context->sk_context()->backend() != GrBackendApi::kDirect3D)
+        return Error::from_string_literal("Shared Direct3D textures require a Direct3D GPU context");
+    auto shared_texture = TRY(Gfx::D3DSharedTexture::create(skia_backend_context->direct3d_context(), size));
+    auto shared_image = TRY(Gfx::duplicate_shared_image(*shared_texture));
+    auto surface = TRY(Gfx::PaintingSurface::create_from_d3d_texture_also_drawn_from(*skia_backend_context, move(shared_texture), Gfx::PaintingSurface::Origin::TopLeft, Gfx::PaintingSurface::TextAntialiasing::LCD));
+    return NewBackingStore {
+        .surface = move(surface),
+        .window_server_surface = nullptr,
+        .shared_image_buffer = nullptr,
+        .shared_image = move(shared_image),
     };
 #else
     return Error::from_string_literal("Shared GPU images are not supported on this platform");

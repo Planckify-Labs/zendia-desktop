@@ -437,6 +437,15 @@ thread_local! {
 
 const BACKDROP_FILTERS_KEPT: usize = 24;
 
+/// Drops cached backdrop filter graphs (keeping compiled runtime shaders) when the window goes idle or loses focus.
+pub fn purge_caches() {
+    BACKDROP_FILTERS.with(|filters| {
+        let mut list = filters.borrow_mut();
+        list.clear();
+        list.shrink_to_fit();
+    });
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BackdropFilterKey {
     shape_w: u32,

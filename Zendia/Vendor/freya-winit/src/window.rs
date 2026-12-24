@@ -5,92 +5,39 @@ use std::{
     rc::Rc,
     sync::Arc,
     task::Waker,
-    time::{
-        Duration,
-        Instant,
-    },
+    time::{Duration, Instant},
 };
 
 #[cfg(feature = "accessibility")]
 use accesskit_winit::Adapter;
-use freya_components::{
-    cache::AssetCacher,
-    integration::integration,
-};
+use freya_components::{cache::AssetCacher, integration::integration};
 use freya_core::{
     integration::*,
-    prelude::{
-        Color,
-        CursorIcon,
-    },
+    prelude::{Color, CursorIcon},
 };
-use freya_engine::prelude::{
-    FontCollection,
-    FontMgr,
-    Surface as SkiaSurface,
-};
+use freya_engine::prelude::{FontCollection, FontMgr, Surface as SkiaSurface};
 use futures_util::{
     StreamExt,
-    task::{
-        ArcWake,
-        waker,
-    },
+    task::{ArcWake, waker},
 };
-use keyboard_types::{
-    Code,
-    Key,
-};
-use ragnarok::{
-    EventBuffer,
-    EventsExecutorRunner,
-    EventsMeasurerRunner,
-    NodesState,
-};
-use torin::prelude::{
-    CursorPoint,
-    Size2D,
-};
+use keyboard_types::{Code, Key};
+use ragnarok::{EventBuffer, EventsExecutorRunner, EventsMeasurerRunner, NodesState};
+use torin::prelude::{CursorPoint, Size2D};
 use winit::{
-    dpi::{
-        LogicalPosition,
-        LogicalSize,
-    },
+    dpi::{LogicalPosition, LogicalSize},
     event::ElementState,
-    event_loop::{
-        ActiveEventLoop,
-        EventLoopProxy,
-    },
+    event_loop::{ActiveEventLoop, EventLoopProxy},
     keyboard::ModifiersState,
-    window::{
-        Theme,
-        Window,
-        WindowAttributes,
-        WindowId,
-    },
+    window::{Theme, Window, WindowAttributes, WindowId},
 };
 
 use crate::{
     accessibility::AccessibilityTask,
-    config::{
-        OnCloseHook,
-        RendererPreference,
-        WindowConfig,
-    },
-    drivers::{
-        GraphicsContext,
-        GraphicsDriver,
-    },
+    config::{OnCloseHook, RendererPreference, WindowConfig},
+    drivers::{GraphicsContext, GraphicsDriver},
     integration::is_ime_role,
-    plugins::{
-        PluginEvent,
-        PluginHandle,
-        PluginsManager,
-    },
-    renderer::{
-        NativeEvent,
-        NativeWindowEvent,
-        NativeWindowEventAction,
-    },
+    plugins::{PluginEvent, PluginHandle, PluginsManager},
+    renderer::{NativeEvent, NativeWindowEvent, NativeWindowEventAction},
 };
 
 pub type RenderCallback = Box<dyn FnOnce(&mut SkiaSurface)>;
@@ -186,31 +133,15 @@ impl AppWindow {
                     LogicalSize::new(width, height),
                 );
             }
-            crate::page_ime::record_test_ime_state(
-                ov.enabled,
-                true,
-                ov.cursor_x,
-                ov.cursor_y,
-                width,
-                height,
-            );
+            crate::page_ime::record_test_ime_state(ov.enabled, true, ov.cursor_x, ov.cursor_y, width, height);
         } else {
             self.window.set_ime_allowed(self.last_freya_ime_allowed);
             let (x, y, w, h) = self.last_freya_ime_area.unwrap_or((0.0, 0.0, 1.0, 1.0));
             if self.last_freya_ime_area.is_some() {
-                self.window.set_ime_cursor_area(
-                    LogicalPosition::new(x, y),
-                    LogicalSize::new(w.max(1.0), h.max(1.0)),
-                );
+                self.window
+                    .set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(w.max(1.0), h.max(1.0)));
             }
-            crate::page_ime::record_test_ime_state(
-                self.last_freya_ime_allowed,
-                false,
-                x,
-                y,
-                w,
-                h,
-            );
+            crate::page_ime::record_test_ime_state(self.last_freya_ime_allowed, false, x, y, w, h);
         }
     }
 
@@ -219,27 +150,22 @@ impl AppWindow {
     pub(crate) fn flush_page_a11y_if_active(&mut self) {
         #[cfg(feature = "accessibility")]
         if self.screen_reader.is_on() {
-            self.accessibility_tasks_for_next_render |=
-                AccessibilityTask::ProcessUpdate { mode: None };
+            self.accessibility_tasks_for_next_render |= AccessibilityTask::ProcessUpdate { mode: None };
             self.window.request_redraw();
         }
     }
 
     pub(crate) fn process_accessibility_update(&mut self, mode: Option<NavigationMode>) {
         let title = self.window.title();
-        let mut update =
-            self.accessibility
-                .process_updates(&mut self.tree, &self.events_sender, &title);
-        self.platform
-            .focused_accessibility_id
-            .set_if_modified(update.focus);
+        let mut update = self
+            .accessibility
+            .process_updates(&mut self.tree, &self.events_sender, &title);
+        self.platform.focused_accessibility_id.set_if_modified(update.focus);
         let node_id = self.accessibility.focused_node_id().unwrap();
         let layout_node = self.tree.layout.get(&node_id).unwrap();
         let focused_node = AccessibilityTree::create_node(node_id, layout_node, &self.tree, &title);
         self.last_freya_ime_allowed = is_ime_role(focused_node.role());
-        self.platform
-            .focused_accessibility_node
-            .set_if_modified(focused_node);
+        self.platform.focused_accessibility_node.set_if_modified(focused_node);
         if let Some(mode) = mode {
             self.platform.navigation_mode.set(mode);
         }
@@ -255,13 +181,8 @@ impl AppWindow {
 
         #[cfg(feature = "accessibility")]
         if self.screen_reader.is_on() {
-            self.page_a11y.splice_into_update(
-                &mut update,
-                &self.accessibility,
-                &self.tree,
-                &title,
-                false,
-            );
+            self.page_a11y
+                .splice_into_update(&mut update, &self.accessibility, &self.tree, &title, false);
             self.accessibility_adapter.update_if_active(|| update);
         }
     }
@@ -301,12 +222,10 @@ impl AppWindow {
             .with_inner_size(LogicalSize::<f64>::from(window_config.size));
 
         if let Some(min_size) = window_config.min_size {
-            window_attributes =
-                window_attributes.with_min_inner_size(LogicalSize::<f64>::from(min_size));
+            window_attributes = window_attributes.with_min_inner_size(LogicalSize::<f64>::from(min_size));
         }
         if let Some(max_size) = window_config.max_size {
-            window_attributes =
-                window_attributes.with_max_inner_size(LogicalSize::<f64>::from(max_size));
+            window_attributes = window_attributes.with_max_inner_size(LogicalSize::<f64>::from(max_size));
         }
         #[cfg(target_os = "linux")]
         if let Some(app_id) = window_config.app_id.take() {
@@ -321,9 +240,7 @@ impl AppWindow {
         #[cfg(target_os = "linux")]
         {
             use std::sync::atomic::{AtomicBool, Ordering};
-            use winit::platform::startup_notify::{
-                EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
-            };
+            use winit::platform::startup_notify::{EventLoopExtStartupNotify, WindowAttributesExtStartupNotify};
             // The press that started this program lets its first window come to the front.
             static IS_TOKEN_USED: AtomicBool = AtomicBool::new(false);
             if !IS_TOKEN_USED.swap(true, Ordering::Relaxed)
@@ -356,11 +273,8 @@ impl AppWindow {
 
         crate::backdrop::configure_windows_frameless(&window, !window_config.decorations);
 
-        let backdrop_outcome = crate::backdrop::apply_window_backdrop(
-            &window,
-            window_config.backdrop,
-            window_attributes.transparent,
-        );
+        let backdrop_outcome =
+            crate::backdrop::apply_window_backdrop(&window, window_config.backdrop, window_attributes.transparent);
         #[cfg(target_os = "windows")]
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             use std::io::Write;
@@ -434,9 +348,7 @@ impl AppWindow {
             move || PlatformWindow {
                 id: u64::from(window_id),
                 focused_accessibility_id: State::create(ACCESSIBILITY_ROOT_ID),
-                focused_accessibility_node: State::create(accesskit::Node::new(
-                    accesskit::Role::Window,
-                )),
+                focused_accessibility_node: State::create(accesskit::Node::new(accesskit::Role::Window)),
                 root_size: State::create(Size2D::new(window_size.width, window_size.height)),
                 scale_factor: State::create(scale_factor),
                 custom_scale_factor: State::create(custom_scale_factor),
@@ -464,9 +376,7 @@ impl AppWindow {
         }
 
         plugins.send(
-            PluginEvent::RunnerCreated {
-                runner: &mut runner,
-            },
+            PluginEvent::RunnerCreated { runner: &mut runner },
             PluginHandle::new(event_loop_proxy),
         );
 
@@ -478,11 +388,7 @@ impl AppWindow {
             tree.accessibility_diff.request_focus(strategy);
         }
         tree.measure_layout(
-            (
-                window.inner_size().width as f32,
-                window.inner_size().height as f32,
-            )
-                .into(),
+            (window.inner_size().width as f32, window.inner_size().height as f32).into(),
             font_collection,
             font_manager,
             &events_sender,
@@ -502,23 +408,18 @@ impl AppWindow {
         // system backdrop applied while hidden. Re-apply immediately after showing.
         #[cfg(target_os = "windows")]
         {
-            let _ = crate::backdrop::apply_window_backdrop(
-                &window,
-                window_config.backdrop,
-                window_attributes.transparent,
-            );
+            let _ =
+                crate::backdrop::apply_window_backdrop(&window, window_config.backdrop, window_attributes.transparent);
         }
 
         struct TreeHandle(EventLoopProxy<NativeEvent>, WindowId);
 
         impl ArcWake for TreeHandle {
             fn wake_by_ref(arc_self: &Arc<Self>) {
-                _ = arc_self
-                    .0
-                    .send_event(NativeEvent::Window(NativeWindowEvent {
-                        window_id: arc_self.1,
-                        action: NativeWindowEventAction::PollRunner,
-                    }));
+                _ = arc_self.0.send_event(NativeEvent::Window(NativeWindowEvent {
+                    window_id: arc_self.1,
+                    action: NativeWindowEventAction::PollRunner,
+                }));
             }
         }
 
@@ -698,10 +599,7 @@ impl AppWindow {
     }
 
     /// Draws at `size` from now on, the size the window got.
-    pub(crate) fn take_size(
-        &mut self,
-        size: winit::dpi::PhysicalSize<u32>,
-    ) -> Result<(), crate::drivers::DriverError> {
+    pub(crate) fn take_size(&mut self, size: winit::dpi::PhysicalSize<u32>) -> Result<(), crate::drivers::DriverError> {
         let resized = self.driver.resize(size);
         self.window.request_redraw();
         self.process_layout_on_next_render = true;
@@ -710,25 +608,17 @@ impl AppWindow {
         resized
     }
 
-    pub(crate) fn poll_runner(
-        &mut self,
-        plugins: &mut PluginsManager,
-        handle: PluginHandle,
-    ) -> bool {
+    pub(crate) fn poll_runner(&mut self, plugins: &mut PluginsManager, handle: PluginHandle) -> bool {
         let mut context = std::task::Context::from_waker(&self.waker);
 
         #[cfg(feature = "hotreload")]
-        let hotreload_triggered = self
-            .hot_reload_pending
-            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        let hotreload_triggered = self.hot_reload_pending.swap(false, std::sync::atomic::Ordering::AcqRel);
         #[cfg(feature = "hotreload")]
         if hotreload_triggered {
             self.runner.reload();
         }
 
-        while let std::task::Poll::Ready(Some(chunk)) =
-            self.events_receiver.poll_next_unpin(&mut context)
-        {
+        while let std::task::Poll::Ready(Some(chunk)) = self.events_receiver.poll_next_unpin(&mut context) {
             match chunk {
                 EventsChunk::Processed(processed) => {
                     EventsExecutorAdapter {
@@ -738,12 +628,8 @@ impl AppWindow {
                 }
                 EventsChunk::Batch(events) => {
                     for event in events {
-                        self.runner.handle_event(
-                            event.node_id,
-                            event.name,
-                            event.data,
-                            event.bubbles,
-                        );
+                        self.runner
+                            .handle_event(event.node_id, event.name, event.data, event.bubbles);
                     }
                 }
             }
@@ -756,9 +642,8 @@ impl AppWindow {
                 self.waker.wake_by_ref();
             }
         }
-        self.runner.handle_events_immediately_with(
-            &mut plugins.tasks_poll_observer(&self.window, handle.clone()),
-        );
+        self.runner
+            .handle_events_immediately_with(&mut plugins.tasks_poll_observer(&self.window, handle.clone()));
 
         plugins.send(
             PluginEvent::StartedUpdatingTree {
@@ -787,8 +672,7 @@ impl AppWindow {
             needs_redraw || hotreload_triggered
         };
         if result.needs_accessibility {
-            self.accessibility_tasks_for_next_render |=
-                AccessibilityTask::ProcessUpdate { mode: None };
+            self.accessibility_tasks_for_next_render |= AccessibilityTask::ProcessUpdate { mode: None };
         }
         if let Some(strategy) = result.auto_focus {
             handle.send_event_loop_event(NativeEvent::Window(NativeWindowEvent {
@@ -839,9 +723,7 @@ impl AppWindow {
             scale_factor,
             fallback_fonts,
         );
-        self.platform
-            .root_size
-            .set_if_modified(size / scale_factor as f32);
+        self.platform.root_size.set_if_modified(size / scale_factor as f32);
         self.process_layout_on_next_render = false;
         plugins.send(
             PluginEvent::FinishedMeasuringLayout {
@@ -873,13 +755,7 @@ impl AppWindow {
     ) -> bool {
         let mut needs_redraw = false;
         if self.process_layout_on_next_render {
-            self.measure_layout(
-                font_collection,
-                font_manager,
-                fallback_fonts,
-                plugins,
-                handle.clone(),
-            );
+            self.measure_layout(font_collection, font_manager, fallback_fonts, plugins, handle.clone());
         }
 
         for event in self.event_buffer.take(Instant::now()) {
@@ -887,13 +763,7 @@ impl AppWindow {
         }
 
         needs_redraw |= self.poll_runner(plugins, handle.clone());
-        self.measure_layout(
-            font_collection,
-            font_manager,
-            fallback_fonts,
-            plugins,
-            handle,
-        );
+        self.measure_layout(font_collection, font_manager, fallback_fonts, plugins, handle);
         needs_redraw
     }
 
@@ -923,8 +793,7 @@ impl AppWindow {
         plugins: &mut PluginsManager,
         handle: PluginHandle,
     ) {
-        self.send_mouse_move_on_next_layout |=
-            matches!(platform_event, PlatformEvent::Wheel { .. });
+        self.send_mouse_move_on_next_layout |= matches!(platform_event, PlatformEvent::Wheel { .. });
         let mut platform_events = vec![platform_event];
         plugins.send(
             PluginEvent::StartedMeasuringEvents {
@@ -990,10 +859,7 @@ fn monitor_display_id(window: &Window, monitor: &winit::monitor::MonitorHandle) 
     #[cfg(not(target_os = "windows"))]
     let _ = window;
 
-    use std::hash::{
-        Hash,
-        Hasher,
-    };
+    use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     if let Some(name) = monitor.name() {
         name.hash(&mut hasher);
@@ -1027,9 +893,7 @@ pub(crate) fn frame_interval(window: &Window) -> Duration {
     let refresh_rate = if cached > 0 {
         cached
     } else {
-        query_display_metadata(window)
-            .map(|(_, rate)| rate)
-            .unwrap_or(60_000)
+        query_display_metadata(window).map(|(_, rate)| rate).unwrap_or(60_000)
     };
     let cap = FRAME_RATE_CAP_MILLIHERTZ.load(Ordering::Relaxed);
     let rate = if cap > 0 { refresh_rate.min(cap) } else { refresh_rate };
@@ -1082,14 +946,21 @@ pub(crate) fn capped_frame_interval() -> Option<Duration> {
     Some(Duration::from_secs_f64(0.97 / (cap as f64 / 1000.0)))
 }
 
+static CACHED_PREFERENCES: std::sync::RwLock<Option<mundy::Preferences>> = std::sync::RwLock::new(None);
+
+pub(crate) fn update_cached_preferences(prefs: mundy::Preferences) {
+    if let Ok(mut guard) = CACHED_PREFERENCES.write() {
+        *guard = Some(prefs);
+    }
+}
+
 fn accent_color_preference() -> mundy::Preferences {
-    use std::sync::OnceLock;
-    static PREFERENCE: OnceLock<mundy::Preferences> = OnceLock::new();
-    *PREFERENCE.get_or_init(|| {
-        mundy::Preferences::once_blocking(
-            mundy::Interest::AccentColor,
-            std::time::Duration::from_millis(200),
-        )
+    // Never block startup on a synchronous D-Bus portal / WinRT query; `subscribe_preferences`
+    // delivers the live OS accent color asynchronously right after window creation and populates
+    // `CACHED_PREFERENCES` for subsequent windows.
+    CACHED_PREFERENCES
+        .read()
+        .ok()
+        .and_then(|guard| *guard)
         .unwrap_or_default()
-    })
 }

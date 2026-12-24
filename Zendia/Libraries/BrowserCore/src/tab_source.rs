@@ -449,6 +449,10 @@ pub trait TabSource: Send + Sync {
     }
     /// Registers a persisted hex-encoded `WebView::SessionHistorySnapshot` to be restored when `tab_id` next loads.
     fn set_restored_session_history_hex(&self, _tab_id: TabId, _snapshot_hex: String) {}
+    /// Registers a compressed [`SessionHistoryBlob`](crate::model::SessionHistoryBlob) without inflating it at startup.
+    fn set_restored_session_history(&self, tab_id: TabId, snapshot: crate::model::SessionHistoryBlob) {
+        self.set_restored_session_history_hex(tab_id, snapshot.to_hex());
+    }
     /// Applies a Picture-in-Picture player control (`play/pause`, `seek`, `volume`, `speed`, `subtitles`) to the source video.
     fn pip_control(
         &self,

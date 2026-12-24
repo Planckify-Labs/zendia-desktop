@@ -24,10 +24,22 @@ namespace Gfx {
 
 class SharedImageBuffer;
 
+// A Direct3D 12 shared RGBA8 render-target texture exported via an NT HANDLE for zero-copy GPU presentation
+// across processes (e.g. Compositor D3D12 -> UI ANGLE D3D11 on Windows).
+struct D3DSharedTextureHandle {
+    IntSize size;
+    IPC::File handle;
+};
+
 #ifdef USE_VULKAN_DMABUF_IMAGES
 struct VulkanImage;
 SharedImage duplicate_shared_image(VulkanImage const&);
 LinuxDmaBufHandle duplicate_linux_dmabuf_handle(VulkanImage const&);
+#endif
+
+#ifdef USE_DIRECTX
+class D3DSharedTexture;
+ErrorOr<SharedImage> duplicate_shared_image(D3DSharedTexture const&);
 #endif
 
 class SharedImage {
@@ -43,13 +55,14 @@ public:
 #else
     explicit SharedImage(ShareableBitmap);
     explicit SharedImage(LinuxDmaBufHandle&&);
+    explicit SharedImage(D3DSharedTextureHandle&&);
 #endif
 
 private:
 #ifdef AK_OS_MACOS
     Core::MachPort m_port;
 #else
-    Variant<ShareableBitmap, LinuxDmaBufHandle> m_data;
+    Variant<ShareableBitmap, LinuxDmaBufHandle, D3DSharedTextureHandle> m_data;
 #endif
 
     friend class SharedImageBuffer;
@@ -64,6 +77,12 @@ private:
 }
 
 namespace IPC {
+
+template<>
+ErrorOr<void> encode(Encoder&, Gfx::D3DSharedTextureHandle const&);
+
+template<>
+ErrorOr<Gfx::D3DSharedTextureHandle> decode(Decoder&);
 
 template<>
 ErrorOr<void> encode(Encoder&, Gfx::SharedImage const&);

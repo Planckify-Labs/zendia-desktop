@@ -706,7 +706,14 @@ impl StubBackend {
             if state.session_restored {
                 None
             } else {
-                state.last_session_file.take()
+                state.last_session_file.take().and_then(|compressed| {
+                    use std::io::Read as _;
+                    let mut json = Vec::new();
+                    flate2::read::DeflateDecoder::new(compressed.as_slice())
+                        .read_to_end(&mut json)
+                        .ok()?;
+                    serde_json::from_slice::<crate::session_store::SessionFile>(&json).ok()
+                })
             }
         };
         if let Some(file) = file.filter(|f| f.windows.first().is_some_and(|w| !w.tabs.is_empty())) {

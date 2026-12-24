@@ -98,6 +98,15 @@ pub use window::{WindowCorner, WindowGlass, window_glass_alpha, window_pane_alph
 
 /// Geist, the face glisse's site is set in (SIL Open Font License 1.1, see assets/Geist-OFL.txt): variable, 100–900.
 pub const GEIST: &[u8] = include_bytes!("assets/Geist-Variable.ttf");
+
+/// Releases all evictable CPU/Skia caches owned by liquid glass on the calling UI thread.
+pub fn purge_caches() {
+    adapt::purge_caches();
+    skia::purge_caches();
+    glass::purge_caches();
+    field::purge_caches();
+    picture::purge_caches();
+}
 /// The family name Geist registers under.
 pub const GEIST_FAMILY: &str = "Geist";
 

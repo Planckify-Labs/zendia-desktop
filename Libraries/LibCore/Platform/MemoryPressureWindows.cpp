@@ -11,6 +11,9 @@
 
 namespace Core::Platform {
 
+static constexpr u64 warning_available_memory_percent = 15;
+static constexpr u64 minimum_warning_available_memory = 512 * MiB;
+static constexpr u64 maximum_warning_available_memory = 2 * GiB;
 static constexpr u64 critical_available_memory_percent = 5;
 static constexpr u64 minimum_critical_available_memory = 200 * MiB;
 static constexpr u64 maximum_critical_available_memory = 1 * GiB;
@@ -25,6 +28,9 @@ MemoryPressure system_memory_pressure()
     auto critical_available_memory = clamp(static_cast<u64>(status.ullTotalPhys) / 100 * critical_available_memory_percent, minimum_critical_available_memory, maximum_critical_available_memory);
     if (status.ullAvailPhys <= critical_available_memory || status.ullAvailPageFile <= critical_available_memory)
         return MemoryPressure::Critical;
+    auto warning_available_memory = clamp(static_cast<u64>(status.ullTotalPhys) / 100 * warning_available_memory_percent, minimum_warning_available_memory, maximum_warning_available_memory);
+    if (status.ullAvailPhys <= warning_available_memory || status.ullAvailPageFile <= warning_available_memory)
+        return MemoryPressure::Warning;
     return MemoryPressure::Normal;
 }
 

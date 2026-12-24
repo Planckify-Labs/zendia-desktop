@@ -291,6 +291,12 @@ public:
     // https://www.sqlite.org/c3ref/busy_timeout.html
     ErrorOr<void> set_busy_timeout(i32 milliseconds);
 
+    // Releases non-essential cached pages held by this database connection back to the allocator.
+    void release_memory();
+
+    // Releases non-essential cached pages across every Database connection owned by the calling thread.
+    static void release_thread_memory();
+
 private:
     static ErrorOr<NonnullRefPtr<Database>> create(sqlite3*, Options, Optional<LexicalPath> database_path = {});
     Database(sqlite3*, Optional<LexicalPath> database_path);

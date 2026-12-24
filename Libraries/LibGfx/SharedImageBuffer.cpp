@@ -110,10 +110,10 @@ ErrorOr<SharedImageBuffer> SharedImageBuffer::import_from_shared_image(SharedIma
     return SharedImageBuffer(move(iosurface_handle), move(bitmap));
 #else
     return shared_image.m_data.visit(
-        [](ShareableBitmap& shareable_bitmap) -> SharedImageBuffer {
+        [](ShareableBitmap& shareable_bitmap) -> ErrorOr<SharedImageBuffer> {
             return SharedImageBuffer(*shareable_bitmap.bitmap());
         },
-        [](LinuxDmaBufHandle& dmabuf) -> SharedImageBuffer {
+        [](LinuxDmaBufHandle& dmabuf) -> ErrorOr<SharedImageBuffer> {
 #    ifdef USE_VULKAN_DMABUF_IMAGES
             // NB: Only a linear layout can be read through a mapping. The pixels of a tiled one are only for the GPU.
             if (dmabuf.modifier != DRM_FORMAT_MOD_LINEAR)
@@ -124,6 +124,10 @@ ErrorOr<SharedImageBuffer> SharedImageBuffer::import_from_shared_image(SharedIma
             (void)dmabuf;
             VERIFY_NOT_REACHED();
 #    endif
+        },
+        [](D3DSharedTextureHandle& texture) -> ErrorOr<SharedImageBuffer> {
+            (void)texture;
+            return Error::from_string_literal("D3DSharedTexture is presented directly via GPU import");
         });
 #endif
 }

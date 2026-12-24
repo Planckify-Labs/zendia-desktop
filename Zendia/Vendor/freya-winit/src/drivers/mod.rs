@@ -226,23 +226,14 @@ use freya_engine::prelude::Surface as SkiaSurface;
 use winit::{
     dpi::PhysicalSize,
     event_loop::ActiveEventLoop,
-    window::{
-        Window,
-        WindowAttributes,
-    },
+    window::{Window, WindowAttributes},
 };
 
-use crate::config::{
-    GpuPreference,
-    RendererPreference,
-};
+use crate::config::{GpuPreference, RendererPreference};
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn wait_for_display(window: &Window, last_present: &mut Option<std::time::Instant>) {
-    use std::time::{
-        Duration,
-        Instant,
-    };
+    use std::time::{Duration, Instant};
 
     #[cfg(target_os = "windows")]
     {
@@ -257,10 +248,7 @@ fn wait_for_display(window: &Window, last_present: &mut Option<std::time::Instan
 
     #[cfg(target_os = "linux")]
     {
-        use raw_window_handle::{
-            HasDisplayHandle,
-            RawDisplayHandle,
-        };
+        use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 
         if !matches!(
             window.display_handle().map(|handle| handle.as_raw()),
@@ -286,15 +274,43 @@ fn wait_for_display(window: &Window, last_present: &mut Option<std::time::Instan
     *last_present = Some(Instant::now());
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn prewarm_angle() {
+    #[cfg(feature = "gpu")]
+    angle::prewarm();
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn prewarm_vulkan() {
+    #[cfg(feature = "gpu")]
+    vulkan::prewarm_entry();
+}
+
+#[cfg(all(target_os = "windows", feature = "gpu"))]
+pub use angle::{ImportedD3DTexture, import_d3d_shared_texture, supports_d3d_shared_texture_presentation};
+
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use vulkan::{
-    DmaBufImportParams,
-    ImportedDmaBuf,
-    PresentationGpuInfo,
-    import_dmabuf,
-    probe_presentation_gpu,
+    DmaBufImportParams, ImportedDmaBuf, PresentationGpuInfo, import_dmabuf, probe_presentation_gpu,
     supports_dmabuf_presentation,
 };
+
+/// Whether zero-copy cross-process GPU backing store presentation is supported on this platform
+/// (DMA-BUF on Linux Vulkan, or D3D12->D3D11 shared textures on Windows ANGLE).
+pub fn supports_gpu_presentation() -> bool {
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    {
+        supports_dmabuf_presentation()
+    }
+    #[cfg(all(target_os = "windows", feature = "gpu"))]
+    {
+        supports_d3d_shared_texture_presentation()
+    }
+    #[cfg(not(all(any(target_os = "linux", target_os = "windows"), feature = "gpu")))]
+    {
+        false
+    }
+}
 
 #[cfg(not(all(target_os = "linux", feature = "gpu")))]
 #[derive(Clone, Debug)]
@@ -381,32 +397,27 @@ impl GraphicsDriver {
                 Ok((driver, window)) => {
                     #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
                     vulkan::set_active_driver_non_vulkan();
+                    #[cfg(all(target_os = "windows", feature = "gpu"))]
+                    angle::set_active_driver_non_angle();
                     tracing::info!("Selected software renderer");
                     return (Self::Software(driver), window);
                 }
                 Err(err) => {
-                    tracing::warn!(
-                        "Software renderer initialization failed, falling back to default: {err}"
-                    );
+                    tracing::warn!("Software renderer initialization failed, falling back to default: {err}");
                 }
             }
         }
 
         #[cfg(all(target_os = "macos", feature = "gpu"))]
         {
-            let (driver, window) =
-                metal::MetalDriver::new(event_loop, window_attributes, gpu_resource_cache_limit);
+            let (driver, window) = metal::MetalDriver::new(event_loop, window_attributes, gpu_resource_cache_limit);
 
             return (Self::Metal(driver), window);
         }
 
         #[cfg(all(target_os = "android", feature = "gpu"))]
         {
-            match gl::OpenGLDriver::new(
-                event_loop,
-                window_attributes.clone(),
-                gpu_resource_cache_limit,
-            ) {
+            match gl::OpenGLDriver::new(event_loop, window_attributes.clone(), gpu_resource_cache_limit) {
                 Ok((driver, window)) => return (Self::OpenGl(driver), window),
                 Err(err) => {
                     tracing::warn!("OpenGL initialization failed, falling back to software: {err}");
@@ -416,11 +427,7 @@ impl GraphicsDriver {
 
         #[cfg(all(target_os = "windows", feature = "gpu"))]
         if renderer == RendererPreference::Auto && window_attributes.transparent {
-            match angle::AngleDriver::new(
-                event_loop,
-                window_attributes.clone(),
-                gpu_resource_cache_limit,
-            ) {
+            match angle::AngleDriver::new(event_loop, window_attributes.clone(), gpu_resource_cache_limit) {
                 Ok((driver, window)) => {
                     vulkan::set_active_driver_non_vulkan();
                     tracing::info!(
@@ -460,6 +467,8 @@ impl GraphicsDriver {
                     &mut graphics_context.vulkan,
                 ) {
                     Ok((driver, window)) => {
+                        #[cfg(all(target_os = "windows", feature = "gpu"))]
+                        angle::set_active_driver_non_angle();
                         tracing::info!(gpu = %driver.gpu_name(), "Selected Vulkan renderer");
                         return (Self::Vulkan(driver), window);
                     }
@@ -469,18 +478,14 @@ impl GraphicsDriver {
                 }
             }
 
-            match gl::OpenGLDriver::new(
-                event_loop,
-                window_attributes.clone(),
-                gpu_resource_cache_limit,
-            ) {
+            match gl::OpenGLDriver::new(event_loop, window_attributes.clone(), gpu_resource_cache_limit) {
                 Ok((driver, window)) => {
                     let gpu_name = driver.gpu_name.as_deref().unwrap_or_default();
 
-                    if renderer == RendererPreference::OpenGl
-                        || !gpu_name.contains("Microsoft Basic Render Driver")
-                    {
+                    if renderer == RendererPreference::OpenGl || !gpu_name.contains("Microsoft Basic Render Driver") {
                         vulkan::set_active_driver_non_vulkan();
+                        #[cfg(all(target_os = "windows", feature = "gpu"))]
+                        angle::set_active_driver_non_angle();
                         tracing::info!(gpu = %gpu_name, "Selected OpenGL renderer");
                         return (Self::OpenGl(driver), window);
                     }
@@ -499,15 +504,14 @@ impl GraphicsDriver {
             .expect("Failed to initialize software renderer");
         #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
         vulkan::set_active_driver_non_vulkan();
+        #[cfg(all(target_os = "windows", feature = "gpu"))]
+        angle::set_active_driver_non_angle();
         tracing::info!("Selected software renderer fallback");
         (Self::Software(driver), window)
     }
 
     /// Rebuild the driver on the existing window, skipping Vulkan.
-    #[cfg_attr(
-        any(target_os = "macos", not(feature = "gpu")),
-        allow(unused_variables)
-    )]
+    #[cfg_attr(any(target_os = "macos", not(feature = "gpu")), allow(unused_variables))]
     pub fn recover_reusing_window(
         event_loop: &ActiveEventLoop,
         window: &Window,
@@ -516,24 +520,21 @@ impl GraphicsDriver {
     ) -> Self {
         #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
         vulkan::set_active_driver_non_vulkan();
+        #[cfg(all(target_os = "windows", feature = "gpu"))]
+        angle::set_active_driver_non_angle();
         #[cfg(all(
             any(target_os = "linux", target_os = "windows", target_os = "android"),
             feature = "gpu"
         ))]
-        match gl::OpenGLDriver::from_window(
-            event_loop,
-            window,
-            gpu_resource_cache_limit,
-            transparent,
-        ) {
+        match gl::OpenGLDriver::from_window(event_loop, window, gpu_resource_cache_limit, transparent) {
             Ok(driver) => return Self::OpenGl(driver),
             Err(error) => {
                 tracing::warn!("OpenGL recovery failed, falling back to software: {error}");
             }
         }
 
-        let driver = software::SoftwareDriver::from_window(window)
-            .expect("Failed to initialize software renderer fallback");
+        let driver =
+            software::SoftwareDriver::from_window(window).expect("Failed to initialize software renderer fallback");
         Self::Software(driver)
     }
 

@@ -169,7 +169,7 @@ mod tests {
         };
         let small = icon_pixels(&rgba, 128).unwrap();
         assert_eq!((small.width, small.height), (4, 2), "a small one stays small");
-        assert_eq!(small.rgba[..4], [255, 0, 0, 255]);
+        assert_eq!(small.decode_rgba().unwrap()[..4], [255, 0, 0, 255]);
         let fitted = icon_pixels(&rgba, 2).unwrap();
         assert_eq!((fitted.width, fitted.height), (2, 1));
 
@@ -183,7 +183,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((drawn.width, drawn.height), (64, 64));
-        assert_eq!(drawn.rgba[..4], [0, 0, 255, 255]);
+        assert_eq!(drawn.decode_rgba().unwrap()[..4], [0, 0, 255, 255]);
         let broken = ExtensionIcon::Encoded {
             mime: "image/png".into(),
             bytes: b"png".to_vec(),

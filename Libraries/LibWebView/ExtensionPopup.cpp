@@ -370,6 +370,7 @@ bool Application::extension_popup_may_show(u64 view_id, URL::URL const& url)
 void Application::view_will_be_destroyed(u64 view_id)
 {
     m_extension_popup_state_waiters_for_testing.remove(view_id);
+    schedule_idle_memory_trim();
     // The popup goes away with the tab that it is part of, once that tab is gone.
     auto* popup = extension_popup_of_tab(view_id);
     if (!popup)

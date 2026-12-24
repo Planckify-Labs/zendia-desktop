@@ -259,32 +259,317 @@ pub enum TabKind {
     Essential,
 }
 
-/// A page's own favicon, as the engine decoded it: straight (not premultiplied) RGBA, four bytes per pixel, row by row.
-#[derive(Clone, PartialEq, Eq)]
+/// Largest favicon side (in pixels) retained in memory and persisted to `session.json`.
+/// Sidebar tiles render at 14–24 CSS px (up to 48 px at 2× DPI), so 64 px preserves full sharpness
+/// while preventing oversized 512×512 site icons from pinning megabytes of RAM per tab.
+pub const MAX_FAVICON_SIDE: u32 = 64;
+
+fn favicon_bytes_hash(bytes: &[u8]) -> u64 {
+    // 64-bit FNV-1a: fast, deterministic, allocation-free hash for weak-interning favicon payloads.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn intern_favicon_payload(width: u32, height: u32, deflated: Vec<u8>) -> std::sync::Arc<[u8]> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+    type Pool = HashMap<(u32, u32, u64), Vec<Weak<[u8]>>>;
+    static POOL: OnceLock<Mutex<Pool>> = OnceLock::new();
+
+    let key = (width, height, favicon_bytes_hash(&deflated));
+    let pool = POOL.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+    let bucket = guard.entry(key).or_default();
+    let mut found: Option<Arc<[u8]>> = None;
+    bucket.retain(|weak| {
+        if let Some(arc) = weak.upgrade() {
+            if found.is_none() && arc.as_ref() == deflated.as_slice() {
+                found = Some(arc);
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if let Some(arc) = found {
+        return arc;
+    }
+    let arc: Arc<[u8]> = deflated.into();
+    bucket.push(Arc::downgrade(&arc));
+    // Periodically prune empty buckets so closed tabs never leave stale map slots behind.
+    if guard.len() > 256 {
+        guard.retain(|_, list| {
+            list.retain(|weak| weak.strong_count() > 0);
+            !list.is_empty()
+        });
+    }
+    arc
+}
+
+/// Premultiplied box-filter downscale so neither side exceeds `max_side`.
+fn shrink_rgba(width: u32, height: u32, rgba: Vec<u8>, max_side: u32) -> (u32, u32, Vec<u8>) {
+    let largest = width.max(height);
+    if largest <= max_side || max_side == 0 {
+        return (width, height, rgba);
+    }
+    let out_w = (u64::from(width) * u64::from(max_side) / u64::from(largest)).max(1) as u32;
+    let out_h = (u64::from(height) * u64::from(max_side) / u64::from(largest)).max(1) as u32;
+    let mut out = Vec::with_capacity((out_w * out_h * 4) as usize);
+    for oy in 0..out_h {
+        let y0 = oy * height / out_h;
+        let y1 = ((oy + 1) * height / out_h).max(y0 + 1);
+        for ox in 0..out_w {
+            let x0 = ox * width / out_w;
+            let x1 = ((ox + 1) * width / out_w).max(x0 + 1);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for y in y0..y1.min(height) {
+                for x in x0..x1.min(width) {
+                    let i = ((y * width + x) * 4) as usize;
+                    let alpha = u64::from(rgba[i + 3]);
+                    r += u64::from(rgba[i]) * alpha;
+                    g += u64::from(rgba[i + 1]) * alpha;
+                    b += u64::from(rgba[i + 2]) * alpha;
+                    a += alpha;
+                    n += 1;
+                }
+            }
+            match (r.checked_div(a), g.checked_div(a), b.checked_div(a)) {
+                (Some(r), Some(g), Some(b)) => {
+                    out.extend_from_slice(&[r as u8, g as u8, b as u8, (a / n.max(1)) as u8])
+                }
+                _ => out.extend_from_slice(&[0, 0, 0, 0]),
+            }
+        }
+    }
+    (out_w, out_h, out)
+}
+
+/// A page's own favicon: straight (not premultiplied) RGBA8888, stored deflate-compressed and
+/// content-interned at rest so hundreds of unloaded tabs in folders keep favicons in kilobytes
+/// instead of megabytes and identical site icons share one allocation and GPU texture.
+#[derive(Clone)]
 pub struct FaviconImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: std::sync::Arc<[u8]>,
+    compressed_rgba: std::sync::Arc<[u8]>,
 }
+
+impl PartialEq for FaviconImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && (std::sync::Arc::ptr_eq(&self.compressed_rgba, &other.compressed_rgba)
+                || self.compressed_rgba == other.compressed_rgba)
+    }
+}
+
+impl Eq for FaviconImage {}
 
 impl FaviconImage {
     /// Returns `None` when `rgba` does not hold exactly `width * height` pixels.
     pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        use std::io::Write as _;
         let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
         if width == 0 || height == 0 || rgba.len() != expected {
+            return None;
+        }
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&rgba).ok()?;
+        let deflated = encoder.finish().ok()?;
+        Some(Self {
+            width,
+            height,
+            compressed_rgba: intern_favicon_payload(width, height, deflated),
+        })
+    }
+
+    /// Creates a favicon capped so neither dimension exceeds `max_side` (downscaling if larger).
+    pub fn new_capped(width: u32, height: u32, rgba: Vec<u8>, max_side: u32) -> Option<Self> {
+        let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        if width == 0 || height == 0 || rgba.len() != expected {
+            return None;
+        }
+        let (w, h, shrunk) = shrink_rgba(width, height, rgba, max_side);
+        Self::new(w, h, shrunk)
+    }
+
+    /// Wraps pre-deflated RGBA8888 bytes (e.g., directly from `session.json`) without inflating
+    /// them at startup. Decompression happens lazily only when the icon is actually painted.
+    pub fn from_deflated(width: u32, height: u32, deflated: Vec<u8>) -> Option<Self> {
+        let _ = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+        if width == 0 || height == 0 || deflated.is_empty() {
             return None;
         }
         Some(Self {
             width,
             height,
-            rgba: rgba.into(),
+            compressed_rgba: intern_favicon_payload(width, height, deflated),
         })
+    }
+
+    /// Inflates the stored straight RGBA8888 pixels (`width * height * 4` bytes).
+    pub fn decode_rgba(&self) -> Option<Vec<u8>> {
+        use std::io::Read as _;
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)?
+            .checked_mul(4)?;
+        let mut rgba = Vec::with_capacity(expected);
+        let limit = (expected as u64).saturating_add(1);
+        flate2::read::DeflateDecoder::new(self.compressed_rgba.as_ref())
+            .take(limit)
+            .read_to_end(&mut rgba)
+            .ok()?;
+        (rgba.len() == expected).then_some(rgba)
+    }
+
+    /// Raw deflate-compressed RGBA8888 payload (ready for base64 serialization in `session.json`).
+    pub fn deflated_bytes(&self) -> &[u8] {
+        &self.compressed_rgba
+    }
+
+    /// Shared interned payload handle, used by UI favicon caches for O(1) pointer identity & dedup.
+    pub fn compressed_arc(&self) -> &std::sync::Arc<[u8]> {
+        &self.compressed_rgba
     }
 }
 
 impl std::fmt::Debug for FaviconImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "FaviconImage({}x{})", self.width, self.height)
+        write!(
+            f,
+            "FaviconImage({}x{}, {}B)",
+            self.width,
+            self.height,
+            self.compressed_rgba.len()
+        )
+    }
+}
+
+/// Lossless, deflate-compressed, reference-counted storage for a tab's hex-encoded
+/// `WebView::SessionHistorySnapshot`. Keeps hundreds of unloaded folder tabs compact in RAM
+/// (~10×–20× smaller than uncompressed hex strings) and makes cloning across `StubBackend`
+/// and `HubTabAdapter` an O(1) refcount bump.
+#[derive(Clone)]
+pub struct SessionHistoryBlob {
+    data: std::sync::Arc<[u8]>,
+}
+
+const HISTORY_TAG_RAW: u8 = 0;
+const HISTORY_TAG_HEX_DEFLATED: u8 = 1;
+const HISTORY_TAG_UTF8_DEFLATED: u8 = 2;
+
+fn decode_lowercase_hex(hex: &str) -> Option<Vec<u8>> {
+    let bytes = hex.as_bytes();
+    if bytes.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let nibble = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        }
+    };
+    for pair in bytes.chunks_exact(2) {
+        out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    Some(out)
+}
+
+fn encode_lowercase_hex(raw: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(raw.len() * 2);
+    for &b in raw {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+impl SessionHistoryBlob {
+    pub fn from_hex(hex: &str) -> Self {
+        use std::io::Write as _;
+        if hex.len() <= 32 {
+            let mut buf = Vec::with_capacity(1 + hex.len());
+            buf.push(HISTORY_TAG_RAW);
+            buf.extend_from_slice(hex.as_bytes());
+            return Self { data: buf.into() };
+        }
+        let (tag, payload_bytes): (u8, std::borrow::Cow<'_, [u8]>) = match decode_lowercase_hex(hex) {
+            Some(raw) => (HISTORY_TAG_HEX_DEFLATED, std::borrow::Cow::Owned(raw)),
+            None => (HISTORY_TAG_UTF8_DEFLATED, std::borrow::Cow::Borrowed(hex.as_bytes())),
+        };
+        let mut buf = Vec::with_capacity(1 + payload_bytes.len() / 4);
+        buf.push(tag);
+        let mut encoder = flate2::write::DeflateEncoder::new(buf, flate2::Compression::fast());
+        if encoder.write_all(&payload_bytes).is_ok()
+            && let Ok(finished) = encoder.finish()
+            && finished.len() < 1 + hex.len()
+        {
+            return Self { data: finished.into() };
+        }
+        let mut raw = Vec::with_capacity(1 + hex.len());
+        raw.push(HISTORY_TAG_RAW);
+        raw.extend_from_slice(hex.as_bytes());
+        Self { data: raw.into() }
+    }
+
+    pub fn to_hex(&self) -> String {
+        use std::io::Read as _;
+        let Some((&tag, rest)) = self.data.split_first() else {
+            return String::new();
+        };
+        match tag {
+            HISTORY_TAG_RAW => String::from_utf8_lossy(rest).into_owned(),
+            HISTORY_TAG_HEX_DEFLATED => {
+                let mut raw = Vec::new();
+                if flate2::read::DeflateDecoder::new(rest).read_to_end(&mut raw).is_ok() {
+                    encode_lowercase_hex(&raw)
+                } else {
+                    String::new()
+                }
+            }
+            HISTORY_TAG_UTF8_DEFLATED => {
+                let mut text = String::new();
+                if flate2::read::DeflateDecoder::new(rest)
+                    .read_to_string(&mut text)
+                    .is_ok()
+                {
+                    text
+                } else {
+                    String::new()
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.data.len() <= 1
+    }
+
+    pub fn compressed_len(&self) -> usize {
+        self.data.len()
+    }
+}
+
+impl PartialEq for SessionHistoryBlob {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.data, &other.data) || self.data == other.data
+    }
+}
+
+impl Eq for SessionHistoryBlob {}
+
+impl std::fmt::Debug for SessionHistoryBlob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SessionHistoryBlob({}B)", self.data.len())
     }
 }
 
@@ -1516,8 +1801,8 @@ pub struct BrowserModel {
     pub closed_windows: Vec<crate::windows::ClosedWindowEntry>,
     /// Open close-tabs or quit confirmation modal, if any.
     pub close_warning: Option<crate::windows::CloseWarningPrompt>,
-    /// Hex-encoded `WebView::SessionHistorySnapshot` per non-private tab, persisted into `session.json`.
-    pub tab_session_history: BTreeMap<TabId, String>,
+    /// Compressed `WebView::SessionHistorySnapshot` per non-private tab, persisted into `session.json`.
+    pub tab_session_history: BTreeMap<TabId, SessionHistoryBlob>,
 }
 
 /// Find in page (`/`, `n`, `N`).
@@ -2281,9 +2566,12 @@ impl BrowserModel {
         let Some(window) = self.window(window_id) else {
             let mut copy = self.clone();
             copy.current_window = Some(window_id);
+            copy.tab_session_history.clear();
             return copy;
         };
         let mut projected = self.clone();
+        // UI components never read per-tab session history blobs; omit them from per-window snapshots.
+        projected.tab_session_history.clear();
         projected.current_window = Some(window_id);
         projected.active_space = window.active_space;
         projected.active_tab = window.active_tab;

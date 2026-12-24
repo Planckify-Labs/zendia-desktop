@@ -448,7 +448,7 @@ void WebContentClient::die()
 // A tab the user left is likely to stay in the background for long, and its process keeps much that only makes it
 // faster: compiled code, decoded images, caches. Once every tab of a process was hidden for this long, the process is
 // asked to let go of all that. The wait keeps a user who switches back and forth between tabs from paying for it.
-static constexpr auto time_hidden_before_releasing_memory = AK::Duration::from_seconds(10);
+static constexpr auto time_hidden_before_releasing_memory = AK::Duration::from_seconds(3);
 
 bool WebContentClient::all_tabs_are_hidden() const
 {
@@ -502,7 +502,8 @@ void WebContentClient::release_memory_of_hidden_tabs()
                 plays_or_records_sound |= owner->is_playing_audio() || owner->is_capturing_audio();
         }
         if (plays_or_records_sound) {
-            m_release_memory_of_hidden_tabs_timer->restart();
+            if (m_release_memory_of_hidden_tabs_timer)
+                m_release_memory_of_hidden_tabs_timer->restart();
             return;
         }
     }
@@ -643,6 +644,9 @@ void WebContentClient::close_page_of_closed_tab(Web::PageId page_id)
     forget_compositor_context(Web::compositor_context_id_for_page(page_id));
     release_unneeded_representing_pages();
     close_server_if_unused();
+    // If other pages or workers keep this renderer alive, reclaim the closed tab's caches and heap right away.
+    if (is_open() && !has_requested_close())
+        async_release_memory();
 }
 
 void WebContentClient::register_embedded_page(Web::PageId page_id, CanonicalTraversable& traversable)

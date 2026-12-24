@@ -1,70 +1,29 @@
 #[cfg(target_os = "windows")]
 use std::time::Instant;
 use std::{
-    ffi::{
-        CStr,
-        CString,
-    },
+    ffi::{CStr, CString},
     num::NonZeroU32,
     time::Duration,
 };
 
 use freya_engine::prelude::{
-    ColorType,
-    DirectContext,
-    Format,
-    FramebufferInfo,
-    Interface,
-    Surface as SkiaSurface,
-    SurfaceOrigin,
-    backend_render_targets,
-    direct_contexts,
-    gpu::PurgeResourceOptions,
+    ColorType, DirectContext, Format, FramebufferInfo, Interface, Surface as SkiaSurface, SurfaceOrigin,
+    backend_render_targets, direct_contexts, gpu::PurgeResourceOptions,
 };
-use gl::{
-    types::*,
-    *,
-};
+use gl::{types::*, *};
 use glutin::{
-    config::{
-        Config,
-        ConfigTemplateBuilder,
-        GlConfig,
-    },
-    context::{
-        ContextApi,
-        ContextAttributesBuilder,
-        GlProfile,
-        NotCurrentGlContext,
-        PossiblyCurrentContext,
-    },
-    display::{
-        GetGlDisplay,
-        GlDisplay,
-    },
-    prelude::{
-        GlSurface,
-        PossiblyCurrentGlContext,
-    },
-    surface::{
-        Surface as GlutinSurface,
-        SurfaceAttributesBuilder,
-        SwapInterval,
-        WindowSurface,
-    },
+    config::{Config, ConfigTemplateBuilder, GlConfig},
+    context::{ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext},
+    display::{GetGlDisplay, GlDisplay},
+    prelude::{GlSurface, PossiblyCurrentGlContext},
+    surface::{Surface as GlutinSurface, SurfaceAttributesBuilder, SwapInterval, WindowSurface},
 };
-use glutin_winit::{
-    ApiPreference,
-    DisplayBuilder,
-};
+use glutin_winit::{ApiPreference, DisplayBuilder};
 use raw_window_handle::HasWindowHandle;
 use winit::{
     dpi::PhysicalSize,
     event_loop::ActiveEventLoop,
-    window::{
-        Window,
-        WindowAttributes,
-    },
+    window::{Window, WindowAttributes},
 };
 
 use crate::drivers::surface::wrap_render_target;
@@ -87,8 +46,7 @@ pub struct OpenGLDriver {
 
 impl Drop for OpenGLDriver {
     fn drop(&mut self) {
-        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err()
-        {
+        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err() {
             self.gr_context.abandon();
             return;
         }
@@ -111,20 +69,18 @@ impl OpenGLDriver {
         let transparent = window_attributes.transparent;
         let template = Self::config_template(transparent);
 
-        let build_with_preference =
-            |preference| -> Result<(Self, Window), Box<dyn std::error::Error>> {
-                let display_builder = DisplayBuilder::new()
-                    .with_preference(preference)
-                    .with_window_attributes(Some(window_attributes.clone()));
-                let (window, gl_config) =
-                    display_builder.build(event_loop, template.clone(), |configs| {
-                        Self::pick_config(configs, transparent)
-                    })?;
-                let window = window.ok_or("OpenGL display builder returned no window")?;
-                let driver = Self::build(&gl_config, &window, gpu_resource_cache_limit)?;
+        let build_with_preference = |preference| -> Result<(Self, Window), Box<dyn std::error::Error>> {
+            let display_builder = DisplayBuilder::new()
+                .with_preference(preference)
+                .with_window_attributes(Some(window_attributes.clone()));
+            let (window, gl_config) = display_builder.build(event_loop, template.clone(), |configs| {
+                Self::pick_config(configs, transparent)
+            })?;
+            let window = window.ok_or("OpenGL display builder returned no window")?;
+            let driver = Self::build(&gl_config, &window, gpu_resource_cache_limit)?;
 
-                Ok((driver, window))
-            };
+            Ok((driver, window))
+        };
 
         match build_with_preference(ApiPreference::FallbackEgl) {
             Ok(result) => Ok(result),
@@ -142,15 +98,14 @@ impl OpenGLDriver {
         gpu_resource_cache_limit: usize,
         transparent: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let template = Self::config_template(transparent)
-            .compatible_with_native_window(window.window_handle()?.as_raw());
+        let template =
+            Self::config_template(transparent).compatible_with_native_window(window.window_handle()?.as_raw());
 
         let build_with_preference = |preference| -> Result<Self, Box<dyn std::error::Error>> {
             let display_builder = DisplayBuilder::new().with_preference(preference);
-            let (_, gl_config) =
-                display_builder.build(event_loop, template.clone(), |configs| {
-                    Self::pick_config(configs, transparent)
-                })?;
+            let (_, gl_config) = display_builder.build(event_loop, template.clone(), |configs| {
+                Self::pick_config(configs, transparent)
+            })?;
 
             Self::build(&gl_config, window, gpu_resource_cache_limit)
         };
@@ -187,9 +142,7 @@ impl OpenGLDriver {
             .iter()
             .find_map(|attributes| {
                 unsafe { gl_config.display().create_context(gl_config, attributes) }
-                    .inspect_err(|error| {
-                        tracing::warn!("Failed to create an OpenGL context: {error}")
-                    })
+                    .inspect_err(|error| tracing::warn!("Failed to create an OpenGL context: {error}"))
                     .ok()
             })
             .ok_or("could not create an OpenGL context with any profile")?;
@@ -202,11 +155,7 @@ impl OpenGLDriver {
             NonZeroU32::new(size.height).ok_or("OpenGL window has zero height")?,
         );
 
-        let gl_surface = unsafe {
-            gl_config
-                .display()
-                .create_window_surface(gl_config, &attrs)?
-        };
+        let gl_surface = unsafe { gl_config.display().create_window_surface(gl_config, &attrs)? };
 
         let gl_context = not_current_gl_context.make_current(&gl_surface)?;
 
@@ -255,8 +204,8 @@ impl OpenGLDriver {
         let num_samples = gl_config.num_samples() as usize;
         let stencil_size = gl_config.stencil_size() as usize;
 
-        let mut gr_context = direct_contexts::make_gl(interface, None)
-            .ok_or("could not create OpenGL direct context")?;
+        let mut gr_context =
+            direct_contexts::make_gl(interface, None).ok_or("could not create OpenGL direct context")?;
 
         gr_context.set_resource_cache_limit(gpu_resource_cache_limit);
 
@@ -312,16 +261,14 @@ impl OpenGLDriver {
     }
 
     pub fn perform_deferred_cleanup(&mut self, not_used: Duration) {
-        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err()
-        {
+        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err() {
             return;
         }
         self.gr_context.perform_deferred_cleanup(not_used, None);
     }
 
     pub fn purge_unlocked_resources(&mut self, scratch_only: bool) {
-        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err()
-        {
+        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err() {
             return;
         }
         let opts = if scratch_only {
@@ -381,8 +328,7 @@ impl OpenGLDriver {
             .max_by_key(|config| {
                 let has_alpha = transparent && config.alpha_size() >= 8;
                 let supports_transparency = transparent
-                    && (config.supports_transparency().unwrap_or(false)
-                        || (cfg!(target_os = "windows") && has_alpha));
+                    && (config.supports_transparency().unwrap_or(false) || (cfg!(target_os = "windows") && has_alpha));
 
                 (
                     config.hardware_accelerated(),

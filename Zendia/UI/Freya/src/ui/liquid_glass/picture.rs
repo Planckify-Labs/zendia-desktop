@@ -151,6 +151,15 @@ thread_local! {
     static PICTURES: RefCell<Vec<(&'static str, Rc<GlassPicture>)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Drops cached decoded backdrop pictures and their mipmap atlases when the window goes idle or loses focus.
+pub fn purge_caches() {
+    PICTURES.with(|pictures| {
+        let mut list = pictures.borrow_mut();
+        list.clear();
+        list.shrink_to_fit();
+    });
+}
+
 /// The picture for `key`, decoded from `encoded` the first time it's asked for and kept in a small LRU cache.
 pub fn picture(key: &'static str, encoded: &'static [u8]) -> Option<Rc<GlassPicture>> {
     if let Some(found) = PICTURES.with(|pictures| {

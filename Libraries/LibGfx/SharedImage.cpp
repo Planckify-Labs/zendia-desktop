@@ -11,6 +11,14 @@
 #ifdef USE_VULKAN_DMABUF_IMAGES
 #    include <LibGfx/VulkanImage.h>
 #endif
+#ifdef USE_DIRECTX
+#    include <LibCore/Handle.h>
+#    include <LibGfx/D3DSharedTexture.h>
+#endif
+
+#ifdef USE_DIRECTX
+#    include <AK/Windows.h>
+#endif
 
 namespace Gfx {
 
@@ -27,6 +35,11 @@ SharedImage::SharedImage(ShareableBitmap shareable_bitmap)
 
 SharedImage::SharedImage(LinuxDmaBufHandle&& dmabuf)
     : m_data(move(dmabuf))
+{
+}
+
+SharedImage::SharedImage(D3DSharedTextureHandle&& d3d_texture)
+    : m_data(move(d3d_texture))
 {
 }
 
@@ -50,6 +63,19 @@ LinuxDmaBufHandle duplicate_linux_dmabuf_handle(VulkanImage const& vulkan_image)
     return dma_buf;
 }
 #    endif
+
+#    ifdef USE_DIRECTX
+ErrorOr<SharedImage> duplicate_shared_image(D3DSharedTexture const& texture)
+{
+    HANDLE duplicated = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), texture.shared_handle(), GetCurrentProcess(), &duplicated, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        return Error::from_windows_error();
+    return SharedImage { D3DSharedTextureHandle {
+        .size = texture.size(),
+        .handle = IPC::File::adopt_handle(Core::Handle::adopt(duplicated)),
+    } };
+}
+#    endif
 #endif
 
 }
@@ -60,8 +86,28 @@ namespace IPC {
 enum class SharedImageBackingType : u8 {
     ShareableBitmap,
     LinuxDmaBuf,
+    D3DSharedTexture,
 };
 #endif
+
+template<>
+ErrorOr<void> encode(Encoder& encoder, Gfx::D3DSharedTextureHandle const& texture)
+{
+    TRY(encoder.encode(texture.size));
+    TRY(encoder.encode(TRY(texture.handle.clone())));
+    return {};
+}
+
+template<>
+ErrorOr<Gfx::D3DSharedTextureHandle> decode(Decoder& decoder)
+{
+    auto size = TRY(decoder.decode<Gfx::IntSize>());
+    auto handle = TRY(decoder.decode<IPC::File>());
+    return Gfx::D3DSharedTextureHandle {
+        .size = size,
+        .handle = move(handle),
+    };
+}
 
 template<>
 ErrorOr<void> encode(Encoder& encoder, Gfx::SharedImage const& shared_image)
@@ -78,6 +124,11 @@ ErrorOr<void> encode(Encoder& encoder, Gfx::SharedImage const& shared_image)
         [&](Gfx::LinuxDmaBufHandle const& dmabuf) -> ErrorOr<void> {
             TRY(encoder.encode(SharedImageBackingType::LinuxDmaBuf));
             TRY(encoder.encode(dmabuf));
+            return {};
+        },
+        [&](Gfx::D3DSharedTextureHandle const& d3d_texture) -> ErrorOr<void> {
+            TRY(encoder.encode(SharedImageBackingType::D3DSharedTexture));
+            TRY(encoder.encode(d3d_texture));
             return {};
         });
 #endif
@@ -97,6 +148,8 @@ ErrorOr<Gfx::SharedImage> decode(Decoder& decoder)
         return Gfx::SharedImage { TRY(decoder.decode<Gfx::ShareableBitmap>()) };
     case SharedImageBackingType::LinuxDmaBuf:
         return Gfx::SharedImage { TRY(decoder.decode<Gfx::LinuxDmaBufHandle>()) };
+    case SharedImageBackingType::D3DSharedTexture:
+        return Gfx::SharedImage { TRY(decoder.decode<Gfx::D3DSharedTextureHandle>()) };
     }
 
     return Error::from_string_literal("IPC decode: Invalid shared image backing type");

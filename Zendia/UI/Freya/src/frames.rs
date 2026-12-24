@@ -388,6 +388,7 @@ pub struct CpuFrameGpuStage {
     size: (i32, i32),
     color_type: Option<ColorType>,
     alpha_type: Option<AlphaType>,
+    last_view_id: Option<u64>,
     last_seq: u64,
 }
 
@@ -397,6 +398,7 @@ impl CpuFrameGpuStage {
         self.size = (0, 0);
         self.color_type = None;
         self.alpha_type = None;
+        self.last_view_id = None;
         self.last_seq = 0;
     }
 }
@@ -441,6 +443,11 @@ enum PresentedFrameContent {
         imported: Rc<freya_winit::ImportedDmaBuf>,
         release_guard: Rc<BackingStoreReleaseToken>,
     },
+    #[cfg(target_os = "windows")]
+    D3DSharedTexture {
+        imported: Rc<freya_winit::ImportedD3DTexture>,
+        release_guard: Rc<BackingStoreReleaseToken>,
+    },
     Cpu {
         image: Rc<SharedCpuFrameImage>,
         release_guard: Rc<BackingStoreReleaseToken>,
@@ -454,8 +461,10 @@ enum PresentedFrameContent {
 /// `PageSurface`'s `RenderCallback` with zero Freya component re-renders or layout passes.
 #[derive(Clone)]
 pub struct PresentedFrame {
+    view_id: u64,
     content: PresentedFrameContent,
     bitmap_id: i32,
+    damage_rect: Rc<Cell<Option<(i32, i32, i32, i32)>>>,
     pub size: (i32, i32),
     pub device_pixel_ratio: f64,
 }
@@ -465,14 +474,17 @@ impl PresentedFrame {
         match &self.content {
             #[cfg(target_os = "linux")]
             PresentedFrameContent::DmaBuf { imported, .. } => imported.sk_image(),
+            #[cfg(target_os = "windows")]
+            PresentedFrameContent::D3DSharedTexture { imported, .. } => imported.sk_image(),
             PresentedFrameContent::Cpu { image, .. } => &image.sk_image,
         }
     }
 
-    /// Returns a Skia image ready to draw onto `canvas`. For zero-copy DMA-BUF frames this returns the
-    /// imported GPU texture directly; for CPU shared-memory frames on GPU canvases this uploads pixels
-    /// directly into `gpu_stage`'s single reusable GPU surface via `write_pixels` without allocating
-    /// new textures or polluting Skia's GPU resource cache.
+    /// Returns a Skia image ready to draw onto `canvas`. For zero-copy DMA-BUF / D3D12 shared textures
+    /// this returns the imported GPU texture directly; for CPU shared-memory frames on GPU canvases this
+    /// uploads pixels directly into `gpu_stage`'s single reusable GPU surface via `write_pixels` (matching
+    /// the native pixel format to avoid BGRA->RGBA swizzles and uploading only `damage_rect` on incremental
+    /// updates) without allocating new textures or polluting Skia's GPU resource cache.
     pub fn image_for_canvas(&self, canvas: &skia_safe::Canvas, gpu_stage: &mut CpuFrameGpuStage) -> SkImage {
         match &self.content {
             #[cfg(target_os = "linux")]
@@ -482,29 +494,87 @@ impl PresentedFrame {
                 }
                 imported.sk_image().clone()
             }
+            #[cfg(target_os = "windows")]
+            PresentedFrameContent::D3DSharedTexture { imported, .. } => {
+                if gpu_stage.surface.is_some() {
+                    gpu_stage.clear();
+                }
+                imported.sk_image().clone()
+            }
             PresentedFrameContent::Cpu { image, seq, .. } => {
                 if canvas.recording_context().is_some() {
                     let (w, h) = self.size;
-                    let dst_color = canvas.image_info().color_type();
+                    let src_color = image.info.color_type();
+                    let fallback_color = canvas.image_info().color_type();
                     let dst_alpha = image.info.alpha_type();
                     let needs_new = gpu_stage.surface.is_none()
                         || gpu_stage.size != (w, h)
-                        || gpu_stage.color_type != Some(dst_color)
-                        || gpu_stage.alpha_type != Some(dst_alpha);
+                        || gpu_stage.alpha_type != Some(dst_alpha)
+                        || (gpu_stage.color_type != Some(src_color) && gpu_stage.color_type != Some(fallback_color));
                     if needs_new {
-                        let dst_info = ImageInfo::new(ISize::new(w, h), dst_color, dst_alpha, None);
-                        gpu_stage.surface = canvas.new_surface(&dst_info, None);
+                        // Prefer matching the source shared bitmap's exact color type (BGRA8888) so
+                        // `write_pixels` avoids a full-screen CPU BGRA->RGBA swizzle on every frame.
+                        let preferred_info = ImageInfo::new(ISize::new(w, h), src_color, dst_alpha, None);
+                        let (surface, chosen_color) = match canvas.new_surface(&preferred_info, None) {
+                            Some(surface) => (Some(surface), src_color),
+                            None if fallback_color != src_color => {
+                                let fallback_info = ImageInfo::new(ISize::new(w, h), fallback_color, dst_alpha, None);
+                                (canvas.new_surface(&fallback_info, None), fallback_color)
+                            }
+                            None => (None, src_color),
+                        };
+                        gpu_stage.surface = surface;
                         gpu_stage.size = (w, h);
-                        gpu_stage.color_type = Some(dst_color);
+                        gpu_stage.color_type = Some(chosen_color);
                         gpu_stage.alpha_type = Some(dst_alpha);
+                        gpu_stage.last_view_id = None;
                         gpu_stage.last_seq = 0;
                     }
                     if let Some(surface) = gpu_stage.surface.as_mut() {
                         if gpu_stage.last_seq != *seq
                             && let Some(pixels) = image.mapping.bytes().get(..image.byte_len)
-                            && surface.canvas().write_pixels(&image.info, pixels, image.pitch, (0, 0))
                         {
-                            gpu_stage.last_seq = *seq;
+                            let can_partial = gpu_stage.last_view_id == Some(self.view_id)
+                                && gpu_stage.last_seq.saturating_add(1) == *seq;
+                            let mut uploaded = false;
+                            if can_partial
+                                && let Some((rx, ry, rw, rh)) = self.damage_rect.get()
+                                && rw > 0
+                                && rh > 0
+                            {
+                                let x0 = rx.clamp(0, w);
+                                let y0 = ry.clamp(0, h);
+                                let x1 = rx.saturating_add(rw).clamp(0, w);
+                                let y1 = ry.saturating_add(rh).clamp(0, h);
+                                let dw = x1 - x0;
+                                let dh = y1 - y0;
+                                if dw > 0
+                                    && dh > 0
+                                    && (dw as i64 * dh as i64) * 4 < (w as i64 * h as i64) * 3
+                                    && let Some(start) = (y0 as usize)
+                                        .checked_mul(image.pitch)
+                                        .and_then(|row_off| row_off.checked_add((x0 as usize) * 4))
+                                    && let Some(sub_pixels) = pixels.get(start..)
+                                {
+                                    let sub_info = ImageInfo::new(
+                                        ISize::new(dw, dh),
+                                        image.info.color_type(),
+                                        image.info.alpha_type(),
+                                        None,
+                                    );
+                                    uploaded =
+                                        surface
+                                            .canvas()
+                                            .write_pixels(&sub_info, sub_pixels, image.pitch, (x0, y0));
+                                }
+                            }
+                            if !uploaded {
+                                uploaded = surface.canvas().write_pixels(&image.info, pixels, image.pitch, (0, 0));
+                            }
+                            if uploaded {
+                                gpu_stage.last_seq = *seq;
+                                gpu_stage.last_view_id = Some(self.view_id);
+                            }
                         }
                         if gpu_stage.last_seq == *seq {
                             if let Some(temp) = surface.make_temporary_image() {
@@ -523,16 +593,25 @@ impl PresentedFrame {
         match &self.content {
             #[cfg(target_os = "linux")]
             PresentedFrameContent::DmaBuf { release_guard, .. } => release_guard.disarm(),
+            #[cfg(target_os = "windows")]
+            PresentedFrameContent::D3DSharedTexture { release_guard, .. } => release_guard.disarm(),
             PresentedFrameContent::Cpu { release_guard, .. } => release_guard.disarm(),
         }
     }
 
-    /// Record that this frame was sampled during the active `VulkanDriver::present` pass so the
-    /// DMA-BUF is transitioned back to `(GENERAL, QUEUE_FAMILY_EXTERNAL)` before submit and held
-    /// until the GPU fence completes.
+    /// Record that this frame was sampled during the active GPU `present` pass so the backing
+    /// store is held until the GPU finishes reading it before being returned to the Compositor.
     pub fn record_drawn(&self) {
         #[cfg(target_os = "linux")]
         if let PresentedFrameContent::DmaBuf {
+            imported,
+            release_guard,
+        } = &self.content
+        {
+            imported.record_drawn(Rc::clone(release_guard) as Rc<dyn std::any::Any>);
+        }
+        #[cfg(target_os = "windows")]
+        if let PresentedFrameContent::D3DSharedTexture {
             imported,
             release_guard,
         } = &self.content
@@ -563,31 +642,12 @@ impl PresentedFrame {
             #[cfg(target_os = "linux")]
             PresentedFrameContent::DmaBuf { imported, .. } => {
                 let (tex_w, tex_h, bgra) = imported.read_bgra_pixels()?;
-                let w = self.size.0.clamp(0, tex_w as i32);
-                let h = self.size.1.clamp(0, tex_h as i32);
-                if w == 0 || h == 0 {
-                    return None;
-                }
-                let src_pitch = tex_w as usize * 4;
-                let dst_pitch = w as usize * 4;
-                let bytes = if w as u32 == tex_w && h as u32 == tex_h {
-                    Bytes::from(bgra)
-                } else {
-                    let mut cropped = Vec::with_capacity(dst_pitch * h as usize);
-                    for row in 0..h as usize {
-                        let start = row * src_pitch;
-                        cropped.extend_from_slice(&bgra[start..start + dst_pitch]);
-                    }
-                    Bytes::from(cropped)
-                };
-                Some(RawFrame {
-                    bytes,
-                    width: w,
-                    height: h,
-                    pitch: dst_pitch,
-                    format: bitmap_format::BGRA8888,
-                    alpha_type: alpha_type::PREMULTIPLIED,
-                })
+                crop_bgra_to_raw_frame(tex_w, tex_h, bgra, self.size)
+            }
+            #[cfg(target_os = "windows")]
+            PresentedFrameContent::D3DSharedTexture { imported, .. } => {
+                let (tex_w, tex_h, bgra) = imported.read_bgra_pixels()?;
+                crop_bgra_to_raw_frame(tex_w, tex_h, bgra, self.size)
             }
         }
     }
@@ -598,11 +658,45 @@ impl PresentedFrame {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn crop_bgra_to_raw_frame(tex_w: u32, tex_h: u32, bgra: Vec<u8>, size: (i32, i32)) -> Option<RawFrame> {
+    let w = size.0.clamp(0, tex_w as i32);
+    let h = size.1.clamp(0, tex_h as i32);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let src_pitch = tex_w as usize * 4;
+    let dst_pitch = w as usize * 4;
+    let bytes = if w as u32 == tex_w && h as u32 == tex_h {
+        Bytes::from(bgra)
+    } else {
+        let mut cropped = Vec::with_capacity(dst_pitch * h as usize);
+        for row in 0..h as usize {
+            let start = row * src_pitch;
+            cropped.extend_from_slice(&bgra[start..start + dst_pitch]);
+        }
+        Bytes::from(cropped)
+    };
+    Some(RawFrame {
+        bytes,
+        width: w,
+        height: h,
+        pitch: dst_pitch,
+        format: bitmap_format::BGRA8888,
+        alpha_type: alpha_type::PREMULTIPLIED,
+    })
+}
+
 enum ViewBackingStore {
     Cpu(BackingStore),
     #[cfg(target_os = "linux")]
     DmaBuf {
         imported: Rc<freya_winit::ImportedDmaBuf>,
+        size: Gfx_IntSize,
+    },
+    #[cfg(target_os = "windows")]
+    D3DSharedTexture {
+        imported: Rc<freya_winit::ImportedD3DTexture>,
         size: Gfx_IntSize,
     },
 }
@@ -686,6 +780,30 @@ impl ViewBackingStores {
                         }
                     }
                 }
+                #[cfg(target_os = "windows")]
+                Gfx_SharedImage::D3DSharedTexture(d3d) => {
+                    let width = u32::try_from(d3d.size.width).unwrap_or(0);
+                    let height = u32::try_from(d3d.size.height).unwrap_or(0);
+                    let nt_handle = d3d.handle.0.as_raw() as *mut std::ffi::c_void;
+                    match freya_winit::import_d3d_shared_texture(nt_handle, width, height) {
+                        Ok(imported) => {
+                            self.stores.insert(
+                                id,
+                                ViewBackingStore::D3DSharedTexture {
+                                    imported,
+                                    size: d3d.size,
+                                },
+                            );
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "zendia: D3D12 shared texture import failed for store {id} ({error}); falling back to CPU"
+                            );
+                            dmabuf_import_failed = true;
+                            self.other_ids.insert(id);
+                        }
+                    }
+                }
                 _ => {
                     self.other_ids.insert(id);
                 }
@@ -737,7 +855,7 @@ impl ViewBackingStores {
         self.other_ids.clear();
     }
 
-    fn present(&mut self, id: i32, size: Gfx_IntSize, dpr: f64) -> (Option<PresentedFrame>, Option<i32>) {
+    fn present(&mut self, view_id: u64, id: i32, size: Gfx_IntSize, dpr: f64) -> (Option<PresentedFrame>, Option<i32>) {
         let is_ours = self.stores.contains_key(&id) || self.other_ids.contains(&id);
         if !is_ours || Some(id) == self.front {
             return (None, if is_ours { None } else { Some(id) });
@@ -751,6 +869,7 @@ impl ViewBackingStores {
                         .map(|(image, width, height, _pitch)| {
                             let seq = NEXT_CPU_FRAME_SEQ.fetch_add(1, Ordering::Relaxed);
                             PresentedFrame {
+                                view_id,
                                 content: PresentedFrameContent::Cpu {
                                     image,
                                     release_guard,
@@ -759,6 +878,7 @@ impl ViewBackingStores {
                                     seq,
                                 },
                                 bitmap_id: id,
+                                damage_rect: Rc::new(Cell::new(None)),
                                 size: (width, height),
                                 device_pixel_ratio: dpr,
                             }
@@ -778,11 +898,40 @@ impl ViewBackingStores {
                     let release_guard = BackingStoreReleaseToken::new(self.page_id, id);
                     (
                         Some(PresentedFrame {
+                            view_id,
                             content: PresentedFrameContent::DmaBuf {
                                 imported: Rc::clone(imported),
                                 release_guard,
                             },
                             bitmap_id: id,
+                            damage_rect: Rc::new(Cell::new(None)),
+                            size: (width, height),
+                            device_pixel_ratio: dpr,
+                        }),
+                        true,
+                    )
+                } else {
+                    (None, false)
+                }
+            }
+            #[cfg(target_os = "windows")]
+            Some(ViewBackingStore::D3DSharedTexture {
+                imported,
+                size: store_size,
+            }) => {
+                let width = size.width.clamp(0, store_size.width);
+                let height = size.height.clamp(0, store_size.height);
+                if width > 0 && height > 0 {
+                    let release_guard = BackingStoreReleaseToken::new(self.page_id, id);
+                    (
+                        Some(PresentedFrame {
+                            view_id,
+                            content: PresentedFrameContent::D3DSharedTexture {
+                                imported: Rc::clone(imported),
+                                release_guard,
+                            },
+                            bitmap_id: id,
+                            damage_rect: Rc::new(Cell::new(None)),
                             size: (width, height),
                             device_pixel_ratio: dpr,
                         }),
@@ -866,7 +1015,7 @@ pub fn present_view_backing_store(
     let (presented_frame, immediate_release) = VIEW_BACKING_STORES.with(|stores| {
         let mut map = stores.borrow_mut();
         match map.get_mut(&view_id) {
-            Some(view_stores) if view_stores.page_id == page_id => view_stores.present(bitmap_id, size, dpr),
+            Some(view_stores) if view_stores.page_id == page_id => view_stores.present(view_id, bitmap_id, size, dpr),
             _ => (None, Some(bitmap_id)),
         }
     });
@@ -890,6 +1039,16 @@ pub fn present_view_backing_store(
             immediate_release,
         }
     }
+}
+
+pub fn record_view_damage_rect(view_id: u64, bitmap_id: i32, rect: hub_protocol::Gfx_IntRect) {
+    PRESENTED_FRAMES.with(|frames| {
+        if let Some(frame) = frames.borrow().get(&view_id)
+            && frame.bitmap_id == bitmap_id
+        {
+            frame.damage_rect.set(Some((rect.x, rect.y, rect.width, rect.height)));
+        }
+    });
 }
 
 pub fn remove_view_frames(view_id: u64) {

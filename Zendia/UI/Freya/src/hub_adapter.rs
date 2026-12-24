@@ -35,7 +35,7 @@ use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::address_bar::SearchEngine;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult, MediaAction};
-use zendia_browser_core::model::{FaviconImage, Tab, TabId, TabKind, WindowId};
+use zendia_browser_core::model::{FaviconImage, SessionHistoryBlob, Tab, TabId, TabKind, WindowId};
 use zendia_browser_core::session_store::RestoredSession;
 use zendia_browser_core::stub::StubBackend;
 use zendia_browser_core::tab_source::{PointerEventKind, PointerStep, TabSource, TabUpdate, TouchStage};
@@ -252,7 +252,7 @@ pub struct HubTabAdapter {
     /// the exact Hub surface view even when `view_id != tab_id.0` (e.g. after discard+reload).
     closed_tab_views: Mutex<HashMap<TabId, u64>>,
     discarded_tabs: Mutex<HashMap<TabId, (Option<u64>, String)>>,
-    restored_session_histories: Mutex<HashMap<TabId, String>>,
+    restored_session_histories: Mutex<HashMap<TabId, SessionHistoryBlob>>,
     /// Navigations to an unloaded tab that wait for its restored history to finish loading: sent at once, the restore
     /// wins and the view stays on `about:blank`.
     loads_after_restore: Mutex<HashMap<u64, URL_URL>>,
@@ -2348,7 +2348,7 @@ impl HubTabAdapter {
     fn set_up_view(&self, view_id: u64, reports_session_history: bool) {
         let (viewport, device_pixel_ratio) = self.viewport();
         let hub = hub::connection();
-        let presents_from_cpu_memory = !freya_winit::supports_dmabuf_presentation();
+        let presents_from_cpu_memory = !freya_winit::supports_gpu_presentation();
         hub.post_or_log(server::ViewSetPresentsFromCpuMemory {
             view_id,
             presents_from_cpu_memory,
@@ -2516,6 +2516,71 @@ impl HubTabAdapter {
         container_of_space(&model, space)
     }
 
+    /// Returns `true` when `tab` is a lazy empty `about:newtab` tab that has never needed a Hub
+    /// view yet (as opposed to an explicitly unloaded/discarded or session-restored tab).
+    fn is_lazy_empty_tab(&self, tab: &Tab) -> bool {
+        if tab.view_id.is_some() || tab.url != "about:newtab" {
+            return false;
+        }
+        if self.core.model().unloaded_tabs.contains(&tab.id) {
+            return false;
+        }
+        if self
+            .discarded_tabs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains_key(&tab.id)
+        {
+            return false;
+        }
+        !self
+            .restored_session_histories
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains_key(&tab.id)
+    }
+
+    /// Opens an empty `about:newtab` tab without spawning a Hub view, `WebContent`, or `RequestServer`.
+    /// Freya renders the native `HomeTabSurface` directly over window glass, and `load_url` wakes a
+    /// real Hub view lazily on the first navigation.
+    fn open_lazy_empty_tab_in_window(&self, window_id: WindowId, after: Option<TabId>, activate_tab: bool) -> TabId {
+        let tab_id = self.core.allocate_lazy_tab_id();
+        let should_activate = activate_tab
+            || self
+                .core
+                .model()
+                .window(window_id)
+                .is_none_or(|w| w.active_tab.is_none());
+        let tab = Tab {
+            id: tab_id,
+            view_id: None,
+            space_id: None,
+            folder_id: None,
+            split_group_id: None,
+            kind: TabKind::Normal,
+            title: "New Tab".to_string(),
+            custom_title: None,
+            url: "about:newtab".to_string(),
+            favicon: None,
+            favicon_image: None,
+            is_loading: false,
+            can_navigate_back: false,
+            can_navigate_forward: false,
+            can_undo: false,
+            can_redo: false,
+            is_node_picker_active: false,
+            is_audible: false,
+            is_muted: false,
+            closing: false,
+        };
+        self.core.feed_tab_opened_in_window(window_id, tab, after, false);
+        if should_activate {
+            hub::connection().post_or_log(server::ActiveViewChanged { view_id: None });
+            self.core.feed_tab_activated(Some(tab_id));
+        }
+        tab_id
+    }
+
     /// Creates a new Hub view inside `window_id` (private when `is_private` is true), adopts it, and loads `url`.
     pub fn create_and_adopt_tab_in_window(
         &self,
@@ -2525,6 +2590,23 @@ impl HubTabAdapter {
         activate_tab: bool,
         is_private: bool,
     ) -> Result<TabId, CommandError> {
+        let url = url.unwrap_or_else(|| {
+            if is_private {
+                URL_URL::from_serialization("about:blank".to_string())
+            } else {
+                URL_URL::from_serialization(startup().settings.new_tab_page_url.clone())
+            }
+        });
+        let upgraded = self.core.apply_https_only_upgrade(url.as_str(), is_private);
+        let url = if upgraded != url.as_str() {
+            URL_URL::from_serialization(upgraded)
+        } else {
+            url
+        };
+        if !is_private && url.as_str() == "about:newtab" {
+            return Ok(self.open_lazy_empty_tab_in_window(window_id, after, activate_tab));
+        }
+
         let (_, device_pixel_ratio) = self.viewport();
         let request = Hub_NewViewRequest {
             is_private: if is_private {
@@ -2563,29 +2645,6 @@ impl HubTabAdapter {
             activate_tab,
             is_private,
         );
-        let url = url.unwrap_or_else(|| {
-            if is_private {
-                URL_URL::from_serialization("about:blank".to_string())
-            } else {
-                URL_URL::from_serialization(startup().settings.new_tab_page_url.clone())
-            }
-        });
-        let upgraded = self.core.apply_https_only_upgrade(url.as_str(), is_private);
-        let url = if upgraded != url.as_str() {
-            URL_URL::from_serialization(upgraded)
-        } else {
-            url
-        };
-        if url.as_str() == "about:newtab" {
-            // It is the empty tab before the engine says so: for the next new tab to find it, and not to show blank first.
-            self.core.feed_tab_updated(
-                tab_id,
-                TabUpdate {
-                    url: Some(url.as_str().to_string()),
-                    ..TabUpdate::default()
-                },
-            );
-        }
         load_in_hub(created.view_id, url);
         Ok(tab_id)
     }
@@ -2749,6 +2808,8 @@ impl HubTabAdapter {
         if let Some(next) = self.core.feed_tab_closed(tab_id) {
             let _ = self.activate_tab(next);
         }
+        crate::ui::chrome::sidebar::favicon::purge_dead_entries();
+        crate::runtime::trim_process_memory();
     }
 
     pub fn on_view_state_changed(&self, view_id: u64, state: &Hub_ViewState) {
@@ -2889,7 +2950,8 @@ impl HubTabAdapter {
                 .restored_session_histories
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .remove(&tab_id);
+                .remove(&tab_id)
+                .map(|blob| blob.to_hex());
             let (_, device_pixel_ratio) = self.viewport();
             let hub = hub::connection();
             // NB: A tab that loads again does so in its own space's container.
@@ -2927,6 +2989,19 @@ impl HubTabAdapter {
                 .insert(new_view_id, tab_id);
             self.set_up_view(new_view_id, !is_private);
             self.core.set_tab_view_id(tab_id, Some(new_view_id));
+            if let Some(display_id) = page_display_id() {
+                hub.post_or_log(server::ViewSetDisplayMetadata {
+                    view_id: new_view_id,
+                    display_id: Some(display_id),
+                    maximum_frames_per_second: page_frame_rate(),
+                    high_dynamic_range_headroom: None,
+                });
+            }
+            if self.core.model().active_tab == Some(tab_id) {
+                hub.post_or_log(server::ActiveViewChanged {
+                    view_id: Some(new_view_id),
+                });
+            }
             self.record_capabilities(new_view_id, &created.state);
             // Restore sessionStorage & mute state first (matching Ladybird `UI/Qt/Tab.cpp::ensure_loaded`),
             // then restore session history or fall back to loading the preserved URL directly.
@@ -3623,10 +3698,17 @@ impl TabSource for HubTabAdapter {
         if snapshot_hex.is_empty() {
             return;
         }
+        self.set_restored_session_history(tab_id, SessionHistoryBlob::from_hex(&snapshot_hex));
+    }
+
+    fn set_restored_session_history(&self, tab_id: TabId, snapshot: SessionHistoryBlob) {
+        if snapshot.is_empty() {
+            return;
+        }
         self.restored_session_histories
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(tab_id, snapshot_hex);
+            .insert(tab_id, snapshot);
     }
 
     fn close_tab(&self, tab_id: TabId, force: bool) -> CommandResult {
@@ -3646,6 +3728,8 @@ impl TabSource for HubTabAdapter {
             if let Some(next) = self.core.feed_tab_closed(tab_id) {
                 let _ = self.activate_tab(next);
             }
+            crate::ui::chrome::sidebar::favicon::purge_dead_entries();
+            crate::runtime::trim_process_memory();
             return Ok(());
         };
         let tab_closing = tab.closing;
@@ -3670,6 +3754,16 @@ impl TabSource for HubTabAdapter {
     }
 
     fn activate_tab(&self, tab_id: TabId) -> CommandResult {
+        if self
+            .core
+            .model()
+            .tab(tab_id)
+            .is_some_and(|tab| self.is_lazy_empty_tab(tab))
+        {
+            hub::connection().post_or_log(server::ActiveViewChanged { view_id: None });
+            self.core.feed_tab_activated(Some(tab_id));
+            return Ok(());
+        }
         if let Some((new_view_id, _)) = self.wake_tab_view(tab_id, true)? {
             self.activate_view_for_tab(new_view_id, tab_id);
             return Ok(());
@@ -3768,6 +3862,14 @@ impl TabSource for HubTabAdapter {
     }
 
     fn reload(&self, tab_id: TabId, bypass_cache: bool) -> CommandResult {
+        if self
+            .core
+            .model()
+            .tab(tab_id)
+            .is_some_and(|tab| self.is_lazy_empty_tab(tab))
+        {
+            return Ok(());
+        }
         // Reloading an unloaded tab is loading it.
         if self.wake_tab_view(tab_id, true)?.is_some() {
             return Ok(());
@@ -3797,6 +3899,15 @@ impl TabSource for HubTabAdapter {
                 message: "location input is empty".to_string(),
             });
         };
+        if url.as_str() == "about:newtab"
+            && self
+                .core
+                .model()
+                .tab(tab_id)
+                .is_some_and(|tab| self.is_lazy_empty_tab(tab))
+        {
+            return Ok(());
+        }
         // An unloaded tab loads in place, behind the current one, as a discarded tab does in Chrome when an extension
         // navigates it; its back history is kept.
         let woken = self.wake_tab_view(tab_id, false)?;

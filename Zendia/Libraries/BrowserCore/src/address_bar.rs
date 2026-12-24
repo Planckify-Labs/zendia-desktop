@@ -691,7 +691,7 @@ pub fn fuzzy_score(target: &str, query: &str) -> i32 {
         let mut consecutive = 0i32;
 
         for (target_idx, &b) in target_bytes.iter().enumerate() {
-            if query_idx < query_bytes.len() && b.to_ascii_lowercase() == query_bytes[query_idx].to_ascii_lowercase() {
+            if query_idx < query_bytes.len() && b.eq_ignore_ascii_case(&query_bytes[query_idx]) {
                 let mut bonus = 10;
                 if target_idx == 0 || matches!(target_bytes[target_idx - 1], b' ' | b'-' | b'_' | b'.' | b'/' | b':') {
                     bonus += 15;

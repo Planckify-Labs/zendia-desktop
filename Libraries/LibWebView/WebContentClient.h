@@ -271,6 +271,8 @@ public:
     Optional<Web::PageId> page_id_for_compositor_context_id(Web::CompositorContextId) const;
     bool has_requested_close() const { return m_requested_close; }
     void close_server_if_unused();
+    bool all_tabs_are_hidden() const;
+    void release_memory_of_hidden_tabs();
 
     pid_t pid() const { return m_child_identity.pid; }
     u64 child_id() const { return m_child_identity.child_id; }
@@ -458,8 +460,6 @@ private:
     HashTable<u64> m_camera_capturing_labels;
     RefPtr<Core::Timer> m_detached_page_close_timer;
 
-    bool all_tabs_are_hidden() const;
-    void release_memory_of_hidden_tabs();
     RefPtr<Core::Timer> m_release_memory_of_hidden_tabs_timer;
 
     // When this process last got a WebRTCClient, so that it can't make us spawn them in a loop.

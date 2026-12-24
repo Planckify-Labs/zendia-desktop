@@ -337,7 +337,8 @@ pub fn build_freedesktop_notify_args(
         let width = icon.width as i32;
         let height = icon.height as i32;
         let rowstride = width * 4;
-        Some((width, height, rowstride, true, 8, 4, icon.rgba.to_vec()))
+        let rgba = icon.decode_rgba()?;
+        Some((width, height, rowstride, true, 8, 4, rgba))
     });
 
     let expire_timeout = if sticky {
@@ -524,7 +525,8 @@ mod windows {
     fn write_icon_bmp(id: u64, icon: &FaviconImage) -> Option<PathBuf> {
         let w = icon.width;
         let h = icon.height;
-        if w == 0 || h == 0 || icon.rgba.len() < (w as usize) * (h as usize) * 4 {
+        let rgba = icon.decode_rgba()?;
+        if w == 0 || h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
             return None;
         }
         let pixel_bytes = (w * h * 4) as u32;
@@ -545,7 +547,7 @@ mod windows {
         bmp.extend_from_slice(&2835i32.to_le_bytes());
         bmp.extend_from_slice(&0u32.to_le_bytes());
         bmp.extend_from_slice(&0u32.to_le_bytes());
-        for px in icon.rgba.chunks_exact(4).take((w * h) as usize) {
+        for px in rgba.chunks_exact(4).take((w * h) as usize) {
             bmp.push(px[2]);
             bmp.push(px[1]);
             bmp.push(px[0]);

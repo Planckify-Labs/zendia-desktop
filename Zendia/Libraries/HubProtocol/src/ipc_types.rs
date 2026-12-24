@@ -585,11 +585,19 @@ impl Decode for Gfx_LinuxDmaBufHandle {
     }
 }
 
+/// `Gfx::D3DSharedTextureHandle`: a Windows Direct3D 12 shared RGBA8 render-target texture passed via an NT handle.
+#[derive(Debug, Encode, Decode)]
+pub struct Gfx_D3DSharedTextureHandle {
+    pub size: Gfx_IntSize,
+    pub handle: File,
+}
+
 /// `Gfx::SharedImage`, off macOS: the kind of memory it is in, as a u8, then the image.
 #[derive(Debug, Encode, Decode)]
 pub enum Gfx_SharedImage {
     ShareableBitmap(Gfx_ShareableBitmap),
     LinuxDmaBuf(Gfx_LinuxDmaBufHandle),
+    D3DSharedTexture(Gfx_D3DSharedTextureHandle),
 }
 
 wire_enum!(Gfx_StandardCursor: i32 {

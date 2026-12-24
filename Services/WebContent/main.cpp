@@ -5,6 +5,7 @@
  */
 
 #include <AK/LexicalPath.h>
+#include <AK/kmalloc.h>
 #include <LibAudio/ClientConnection.h>
 #include <LibCamera/ClientConnection.h>
 #include <LibCore/ArgsParser.h>
@@ -324,6 +325,8 @@ NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(
 #if defined(AK_OS_LINUX)
     auto started_from = Core::Zygote::serve_if_started_as_zygote([] {
         Web::CSS::StyleScope::prepare_user_agent_rules_before_any_document();
+        // Purge temporary CSS parsing allocations before fork() so neither the zygote nor forked renderers carry them.
+        ak_kmalloc_collect();
     });
     if (started_from == Core::Zygote::StartedFrom::Zygote)
         install_crash_report_handler();

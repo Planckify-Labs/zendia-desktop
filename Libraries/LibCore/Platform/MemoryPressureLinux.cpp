@@ -12,9 +12,11 @@
 
 namespace Core::Platform {
 
-// Linux tells how much memory it could hand out without swapping, but not how short of it the system is. It is about
-// to run out once little of that is left: a twentieth of all memory, but at least 200 MiB, and on a machine with much
-// memory, no more than 1 GiB.
+// Linux tells how much memory it could hand out without swapping, but not how short of it the system is. It is under
+// warning pressure once available memory drops to 15% (clamped 512 MiB..2 GiB), and critical at 5% (200 MiB..1 GiB).
+static constexpr u64 warning_available_memory_percent = 15;
+static constexpr u64 minimum_warning_available_memory_in_kib = 512 * MiB / KiB;
+static constexpr u64 maximum_warning_available_memory_in_kib = 2 * GiB / KiB;
 static constexpr u64 critical_available_memory_percent = 5;
 static constexpr u64 minimum_critical_available_memory_in_kib = 200 * MiB / KiB;
 static constexpr u64 maximum_critical_available_memory_in_kib = 1 * GiB / KiB;
@@ -49,6 +51,9 @@ MemoryPressure system_memory_pressure()
     auto critical_available_memory_in_kib = clamp(*total_in_kib / 100 * critical_available_memory_percent, minimum_critical_available_memory_in_kib, maximum_critical_available_memory_in_kib);
     if (*available_in_kib <= critical_available_memory_in_kib)
         return MemoryPressure::Critical;
+    auto warning_available_memory_in_kib = clamp(*total_in_kib / 100 * warning_available_memory_percent, minimum_warning_available_memory_in_kib, maximum_warning_available_memory_in_kib);
+    if (*available_in_kib <= warning_available_memory_in_kib)
+        return MemoryPressure::Warning;
     return MemoryPressure::Normal;
 }
 
