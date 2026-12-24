@@ -2193,21 +2193,23 @@ double EventLoop::compute_deadline() const
     auto deadline = m_last_idle_period_start_time + 50;
     // 2. Let hasPendingRenders be false.
     auto has_pending_renders = false;
+    double max_refresh_rate = 60.0;
     // 3. For each windowInSameLoop of the same-loop windows for this event loop:
     for (auto& window : same_loop_windows()) {
         // 1. If windowInSameLoop's map of animation frame callbacks is not empty,
         //    or if the user agent believes that the windowInSameLoop might have pending rendering updates,
         //    set hasPendingRenders to true.
-        if (web_html_global_scope_has_animation_frame_callbacks(*window))
+        if (web_html_global_scope_has_animation_frame_callbacks(*window)) {
             has_pending_renders = true;
+            max_refresh_rate = max(max_refresh_rate, window->page().client().maximum_frames_per_second());
+        }
         // FIXME: 2. Let timerCallbackEstimates be the result of getting the values of windowInSameLoop's map of active timers.
         // FIXME: 3. For each timeoutDeadline of timerCallbackEstimates, if timeoutDeadline is less than deadline, set deadline to timeoutDeadline.
     }
     // 4. If hasPendingRenders is true, then:
     if (has_pending_renders) {
         // 1. Let nextRenderDeadline be this event loop's last render opportunity time plus (1000 divided by the current refresh rate).
-        // FIXME: Hardcoded to 60Hz
-        auto next_render_deadline = m_last_render_opportunity_time + (1000.0 / 60.0);
+        auto next_render_deadline = m_last_render_opportunity_time + (1000.0 / max(1.0, max_refresh_rate));
         // 2. If nextRenderDeadline is less than deadline, then return nextRenderDeadline.
         if (next_render_deadline < deadline)
             return next_render_deadline;

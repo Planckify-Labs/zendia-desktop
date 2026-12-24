@@ -356,7 +356,15 @@ impl Component for SelectDropdownCard {
                 })
                 .into_element()
         } else {
-            let rendered_rows = render_select_slice(&rows_rc, 0..rows_rc.len(), &theme, active_index, self.on_select.clone(), core.clone(), self.tab_id);
+            let rendered_rows = render_select_slice(
+                &rows_rc,
+                0..rows_rc.len(),
+                &theme,
+                active_index,
+                self.on_select.clone(),
+                core.clone(),
+                self.tab_id,
+            );
             rect()
                 .width(Size::fill())
                 .child(plate)
@@ -518,16 +526,10 @@ impl Component for SelectVirtualRows {
         rect()
             .width(Size::fill())
             .child(self.plate.clone())
-            .maybe_child((win.top_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.top_spacer))
-            }))
+            .maybe_child((win.top_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.top_spacer))))
             .children(slice)
-            .maybe_child((win.bottom_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.bottom_spacer))
-            }))
+            .maybe_child(
+                (win.bottom_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.bottom_spacer))),
+            )
     }
 }

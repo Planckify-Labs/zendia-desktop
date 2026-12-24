@@ -186,23 +186,12 @@ fn query_os_disk_space(dir: &Path) -> Result<DiskSpaceInfo, EngineError> {
     } else {
         dir.ancestors().find(|p| p.exists()).unwrap_or(dir)
     };
-    let wide: Vec<u16> = probe_path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide: Vec<u16> = probe_path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut free_available: u64 = 0;
     let mut total_bytes: u64 = 0;
     let mut total_free: u64 = 0;
     // SAFETY: `wide` is NUL-terminated UTF-16 and all output pointers are valid local u64s.
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free_available,
-            &mut total_bytes,
-            &mut total_free,
-        )
-    };
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_available, &mut total_bytes, &mut total_free) };
     if ok == 0 {
         return Err(EngineError::io(
             "checking free disk space",
@@ -215,9 +204,7 @@ fn query_os_disk_space(dir: &Path) -> Result<DiskSpaceInfo, EngineError> {
         use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
         let mut root_buf = [0u16; 260];
         let mut fs_name = [0u16; 64];
-        let got_root = unsafe {
-            GetVolumePathNameW(wide.as_ptr(), root_buf.as_mut_ptr(), root_buf.len() as u32)
-        };
+        let got_root = unsafe { GetVolumePathNameW(wide.as_ptr(), root_buf.as_mut_ptr(), root_buf.len() as u32) };
         if got_root != 0
             && unsafe {
                 GetVolumeInformationW(

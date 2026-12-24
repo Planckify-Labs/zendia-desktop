@@ -2559,8 +2559,7 @@ fn parse_optional_library_section_arg(
         .transpose()
 }
 
-const PROFILE_SYMBOL_HELP: &str =
-    "an avatar such as cat or frog-winking, or first-letter, briefcase, graduation, home, people, heart, gamepad, \
+const PROFILE_SYMBOL_HELP: &str = "an avatar such as cat or frog-winking, or first-letter, briefcase, graduation, home, people, heart, gamepad, \
      coin, cart, flask, airplane or music";
 const PROFILE_COLOUR_HELP: &str = "blue, violet, pink, coral, amber or teal";
 

@@ -1203,6 +1203,8 @@ NonnullRefPtr<PendingResponse> scheme_fetch(Infrastructure::FetchParams const& f
                 initiator_origin = origin ? origin->serialize().to_byte_string() : ByteString { "null"sv };
             }
             if (auto resource = host->request_extension_resource(*request, request->current_url(), initiator_origin); resource.has_value()) {
+                if (resource->status == 0)
+                    return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Extension resource not found"_string));
                 auto response = Infrastructure::Response::create();
                 response->set_status(resource->status);
                 response->set_status_message(resource->status == 200 ? "OK"sv : "Error"sv);
@@ -1212,7 +1214,6 @@ NonnullRefPtr<PendingResponse> scheme_fetch(Infrastructure::FetchParams const& f
                 response->set_body(Infrastructure::byte_sequence_as_response_body(resource->body.bytes()));
                 return PendingResponse::create(fetch_params, response);
             }
-            return PendingResponse::create(fetch_params, Infrastructure::Response::network_error("Extension resource not found"_string));
         }
         return nonstandard_resource_loader_file_or_http_network_fetch(fetch_params);
     }

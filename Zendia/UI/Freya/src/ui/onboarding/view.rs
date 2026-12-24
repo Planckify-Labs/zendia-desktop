@@ -315,7 +315,9 @@ impl Onboarding {
 
     pub fn close(mut self) {
         self.open.set_if_modified(false);
+        self.ready.set_if_modified(false);
         self.reset();
+        super::stage::release_pictures();
     }
 
     fn reset(&mut self) {

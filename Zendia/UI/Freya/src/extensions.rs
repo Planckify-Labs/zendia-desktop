@@ -21,7 +21,7 @@ use libipc_rust::wire::{File, Utf8String};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
@@ -88,6 +88,8 @@ pub struct ExtensionAdapter {
     tx_ui: async_channel::Sender<ExtensionUiEvent>,
     rx_ui: async_channel::Receiver<ExtensionUiEvent>,
     live: Mutex<LiveService>,
+    start_lock: Mutex<()>,
+    me: Weak<Self>,
     startup_network_ready: Arc<(Mutex<bool>, Condvar)>,
     notifications: Mutex<ExtensionNotifications>,
     /// Watches for idle time, from the first extension that wants to know on.
@@ -97,7 +99,7 @@ pub struct ExtensionAdapter {
 impl ExtensionAdapter {
     pub fn new(core: Arc<StubBackend>, hub_adapter: Arc<HubTabAdapter>) -> Arc<Self> {
         let (tx_ui, rx_ui) = async_channel::unbounded();
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             core,
             hub_adapter,
             tx_ui,
@@ -108,10 +110,61 @@ impl ExtensionAdapter {
                 shutting_down: false,
                 generation: 0,
             }),
+            start_lock: Mutex::new(()),
+            me: me.clone(),
             startup_network_ready: Arc::new((Mutex::new(false), Condvar::new())),
             notifications: Mutex::new(ExtensionNotifications::default()),
             idle: OnceLock::new(),
         })
+    }
+
+    /// Returns whether any kept extension packages or `--load-extension` CLI paths exist for startup.
+    pub fn has_startup_extensions() -> bool {
+        let startup_info = startup();
+        if !startup_info.load_extensions.is_empty() {
+            return true;
+        }
+        let index_path = startup_info.data_directory.join("ExtensionPackages").join("index.json");
+        let Ok(text) = std::fs::read_to_string(&index_path) else {
+            return false;
+        };
+        serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v.get("extensions").and_then(Value::as_array).map(|a| !a.is_empty()))
+            .unwrap_or(false)
+    }
+
+    pub fn is_startup_network_ready(&self) -> bool {
+        let (lock, _) = &*self.startup_network_ready;
+        *lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ensures `zendia-extension-server` is started, serializing concurrent callers cleanly.
+    pub fn ensure_started(&self) -> Result<(), String> {
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("ExtensionServer is shutting down".to_string());
+            }
+        }
+        let _guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("ExtensionServer is shutting down".to_string());
+            }
+        }
+        let arc = self
+            .me
+            .upgrade()
+            .ok_or_else(|| "ExtensionAdapter has been dropped".to_string())?;
+        arc.start_locked()
     }
 
     pub(crate) fn signal_startup_network_ready(&self) {
@@ -133,9 +186,7 @@ impl ExtensionAdapter {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
-            let (guard, timeout) = cvar
-                .wait_timeout(ready, remaining)
-                .unwrap_or_else(|e| e.into_inner());
+            let (guard, timeout) = cvar.wait_timeout(ready, remaining).unwrap_or_else(|e| e.into_inner());
             ready = guard;
             if timeout.timed_out() {
                 break;
@@ -150,6 +201,11 @@ impl ExtensionAdapter {
     /// Spawns (or respawns) `zendia-extension-server`, hands its embedder socket to Hub, verifies the version
     /// handshake, sends `init`, and pushes the current browser state.
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        let _guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.start_locked()
+    }
+
+    fn start_locked(self: &Arc<Self>) -> Result<(), String> {
         self.stop_child(false);
         self.core.feed_extension_service_status(ServiceStatus::Starting);
 
@@ -316,12 +372,16 @@ impl ExtensionAdapter {
         self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.is_some()
     }
 
+    fn connection_if_running(&self) -> Option<Arc<ServiceConnection>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.clone()
+    }
+
     fn connection(&self) -> Result<Arc<ServiceConnection>, CommandError> {
-        self.live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .conn
-            .clone()
+        if let Some(conn) = self.connection_if_running() {
+            return Ok(conn);
+        }
+        self.ensure_started().map_err(CommandError::Failed)?;
+        self.connection_if_running()
             .ok_or_else(|| CommandError::BackendUnavailable("ExtensionServer is not running".to_string()))
     }
 
@@ -374,7 +434,7 @@ impl ExtensionAdapter {
         let watcher = self.idle.get_or_init(|| {
             let adapter = Arc::downgrade(self);
             IdleWatcher::new(Arc::new(move |report: IdleReport| {
-                if let Some(conn) = adapter.upgrade().and_then(|adapter| adapter.connection().ok()) {
+                if let Some(conn) = adapter.upgrade().and_then(|adapter| adapter.connection_if_running()) {
                     let _ = conn.send_event(json!({
                         "op": "idle_state",
                         "idleSeconds": report.idle_seconds,
@@ -529,7 +589,7 @@ impl ExtensionAdapter {
 
     /// Tells `ExtensionServer` (and Hub) whether `view_id` is hosting an extension popup.
     pub fn set_popup_view(&self, view_id: u64, is_popup: bool) {
-        if let Ok(conn) = self.connection() {
+        if let Some(conn) = self.connection_if_running() {
             let _ = conn.request_sync(
                 json!({
                     "op": "set_popup_view",
@@ -598,7 +658,7 @@ impl ExtensionAdapter {
 
     /// Pushes the current window and tab snapshot from `BrowserCore` to `ExtensionServer`.
     pub fn push_browser_state(&self) {
-        let Ok(conn) = self.connection() else {
+        let Some(conn) = self.connection_if_running() else {
             return;
         };
         let state = self.build_browser_state_json();
@@ -613,7 +673,7 @@ impl ExtensionAdapter {
     /// NB: Only from the UI thread, where the `host.bookmarks.*` calls run too: their answers then always arrive before
     ///     a state that holds what they did.
     pub fn push_bookmarks(&self) {
-        if let Ok(conn) = self.connection() {
+        if let Some(conn) = self.connection_if_running() {
             let _ = conn.send_event(json!({ "op": "bookmarks_state", "state": bookmarks_state(&self.core) }));
         }
     }
@@ -642,7 +702,7 @@ impl ExtensionAdapter {
     /// Executes an extension `host.*` API call on the UI thread and sends `host_call_reply` back to `ExtensionServer`.
     pub fn handle_host_call(&self, token: u64, extension_id: &str, function: &str, args: &Value) {
         let result = self.dispatch_host_call(extension_id, function, args);
-        if let Ok(conn) = self.connection() {
+        if let Some(conn) = self.connection_if_running() {
             match result {
                 Ok(data) => {
                     let _ = conn.send_event(json!({
@@ -1019,7 +1079,7 @@ impl ExtensionSource for ExtensionAdapter {
     fn notification_event(&self, id: u64, event: NotificationReport) {
         let event = self.notifications().event(id, event);
         if let Some(mut event) = event
-            && let Ok(conn) = self.connection()
+            && let Some(conn) = self.connection_if_running()
         {
             event["op"] = json!("notification_event");
             let _ = conn.send_event(event);
@@ -1171,7 +1231,7 @@ impl ExtensionSource for ExtensionAdapter {
     }
 
     fn context_menu_items(&self, target_json: &str) -> Vec<ExtensionContextMenuItem> {
-        let Ok(conn) = self.connection() else {
+        let Some(conn) = self.connection_if_running() else {
             return Vec::new();
         };
         let mut req: Value = serde_json::from_str(target_json).unwrap_or_else(|_| json!({}));

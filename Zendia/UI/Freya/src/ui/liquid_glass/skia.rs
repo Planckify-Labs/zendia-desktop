@@ -38,27 +38,79 @@ pub fn image_from_premul(columns: usize, rows: usize, data: &[u8]) -> Option<Ima
     images::raster_from_data(&info, Data::new_copy(data), columns * 4)
 }
 
-thread_local! {
-    static MAPS: RefCell<(HashMap<String, Image>, Vec<String>)> = RefCell::new((HashMap::new(), Vec::new()));
+struct MapCache {
+    images: HashMap<String, (Image, usize)>,
+    order: std::collections::VecDeque<String>,
+    total_bytes: usize,
 }
 
-/// How many map images are kept: glisse keeps its data URLs for good; this keeps the latest few hundred.
-const KEPT: usize = 384;
+impl MapCache {
+    fn new() -> Self {
+        Self {
+            images: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            total_bytes: 0,
+        }
+    }
+}
+
+thread_local! {
+    static MAPS: RefCell<MapCache> = RefCell::new(MapCache::new());
+}
+
+/// Maximum number of cached map images and total pixel byte budget (24 MiB) so resizing windows or
+/// panels cannot hoard hundreds of megabytes of stale RGBA displacement/rim bitmaps.
+const KEPT: usize = 96;
+const MAX_MAP_BYTES: usize = 24 * 1024 * 1024;
+
+fn image_byte_size(image: &Image) -> usize {
+    let bpp = match image.color_type() {
+        ColorType::Alpha8 | ColorType::Gray8 => 1,
+        ColorType::RGB565 | ColorType::ARGB4444 => 2,
+        ColorType::RGBAF16 | ColorType::RGBAF16Norm => 8,
+        ColorType::RGBAF32 => 16,
+        _ => 4,
+    };
+    (image.width().max(0) as usize)
+        .saturating_mul(image.height().max(0) as usize)
+        .saturating_mul(bpp)
+}
 
 /// The map image for `key`, drawn by `draw` the first time it's asked for.
 pub fn cached_image(key: &str, draw: impl FnOnce() -> Option<Image>) -> Option<Image> {
-    if let Some(image) = MAPS.with(|maps| maps.borrow().0.get(key).cloned()) {
+    if let Some(image) = MAPS.with(|maps| {
+        let mut cache = maps.borrow_mut();
+        let img = cache.images.get(key).map(|(img, _)| img.clone())?;
+        if let Some(pos) = cache.order.iter().position(|k| k == key)
+            && let Some(moved) = cache.order.remove(pos)
+        {
+            cache.order.push_back(moved);
+        }
+        Some(img)
+    }) {
         return Some(image);
     }
     let image = draw()?;
+    let bytes = image_byte_size(&image);
+    // Avoid evicting the entire cache for a single giant transient bitmap.
+    if bytes > MAX_MAP_BYTES {
+        return Some(image);
+    }
     MAPS.with(|maps| {
-        let mut maps = maps.borrow_mut();
-        let (images, order) = &mut *maps;
-        images.insert(key.to_string(), image.clone());
-        order.push(key.to_string());
-        if order.len() > KEPT {
-            let oldest = order.remove(0);
-            images.remove(&oldest);
+        let mut cache = maps.borrow_mut();
+        if let Some((_, old_bytes)) = cache.images.remove(key) {
+            cache.total_bytes = cache.total_bytes.saturating_sub(old_bytes);
+            cache.order.retain(|k| k != key);
+        }
+        cache.images.insert(key.to_string(), (image.clone(), bytes));
+        cache.order.push_back(key.to_string());
+        cache.total_bytes = cache.total_bytes.saturating_add(bytes);
+        while (cache.order.len() > KEPT || cache.total_bytes > MAX_MAP_BYTES) && cache.order.len() > 1 {
+            if let Some(oldest) = cache.order.pop_front()
+                && let Some((_, removed_bytes)) = cache.images.remove(&oldest)
+            {
+                cache.total_bytes = cache.total_bytes.saturating_sub(removed_bytes);
+            }
         }
     });
     Some(image)

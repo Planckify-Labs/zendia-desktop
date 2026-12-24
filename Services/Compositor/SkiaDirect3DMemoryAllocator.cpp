@@ -16,7 +16,7 @@
 namespace Gfx {
 
 static constexpr auto kept_heap_lifetime = AK::Duration::from_seconds(1);
-static constexpr u64 maximum_kept_heap_bytes = 256 * MiB;
+static constexpr u64 maximum_kept_heap_bytes = 64 * MiB;
 
 namespace {
 

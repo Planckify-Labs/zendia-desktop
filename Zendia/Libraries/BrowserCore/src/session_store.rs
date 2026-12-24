@@ -1445,11 +1445,7 @@ mod tests {
         model.windows.push(Window::new_normal(WindowId(2), Some(space1), None));
 
         let file = snapshot(&model, 1234);
-        assert_eq!(
-            file.windows.len(),
-            1,
-            "empty secondary normal window must not be saved"
-        );
+        assert_eq!(file.windows.len(), 1, "empty secondary normal window must not be saved");
 
         // Also ensure pre-existing session.json files containing an empty secondary normal window skip it on restore.
         let mut legacy = file;

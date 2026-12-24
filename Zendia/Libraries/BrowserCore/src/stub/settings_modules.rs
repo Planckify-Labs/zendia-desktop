@@ -1096,7 +1096,11 @@ impl StubBackend {
                     ext.enabled = enabled;
                     let is_amo = crate::sync::is_amo_syncable_extension(ext);
                     sync_module_contributions(&mut state.model);
-                    (state.model.extensions.clone(), state.model.contributions.clone(), is_amo)
+                    (
+                        state.model.extensions.clone(),
+                        state.model.contributions.clone(),
+                        is_amo,
+                    )
                 };
                 self.bus.publish(Event::ExtensionsChanged { extensions });
                 self.bus.publish(Event::ContributionsChanged { contributions });

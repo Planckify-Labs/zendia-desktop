@@ -114,6 +114,11 @@ pub fn job(job: u64) -> Option<Arc<RenderedJob>> {
         .cloned()
 }
 
+/// Releases all rendered print sheets, previews, and PDFs (reclaiming up to ~240 MB) once the print dialog closes.
+pub fn clear_jobs() {
+    jobs().lock().unwrap_or_else(|error| error.into_inner()).clear();
+}
+
 /// Renders `tab_id`'s page for `settings` on a worker thread, and tells the core.
 pub fn render(adapter: Arc<HubTabAdapter>, core: Arc<StubBackend>, tab_id: TabId, job: u64, settings: PrintSettings) {
     let _ = std::thread::Builder::new()
@@ -121,6 +126,11 @@ pub fn render(adapter: Arc<HubTabAdapter>, core: Arc<StubBackend>, tab_id: TabId
         .spawn(move || {
             core.feed_print_printers(list_printers());
             let result = render_job(&adapter, &core, tab_id, &settings);
+            let still_wanted = core
+                .model()
+                .print_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.job == job);
             let mut store = jobs().lock().unwrap_or_else(|error| error.into_inner());
             // NB: Only the newest job is kept; its sheets are large.
             store.retain(|id, _| *id > job);
@@ -131,7 +141,9 @@ pub fn render(adapter: Arc<HubTabAdapter>, core: Arc<StubBackend>, tab_id: TabId
                         current_page: rendered.current_page,
                         has_selection: rendered.has_selection,
                     };
-                    store.insert(job, Arc::new(rendered));
+                    if still_wanted {
+                        store.insert(job, Arc::new(rendered));
+                    }
                     Ok(info)
                 }
                 Err(error) => {

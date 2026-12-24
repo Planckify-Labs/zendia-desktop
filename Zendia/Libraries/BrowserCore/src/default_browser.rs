@@ -226,7 +226,11 @@ pub fn ensure_windows_browser_registered() {
     write_hkcu_reg_sz("Software\\Classes\\ZendiaURL\\shell\\open\\command", None, &open_cmd);
     write_hkcu_reg_sz("Software\\Classes\\ZendiaHTML\\DefaultIcon", None, &icon_val);
     write_hkcu_reg_sz("Software\\Classes\\ZendiaURL\\DefaultIcon", None, &icon_val);
-    write_hkcu_reg_sz("Software\\Clients\\StartMenuInternet\\Zendia\\DefaultIcon", None, &icon_val);
+    write_hkcu_reg_sz(
+        "Software\\Clients\\StartMenuInternet\\Zendia\\DefaultIcon",
+        None,
+        &icon_val,
+    );
     write_hkcu_reg_sz(
         "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities",
         Some("ApplicationName"),
@@ -267,7 +271,11 @@ pub fn ensure_windows_browser_registered() {
         Some("Zendia"),
         "Software\\Clients\\StartMenuInternet\\Zendia\\Capabilities",
     );
-    write_hkcu_reg_sz("Software\\Classes\\AppUserModelId\\Zendia", Some("DisplayName"), "Zendia");
+    write_hkcu_reg_sz(
+        "Software\\Classes\\AppUserModelId\\Zendia",
+        Some("DisplayName"),
+        "Zendia",
+    );
 }
 
 #[cfg(target_os = "windows")]
@@ -276,12 +284,11 @@ impl DefaultBrowserBackend for WindowsDefaultBrowserBackend {
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 
         let read_prog_id = |scheme: &str| -> Option<String> {
-            let subkey: Vec<u16> = format!(
-                "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice"
-            )
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+            let subkey: Vec<u16> =
+                format!("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice")
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
             let value_name: Vec<u16> = "ProgId".encode_utf16().chain(std::iter::once(0)).collect();
             let mut buf = [0u16; 256];
             let mut byte_len = (buf.len() * 2) as u32;

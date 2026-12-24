@@ -730,15 +730,8 @@ impl PageGestureState {
 
     /// Processes a three-finger vertical swipe (`browser.gesture.swipe.up` / `.down`): scrolls the
     /// hovered or focused page to top (`Home`) or bottom (`End`).
-    pub fn on_vertical_swipe(
-        &self,
-        swipe: RawVerticalSwipeGesture,
-        core: &CoreView,
-        page_ctx: &PageSurfaceContext,
-    ) {
-        use zendia_browser_core::gestures::{
-            VerticalSwipeAction, VerticalSwipeDirection, resolve_vertical_swipe,
-        };
+    pub fn on_vertical_swipe(&self, swipe: RawVerticalSwipeGesture, core: &CoreView, page_ctx: &PageSurfaceContext) {
+        use zendia_browser_core::gestures::{VerticalSwipeAction, VerticalSwipeDirection, resolve_vertical_swipe};
         let enabled = core.model().peek().settings.touchpad_swipe_navigation;
         let dir = if swipe.direction_up {
             VerticalSwipeDirection::Up

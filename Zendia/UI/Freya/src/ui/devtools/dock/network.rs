@@ -640,17 +640,11 @@ impl Component for NetworkVirtualList {
         rect()
             .width(Size::fill())
             .padding(Gaps::new(2.0, 6.0, 8.0, 6.0))
-            .maybe_child((win.top_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.top_spacer))
-            }))
+            .maybe_child((win.top_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.top_spacer))))
             .child(slice)
-            .maybe_child((win.bottom_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.bottom_spacer))
-            }))
+            .maybe_child(
+                (win.bottom_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.bottom_spacer))),
+            )
     }
 }
 

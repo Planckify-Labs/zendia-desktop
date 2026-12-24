@@ -1929,24 +1929,23 @@ impl Component for AgentPanel {
         let instructions_active = enabled_instruction_count > 0;
         let composer_is_focused = composer_focus().is_focused();
         let composer_bg = plate_color(&theme, Plate::Hover);
-        let composer_shadow = Shadow::new()
-            .y(4.0)
-            .blur(16.0)
-            .spread(-4.0)
-            .color(if is_working {
-                Color::from_argb(
-                    if theme.scheme.is_dark() { 54 } else { 36 },
-                    agent_accent.r(),
-                    agent_accent.g(),
-                    agent_accent.b(),
-                )
-            } else {
-                Color::from_argb(if theme.scheme.is_dark() { 64 } else { 22 }, 0, 0, 0)
-            });
+        let composer_shadow = Shadow::new().y(4.0).blur(16.0).spread(-4.0).color(if is_working {
+            Color::from_argb(
+                if theme.scheme.is_dark() { 54 } else { 36 },
+                agent_accent.r(),
+                agent_accent.g(),
+                agent_accent.b(),
+            )
+        } else {
+            Color::from_argb(if theme.scheme.is_dark() { 64 } else { 22 }, 0, 0, 0)
+        });
         let (composer_border_w, composer_border_col) = if *drag_over.read() {
             (1.5, theme.color(ThemeRole::Accent))
         } else if is_working {
-            (0.5, Color::from_argb(56, agent_accent.r(), agent_accent.g(), agent_accent.b()))
+            (
+                0.5,
+                Color::from_argb(56, agent_accent.r(), agent_accent.g(), agent_accent.b()),
+            )
         } else if composer_is_focused {
             (1.0, theme.rgba(ThemeRole::Accent).with_alpha(0.68).to_color())
         } else {
@@ -2007,10 +2006,7 @@ impl Component for AgentPanel {
                             .alignment(BorderAlignment::Inner)
                             .fill(composer_border_col),
                     )
-                    .child(
-                        WorkingComposerAura::new(is_working, agent_accent, 22.0)
-                            .static_snapshot(static_snapshot),
-                    )
+                    .child(WorkingComposerAura::new(is_working, agent_accent, 22.0).static_snapshot(static_snapshot))
                     .child(
                         rect()
                             .width(Size::fill())
@@ -3006,7 +3002,12 @@ impl Component for StepGroupView {
                     .corner_radius(CornerRadius::new_all(STEP_GROUP_RADIUS))
                     .overflow(Overflow::Clip)
                     .background(card_bg)
-                    .border(Border::new().width(0.5).alignment(BorderAlignment::Inner).fill(card_edge))
+                    .border(
+                        Border::new()
+                            .width(0.5)
+                            .alignment(BorderAlignment::Inner)
+                            .fill(card_edge),
+                    )
                     .child(
                         StepCardLiveOverlay::new(self.live, accent, STEP_GROUP_RADIUS)
                             .static_snapshot(self.static_snapshot),
@@ -3180,7 +3181,11 @@ impl Component for StepRowView {
             } else {
                 Gaps::new(2.0, 4.0, 2.0, 2.0)
             })
-            .child(rect().padding(Gaps::new(if is_running { 0.5 } else { 1.5 }, 0.0, 0.0, 0.0)).child(status_el))
+            .child(
+                rect()
+                    .padding(Gaps::new(if is_running { 0.5 } else { 1.5 }, 0.0, 0.0, 0.0))
+                    .child(status_el),
+            )
             .child(text_col)
     }
 
@@ -3250,11 +3255,12 @@ impl Component for UserMessageBubble {
         let bubble_radii = (16.0, 16.0, 5.0, 16.0);
         let bubble_fill = user_bubble_fill(user_rgba, theme.scheme, bubble_radii);
         let bubble_border = user_rgba.with_alpha(if is_dark { 0.38 } else { 0.34 }).to_color();
-        let bubble_shadow = Shadow::new()
-            .y(2.0)
-            .blur(10.0)
-            .spread(-2.0)
-            .color(Color::from_argb(if is_dark { 48 } else { 18 }, 0, 0, 0));
+        let bubble_shadow = Shadow::new().y(2.0).blur(10.0).spread(-2.0).color(Color::from_argb(
+            if is_dark { 48 } else { 18 },
+            0,
+            0,
+            0,
+        ));
         let chip_bg = user_rgba.with_alpha(0.22).to_color();
 
         // AP-06: Dim ONLY while Queued or Steering (`0.55`), never when Delivered.
@@ -3407,55 +3413,53 @@ impl Component for UserMessageBubble {
         let copy_border = theme.rgba(ThemeRole::Border).with_alpha(0.50).to_color();
 
         let copy_btn = (copy_opacity > 0.01).then(|| {
-            rect()
-                .opacity(copy_opacity)
-                .child(
-                    KitTooltip::new(if is_copied { "Copied" } else { "Copy" }).child(
-                        crate::ui::kit::PressWrap::new(Corners::Capsule)
-                            .width(Size::px(24.0))
-                            .height(Size::px(24.0))
-                            // Lifts into glass while pressed, sized to the button (LiquidGlassEverywhere.md).
-                            .child(
-                                rect()
-                                    .a11y_role(AccessibilityRole::Button)
-                                    .a11y_alt("Copy")
-                                    .width(Size::fill())
-                                    .height(Size::fill())
-                                    .corner_radius(CornerRadius::new_all(999.0))
-                                    .background(copy_bg)
-                                    .border(
-                                        Border::new()
-                                            .width(0.5)
-                                            .alignment(BorderAlignment::Inner)
-                                            .fill(copy_border),
-                                    )
-                                    .center()
-                                    .cursor(CursorIcon::Pointer)
-                                    .on_pointer_over(copy_fb.on_pointer_over())
-                                    .on_pointer_out(copy_fb.on_pointer_out())
-                                    .on_press(move |e: Event<PressEventData>| {
-                                        e.stop_propagation();
-                                        copy_to_clipboard(&copy_text);
-                                        copied.set(true);
-                                        spawn(async move {
-                                            timer(Duration::from_millis(1400)).await;
-                                            copied.set(false);
-                                        });
-                                    })
-                                    .child(
-                                        Icon::new(if is_copied { "check" } else { "copy" })
-                                            .size(IconSize::Small)
-                                            .role(if is_copied {
-                                                ThemeRole::Success
-                                            } else if copy_fb.is_hovered() {
-                                                ThemeRole::Text
-                                            } else {
-                                                ThemeRole::TextMuted
-                                            }),
-                                    ),
-                            ),
-                    ),
-                )
+            rect().opacity(copy_opacity).child(
+                KitTooltip::new(if is_copied { "Copied" } else { "Copy" }).child(
+                    crate::ui::kit::PressWrap::new(Corners::Capsule)
+                        .width(Size::px(24.0))
+                        .height(Size::px(24.0))
+                        // Lifts into glass while pressed, sized to the button (LiquidGlassEverywhere.md).
+                        .child(
+                            rect()
+                                .a11y_role(AccessibilityRole::Button)
+                                .a11y_alt("Copy")
+                                .width(Size::fill())
+                                .height(Size::fill())
+                                .corner_radius(CornerRadius::new_all(999.0))
+                                .background(copy_bg)
+                                .border(
+                                    Border::new()
+                                        .width(0.5)
+                                        .alignment(BorderAlignment::Inner)
+                                        .fill(copy_border),
+                                )
+                                .center()
+                                .cursor(CursorIcon::Pointer)
+                                .on_pointer_over(copy_fb.on_pointer_over())
+                                .on_pointer_out(copy_fb.on_pointer_out())
+                                .on_press(move |e: Event<PressEventData>| {
+                                    e.stop_propagation();
+                                    copy_to_clipboard(&copy_text);
+                                    copied.set(true);
+                                    spawn(async move {
+                                        timer(Duration::from_millis(1400)).await;
+                                        copied.set(false);
+                                    });
+                                })
+                                .child(
+                                    Icon::new(if is_copied { "check" } else { "copy" })
+                                        .size(IconSize::Small)
+                                        .role(if is_copied {
+                                            ThemeRole::Success
+                                        } else if copy_fb.is_hovered() {
+                                            ThemeRole::Text
+                                        } else {
+                                            ThemeRole::TextMuted
+                                        }),
+                                ),
+                        ),
+                ),
+            )
         });
 
         // Mentions read as `@name` in the request, with each tab's chip below to go to it.
@@ -3593,16 +3597,17 @@ impl Component for AnswerMessageView {
 
         let emphasized = *msg_hovered.read() || *copied.read() || btn_fb.is_hovered() || btn_focus().is_focused();
         let rest_opacity = if self.is_latest { 0.42 } else { 0.0 };
-        let opacity_anim = use_animation_with_dependencies(&(emphasized, self.is_latest), move |conf, (active, latest)| {
-            conf.on_creation(OnCreation::Finish);
-            conf.on_change(OnChange::Rerun);
-            let rest = if *latest { 0.42 } else { 0.0 };
-            let (from, to) = if *active { (rest, 1.0) } else { (1.0, rest) };
-            AnimNum::new(from, to)
-                .duration(motion::HOVER)
-                .ease(Ease::Out)
-                .function(motion::css_ease_default_fn())
-        });
+        let opacity_anim =
+            use_animation_with_dependencies(&(emphasized, self.is_latest), move |conf, (active, latest)| {
+                conf.on_creation(OnCreation::Finish);
+                conf.on_change(OnChange::Rerun);
+                let rest = if *latest { 0.42 } else { 0.0 };
+                let (from, to) = if *active { (rest, 1.0) } else { (1.0, rest) };
+                AnimNum::new(from, to)
+                    .duration(motion::HOVER)
+                    .ease(Ease::Out)
+                    .function(motion::css_ease_default_fn())
+            });
 
         let show_copy = !self.streaming && !self.text.trim().is_empty();
         let is_copied = *copied.read();

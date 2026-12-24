@@ -441,16 +441,17 @@ pub fn draw_optics(canvas: &Canvas, optics: &Optics, picture: Option<(&GlassPict
 }
 
 thread_local! {
-    static FACES: std::cell::RefCell<Vec<(u64, Image)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FACES: std::cell::RefCell<Vec<(u64, Image, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// How many drawn faces are kept: one for each piece of glass on screen, and a few more.
-const FACES_KEPT: usize = 48;
+/// How many drawn faces are kept and their byte cap (16 MiB).
+const FACES_KEPT: usize = 32;
+const MAX_FACE_BYTES: usize = 16 * 1024 * 1024;
 
 fn cached_face(key: u64) -> Option<Image> {
     FACES.with(|faces| {
         let mut faces = faces.borrow_mut();
-        let at = faces.iter().position(|(each, _)| *each == key)?;
+        let at = faces.iter().position(|(each, _, _)| *each == key)?;
         let found = faces.remove(at);
         let image = found.1.clone();
         faces.push(found);
@@ -459,11 +460,20 @@ fn cached_face(key: u64) -> Option<Image> {
 }
 
 fn keep_face(key: u64, image: Image) {
+    let bytes = (image.width().max(0) as usize)
+        .saturating_mul(image.height().max(0) as usize)
+        .saturating_mul(4);
+    if bytes > MAX_FACE_BYTES {
+        return;
+    }
     FACES.with(|faces| {
         let mut faces = faces.borrow_mut();
-        faces.push((key, image));
-        if faces.len() > FACES_KEPT {
-            faces.remove(0);
+        faces.retain(|(each, _, _)| *each != key);
+        faces.push((key, image, bytes));
+        let mut total: usize = faces.iter().map(|(_, _, b)| *b).sum();
+        while (faces.len() > FACES_KEPT || total > MAX_FACE_BYTES) && faces.len() > 1 {
+            let removed = faces.remove(0);
+            total = total.saturating_sub(removed.2);
         }
     });
 }

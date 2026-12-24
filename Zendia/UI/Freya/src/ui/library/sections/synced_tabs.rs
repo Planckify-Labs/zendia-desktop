@@ -512,17 +512,11 @@ impl Component for SyncedTabsVirtualList {
         rect()
             .width(Size::fill())
             .padding(Gaps::new(4.0, 10.0, 16.0, 10.0))
-            .maybe_child((win.top_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.top_spacer))
-            }))
+            .maybe_child((win.top_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.top_spacer))))
             .child(slice)
-            .maybe_child((win.bottom_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.bottom_spacer))
-            }))
+            .maybe_child(
+                (win.bottom_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.bottom_spacer))),
+            )
     }
 }
 

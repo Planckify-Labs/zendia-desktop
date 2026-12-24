@@ -889,7 +889,15 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
             start_content_blocker_list_update(ContentBlockerListUpdateTrigger::Automatic);
         });
         m_content_blocker_list_update_timer->start();
-        start_content_blocker_list_update(ContentBlockerListUpdateTrigger::Automatic);
+        if (defers_helper_launches_until_ui_ready()) {
+            m_deferred_content_blocker_update_timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(60), [this] {
+                m_deferred_content_blocker_update_timer = nullptr;
+                start_content_blocker_list_update(ContentBlockerListUpdateTrigger::Automatic);
+            });
+            m_deferred_content_blocker_update_timer->start();
+        } else {
+            start_content_blocker_list_update(ContentBlockerListUpdateTrigger::Automatic);
+        }
     }
 
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
@@ -3275,7 +3283,10 @@ ErrorOr<void> Application::launch_services()
     m_image_decoder_manager = make<ImageDecoderManager>();
     TRY(launch_request_server());
     if (prepare_platform_features() == CompositorLaunch::Now) {
-        TRY(launch_compositor_process());
+        if (defers_helper_launches_until_ui_ready())
+            m_compositor_launch_deferred = true;
+        else
+            TRY(launch_compositor_process());
     } else {
         // Pages opened in the meantime are attached to the Compositor once it is up, as after a crash.
         when_platform_features_are_current([this] {
@@ -3343,9 +3354,14 @@ static ErrorOr<void> write_cached_system_facts(ByteString const& path, SystemFac
 
 Application::CompositorLaunch Application::prepare_platform_features()
 {
+    auto record_initial_gpu_painting = [&] {
+        m_compositor_gpu_painting_enabled = m_platform_feature_decisions->features_for(FeatureProcess::Compositor).is_enabled(PlatformFeatures::Feature::GpuPainting);
+    };
+
     // Test results must not depend on the machine's GPU, and test mode paints on the CPU regardless of what it has.
     if (m_web_content_options.is_test_mode == IsTestMode::Yes) {
         reevaluate_platform_features();
+        record_initial_gpu_painting();
         return CompositorLaunch::Now;
     }
 
@@ -3354,8 +3370,10 @@ Application::CompositorLaunch Application::prepare_platform_features()
         system_facts_arrived(facts);
     });
     // A probe that could not be launched has already reported so.
-    if (m_system_probe->has_finished())
+    if (m_system_probe->has_finished()) {
+        record_initial_gpu_painting();
         return CompositorLaunch::Now;
+    }
 
     m_platform_features_startup_timer = Core::Timer::create_single_shot(SystemProbeClient::startup_deadline, [this] {
         if (m_system_probe->read_available_output() == SystemProbeClient::ReadResult::Pending)
@@ -3372,6 +3390,7 @@ Application::CompositorLaunch Application::prepare_platform_features()
         launch = CompositorLaunch::WhenPlatformFeaturesAreCurrent;
 
     reevaluate_platform_features();
+    record_initial_gpu_painting();
     return launch;
 }
 
@@ -3794,13 +3813,27 @@ static Function<void()> post_report_through_request_server(URL::URL const& url, 
 ErrorOr<void> Application::launch_request_server()
 {
     m_request_server_manager = make<RequestServerManager>();
-    (void)TRY(m_request_server_manager->browser_instance(*m_default_session));
+    if (!defers_helper_launches_until_ui_ready())
+        (void)TRY(m_request_server_manager->browser_instance(*m_default_session));
     ReportSubmission::set_post_function(post_report_through_request_server);
 
     if (m_browser_options.dns_settings.has_value())
         m_settings->set_dns_settings(m_browser_options.dns_settings.value(), true);
 
     return {};
+}
+
+void Application::ensure_deferred_helpers_launched()
+{
+    if (exchange(m_compositor_launch_deferred, false) && !m_compositor_client)
+        bring_up_compositor_process();
+
+    if (m_request_server_manager && m_default_session
+        && any_of(m_browser_options.urls, [](URL::URL const& url) {
+            return url.scheme() == "http"sv || url.scheme() == "https"sv;
+        })) {
+        (void)m_request_server_manager->browser_instance(*m_default_session);
+    }
 }
 
 // A request of script of an extension's page or worker to a host that the extension has a host permission for uses the

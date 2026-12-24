@@ -710,7 +710,9 @@ pub fn open_os_privacy_settings(kind: PermissionPromptKind) -> Result<(), String
     #[cfg(target_os = "linux")]
     {
         // Try desktop-specific privacy settings panels on Linux (GNOME, KDE Plasma 6/5, Cinnamon, XFCE).
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase();
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let mut candidates: Vec<(&str, Vec<&str>)> = Vec::new();
         if desktop.contains("gnome") || desktop.contains("ubuntu") {
             let panel = match kind {
@@ -820,8 +822,7 @@ mod windows_privacy {
     }
 
     fn is_denied(root: HKEY, subkey: &str) -> bool {
-        read_reg_sz(root, subkey, "Value")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("Deny"))
+        read_reg_sz(root, subkey, "Value").is_some_and(|v| v.trim().eq_ignore_ascii_case("Deny"))
     }
 
     pub fn check(kind: OsCaptureKind) -> OsCapturePermission {

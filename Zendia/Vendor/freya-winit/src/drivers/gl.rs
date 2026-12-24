@@ -6,6 +6,7 @@ use std::{
         CString,
     },
     num::NonZeroU32,
+    time::Duration,
 };
 
 use freya_engine::prelude::{
@@ -18,6 +19,7 @@ use freya_engine::prelude::{
     SurfaceOrigin,
     backend_render_targets,
     direct_contexts,
+    gpu::PurgeResourceOptions,
 };
 use gl::{
     types::*,
@@ -77,6 +79,8 @@ pub struct OpenGLDriver {
     pub(crate) stencil_size: usize,
     pub(crate) surface: SkiaSurface,
     pub(crate) gpu_name: Option<String>,
+    #[cfg(target_os = "windows")]
+    vsync_enabled: bool,
     #[cfg(target_os = "windows")]
     last_present: Option<Instant>,
 }
@@ -206,11 +210,14 @@ impl OpenGLDriver {
 
         let gl_context = not_current_gl_context.make_current(&gl_surface)?;
 
-        if let Err(error) =
-            gl_surface.set_swap_interval(&gl_context, SwapInterval::Wait(NonZeroU32::MIN))
-        {
-            tracing::warn!("Failed to enable OpenGL vsync: {error}");
-        }
+        #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+        let vsync_enabled = match gl_surface.set_swap_interval(&gl_context, SwapInterval::Wait(NonZeroU32::MIN)) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("Failed to enable OpenGL vsync: {error}");
+                false
+            }
+        };
 
         load_with(|s| {
             gl_config
@@ -277,6 +284,8 @@ impl OpenGLDriver {
             surface,
             gpu_name,
             #[cfg(target_os = "windows")]
+            vsync_enabled,
+            #[cfg(target_os = "windows")]
             last_present: None,
         };
 
@@ -297,7 +306,30 @@ impl OpenGLDriver {
         }
 
         #[cfg(target_os = "windows")]
-        crate::drivers::wait_for_display(window, &mut self.last_present);
+        if !self.vsync_enabled {
+            crate::drivers::wait_for_display(window, &mut self.last_present);
+        }
+    }
+
+    pub fn perform_deferred_cleanup(&mut self, not_used: Duration) {
+        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err()
+        {
+            return;
+        }
+        self.gr_context.perform_deferred_cleanup(not_used, None);
+    }
+
+    pub fn purge_unlocked_resources(&mut self, scratch_only: bool) {
+        if !self.gl_context.is_current() && self.gl_context.make_current(&self.gl_surface).is_err()
+        {
+            return;
+        }
+        let opts = if scratch_only {
+            PurgeResourceOptions::ScratchResourcesOnly
+        } else {
+            PurgeResourceOptions::AllResources
+        };
+        self.gr_context.purge_unlocked_resources(opts);
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {

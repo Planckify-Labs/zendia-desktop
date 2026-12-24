@@ -728,7 +728,11 @@ impl ImportEnvironment {
                 "zen" => push_unique(roaming.join("zen")),
                 "firefox" => {
                     push_unique(roaming.join("Mozilla/Firefox"));
-                    push_msix_prefix("Mozilla.Firefox_", "LocalCache/Roaming/Mozilla/Firefox", &mut push_unique);
+                    push_msix_prefix(
+                        "Mozilla.Firefox_",
+                        "LocalCache/Roaming/Mozilla/Firefox",
+                        &mut push_unique,
+                    );
                 }
                 "chrome" => {
                     push_unique(local.join("Google/Chrome/User Data"));
@@ -752,12 +756,20 @@ impl ImportEnvironment {
                 "vivaldi" => push_unique(local.join("Vivaldi/User Data")),
                 "arc" => {
                     // Match any publisher-hash suffix (matches old Zendia's `arc_browser_migrator.patch`).
-                    push_msix_prefix("TheBrowserCompany.Arc_", "LocalCache/Local/Arc/User Data", &mut push_unique);
+                    push_msix_prefix(
+                        "TheBrowserCompany.Arc_",
+                        "LocalCache/Local/Arc/User Data",
+                        &mut push_unique,
+                    );
                     push_unique(local.join("Arc/User Data"));
                 }
                 "dia" => {
                     push_unique(local.join("Dia/User Data"));
-                    push_msix_prefix("TheBrowserCompany.Dia_", "LocalCache/Local/Dia/User Data", &mut push_unique);
+                    push_msix_prefix(
+                        "TheBrowserCompany.Dia_",
+                        "LocalCache/Local/Dia/User Data",
+                        &mut push_unique,
+                    );
                 }
                 _ => {}
             }

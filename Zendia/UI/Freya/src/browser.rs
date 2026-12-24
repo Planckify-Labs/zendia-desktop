@@ -777,9 +777,16 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         let last_arc: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
         move |event| match event {
             CoreEvent::TabClosed { tab_id } => {
+                sidebar_state.remove_tab_anchor(*tab_id);
                 keymap.remove_page(*tab_id);
                 let view_id = hub_adapter.closed_view_id_for_tab(*tab_id).unwrap_or(tab_id.0);
                 page_ctx.remove_closed_view(view_id);
+            }
+            CoreEvent::FolderDeleted { folder_id } => {
+                sidebar_state.remove_folder_anchor(*folder_id);
+            }
+            CoreEvent::SpacesUpdated { spaces } => {
+                sidebar_state.prune_space_anchors(spaces);
             }
             CoreEvent::DownloadStarted { .. } => {
                 if stub_core.model().focused_window() == Some(window_id) {

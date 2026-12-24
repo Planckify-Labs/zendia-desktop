@@ -72,7 +72,6 @@ pub mod passkeys;
 pub mod passwords;
 pub mod pdf_import;
 pub mod pdf_tab;
-mod radicals;
 pub mod permissions;
 pub mod picker;
 pub mod pip;
@@ -82,6 +81,7 @@ pub mod profiles;
 pub mod protocol_handlers;
 pub mod push;
 pub mod push_service;
+mod radicals;
 pub mod reader;
 pub mod region;
 pub mod results_learner;
@@ -118,9 +118,9 @@ pub mod web_push;
 pub mod web_share;
 pub mod webchat;
 pub mod windows;
-pub mod yank_webchat_actions;
 #[cfg(windows)]
 pub mod windows_printing;
+pub mod yank_webchat_actions;
 
 pub use zendia_module_api::contributions;
 pub use zendia_module_api::ui;

@@ -194,9 +194,7 @@ mod tests {
         assert_eq!(single.top_spacer, 0.0);
         assert_eq!(single.bottom_spacer, 0.0);
 
-        let heights: Vec<f32> = (0..300)
-            .map(|i| if i % 10 == 0 { 31.0 } else { 56.0 })
-            .collect();
+        let heights: Vec<f32> = (0..300).map(|i| if i % 10 == 0 { 31.0 } else { 56.0 }).collect();
         let prefix = build_prefix_tops(heights.iter().copied());
         let expected_total = heights.iter().sum::<f32>();
 

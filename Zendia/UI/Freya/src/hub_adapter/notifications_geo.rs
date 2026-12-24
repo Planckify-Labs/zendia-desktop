@@ -506,8 +506,8 @@ impl HubTabAdapter {
         if device == WebView_CaptureDevice::Camera && zendia_browser_core::permissions::is_running_in_flatpak() {
             let _ = std::thread::Builder::new()
                 .name("zendia-camera-portal".into())
-                .spawn(move || {
-                    match zendia_browser_core::screen_capture::open_camera_portal_remote() {
+                .spawn(
+                    move || match zendia_browser_core::screen_capture::open_camera_portal_remote() {
                         Ok(fd) => {
                             zendia_browser_core::permissions::set_flatpak_camera_permission(true);
                             hub::connection().post_or_log(server::ZendiaSetCameraPortalFd {
@@ -526,8 +526,8 @@ impl HubTabAdapter {
                                 authorization: WebView_CaptureAuthorization::Denied,
                             });
                         }
-                    }
-                });
+                    },
+                );
             return;
         }
 

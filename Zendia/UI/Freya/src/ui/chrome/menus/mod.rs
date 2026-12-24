@@ -271,7 +271,11 @@ pub fn open_hub_context_menu(
                 "ext.page.ctx.sep",
             ));
         }
-        items.extend(convert_extension_menu_items(&extension_items, extension_target_json, true));
+        items.extend(convert_extension_menu_items(
+            &extension_items,
+            extension_target_json,
+            true,
+        ));
     }
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {

@@ -25,6 +25,10 @@ use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_CPU_FRAME_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Shared memory, mapped for reading.
 struct Mapping {
@@ -32,8 +36,9 @@ struct Mapping {
     length: usize,
 }
 
-// SAFETY: `address` points to a process-wide shared-memory region owned exclusively by this `Mapping` until `Drop`.
+// SAFETY: `address` points to a process-wide read-only shared-memory region owned by this `Mapping` until `Drop`.
 unsafe impl Send for Mapping {}
+unsafe impl Sync for Mapping {}
 
 impl Mapping {
     fn new(bitmap: &SharedBitmap) -> std::io::Result<Self> {
@@ -106,7 +111,7 @@ impl Drop for Mapping {
 }
 
 struct BackingStore {
-    mapping: Mapping,
+    mapping: Arc<Mapping>,
     size: Gfx_IntSize,
     format: u32,
     alpha_type: u32,
@@ -115,11 +120,59 @@ struct BackingStore {
 impl BackingStore {
     fn new(bitmap: SharedBitmap) -> std::io::Result<Self> {
         Ok(Self {
-            mapping: Mapping::new(&bitmap)?,
+            mapping: Arc::new(Mapping::new(&bitmap)?),
             size: bitmap.size,
             format: bitmap.format,
             alpha_type: bitmap.alpha_type,
         })
+    }
+
+    fn image_info(&self, width: i32, height: i32) -> ImageInfo {
+        let color_type = match self.format {
+            bitmap_format::BGRX8888 | bitmap_format::BGRA8888 => ColorType::BGRA8888,
+            _ => ColorType::RGBA8888,
+        };
+        let alpha = match (self.format, self.alpha_type) {
+            (bitmap_format::BGRX8888 | bitmap_format::RGBX8888, _) => AlphaType::Opaque,
+            (_, alpha_type::PREMULTIPLIED) => AlphaType::Premul,
+            _ => AlphaType::Unpremul,
+        };
+        ImageInfo::new(ISize::new(width, height), color_type, alpha, None)
+    }
+
+    /// Wraps this shared-memory backing store directly as a zero-copy `SharedCpuFrameImage`, keeping
+    /// the mapping and Compositor release guard alive until the frame is replaced or dropped.
+    fn wrap_zero_copy(
+        &self,
+        size: Gfx_IntSize,
+        release_guard: Rc<BackingStoreReleaseToken>,
+    ) -> Option<(Rc<SharedCpuFrameImage>, i32, i32, usize)> {
+        let width = size.width.clamp(0, self.size.width);
+        let height = size.height.clamp(0, self.size.height);
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let pitch = self.size.width as usize * 4;
+        let byte_len = pitch.checked_mul(height as usize)?;
+        let bytes = self.mapping.bytes().get(..byte_len)?;
+        let info = self.image_info(width, height);
+        // SAFETY: `SharedCpuFrameImage` drops `sk_image` before `_mapping` and `_release_guard`, so the
+        // mapped bytes remain valid and exclusively owned by the UI for the full lifetime of `sk_image`.
+        let data = unsafe { SkData::new_bytes(bytes) };
+        let sk_image = raster_from_data(&info, data, pitch)?;
+        Some((
+            Rc::new(SharedCpuFrameImage {
+                sk_image,
+                info,
+                pitch,
+                byte_len,
+                mapping: Arc::clone(&self.mapping),
+                _release_guard: release_guard,
+            }),
+            width,
+            height,
+            pitch,
+        ))
     }
 
     /// Copies the part of the backing store that holds a frame of this size as sendable raw pixel bytes.
@@ -315,36 +368,36 @@ impl PageBackingStores {
     }
 }
 
-/// Keeps a raster `SkImage` and the `Bytes` buffer backing its `SkData` alive together, dropping
-/// `sk_image` before `_bytes` so the raw pointer inside `SkData` stays valid for its full lifetime.
-struct CpuFrameImage {
+/// Keeps a zero-copy raster `SkImage`, its shared-memory `Mapping`, and the Compositor release token
+/// alive together. Field drop order guarantees `sk_image` drops before `mapping` and `_release_guard`.
+struct SharedCpuFrameImage {
     sk_image: SkImage,
-    _bytes: Bytes,
+    info: ImageInfo,
+    pitch: usize,
+    byte_len: usize,
+    mapping: Arc<Mapping>,
+    _release_guard: Rc<BackingStoreReleaseToken>,
 }
 
-impl RawFrame {
-    fn to_cpu_frame_image(&self) -> Option<Rc<CpuFrameImage>> {
-        if self.width <= 0 || self.height <= 0 {
-            return None;
-        }
-        let color_type = match self.format {
-            bitmap_format::BGRX8888 | bitmap_format::BGRA8888 => ColorType::BGRA8888,
-            _ => ColorType::RGBA8888,
-        };
-        let alpha = match (self.format, self.alpha_type) {
-            (bitmap_format::BGRX8888 | bitmap_format::RGBX8888, _) => AlphaType::Opaque,
-            (_, alpha_type::PREMULTIPLIED) => AlphaType::Premul,
-            _ => AlphaType::Unpremul,
-        };
-        let info = ImageInfo::new(ISize::new(self.width, self.height), color_type, alpha, None);
-        let bytes = self.bytes.clone();
-        // SAFETY: `CpuFrameImage` drops `sk_image` before `_bytes`.
-        let data = unsafe { SkData::new_bytes(&bytes) };
-        let sk_image = raster_from_data(&info, data, self.pitch)?;
-        Some(Rc::new(CpuFrameImage {
-            sk_image,
-            _bytes: bytes,
-        }))
+/// Reusable per-surface GPU staging texture for CPU-backed page frames so uploading new frames via
+/// `write_pixels` reuses one texture instead of filling Skia's GPU resource cache with stale per-frame
+/// raster `SkImage` uploads.
+#[derive(Default)]
+pub struct CpuFrameGpuStage {
+    surface: Option<skia_safe::Surface>,
+    size: (i32, i32),
+    color_type: Option<ColorType>,
+    alpha_type: Option<AlphaType>,
+    last_seq: u64,
+}
+
+impl CpuFrameGpuStage {
+    pub fn clear(&mut self) {
+        self.surface = None;
+        self.size = (0, 0);
+        self.color_type = None;
+        self.alpha_type = None;
+        self.last_seq = 0;
     }
 }
 
@@ -389,8 +442,11 @@ enum PresentedFrameContent {
         release_guard: Rc<BackingStoreReleaseToken>,
     },
     Cpu {
-        image: Rc<CpuFrameImage>,
-        raw: RawFrame,
+        image: Rc<SharedCpuFrameImage>,
+        release_guard: Rc<BackingStoreReleaseToken>,
+        format: u32,
+        alpha_type: u32,
+        seq: u64,
     },
 }
 
@@ -399,6 +455,7 @@ enum PresentedFrameContent {
 #[derive(Clone)]
 pub struct PresentedFrame {
     content: PresentedFrameContent,
+    bitmap_id: i32,
     pub size: (i32, i32),
     pub device_pixel_ratio: f64,
 }
@@ -409,6 +466,64 @@ impl PresentedFrame {
             #[cfg(target_os = "linux")]
             PresentedFrameContent::DmaBuf { imported, .. } => imported.sk_image(),
             PresentedFrameContent::Cpu { image, .. } => &image.sk_image,
+        }
+    }
+
+    /// Returns a Skia image ready to draw onto `canvas`. For zero-copy DMA-BUF frames this returns the
+    /// imported GPU texture directly; for CPU shared-memory frames on GPU canvases this uploads pixels
+    /// directly into `gpu_stage`'s single reusable GPU surface via `write_pixels` without allocating
+    /// new textures or polluting Skia's GPU resource cache.
+    pub fn image_for_canvas(&self, canvas: &skia_safe::Canvas, gpu_stage: &mut CpuFrameGpuStage) -> SkImage {
+        match &self.content {
+            #[cfg(target_os = "linux")]
+            PresentedFrameContent::DmaBuf { imported, .. } => {
+                if gpu_stage.surface.is_some() {
+                    gpu_stage.clear();
+                }
+                imported.sk_image().clone()
+            }
+            PresentedFrameContent::Cpu { image, seq, .. } => {
+                if canvas.recording_context().is_some() {
+                    let (w, h) = self.size;
+                    let dst_color = canvas.image_info().color_type();
+                    let dst_alpha = image.info.alpha_type();
+                    let needs_new = gpu_stage.surface.is_none()
+                        || gpu_stage.size != (w, h)
+                        || gpu_stage.color_type != Some(dst_color)
+                        || gpu_stage.alpha_type != Some(dst_alpha);
+                    if needs_new {
+                        let dst_info = ImageInfo::new(ISize::new(w, h), dst_color, dst_alpha, None);
+                        gpu_stage.surface = canvas.new_surface(&dst_info, None);
+                        gpu_stage.size = (w, h);
+                        gpu_stage.color_type = Some(dst_color);
+                        gpu_stage.alpha_type = Some(dst_alpha);
+                        gpu_stage.last_seq = 0;
+                    }
+                    if let Some(surface) = gpu_stage.surface.as_mut() {
+                        if gpu_stage.last_seq != *seq
+                            && let Some(pixels) = image.mapping.bytes().get(..image.byte_len)
+                            && surface.canvas().write_pixels(&image.info, pixels, image.pitch, (0, 0))
+                        {
+                            gpu_stage.last_seq = *seq;
+                        }
+                        if gpu_stage.last_seq == *seq {
+                            if let Some(temp) = surface.make_temporary_image() {
+                                return temp;
+                            }
+                            return surface.image_snapshot();
+                        }
+                    }
+                }
+                image.sk_image.clone()
+            }
+        }
+    }
+
+    fn disarm_release(&self) {
+        match &self.content {
+            #[cfg(target_os = "linux")]
+            PresentedFrameContent::DmaBuf { release_guard, .. } => release_guard.disarm(),
+            PresentedFrameContent::Cpu { release_guard, .. } => release_guard.disarm(),
         }
     }
 
@@ -429,7 +544,22 @@ impl PresentedFrame {
     /// On-demand CPU pixel copy for screenshots, region capture, or WebChat cropping.
     pub fn to_raw_frame(&self) -> Option<RawFrame> {
         match &self.content {
-            PresentedFrameContent::Cpu { raw, .. } => Some(raw.clone()),
+            PresentedFrameContent::Cpu {
+                image,
+                format,
+                alpha_type,
+                ..
+            } => {
+                let bytes = Bytes::copy_from_slice(image.mapping.bytes().get(..image.byte_len)?);
+                Some(RawFrame {
+                    bytes,
+                    width: self.size.0,
+                    height: self.size.1,
+                    pitch: image.pitch,
+                    format: *format,
+                    alpha_type: *alpha_type,
+                })
+            }
             #[cfg(target_os = "linux")]
             PresentedFrameContent::DmaBuf { imported, .. } => {
                 let (tex_w, tex_h, bgra) = imported.read_bgra_pixels()?;
@@ -464,13 +594,7 @@ impl PresentedFrame {
 
     /// On-demand Freya [`ImageHandle`] snapshot (used by Glance link preview animation).
     pub fn to_image_handle(&self) -> Option<ImageHandle> {
-        match &self.content {
-            PresentedFrameContent::Cpu { image, .. } => {
-                Some(ImageHandle::new(image.sk_image.clone(), image._bytes.clone()))
-            }
-            #[cfg(target_os = "linux")]
-            PresentedFrameContent::DmaBuf { .. } => self.to_raw_frame()?.to_image_handle(),
-        }
+        self.to_raw_frame()?.to_image_handle()
     }
 }
 
@@ -598,7 +722,8 @@ impl ViewBackingStores {
     fn retire(&mut self, ids: &[i32]) {
         for id in ids {
             if Some(*id) == self.front {
-                continue;
+                self.front = None;
+                self.front_owned_by_frame_store = false;
             }
             self.stores.remove(id);
             self.other_ids.remove(id);
@@ -619,16 +744,27 @@ impl ViewBackingStores {
         }
         let (frame, new_owned_by_frame_store) = match self.stores.get(&id) {
             Some(ViewBackingStore::Cpu(store)) => {
-                let frame = store.copy_raw_frame(size).and_then(|raw| {
-                    let image = raw.to_cpu_frame_image()?;
-                    let frame_size = (raw.width, raw.height);
-                    Some(PresentedFrame {
-                        content: PresentedFrameContent::Cpu { image, raw },
-                        size: frame_size,
-                        device_pixel_ratio: dpr,
-                    })
-                });
-                (frame, false)
+                let release_guard = BackingStoreReleaseToken::new(self.page_id, id);
+                let frame =
+                    store
+                        .wrap_zero_copy(size, Rc::clone(&release_guard))
+                        .map(|(image, width, height, _pitch)| {
+                            let seq = NEXT_CPU_FRAME_SEQ.fetch_add(1, Ordering::Relaxed);
+                            PresentedFrame {
+                                content: PresentedFrameContent::Cpu {
+                                    image,
+                                    release_guard,
+                                    format: store.format,
+                                    alpha_type: store.alpha_type,
+                                    seq,
+                                },
+                                bitmap_id: id,
+                                size: (width, height),
+                                device_pixel_ratio: dpr,
+                            }
+                        });
+                let owned = frame.is_some();
+                (frame, owned)
             }
             #[cfg(target_os = "linux")]
             Some(ViewBackingStore::DmaBuf {
@@ -646,6 +782,7 @@ impl ViewBackingStores {
                                 imported: Rc::clone(imported),
                                 release_guard,
                             },
+                            bitmap_id: id,
                             size: (width, height),
                             device_pixel_ratio: dpr,
                         }),
@@ -696,12 +833,25 @@ pub fn retire_view_backing_stores(view_id: u64, ids: &[i32]) {
             view_stores.retire(ids);
         }
     });
+    PRESENTED_FRAMES.with(|frames| {
+        let mut frames = frames.borrow_mut();
+        if frames.get(&view_id).is_some_and(|frame| ids.contains(&frame.bitmap_id))
+            && let Some(removed) = frames.remove(&view_id)
+        {
+            removed.disarm_release();
+        }
+    });
 }
 
 pub fn clear_view_backing_stores(view_id: u64) {
     VIEW_BACKING_STORES.with(|stores| {
         if let Some(view_stores) = stores.borrow_mut().get_mut(&view_id) {
             view_stores.clear();
+        }
+    });
+    PRESENTED_FRAMES.with(|frames| {
+        if let Some(removed) = frames.borrow_mut().remove(&view_id) {
+            removed.disarm_release();
         }
     });
 }
@@ -754,10 +904,7 @@ pub fn remove_view_frames(view_id: u64) {
 pub fn clear_all_view_frames() {
     PRESENTED_FRAMES.with(|frames| {
         for frame in frames.borrow().values() {
-            #[cfg(target_os = "linux")]
-            if let PresentedFrameContent::DmaBuf { release_guard, .. } = &frame.content {
-                release_guard.disarm();
-            }
+            frame.disarm_release();
         }
         frames.borrow_mut().clear();
     });

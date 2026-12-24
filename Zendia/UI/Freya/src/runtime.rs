@@ -292,7 +292,7 @@ fn with_image_extension(name: &str, mime: &str) -> String {
         zendia_browser_core::webchat::extension_for_image_mime(&mime)
     )
 }
-static LAST_DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
+static LAST_DISPLAY_ID: AtomicU64 = AtomicU64::new(0);
 static LAST_DISPLAY_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
 
 enum UiFrameTask {
@@ -315,7 +315,7 @@ fn ui_frame_task_channel() -> &'static (async_channel::Sender<UiFrameTask>, asyn
 
 /// Called from `freya-winit`'s display metadata hook whenever the active window's display ID or
 /// refresh rate is discovered or changes (initial map, monitor drag, display mode change).
-pub fn notify_display_metadata(display_id: u32, refresh_rate_fps: f64) {
+pub fn notify_display_metadata(display_id: u64, refresh_rate_fps: f64) {
     if !refresh_rate_fps.is_finite() || refresh_rate_fps < 1.0 {
         return;
     }
@@ -362,6 +362,71 @@ fn read_raw_frame_any_thread(view_id: u64) -> Option<(RawFrame, f64)> {
 /// Returns the process-wide [`BrowserRuntime`], initializing the core, profile stores, and service adapters once.
 pub fn runtime() -> Arc<BrowserRuntime> {
     Arc::clone(RUNTIME.get_or_init(|| Arc::new(BrowserRuntime::new())))
+}
+
+/// Starts initializing [`BrowserRuntime`] on a background thread immediately after Hub connects so profile reads and
+/// async service startup overlap with OS window and GPU context creation.
+pub fn prewarm() {
+    let _ = std::thread::Builder::new()
+        .name("zendia-runtime-prewarm".to_string())
+        .spawn(|| {
+            let _ = runtime();
+        });
+}
+
+type SecretStoreSlot = (
+    Mutex<Option<Box<dyn zendia_browser_core::download_prefs::SecretStore>>>,
+    std::sync::Condvar,
+);
+
+/// Background-warmed wrapper around `open_secret_store` so synchronous OS keyring/D-Bus initialization never stalls
+/// Frame 1 while still guaranteeing complete availability before the first secret read or write.
+struct LazySecretStore {
+    ready: Arc<SecretStoreSlot>,
+}
+
+impl LazySecretStore {
+    fn spawn(fallback_path: std::path::PathBuf) -> Arc<Self> {
+        let ready = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        let worker_ready = Arc::clone(&ready);
+        let _ = std::thread::Builder::new()
+            .name("zendia-secret-store".to_string())
+            .spawn(move || {
+                let opened = zendia_browser_core::secrets::open_secret_store(fallback_path);
+                let (lock, cvar) = &*worker_ready;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(opened);
+                cvar.notify_all();
+            });
+        Arc::new(Self { ready })
+    }
+
+    fn with_store<R>(&self, f: impl FnOnce(&dyn zendia_browser_core::download_prefs::SecretStore) -> R) -> R {
+        let (lock, cvar) = &*self.ready;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.is_none() {
+            guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        f(guard.as_deref().unwrap())
+    }
+}
+
+impl zendia_browser_core::download_prefs::SecretStore for LazySecretStore {
+    fn get(&self, key: &str) -> Option<String> {
+        self.with_store(|s| s.get(key))
+    }
+
+    fn set(&self, key: &str, label: &str, value: &str) -> Result<(), String> {
+        self.with_store(|s| s.set(key, label, value))
+    }
+
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.with_store(|s| s.delete(key))
+    }
+
+    fn location(&self) -> String {
+        self.with_store(|s| s.location())
+    }
 }
 
 /// Cleanly flushes profile state and shuts down background services after Freya's event loop exits.
@@ -435,15 +500,8 @@ impl BrowserRuntime {
         stub.apply_bookmark_store(bookmark_store_path, bookmark_store);
         let ext = ExtensionAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
         stub.attach_extension_source(Arc::clone(&ext) as Arc<dyn ExtensionSource>);
-        if let Err(err) = ext.start() {
-            ext.signal_startup_network_ready();
-            eprintln!("zendia: ExtensionServer failed to start: {err}");
-        }
         let agent = AgentAdapter::new(Arc::clone(&stub), Arc::clone(&adapter));
         stub.attach_agent_source(Arc::clone(&agent) as Arc<dyn AgentSource>);
-        if let Err(err) = agent.start() {
-            eprintln!("zendia: AgentServer failed to start: {err}");
-        }
         let latest_surfaces = Arc::new(Mutex::new(HashMap::<u64, SharedSurfaceSnapshot>::new()));
         let dictation = DictationController::new(Arc::clone(&stub), Arc::clone(&adapter));
         let webchat_controller = {
@@ -509,7 +567,7 @@ impl BrowserRuntime {
             })
             .unwrap_or_default();
         stub.apply_site_store(site_store_path, site_store);
-        crate::hub_adapter::push::start_push_service(zendia_browser_core::profiles::active_profile_file("push.json"));
+        let push_path = zendia_browser_core::profiles::active_profile_file("push.json");
         let protocol_handlers_path = zendia_browser_core::profiles::active_profile_file("protocol-handlers.json");
         let protocol_handlers = protocol_handlers_path
             .as_deref()
@@ -537,10 +595,8 @@ impl BrowserRuntime {
             .and_then(std::path::Path::parent)
             .map(|dir| dir.join("secrets.json"))
             .unwrap_or_else(|| startup().data_directory.join("secrets.json"));
-        let secrets: Arc<dyn zendia_browser_core::download_prefs::SecretStore> =
-            Arc::from(zendia_browser_core::secrets::open_secret_store(secrets_path));
+        let secrets: Arc<dyn zendia_browser_core::download_prefs::SecretStore> = LazySecretStore::spawn(secrets_path);
         stub.set_secret_store(Arc::clone(&secrets));
-        stub.refresh_archive_password_count();
         stub.attach_logins(
             zendia_browser_core::passwords::logins_profile_path(),
             Arc::clone(&secrets),
@@ -549,23 +605,13 @@ impl BrowserRuntime {
             zendia_browser_core::autofill::profile_file(zendia_browser_core::autofill::AUTOFILL_FILE),
             zendia_browser_core::autofill::profile_file(zendia_browser_core::autofill::FORM_HISTORY_FILE),
         );
-        crate::passwords::fetch_breaches(Arc::clone(&stub));
         stub.feed_engine_site_settings(
             startup().settings.content_blocker_disabled_sites.clone(),
             startup().settings.autoplay_site_filters.clone(),
         );
         stub.feed_engine_permission_defaults(startup().settings.permission_defaults);
         adapter.load_persisted_engine_permissions(&startup().config_directory);
-        adapter.start_notification_backend();
-        adapter.start_geolocation_backend();
-        adapter.start_spell_check_backend();
-        adapter.start_translation_backend();
-        adapter.start_default_browser_backend();
-        adapter.start_import_discovery();
-        stub.refresh_profile_manager_state();
         stub.apply_new_profile_start();
-        crate::updater::start_updater(Arc::clone(&stub));
-        crate::widevine::start_widevine(Arc::clone(&stub));
         {
             let interaction_adapter = Arc::clone(&adapter);
             crate::ui::page::set_page_interaction_hook(move |view_id| {
@@ -573,14 +619,8 @@ impl BrowserRuntime {
             });
         }
         let downloads = DownloadAdapter::new(Arc::clone(&stub));
-        if let Err(err) = downloads.start() {
-            eprintln!("zendia: DownloadServer failed to start: {err}");
-        } else {
-            downloads.enable_hub_offers();
-        }
+        downloads.enable_hub_offers();
         stub.attach_download_source(Arc::clone(&downloads) as Arc<dyn DownloadSource>);
-        stub.on_download_server_started();
-        crate::aria2::apply(&stub);
         if let Some(rss_path) = download_prefs_path
             .as_deref()
             .and_then(std::path::Path::parent)
@@ -603,9 +643,6 @@ impl BrowserRuntime {
         }
         let torrents = crate::torrents::TorrentAdapter::new(Arc::clone(&stub));
         downloads.set_torrents(Arc::clone(&torrents));
-        if let Err(err) = torrents.start() {
-            eprintln!("zendia: TorrentServer failed to start: {err}");
-        }
         downloads.seed_initial_hub_downloads(&startup().initial_downloads);
         if let Some(meta) = user_json_meta
             && let Some(err) = meta.error
@@ -645,8 +682,79 @@ impl BrowserRuntime {
             ));
         }
         stub.attach_sync_source(Arc::clone(&sync_adapter) as Arc<dyn SyncSource>);
-        if let Err(err) = sync_adapter.start() {
-            eprintln!("zendia: SyncServer failed to start: {err}");
+
+        // Start ExtensionServer asynchronously so it overlaps with window/GPU startup; if no extensions are installed
+        // on disk or passed on the CLI, unblock initial tab loads immediately (0 ms wait).
+        let has_startup_exts = ExtensionAdapter::has_startup_extensions();
+        if !has_startup_exts {
+            ext.signal_startup_network_ready();
+        }
+        let shield_enabled = stub.model().shield_enabled;
+        if has_startup_exts || shield_enabled {
+            let ext_boot = Arc::clone(&ext);
+            let _ = std::thread::Builder::new()
+                .name("zendia-ext-boot".to_string())
+                .spawn(move || {
+                    if let Err(err) = ext_boot.ensure_started() {
+                        ext_boot.signal_startup_network_ready();
+                        eprintln!("zendia: ExtensionServer failed to start: {err}");
+                    }
+                });
+        }
+
+        // Defer non-critical platform probes and conditional background helper services off the Frame 1 critical path.
+        // Unused helpers (DownloadServer, TorrentServer, SyncServer, AgentServer) stay unspawned until first use.
+        {
+            let deferred_stub = Arc::clone(&stub);
+            let deferred_adapter = Arc::clone(&adapter);
+            let deferred_downloads = Arc::clone(&downloads);
+            let deferred_torrents = Arc::clone(&torrents);
+            let deferred_sync = Arc::clone(&sync_adapter);
+            let _ = std::thread::Builder::new()
+                .name("zendia-deferred-init".to_string())
+                .spawn(move || {
+                    crate::hub_adapter::push::start_push_service(push_path);
+                    deferred_adapter.start_notification_backend();
+                    deferred_adapter.start_geolocation_backend();
+                    deferred_adapter.start_spell_check_backend();
+                    deferred_adapter.start_translation_backend();
+                    deferred_adapter.start_default_browser_backend();
+                    deferred_adapter.start_import_discovery();
+                    deferred_stub.refresh_profile_manager_state();
+                    crate::updater::start_updater(Arc::clone(&deferred_stub));
+                    crate::widevine::start_widevine(Arc::clone(&deferred_stub));
+                    crate::passwords::fetch_breaches(Arc::clone(&deferred_stub));
+                    crate::aria2::apply(&deferred_stub);
+
+                    if !deferred_stub.active_engine_downloads().is_empty() {
+                        if let Err(err) = deferred_downloads.start() {
+                            eprintln!("zendia: DownloadServer failed to start: {err}");
+                        } else {
+                            deferred_downloads.enable_hub_offers();
+                            deferred_stub.on_download_server_started();
+                        }
+                    }
+
+                    let needs_torrents = {
+                        let model = deferred_stub.model();
+                        !model.rss.feeds.is_empty()
+                            || model
+                                .downloads
+                                .iter()
+                                .any(|d| d.kind == zendia_browser_core::model::DownloadKind::Torrent)
+                    };
+                    if needs_torrents && let Err(err) = deferred_torrents.ensure_started() {
+                        eprintln!("zendia: TorrentServer failed to start: {err}");
+                    }
+
+                    if deferred_sync.has_saved_account()
+                        && let Err(err) = deferred_sync.ensure_started()
+                    {
+                        eprintln!("zendia: SyncServer failed to start: {err}");
+                    }
+
+                    deferred_stub.refresh_archive_password_count();
+                });
         }
         // NB: Read the last session before anything is saved over it; the window restores it once its stage is
         //     measured (`open_initial_tabs_once`), or keeps it for Restore Previous Session.
@@ -772,10 +880,22 @@ impl BrowserRuntime {
         if self.initial_tabs_opened.swap(true, Ordering::SeqCst) {
             return;
         }
-        // Let startup `webRequest`/`webNavigation` extensions (e.g. uBlock Origin) register blocking listeners before
-        // restored/initial tabs navigate so early page & video-ad requests do not race past content blockers.
-        self.ext_adapter
-            .wait_for_startup_network_ready(std::time::Duration::from_millis(1500));
+        // Always open initial tabs / restore the session off the UI thread so Frame 1 paints without blocking on
+        // synchronous `CreateView` IPC, while still waiting for startup `webRequest`/`webNavigation` extensions
+        // (e.g. uBlock Origin) to register blocking listeners when present.
+        let rt = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("zendia-initial-tabs".to_string())
+            .spawn(move || {
+                if !rt.ext_adapter.is_startup_network_ready() {
+                    rt.ext_adapter
+                        .wait_for_startup_network_ready(std::time::Duration::from_millis(1500));
+                }
+                rt.finish_open_initial_tabs();
+            });
+    }
+
+    fn finish_open_initial_tabs(&self) {
         let restored = self
             .startup_session
             .lock()
@@ -1556,14 +1676,29 @@ impl BrowserRuntime {
                 self.schedule_session_save();
             }
             CoreEvent::TabClosed { tab_id } => {
-                frames::remove_view_frames(tab_id.0);
+                let view_id = self.hub_adapter.closed_view_id_for_tab(*tab_id).unwrap_or(tab_id.0);
+                frames::remove_view_frames(view_id);
+                if view_id != tab_id.0 {
+                    frames::remove_view_frames(tab_id.0);
+                }
                 self.latest_surfaces
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .remove(&tab_id.0);
-                clear_global_view_mounts(tab_id.0);
+                    .remove(&view_id);
+                self.page_ime_states
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&view_id);
+                self.page_a11y_trees
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&view_id);
+                clear_global_view_mounts(view_id);
                 self.ext_adapter.push_browser_state();
                 self.schedule_session_save();
+            }
+            CoreEvent::PrintDialogChanged { dialog: None } => {
+                crate::print::clear_jobs();
             }
             CoreEvent::TabActivated { .. } => {
                 let model = self.core.model();
@@ -1787,6 +1922,15 @@ impl BrowserRuntime {
                 ViewRequest::SettingsOpen { group } => {
                     if *group == Some(zendia_browser_core::settings::SettingsGroupId::Privacy) {
                         let _ = self.core.invoke(Command::PrivacyRefreshEngineSettings);
+                    } else if *group == Some(zendia_browser_core::settings::SettingsGroupId::Agents) {
+                        let agent = Arc::clone(&self.agent_adapter);
+                        let _ = std::thread::Builder::new()
+                            .name("zendia-agent-warm".to_string())
+                            .spawn(move || {
+                                if let Err(err) = agent.ensure_started() {
+                                    eprintln!("zendia: AgentServer failed to start: {err}");
+                                }
+                            });
                     }
                     self.settings_host
                         .open_os_window(Arc::clone(&self.core) as Arc<dyn BrowserCore>, *group);
@@ -1869,6 +2013,14 @@ impl BrowserRuntime {
                     if panel_id.as_str() == zendia_browser_core::webchat::WEBCHAT_PANEL_ID {
                         self.webchat_controller.on_panel_visibility(true);
                     } else if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID {
+                        let agent = Arc::clone(&self.agent_adapter);
+                        let _ = std::thread::Builder::new()
+                            .name("zendia-agent-warm".to_string())
+                            .spawn(move || {
+                                if let Err(err) = agent.ensure_started() {
+                                    eprintln!("zendia: AgentServer failed to start: {err}");
+                                }
+                            });
                         let model = self.core.model();
                         let tab_id = window
                             .and_then(|wid| model.window(wid).and_then(|w| w.active_tab))
@@ -2873,6 +3025,31 @@ impl BrowserRuntime {
                     .remove(&view_id);
                 self.broadcast_msg(|| WindowInboxMsg::A11yTreeUpdated { view_id, tree: None });
                 adapter.finish_close_tab(view_id);
+            }
+            HubMessage::ViewDiscard(client::ViewDiscard { view_id }) => {
+                let model = core.model();
+                let target_tab = model
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.view_id == Some(view_id))
+                    .map(|tab| tab.id);
+                if let Some(tab_id) = target_tab {
+                    let visible = model.windows.iter().any(|w| w.active_tab == Some(tab_id))
+                        || model.tab(tab_id).is_some_and(|t| t.split_group_id.is_some())
+                        || model.glance.as_ref().is_some_and(|g| g.tab_id == tab_id);
+                    if !visible && !model.unloaded_tabs.contains(&tab_id) {
+                        self.page_ime_states
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&view_id);
+                        self.page_a11y_trees
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&view_id);
+                        self.broadcast_msg(|| WindowInboxMsg::A11yTreeUpdated { view_id, tree: None });
+                        let _ = core.invoke(Command::TabUnload { tab_id: Some(tab_id) });
+                    }
+                }
             }
             HubMessage::AppSetClipboardText(client::AppSetClipboardText { text, .. }) => {
                 if let Ok(text) = text.into_string() {

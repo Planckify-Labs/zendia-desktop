@@ -253,11 +253,11 @@ impl BackingStore {
 const MAXIMUM_BACKING_STORE_COUNT: usize = 8;
 const RESIZE_PADDING: i32 = 256;
 
-// A store shown on screen is let go of when the next one is shown, but on macOS the window server is handed the surface
-// itself, and keeps reading it until it has composited the replacement. A third store lets the compositor keep
-// rendering through that window instead of waiting for it.
+// A store shown on screen is held by the presentation (or window server) until the replacement frame has been
+// composited and its GPU fence completes. A third published store lets the compositor keep rendering at high refresh
+// rates (120/144/240+ Hz) without waiting on the previous frame's release round-trip.
 fn backing_store_count_for(publication: StorePublication) -> usize {
-    if cfg!(target_os = "macos") && publication != StorePublication::Unpublished {
+    if publication != StorePublication::Unpublished {
         return 3;
     }
     2

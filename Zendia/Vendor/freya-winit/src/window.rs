@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::{
     borrow::Cow,
     path::PathBuf,
@@ -132,10 +132,14 @@ pub struct AppWindow {
     /// flushed on the current `about_to_wait` turn without waiting for `event_buffer.interval`.
     pub(crate) immediate_events_pending: bool,
     /// Last reported `(display_id, refresh_rate_millihertz)` for this window's monitor.
-    pub(crate) display_metadata: Option<(u32, u32)>,
+    pub(crate) display_metadata: Option<(u64, u32)>,
     /// When the window last drew a frame, and when a frame held back by the frame rate cap is due.
     pub(crate) last_present: Option<Instant>,
     pub(crate) deferred_redraw: Option<Instant>,
+    /// Last time Skia deferred GPU resource cleanup ran for this window.
+    pub(crate) last_gpu_cleanup: Option<Instant>,
+    /// Whether unlocked GPU resources have already been purged while this window is idle/unfocused.
+    pub(crate) gpu_cache_purged_idle: bool,
 
     pub(crate) render_callbacks: Vec<RenderCallback>,
 
@@ -587,6 +591,8 @@ impl AppWindow {
             display_metadata: initial_display,
             last_present: None,
             deferred_redraw: None,
+            last_gpu_cleanup: None,
+            gpu_cache_purged_idle: false,
 
             render_callbacks: Vec::new(),
 
@@ -902,7 +908,7 @@ impl AppWindow {
 
     /// Re-reads the window's monitor metadata and returns `Some((display_id, refresh_rate_fps))`
     /// if the display ID or refresh rate changed.
-    pub(crate) fn sync_display_metadata(&mut self) -> Option<(u32, f64)> {
+    pub(crate) fn sync_display_metadata(&mut self) -> Option<(u64, f64)> {
         let current = query_display_metadata(&self.window)?;
         if self.display_metadata == Some(current) {
             return None;
@@ -962,7 +968,28 @@ impl AppWindow {
     }
 }
 
-fn monitor_display_id(monitor: &winit::monitor::MonitorHandle) -> u32 {
+fn monitor_display_id(window: &Window, monitor: &winit::monitor::MonitorHandle) -> u64 {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+            // SAFETY: `hwnd` is the live Win32 handle owned by `window`. Ladybird's Windows
+            // `VSyncScheduler` casts `display_id` directly to `HMONITOR` to match DXGI outputs
+            // for hardware `WaitForVBlank()`.
+            let hmonitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let raw = hmonitor as usize as u64;
+            if raw != 0 {
+                return raw;
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+
     use std::hash::{
         Hash,
         Hasher,
@@ -976,10 +1003,10 @@ fn monitor_display_id(monitor: &winit::monitor::MonitorHandle) -> u32 {
         (pos.x, pos.y, size.width, size.height).hash(&mut hasher);
     }
     let id = (hasher.finish() as u32) & 0x7FFF_FFFF;
-    if id == 0 { 1 } else { id }
+    u64::from(if id == 0 { 1 } else { id })
 }
 
-pub(crate) fn query_display_metadata(window: &Window) -> Option<(u32, u32)> {
+pub(crate) fn query_display_metadata(window: &Window) -> Option<(u64, u32)> {
     let monitor = window
         .current_monitor()
         .or_else(|| window.primary_monitor())
@@ -988,7 +1015,7 @@ pub(crate) fn query_display_metadata(window: &Window) -> Option<(u32, u32)> {
         .refresh_rate_millihertz()
         .filter(|refresh_rate| *refresh_rate > 1_000)
         .unwrap_or(60_000);
-    let display_id = monitor_display_id(&monitor);
+    let display_id = monitor_display_id(window, &monitor);
     DISPLAY_ID.store(display_id, Ordering::Relaxed);
     DISPLAY_REFRESH_MILLIHERTZ.store(refresh_rate, Ordering::Relaxed);
     Some((display_id, refresh_rate))
@@ -1016,7 +1043,7 @@ pub(crate) fn input_coalesce_interval(_window: &Window) -> Duration {
     Duration::ZERO
 }
 
-static DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
+static DISPLAY_ID: AtomicU64 = AtomicU64::new(0);
 static DISPLAY_REFRESH_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
 static FRAME_RATE_CAP_MILLIHERTZ: AtomicU32 = AtomicU32::new(0);
 
@@ -1027,7 +1054,7 @@ pub fn display_refresh_rate() -> Option<f64> {
 }
 
 /// The stable display ID and refresh rate (in FPS) of the display the app's windows were last on.
-pub fn display_metadata() -> Option<(u32, f64)> {
+pub fn display_metadata() -> Option<(u64, f64)> {
     let millihertz = DISPLAY_REFRESH_MILLIHERTZ.load(Ordering::Relaxed);
     (millihertz > 0).then(|| (DISPLAY_ID.load(Ordering::Relaxed), millihertz as f64 / 1000.0))
 }

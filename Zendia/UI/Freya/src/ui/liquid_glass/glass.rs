@@ -12,9 +12,12 @@
 //! glisse does in Chromium: frosted, bent at the rim, brightened and saturated, then tinted. Either way its rim is
 //! painted over it, lit from the top left.
 
+use std::cell::{OnceCell, RefCell};
+
 use freya::prelude::*;
 use skia_safe::canvas::SaveLayerRec;
-use skia_safe::{Canvas, ImageFilter, Paint, Rect as SkRect, image_filters};
+use skia_safe::runtime_effect::RuntimeShaderBuilder;
+use skia_safe::{Canvas, ImageFilter, Paint, Rect as SkRect, RuntimeEffect, image_filters};
 
 use super::adapt::{Adaptation, SMALL_GLASS, use_adaptation};
 use super::appearance::{GlassAppearance, use_glass_appearance};
@@ -222,6 +225,360 @@ pub fn density(scale_factor: f64) -> f32 {
     (scale_factor as f32).clamp(1.0, 2.0)
 }
 
+const RIM_SKSL: &str = r#"
+uniform float2 drawn;
+uniform float2 shape;
+uniform float4 radii;
+uniform float curve;
+uniform float shine;
+uniform float density;
+uniform float4 edge_color;
+uniform float mode;
+uniform float opacity;
+
+void edge_of(float2 p, float2 half_size, float r, float e, out float dist, out float2 norm) {
+  float2 q = abs(p) - half_size + r;
+  if (q.x > 0.0 && q.y > 0.0) {
+    if (e == 2.0 || r <= 0.0) {
+      float len = length(q);
+      dist = len - r;
+      norm = q / len;
+    } else {
+      float m = max(q.x, q.y);
+      float2 u = q / m;
+      float level = m * pow(pow(u.x, e) + pow(u.y, e), 1.0 / e);
+      float2 n = pow(u, float2(e - 1.0));
+      float len = length(n);
+      float slope = len / pow(level / m, e - 1.0);
+      float d = r - level;
+      float eased = d > 0.0 ? slope + ((1.0 - slope) * d) / r : slope;
+      dist = -min(r, d / eased);
+      norm = n / len;
+    }
+  } else if (q.x > q.y) {
+    dist = q.x - r;
+    norm = float2(1.0, 0.0);
+  } else {
+    dist = q.y - r;
+    norm = float2(0.0, 1.0);
+  }
+}
+
+half4 main(float2 coord) {
+  float2 half_size = shape * 0.5;
+  float2 p = coord * (shape / max(drawn, float2(1e-3))) - half_size;
+  float most = min(half_size.x, half_size.y);
+  float r = p.x < 0.0
+    ? (p.y < 0.0 ? radii.x : radii.w)
+    : (p.y < 0.0 ? radii.y : radii.z);
+  r = clamp(r, 0.0, most);
+
+  float dist;
+  float2 norm;
+  edge_of(p, half_size, r, curve, dist, norm);
+  float depth = -dist;
+  float half_px = 0.5 / density;
+
+  if (mode < 0.5) {
+    // RimLit::Edge
+    if (depth < -half_px || depth > 2.44) {
+      return half4(0.0);
+    }
+    float nx = sign(p.x) * norm.x;
+    float ny = sign(p.y) * norm.y;
+    float facing = abs(nx + ny);
+    float along = max(depth, 0.0) / (1.22 * sqrt(max(facing, 1.0)));
+    float cover = clamp((depth + half_px) * density, 0.0, 1.0);
+    float lined = clamp((min(0.5, depth + half_px) - max(depth - half_px, 0.0)) * density, 0.0, 1.0);
+    float light = along < 1.0
+      ? shine * pow(min(facing, 1.0), 1.5) * (1.0 - pow(along, 1.5)) * cover
+      : 0.0;
+    float line = edge_color.a * lined * (1.0 - light);
+    float alpha = light + line;
+    if (alpha <= 0.0) {
+      return half4(0.0);
+    }
+    float3 rgb = float3(light) + edge_color.rgb * line;
+    return half4(float4(rgb, alpha) * opacity);
+  } else {
+    // RimLit::Along
+    if (depth < -half_px || depth > 7.0) {
+      return half4(0.0);
+    }
+    float facing = norm.y;
+    if (facing <= 0.0) {
+      return half4(0.0);
+    }
+    float inside = max(depth, 0.0);
+    float along = inside / 1.22;
+    float line = along < 1.0 ? 1.0 - pow(along, 1.5) : 0.0;
+    float glow = 0.31 * exp(-inside / 2.1) * (1.0 - inside / 7.0);
+    float alpha = shine * (facing * facing * facing) * max(line, glow) * clamp((depth + half_px) * density, 0.0, 1.0);
+    if (alpha <= 0.0) {
+      return half4(0.0);
+    }
+    float a = alpha * opacity;
+    return half4(a, a, a, a);
+  }
+}
+"#;
+
+const BEZEL_LENS_SKSL: &str = r#"
+uniform shader content;
+uniform float2 drawn;
+uniform float2 shape;
+uniform float4 radii;
+uniform float curve;
+uniform float depth;
+uniform float reach;
+uniform float dispersion;
+uniform float bezel_inv_max;
+uniform float band;
+uniform float ring_only;
+
+float squarer_dist(float2 q, float r, float e) {
+  float m = max(q.x, q.y);
+  float2 u = q / m;
+  float level = m * pow(pow(u.x, e) + pow(u.y, e), 1.0 / e);
+  float2 n = pow(u, float2(e - 1.0));
+  float len = length(n);
+  float slope = len / pow(level / m, e - 1.0);
+  float d = r - level;
+  float eased = d > 0.0 ? slope + ((1.0 - slope) * d) / r : slope;
+  return -min(r, d / eased);
+}
+
+float box_dist(float2 p, float2 half_size, float r, float e) {
+  float2 q = abs(p) - half_size + r;
+  if (q.x > 0.0 && q.y > 0.0) {
+    if (e == 2.0 || r <= 0.0) {
+      return length(q) - r;
+    }
+    return squarer_dist(q, r, e);
+  }
+  return max(q.x, q.y) - r;
+}
+
+float bezel_amount(float t_in) {
+  float t = max(0.004, clamp(t_in, 0.0, 1.0));
+  float omt = 1.0 - t;
+  float omt2 = omt * omt;
+  float surface = pow(max(1.0 - omt2 * omt2, 1e-6), 0.25);
+  float incident = atan((omt2 * omt) / (surface * surface * surface));
+  float refracted = asin(clamp(sin(incident) / 1.5, -1.0, 1.0));
+  return clamp(tan(incident - refracted) * (0.6 + surface) * bezel_inv_max, 0.0, 1.0);
+}
+
+half4 main(float2 coord) {
+  float2 half_size = shape * 0.5;
+  float2 p = coord * (shape / max(drawn, float2(1e-3))) - half_size;
+  float most = min(half_size.x, half_size.y);
+  float r = p.x < 0.0
+    ? (p.y < 0.0 ? radii.x : radii.w)
+    : (p.y < 0.0 ? radii.y : radii.z);
+  r = clamp(r, 0.0, most);
+  float edge = box_dist(p, half_size, r, curve);
+  float depth_in = -edge;
+
+  if (ring_only > 0.5 && depth_in >= band * 1.15) {
+    return half4(0.0);
+  }
+  if (edge >= 0.0 || depth <= 0.0 || depth_in >= depth) {
+    if (ring_only > 0.5) {
+      float mask = 1.0 - smoothstep(band * 0.35, band * 1.15, max(depth_in, 0.0));
+      if (mask <= 0.0) {
+        return half4(0.0);
+      }
+      return content.eval(coord) * half(mask);
+    }
+    return content.eval(coord);
+  }
+
+  float round_r = clamp(max(r, depth), 0.0, most);
+  float2 q = abs(p) - half_size + round_r;
+  float2 dir = float2(0.0);
+  if (q.x > 0.0 && q.y > 0.0) {
+    float2 towards = curve == 2.0 ? q : pow(q / max(q.x, q.y), float2(curve - 1.0));
+    dir = sign(p) * normalize(towards);
+  } else if (q.x > q.y) {
+    dir = float2(sign(p.x), 0.0);
+  } else {
+    dir = float2(0.0, sign(p.y));
+  }
+
+  float falloff = bezel_amount(depth_in / depth);
+  float bend_mask = clamp(min(falloff * 20.0, depth_in), 0.0, 1.0);
+  float2 delta = dir * (0.5 * reach * falloff);
+  half4 bent;
+  if (dispersion <= 0.001) {
+    bent = content.eval(coord - delta);
+  } else {
+    half4 r_s = content.eval(coord - delta * (1.0 + 0.2 * dispersion));
+    half4 g_s = content.eval(coord - delta * (1.0 + 0.1 * dispersion));
+    half4 b_s = content.eval(coord - delta);
+    bent = half4(r_s.r, g_s.g, b_s.b, (r_s.a + g_s.a + b_s.a) / 3.0);
+  }
+  if (bend_mask < 1.0) {
+    bent = mix(content.eval(coord), bent, half(bend_mask));
+  }
+  if (ring_only > 0.5) {
+    float mask = 1.0 - smoothstep(band * 0.35, band * 1.15, depth_in);
+    return bent * half(mask);
+  }
+  return bent;
+}
+"#;
+
+thread_local! {
+    static RIM_EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
+    static BEZEL_LENS_EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
+    static BACKDROP_FILTERS: RefCell<Vec<(BackdropFilterKey, Option<ImageFilter>)>> = const { RefCell::new(Vec::new()) };
+}
+
+const BACKDROP_FILTERS_KEPT: usize = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BackdropFilterKey {
+    shape_w: u32,
+    shape_h: u32,
+    radii: [u32; 4],
+    exponent: u32,
+    drawn_w: u32,
+    drawn_h: u32,
+    blur: u32,
+    gain: u32,
+    saturate: u32,
+    bend: Option<u32>,
+    dispersion: Option<u32>,
+    lens_shine_pos: bool,
+    refraction: bool,
+    presence: u32,
+    density: u32,
+}
+
+fn bezel_inv_max() -> f32 {
+    static INV_MAX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *INV_MAX.get_or_init(|| {
+        let mut most = 0.0f64;
+        for i in 0..256 {
+            let t = 0.004f64.max(i as f64 / 255.0);
+            let surface = (1.0 - (1.0 - t).powi(4)).powf(0.25);
+            let incident = ((1.0 - t).powi(3) / surface.powi(3)).atan();
+            let refracted = (incident.sin() / 1.5).asin();
+            most = most.max((incident - refracted).tan() * (0.6 + surface));
+        }
+        if most > 0.0 { (1.0 / most) as f32 } else { 1.0 }
+    })
+}
+
+fn rim_effect() -> Option<RuntimeEffect> {
+    RIM_EFFECT.with(|cell| {
+        cell.get_or_init(|| match RuntimeEffect::make_for_shader(RIM_SKSL, None) {
+            Ok(effect) => Some(effect),
+            Err(error) => {
+                eprintln!("liquid glass: rim shader failed to compile: {error}");
+                None
+            }
+        })
+        .clone()
+    })
+}
+
+fn bezel_lens_effect() -> Option<RuntimeEffect> {
+    BEZEL_LENS_EFFECT.with(|cell| {
+        cell.get_or_init(|| match RuntimeEffect::make_for_shader(BEZEL_LENS_SKSL, None) {
+            Ok(effect) => Some(effect),
+            Err(error) => {
+                eprintln!("liquid glass: bezel lens shader failed to compile: {error}");
+                None
+            }
+        })
+        .clone()
+    })
+}
+
+/// Paints the rim directly on the GPU via an analytical SkSL shader, eliminating multi-megabyte CPU RGBA bitmap
+/// allocations and GPU texture uploads on window resize and dynamic panel height changes. Falls back to [`rim_image`]
+/// if the runtime shader is unavailable.
+pub fn paint_rim(
+    canvas: &Canvas,
+    shape: &Shape,
+    drawn: (f32, f32),
+    shine: f32,
+    lit: RimLit,
+    opacity: f32,
+    scale_factor: f64,
+) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 || shape.width <= 0.0 || shape.height <= 0.0 || drawn.0 <= 0.0 || drawn.1 <= 0.0 {
+        return;
+    }
+    let shine = shine.clamp(0.0, 1.0);
+    let (mode, edge_unit) = match lit {
+        RimLit::Edge { edge } => {
+            if shine <= 0.0 && edge.a <= 0.0 {
+                return;
+            }
+            (0.0f32, edge.unit())
+        }
+        RimLit::Along => {
+            if shine <= 0.0 {
+                return;
+            }
+            (1.0f32, [0.0; 4])
+        }
+    };
+    let density = (scale_factor as f32).clamp(1.0, 3.0);
+    if let Some(effect) = rim_effect() {
+        let mut uniforms = super::skia::Uniforms::new(&effect);
+        uniforms
+            .floats("drawn", &[drawn.0, drawn.1])
+            .floats("shape", &[shape.width, shape.height])
+            .floats("radii", &shape.radii)
+            .float("curve", shape.exponent)
+            .float("shine", shine)
+            .float("density", density)
+            .floats("edge_color", &edge_unit)
+            .float("mode", mode)
+            .float("opacity", opacity);
+        if let Some(shader) = effect.make_shader(uniforms.data(), &[], None) {
+            let mut paint = Paint::default();
+            paint.set_anti_alias(true);
+            paint.set_shader(shader);
+            // For large shapes (such as the full window rim or wide panels), draw only the 4 non-overlapping edge
+            // strips where depth <= rim band so the fragment shader never runs on the transparent interior.
+            let band = if mode < 0.5 {
+                2.5 + 1.0 / density
+            } else {
+                7.0 + 1.0 / density
+            };
+            let max_corner = shape
+                .radii
+                .into_iter()
+                .fold(shape.radius, f32::max)
+                .clamp(0.0, shape.shorter() * 0.5);
+            let inset_shape = max_corner.max(band) + 1.0;
+            let inset_x = (inset_shape * (drawn.0 / shape.width.max(1e-3))).ceil();
+            let inset_y = (inset_shape * (drawn.1 / shape.height.max(1e-3))).ceil();
+            if drawn.0 > 2.0 * inset_x + 4.0 && drawn.1 > 2.0 * inset_y + 4.0 {
+                let mid_h = drawn.1 - 2.0 * inset_y;
+                canvas.draw_rect(SkRect::from_xywh(0.0, 0.0, drawn.0, inset_y), &paint);
+                canvas.draw_rect(SkRect::from_xywh(0.0, drawn.1 - inset_y, drawn.0, inset_y), &paint);
+                if mode < 0.5 {
+                    canvas.draw_rect(SkRect::from_xywh(0.0, inset_y, inset_x, mid_h), &paint);
+                    canvas.draw_rect(SkRect::from_xywh(drawn.0 - inset_x, inset_y, inset_x, mid_h), &paint);
+                }
+            } else {
+                canvas.draw_rect(SkRect::from_wh(drawn.0, drawn.1), &paint);
+            }
+            return;
+        }
+    }
+    if let Some(rim) = rim_image(shape, shine, lit, scale_factor) {
+        draw_stretched(canvas, &rim, SkRect::from_wh(drawn.0, drawn.1), opacity);
+    }
+}
+
 /// The rim's picture for a shape, drawn once and kept (glisse's `rimPicture`).
 pub fn rim_image(shape: &Shape, shine: f32, lit: RimLit, scale_factor: f64) -> Option<skia_safe::Image> {
     // Rims are drawn at up to 3x, as glisse draws them.
@@ -376,14 +733,15 @@ pub fn paint_glass(
         tint.set_color(material.tint.fade(material.presence).sk());
         canvas.draw_rect(SkRect::from_wh(drawn.0, drawn.1), &tint);
     }
-    if let Some(rim) = rim_image(shape, material.rim_shine, material.rim_lit, scale_factor) {
-        draw_stretched(
-            canvas,
-            &rim,
-            SkRect::from_wh(drawn.0, drawn.1),
-            material.presence.min(1.0),
-        );
-    }
+    paint_rim(
+        canvas,
+        shape,
+        drawn,
+        material.rim_shine,
+        material.rim_lit,
+        material.presence.min(1.0),
+        scale_factor,
+    );
     canvas.restore_to_count(restore);
     visual
 }
@@ -450,15 +808,43 @@ pub fn paint_shaped_glass(
     visual
 }
 
-/// Frosts, bends, brightens and saturates what was drawn behind the glass (Chromium's `backdrop-filter`), in the
-/// glass's drawn box.
-pub fn paint_backdrop_filtered(
-    canvas: &Canvas,
+/// Builds a single-pass GPU runtime-shader bezel lens filter over `source`, eliminating CPU RGBA map generation and
+/// multi-pass displacement filter graphs.
+#[allow(clippy::too_many_arguments)]
+fn gpu_bezel_lens(
+    shape: &Shape,
+    drawn: (f32, f32),
+    depth: f32,
+    reach: f32,
+    dispersion: f32,
+    band: f32,
+    ring_only: bool,
+    source: Option<ImageFilter>,
+) -> Option<ImageFilter> {
+    let effect = bezel_lens_effect()?;
+    let mut builder = RuntimeShaderBuilder::new(effect);
+    builder.set_uniform_float("drawn", &[drawn.0, drawn.1]).ok()?;
+    builder.set_uniform_float("shape", &[shape.width, shape.height]).ok()?;
+    builder.set_uniform_float("radii", &shape.radii).ok()?;
+    builder.set_uniform_float("curve", &[shape.exponent]).ok()?;
+    builder.set_uniform_float("depth", &[depth]).ok()?;
+    builder.set_uniform_float("reach", &[reach]).ok()?;
+    builder.set_uniform_float("dispersion", &[dispersion]).ok()?;
+    builder.set_uniform_float("bezel_inv_max", &[bezel_inv_max()]).ok()?;
+    builder.set_uniform_float("band", &[band]).ok()?;
+    builder
+        .set_uniform_float("ring_only", &[if ring_only { 1.0 } else { 0.0 }])
+        .ok()?;
+    let sample_radius = (0.5 * reach * (1.0 + 0.2 * dispersion)).ceil().max(1.0);
+    image_filters::runtime_shader_with_options(&builder, sample_radius, "content", source, false)
+}
+
+fn build_backdrop_filter(
     shape: &Shape,
     drawn: (f32, f32),
     material: &GlassMaterial,
     density: f32,
-) {
+) -> Option<ImageFilter> {
     let presence = material.presence.clamp(0.0, 1.0);
     let bends = material.refraction && shape.width * shape.height <= VAST && presence > 0.0;
     let input = FitInput {
@@ -475,64 +861,141 @@ pub fn paint_backdrop_filtered(
         None
     };
     let scale = drawn.0.min(drawn.1) / shape.shorter().max(0.001);
-    let fit = filters::fit(shape, &GLASS, &input);
-    // The backdrop `source` gives, displaced through the lens at the rim.
-    let bend = |source: Option<ImageFilter>| -> Option<ImageFilter> {
-        let fit = fit.as_ref()?;
-        if fit.reach <= 0.0 {
-            return None;
-        }
-        let placed = Placed {
-            x: 0.0,
-            y: 0.0,
-            width: drawn.0,
-            height: drawn.1,
-            reach: fit.reach * scale * presence * bending_in(presence),
-            dispersion: fit.dispersion,
-            blur: 0.0,
-            light: 1.0,
-        };
-        let graph = filters::build(&[LensOver { fit, placed }], drawn.0, drawn.1, false)?;
-        Some(compose(graph, source))
+    let (raw_reach, dispersion) = filters::tuning(shape, &GLASS, &input);
+    let reach = if bends {
+        raw_reach * scale * presence * bending_in(presence)
+    } else {
+        0.0
     };
+    let depth = depth_of(shape, &GLASS) as f32;
     let large = shape.shorter() > super::adapt::SMALL_GLASS && blur > 4.0;
-    let lens = if large && bends {
-        // Large frosted glass, as Apple's: frosted through its body, while along the rim, within its bevel, the lens
-        // bends a barely softened backdrop, so what's behind is refracted and sharp at the edge rather than lost in
-        // the frost. The two meet through a soft band.
-        let band = (depth_of(shape, &GLASS) as f32).max(8.0);
-        let rim = bend(image_filters::blur(
-            (1.2 * presence, 1.2 * presence),
-            skia_safe::TileMode::Clamp,
-            None,
-            None,
-        ));
-        match (rim, rim_band_mask(shape, band, density)) {
-            (Some(rim), Some(mask)) => {
+    let lens = if reach > 0.0 {
+        let band = depth.max(8.0);
+        if large {
+            let rim_blur =
+                image_filters::blur((1.2 * presence, 1.2 * presence), skia_safe::TileMode::Clamp, None, None);
+            if let Some(ring) = gpu_bezel_lens(shape, drawn, depth, reach, dispersion, band, true, rim_blur.clone()) {
                 let region = SkRect::from_wh(drawn.0, drawn.1);
-                let mut matrix =
-                    skia_safe::Matrix::scale((drawn.0 / mask.width() as f32, drawn.1 / mask.height() as f32));
-                matrix.pre_translate((0.0, 0.0));
-                let mask_filter = mask
-                    .to_shader(
-                        (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
-                        skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None),
-                        &matrix,
-                    )
-                    .and_then(|shader| image_filters::shader(shader, region));
-                let ring = image_filters::blend(skia_safe::BlendMode::SrcIn, mask_filter, Some(rim), region);
-                image_filters::blend(skia_safe::BlendMode::SrcOver, frost.clone(), ring, region)
+                image_filters::blend(skia_safe::BlendMode::SrcOver, frost.clone(), Some(ring), region)
+            } else {
+                let fit = filters::fit(shape, &GLASS, &input);
+                let rim = fit.as_ref().and_then(|fit| {
+                    let placed = Placed {
+                        x: 0.0,
+                        y: 0.0,
+                        width: drawn.0,
+                        height: drawn.1,
+                        reach,
+                        dispersion: fit.dispersion,
+                        blur: 0.0,
+                        light: 1.0,
+                    };
+                    let graph = filters::build(&[LensOver { fit, placed }], drawn.0, drawn.1, false)?;
+                    Some(compose(graph, rim_blur))
+                });
+                match (rim, rim_band_mask(shape, band, density)) {
+                    (Some(rim), Some(mask)) => {
+                        let region = SkRect::from_wh(drawn.0, drawn.1);
+                        let mut matrix =
+                            skia_safe::Matrix::scale((drawn.0 / mask.width() as f32, drawn.1 / mask.height() as f32));
+                        matrix.pre_translate((0.0, 0.0));
+                        let mask_filter = mask
+                            .to_shader(
+                                (skia_safe::TileMode::Clamp, skia_safe::TileMode::Clamp),
+                                skia_safe::SamplingOptions::new(
+                                    skia_safe::FilterMode::Linear,
+                                    skia_safe::MipmapMode::None,
+                                ),
+                                &matrix,
+                            )
+                            .and_then(|shader| image_filters::shader(shader, region));
+                        let ring = image_filters::blend(skia_safe::BlendMode::SrcIn, mask_filter, Some(rim), region);
+                        image_filters::blend(skia_safe::BlendMode::SrcOver, frost.clone(), ring, region)
+                    }
+                    _ => frost.clone(),
+                }
             }
-            _ => frost.clone(),
+        } else if let Some(bent) = gpu_bezel_lens(shape, drawn, depth, reach, dispersion, band, false, frost.clone()) {
+            Some(bent)
+        } else {
+            let fit = filters::fit(shape, &GLASS, &input);
+            fit.as_ref()
+                .and_then(|fit| {
+                    let placed = Placed {
+                        x: 0.0,
+                        y: 0.0,
+                        width: drawn.0,
+                        height: drawn.1,
+                        reach,
+                        dispersion: fit.dispersion,
+                        blur: 0.0,
+                        light: 1.0,
+                    };
+                    let graph = filters::build(&[LensOver { fit, placed }], drawn.0, drawn.1, false)?;
+                    Some(compose(graph, frost.clone()))
+                })
+                .or_else(|| frost.clone())
         }
     } else {
-        bend(frost.clone()).or_else(|| frost.clone())
+        frost
     };
-    let filter = filters::finish(
+    filters::finish(
         1.0 + (material.gain - 1.0) * presence,
         1.0 + (material.saturate - 1.0) * presence,
         lens,
-    );
+    )
+}
+
+/// Frosts, bends, brightens and saturates what was drawn behind the glass (Chromium's `backdrop-filter`), in the
+/// glass's drawn box.
+pub fn paint_backdrop_filtered(
+    canvas: &Canvas,
+    shape: &Shape,
+    drawn: (f32, f32),
+    material: &GlassMaterial,
+    density: f32,
+) {
+    let key = BackdropFilterKey {
+        shape_w: shape.width.to_bits(),
+        shape_h: shape.height.to_bits(),
+        radii: shape.radii.map(f32::to_bits),
+        exponent: shape.exponent.to_bits(),
+        drawn_w: drawn.0.to_bits(),
+        drawn_h: drawn.1.to_bits(),
+        blur: material.blur.to_bits(),
+        gain: material.gain.to_bits(),
+        saturate: material.saturate.to_bits(),
+        bend: material.bend.map(f32::to_bits),
+        dispersion: material.dispersion.map(f32::to_bits),
+        lens_shine_pos: material.lens_shine > 0.0,
+        refraction: material.refraction,
+        presence: material.presence.clamp(0.0, 1.0).to_bits(),
+        density: density.to_bits(),
+    };
+    let filter = BACKDROP_FILTERS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            let entry = cache.remove(pos);
+            let found = entry.1.clone();
+            cache.push(entry);
+            return Some(found);
+        }
+        None
+    });
+    let filter = match filter {
+        Some(cached) => cached,
+        None => {
+            let built = build_backdrop_filter(shape, drawn, material, density);
+            BACKDROP_FILTERS.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                cache.push((key, built.clone()));
+                if cache.len() > BACKDROP_FILTERS_KEPT {
+                    cache.remove(0);
+                }
+            });
+            built
+        }
+    };
     let Some(filter) = filter else {
         return;
     };
@@ -1395,5 +1858,42 @@ mod tests {
                 .blur
                 > default_blur
         );
+    }
+
+    #[test]
+    fn rim_and_bezel_shaders_compile_and_match() {
+        assert!(rim_effect().is_some(), "RIM_SKSL should compile");
+        assert!(bezel_lens_effect().is_some(), "BEZEL_LENS_SKSL should compile");
+
+        let shape = Shape::new(120.0, 64.0, 16.0);
+        let edge = super::super::tokens::rgba(255.0, 255.0, 255.0, 0.08);
+        let mut gpu_surface = skia_safe::surfaces::raster_n32_premul((120, 64)).unwrap();
+        gpu_surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+        paint_rim(
+            gpu_surface.canvas(),
+            &shape,
+            (120.0, 64.0),
+            0.8,
+            RimLit::Edge { edge },
+            1.0,
+            1.0,
+        );
+        let mut cpu_surface = skia_safe::surfaces::raster_n32_premul((120, 64)).unwrap();
+        cpu_surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+        let cpu_img = rim_image(&shape, 0.8, RimLit::Edge { edge }, 1.0).unwrap();
+        draw_stretched(cpu_surface.canvas(), &cpu_img, SkRect::from_wh(120.0, 64.0), 1.0);
+
+        let info = skia_safe::ImageInfo::new_n32_premul((120, 64), None);
+        let mut gpu_px = vec![0u8; 120 * 64 * 4];
+        let mut cpu_px = vec![0u8; 120 * 64 * 4];
+        assert!(gpu_surface.read_pixels(&info, &mut gpu_px, 120 * 4, (0, 0)));
+        assert!(cpu_surface.read_pixels(&info, &mut cpu_px, 120 * 4, (0, 0)));
+        let max_diff = gpu_px
+            .iter()
+            .zip(cpu_px.iter())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(max_diff <= 3, "GPU rim shader diverged from CPU rim_map by {max_diff}");
     }
 }

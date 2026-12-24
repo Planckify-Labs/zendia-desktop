@@ -222,7 +222,14 @@ mod desktop {
             use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
             let mut hc: HIGHCONTRASTW = unsafe { std::mem::zeroed() };
             hc.cbSize = std::mem::size_of::<HIGHCONTRASTW>() as u32;
-            let ok = unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&mut hc as *mut HIGHCONTRASTW).cast(), 0) };
+            let ok = unsafe {
+                SystemParametersInfoW(
+                    SPI_GETHIGHCONTRAST,
+                    hc.cbSize,
+                    (&mut hc as *mut HIGHCONTRASTW).cast(),
+                    0,
+                )
+            };
             return (ok != 0).then_some((hc.dwFlags & HCF_HIGHCONTRASTON) != 0);
         }
         #[cfg(not(target_os = "windows"))]
@@ -267,8 +274,8 @@ mod desktop {
     pub fn reduced_motion() -> Option<bool> {
         #[cfg(target_os = "windows")]
         {
-            use windows_sys::core::BOOL;
             use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+            use windows_sys::core::BOOL;
             let mut animations_enabled: BOOL = 1;
             let ok = unsafe {
                 SystemParametersInfoW(

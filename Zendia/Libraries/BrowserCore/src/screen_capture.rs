@@ -172,7 +172,9 @@ mod portal {
         let mut responses = request.receive_signal("Response").map_err(failed)?;
         let camera = Proxy::new(&connection, DESTINATION, PATH, CAMERA_INTERFACE).map_err(failed)?;
         let _: OwnedObjectPath = camera.call("AccessCamera", &(options,)).map_err(failed)?;
-        let message = responses.next().ok_or_else(|| failed("the camera portal sent no response"))?;
+        let message = responses
+            .next()
+            .ok_or_else(|| failed("the camera portal sent no response"))?;
         let (response, _results): (u32, HashMap<String, OwnedValue>) = message.body().deserialize().map_err(failed)?;
         match response {
             0 => {}
@@ -182,9 +184,7 @@ mod portal {
 
         // 2. Open the camera-filtered PipeWire remote descriptor.
         let empty_opts: HashMap<&str, Value> = HashMap::new();
-        let fd: zbus::zvariant::OwnedFd = camera
-            .call("OpenPipeWireRemote", &(empty_opts,))
-            .map_err(failed)?;
+        let fd: zbus::zvariant::OwnedFd = camera.call("OpenPipeWireRemote", &(empty_opts,)).map_err(failed)?;
         Ok(fd.into())
     }
 
@@ -239,15 +239,13 @@ pub fn enumerate_windows_display_sources() -> Vec<crate::permissions::MediaDevic
 mod windows_sources {
     use crate::permissions::MediaDeviceChoice;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-    use windows_sys::core::BOOL;
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-    use windows_sys::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
-    };
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GWL_EXSTYLE, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
         IsWindowVisible, WS_EX_TOOLWINDOW,
     };
+    use windows_sys::core::BOOL;
 
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
 
@@ -359,7 +357,10 @@ mod windows_sources {
 
         let mut windows = Vec::new();
         unsafe {
-            EnumWindows(Some(enum_window_proc), (&mut windows as *mut Vec<MediaDeviceChoice>) as LPARAM);
+            EnumWindows(
+                Some(enum_window_proc),
+                (&mut windows as *mut Vec<MediaDeviceChoice>) as LPARAM,
+            );
         }
         out.extend(windows.into_iter().take(24));
         out

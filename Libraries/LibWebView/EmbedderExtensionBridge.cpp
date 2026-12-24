@@ -26,6 +26,7 @@
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/EmbedderExtensionBridge.h>
+#include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/SearchEngine.h>
 #include <LibWebView/Settings.h>
@@ -687,11 +688,19 @@ public:
     virtual Optional<Web::Fetch::ExtensionHooks::ExtensionResource> request_extension_resource(Web::Fetch::Infrastructure::Request const&, URL::URL const& url, ByteString const& initiator_origin) override
     {
         auto* bridge = Application::extension_bridge();
-        if (!bridge)
+        if (!bridge || !bridge->is_connected())
             return {};
         auto packed = bridge->serve_resource(url, initiator_origin);
-        if (packed.size() < 4)
-            return {};
+        if (packed.size() < 4) {
+            if (Application::has_extension_registry() && Application::extension_registry().extension_for_url(url))
+                return {};
+            return Web::Fetch::ExtensionHooks::ExtensionResource {
+                .status = 0,
+                .mime_type = {},
+                .content_security_policy = {},
+                .body = {},
+            };
+        }
         u32 meta_length = 0;
         __builtin_memcpy(&meta_length, packed.data(), 4);
         if (meta_length > packed.size() - 4)

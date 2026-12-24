@@ -1730,6 +1730,7 @@ impl Component for LocationBar {
             surface_glass(radius)
                 .pops_in(false)
                 .elevated(false)
+                .adaptive(false)
                 .material(GlassMaterial::field(&field_tokens))
                 .width(Size::fill())
         };

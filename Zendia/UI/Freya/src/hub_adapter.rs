@@ -104,7 +104,7 @@ struct QueuedPointerAction {
 /// How often pages draw, in millihertz: the display's refresh rate, or 60 under Settings' limit.
 static PAGE_FRAME_RATE_MILLIHERTZ: AtomicU32 = AtomicU32::new(60_000);
 /// Stable display ID reported by the host windowing system (0 means unknown / `None`).
-static PAGE_DISPLAY_ID: AtomicU32 = AtomicU32::new(0);
+static PAGE_DISPLAY_ID: AtomicU64 = AtomicU64::new(0);
 
 /// How often pages draw, in frames per second.
 pub fn page_frame_rate() -> f64 {
@@ -114,7 +114,7 @@ pub fn page_frame_rate() -> f64 {
 /// Stable display ID for `CreateView` / `ViewSetDisplayMetadata`, when known.
 pub fn page_display_id() -> Option<u64> {
     let id = PAGE_DISPLAY_ID.load(Ordering::Relaxed);
-    (id != 0).then(|| u64::from(id))
+    (id != 0).then_some(id)
 }
 
 /// Per-view capability flags cached from `Hub::ViewState` for building context menus.
@@ -1372,7 +1372,7 @@ impl HubTabAdapter {
     }
 
     /// Sets display identity and how often pages draw, in frames per second, and tells every open view (new views start at it).
-    pub fn set_display_metadata(&self, display_id: Option<u32>, frames_per_second: f64) {
+    pub fn set_display_metadata(&self, display_id: Option<u64>, frames_per_second: f64) {
         if !frames_per_second.is_finite() || frames_per_second < 1.0 {
             return;
         }
@@ -2443,6 +2443,16 @@ impl HubTabAdapter {
             closing: false,
         };
         self.core.feed_tab_opened_in_window(window_id, tab, after, false);
+        // Re-sync display metadata after the view is registered in `core.model().tabs` so an async `CreateView`
+        // (such as initial tab creation) cannot miss a `notify_display_metadata` update that raced while in flight.
+        if let Some(display_id) = page_display_id() {
+            hub::connection().post_or_log(server::ViewSetDisplayMetadata {
+                view_id,
+                display_id: Some(display_id),
+                maximum_frames_per_second: page_frame_rate(),
+                high_dynamic_range_headroom: None,
+            });
+        }
         self.sync_view_state_devtools(view_id, state);
         if should_activate {
             self.activate_view_for_tab(view_id, tab_id);

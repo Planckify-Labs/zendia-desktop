@@ -548,6 +548,6 @@ mod tests {
             gem: [0.0, 0.0, 1.0, 0.0],
             colours: PALETTES[0].colours(false),
         };
-        assert!(paint_scene(surface.canvas(), art, 96.0, 60.0, &scene));
+        assert!(paint_scene(surface.canvas(), &art, 96.0, 60.0, &scene));
     }
 }

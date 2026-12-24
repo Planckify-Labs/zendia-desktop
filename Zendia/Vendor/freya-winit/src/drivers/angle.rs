@@ -8,12 +8,12 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
     sync::OnceLock,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use freya_engine::prelude::{
     ColorType, DirectContext, Format, FramebufferInfo, Interface, Surface as SkiaSurface,
-    SurfaceOrigin, backend_render_targets, direct_contexts,
+    SurfaceOrigin, backend_render_targets, direct_contexts, gpu::PurgeResourceOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::HMODULE;
@@ -227,6 +227,7 @@ pub struct AngleDriver {
     fb_info: FramebufferInfo,
     skia_surface: SkiaSurface,
     gpu_name: Option<String>,
+    vsync_enabled: bool,
     last_present: Option<Instant>,
 }
 
@@ -399,7 +400,7 @@ impl AngleDriver {
                 let _ = (lib.egl_destroy_context)(display, context);
                 return Err(format!("ANGLE eglMakeCurrent failed: 0x{err:x}").into());
             }
-            let _ = (lib.egl_swap_interval)(display, 1);
+            let vsync_enabled = (lib.egl_swap_interval)(display, 1) != EGL_FALSE;
 
             let gpu_name = lib.gl_get_string.and_then(|get_str| {
                 let ptr = get_str(GL_RENDERER);
@@ -441,6 +442,7 @@ impl AngleDriver {
                 fb_info,
                 skia_surface,
                 gpu_name,
+                vsync_enabled,
                 last_present: None,
             })
         }
@@ -468,7 +470,40 @@ impl AngleDriver {
                 );
             }
         }
-        crate::drivers::wait_for_display(window, &mut self.last_present);
+        // Only pace manually if `eglSwapInterval(1)` failed; otherwise DirectComposition + DXGI
+        // already paces presents to the monitor's native refresh rate (60/120/144/240+ Hz).
+        if !self.vsync_enabled {
+            crate::drivers::wait_for_display(window, &mut self.last_present);
+        }
+    }
+
+    pub fn perform_deferred_cleanup(&mut self, not_used: Duration) {
+        unsafe {
+            let _ = (self.lib.egl_make_current)(
+                self.display,
+                self.surface,
+                self.surface,
+                self.context,
+            );
+        }
+        self.gr_context.perform_deferred_cleanup(not_used, None);
+    }
+
+    pub fn purge_unlocked_resources(&mut self, scratch_only: bool) {
+        unsafe {
+            let _ = (self.lib.egl_make_current)(
+                self.display,
+                self.surface,
+                self.surface,
+                self.context,
+            );
+        }
+        let opts = if scratch_only {
+            PurgeResourceOptions::ScratchResourcesOnly
+        } else {
+            PurgeResourceOptions::AllResources
+        };
+        self.gr_context.purge_unlocked_resources(opts);
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) {

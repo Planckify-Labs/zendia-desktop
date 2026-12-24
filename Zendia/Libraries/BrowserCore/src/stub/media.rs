@@ -1403,13 +1403,7 @@ mod tests {
 
         let core = StubBackend::new();
         let active_tab = core.model().active_tab.unwrap();
-        let bg_tab = core
-            .model()
-            .tabs
-            .iter()
-            .find(|t| t.id != active_tab)
-            .unwrap()
-            .id;
+        let bg_tab = core.model().tabs.iter().find(|t| t.id != active_tab).unwrap().id;
 
         let snapshot = |is_muted, has_audio, is_background, volume| AutomationResponse::MediaSnapshot {
             title: Some("Flow Background".to_string()),

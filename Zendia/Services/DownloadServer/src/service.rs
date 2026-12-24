@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use zendia_service::IpcStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -23,6 +22,7 @@ use zendia_download_protocol::{
     ServerToCore,
 };
 use zendia_sandbox::{SandboxProfile, enter_sandbox};
+use zendia_service::IpcStream;
 use zendia_service::{Frame, FrameKind, ServiceConnection};
 
 #[derive(Debug, Deserialize)]

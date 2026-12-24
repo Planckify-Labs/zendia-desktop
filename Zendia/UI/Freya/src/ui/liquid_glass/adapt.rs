@@ -113,14 +113,11 @@ struct ProbeState {
 impl ProbeState {
     /// Whether to read in the frame drawn at `now` with the glass at `device`.
     fn reads(&mut self, now: Instant, device: SkRect, catch_ups: u64) -> bool {
-        let moved = self.read_where.is_none_or(|was| {
-            (was.left - device.left).abs() > 2.0
-                || (was.top - device.top).abs() > 2.0
-                || (was.width() - device.width()).abs() > 2.0
-                || (was.height() - device.height()).abs() > 2.0
-        });
         let due = self.read_at.is_none_or(|at| now.duration_since(at) >= PROBE_INTERVAL);
-        if !due && !moved && self.caught_up == catch_ups {
+        // Never bypass `PROBE_INTERVAL` during continuous motion/animations: doing so forces a
+        // synchronous GPU `read_pixels()` stall on every animation frame. Instead, schedule a
+        // catch-up read once `PROBE_INTERVAL` elapses (or when motion settles).
+        if !due && self.caught_up == catch_ups {
             if self.unread_since.is_none() {
                 self.unread_since = Some(now);
                 self.wake();

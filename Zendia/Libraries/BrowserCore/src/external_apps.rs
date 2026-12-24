@@ -9,9 +9,9 @@
 //! shared-mime-info's `globs2`) and launches through `gio` or `xdg-open`; macOS (Launch Services) and Windows (the
 //! registry's URL associations) are to come, and say they have no application until then.
 
-use std::path::PathBuf;
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path;
+use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
@@ -368,10 +368,14 @@ fn windows_mime_patterns(mime: &str) -> Vec<String> {
 
 fn builtin_mime_patterns(mime: &str) -> Vec<String> {
     let list: &[&str] = match mime {
-        "image/*" => &["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp", "*.svg", "*.avif", "*.ico"],
+        "image/*" => &[
+            "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp", "*.svg", "*.avif", "*.ico",
+        ],
         "video/*" => &["*.mp4", "*.webm", "*.mkv", "*.mov", "*.avi", "*.m4v"],
         "audio/*" => &["*.mp3", "*.wav", "*.ogg", "*.flac", "*.m4a", "*.aac", "*.opus"],
-        "text/*" => &["*.txt", "*.csv", "*.md", "*.html", "*.htm", "*.css", "*.js", "*.json", "*.xml"],
+        "text/*" => &[
+            "*.txt", "*.csv", "*.md", "*.html", "*.htm", "*.css", "*.js", "*.json", "*.xml",
+        ],
         "image/png" => &["*.png"],
         "image/jpeg" => &["*.jpg", "*.jpeg"],
         "image/gif" => &["*.gif"],

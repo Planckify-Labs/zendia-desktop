@@ -12,7 +12,6 @@
 //! atlas the shader reads with its own trilinear blend.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use freya::prelude::*;
@@ -146,17 +145,32 @@ impl GlassPicture {
     }
 }
 
+const PICTURES_KEPT: usize = 8;
+
 thread_local! {
-    static PICTURES: RefCell<HashMap<&'static str, Rc<GlassPicture>>> = RefCell::new(HashMap::new());
+    static PICTURES: RefCell<Vec<(&'static str, Rc<GlassPicture>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The picture for `key`, decoded from `encoded` the first time it's asked for and kept for the process.
+/// The picture for `key`, decoded from `encoded` the first time it's asked for and kept in a small LRU cache.
 pub fn picture(key: &'static str, encoded: &'static [u8]) -> Option<Rc<GlassPicture>> {
-    if let Some(found) = PICTURES.with(|pictures| pictures.borrow().get(key).cloned()) {
+    if let Some(found) = PICTURES.with(|pictures| {
+        let mut list = pictures.borrow_mut();
+        let at = list.iter().position(|(k, _)| *k == key)?;
+        let item = list.remove(at);
+        let pic = item.1.clone();
+        list.push(item);
+        Some(pic)
+    }) {
         return Some(found);
     }
     let made = Rc::new(GlassPicture::decode(encoded)?);
-    PICTURES.with(|pictures| pictures.borrow_mut().insert(key, made.clone()));
+    PICTURES.with(|pictures| {
+        let mut list = pictures.borrow_mut();
+        list.push((key, made.clone()));
+        if list.len() > PICTURES_KEPT {
+            list.remove(0);
+        }
+    });
     Some(made)
 }
 

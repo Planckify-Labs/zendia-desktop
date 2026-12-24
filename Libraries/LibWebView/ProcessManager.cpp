@@ -297,8 +297,8 @@ u64 ProcessManager::default_web_content_memory_limit()
     // go further before the rest of the system suffers, and a machine with little memory suffers long before one
     // helper uses all of it.
     auto physical_memory = Core::System::physical_memory_bytes();
-    auto limit = physical_memory > 16 * GiB ? 16 * GiB : 8 * GiB;
-    return min(limit, physical_memory / 2);
+    auto limit = physical_memory > 16 * GiB ? 4 * GiB : 2 * GiB;
+    return min(limit, max<u64>(1 * GiB, physical_memory / 4));
 #endif
 }
 

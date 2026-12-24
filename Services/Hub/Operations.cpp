@@ -195,6 +195,7 @@ void hub_initialize(void* reply)
     state.profile_identifier = profile.identifier();
     state.profile_identity = profile.paths().identity;
     state.profile_is_temporary = profile.is_temporary();
+    Core::deferred_invoke([] { Application::the().ensure_deferred_helpers_launched(); });
     return respond(reply, state);
 }
 

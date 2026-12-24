@@ -170,7 +170,9 @@ mod windows_taskbar {
     use std::ffi::c_void;
     use std::sync::{Mutex, OnceLock, mpsc};
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+    use windows_sys::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
     use windows_sys::core::{GUID, HRESULT};
 
     const CLSID_TASKBAR_LIST: GUID = GUID {
@@ -256,7 +258,10 @@ mod windows_taskbar {
                 });
             Mutex::new(tx)
         });
-        let _ = tx.lock().unwrap_or_else(|e| e.into_inner()).send((hwnd_raw, progress, running));
+        let _ = tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send((hwnd_raw, progress, running));
     }
 }
 
@@ -309,10 +314,7 @@ pub fn power_command(action: WhenDone) -> Option<(&'static str, &'static [&'stat
         return match action {
             WhenDone::Sleep => Some(("/usr/bin/pmset", &["sleepnow"])),
             WhenDone::Hibernate => Some(("/usr/bin/pmset", &["sleepnow"])),
-            WhenDone::ShutDown => Some((
-                "/usr/bin/osascript",
-                &["-e", "tell app \"System Events\" to shut down"],
-            )),
+            WhenDone::ShutDown => Some(("/usr/bin/osascript", &["-e", "tell app \"System Events\" to shut down"])),
             _ => None,
         };
     }
@@ -463,8 +465,7 @@ pub fn format_dictionary_lookup_url(term: &str) -> Option<String> {
     let mut encoded = String::with_capacity(trimmed.len() + 7);
     encoded.push_str("dict://");
     for byte in trimmed.as_bytes() {
-        let is_unreserved =
-            byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
+        let is_unreserved = byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~');
         if is_unreserved {
             encoded.push(*byte as char);
         } else {

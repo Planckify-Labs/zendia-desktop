@@ -48,7 +48,8 @@ impl std::fmt::Debug for ShapeField {
     }
 }
 
-const FIELDS_KEPT: usize = 64;
+const FIELDS_KEPT: usize = 32;
+const MAX_FIELD_BYTES: usize = 8 * 1024 * 1024;
 
 /// The field of what `draw` paints (any colour, on a canvas set to the shape's own `size` in logical px), at a face
 /// of `face` pixels; kept under `key`, which must name the shape and its size.
@@ -70,11 +71,14 @@ pub fn shape_field(
         return Some(found);
     }
     let made = Rc::new(make(size, face, draw)?);
+    let field_bytes = |f: &ShapeField| (f.width as usize).saturating_mul(f.height as usize).saturating_mul(4);
     FIELDS.with(|fields| {
         let mut fields = fields.borrow_mut();
         fields.push((full, made.clone()));
-        if fields.len() > FIELDS_KEPT {
-            fields.remove(0);
+        let mut total: usize = fields.iter().map(|(_, f)| field_bytes(f)).sum();
+        while (fields.len() > FIELDS_KEPT || total > MAX_FIELD_BYTES) && fields.len() > 1 {
+            let removed = fields.remove(0);
+            total = total.saturating_sub(field_bytes(&removed.1));
         }
     });
     Some(made)

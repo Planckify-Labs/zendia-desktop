@@ -162,7 +162,9 @@ pub fn render_section(section_id: &str, state_id: &str, gallery_core: &Arc<Galle
                 .key(state_id)
                 .into_element()
         }
-        "onboarding" => onboarding::OnboardingSection::new(state_id).key(state_id).into_element(),
+        "onboarding" => onboarding::OnboardingSection::new(state_id)
+            .key(state_id)
+            .into_element(),
         "spaces-editing" => spaces_editing::SpacesEditingSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),

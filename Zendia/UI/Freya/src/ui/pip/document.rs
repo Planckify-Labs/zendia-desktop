@@ -71,8 +71,8 @@ impl Component for DocumentPipSurface {
         }
         prev_focused.set_if_modified(app_focused);
         fn sync_mouse_modifiers(state: &mut MouseState) {
-            let mods = crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id())
-                .unwrap_or_default();
+            let mods =
+                crate::ui::page::surface_store::current_os_window_modifiers(Platform::window_id()).unwrap_or_default();
             state.modifiers = input::key_modifiers(mods);
         }
         let mut hovered = use_state(|| false);

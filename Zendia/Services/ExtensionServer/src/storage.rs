@@ -6,18 +6,30 @@
 
 //! On-disk persistence for extension storage blobs (`local`, `sync`, `permissions`, `menus`, `ui`, `dnr`).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const LOCAL_WRITE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// Keeps one JSON file per `(extension_id, key)` inside `<root>/<sanitized_id>/<sanitized_key>.json`.
-#[derive(Clone, Debug)]
+///
+/// Large `local` storage blobs (such as uBlock Origin's compiled filter-list caches) are write-behind debounced for
+/// 250 ms so bursty startup updates coalesce into a single atomic disk write instead of rewriting 10-20 MB repeatedly.
+#[derive(Debug)]
 pub struct ExtensionStorage {
     root: PathBuf,
+    pending_writes: RefCell<HashMap<(String, String), (String, Instant)>>,
 }
 
 impl ExtensionStorage {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            pending_writes: RefCell::new(HashMap::new()),
+        }
     }
 
     fn path_for(&self, extension_id: &str, key: &str) -> PathBuf {
@@ -27,20 +39,35 @@ impl ExtensionStorage {
     }
 
     pub fn read(&self, extension_id: &str, key: &str) -> Option<String> {
+        if let Some((staged, _)) = self
+            .pending_writes
+            .borrow()
+            .get(&(extension_id.to_string(), key.to_string()))
+        {
+            return Some(staged.clone());
+        }
         let path = self.path_for(extension_id, key);
+        // Hand the raw text straight to cgx-webext without building a throwaway serde_json::Value DOM tree here.
         let text = fs::read_to_string(&path).ok()?;
-        // Verify valid JSON before handing back to cgx-webext.
-        if serde_json::from_str::<serde_json::Value>(&text).is_err() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
             return None;
         }
         Some(text)
     }
 
     pub fn write(&self, extension_id: &str, key: &str, json: &str) {
-        if serde_json::from_str::<serde_json::Value>(json).is_err() {
-            eprintln!("zendia-extension-server: refusing to persist invalid JSON for {extension_id}/{key}");
+        if key == "local" {
+            self.pending_writes.borrow_mut().insert(
+                (extension_id.to_string(), key.to_string()),
+                (json.to_string(), Instant::now()),
+            );
             return;
         }
+        self.write_now(extension_id, key, json);
+    }
+
+    fn write_now(&self, extension_id: &str, key: &str, json: &str) {
         let path = self.path_for(extension_id, key);
         if let Some(parent) = path.parent()
             && let Err(error) = fs::create_dir_all(parent)
@@ -55,7 +82,45 @@ impl ExtensionStorage {
         }
     }
 
+    /// Time until the earliest debounced `local` write should be flushed, if any are pending.
+    pub fn next_flush_delay(&self) -> Option<Duration> {
+        let now = Instant::now();
+        self.pending_writes
+            .borrow()
+            .values()
+            .map(|(_, at)| LOCAL_WRITE_DEBOUNCE.saturating_sub(now.saturating_duration_since(*at)))
+            .min()
+    }
+
+    /// Flushes all debounced writes whose quiet window has elapsed.
+    pub fn flush_due(&self) {
+        let now = Instant::now();
+        let due_keys: Vec<(String, String)> = self
+            .pending_writes
+            .borrow()
+            .iter()
+            .filter(|(_, (_, at))| now.saturating_duration_since(*at) >= LOCAL_WRITE_DEBOUNCE)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in due_keys {
+            if let Some((json, _)) = self.pending_writes.borrow_mut().remove(&key) {
+                self.write_now(&key.0, &key.1, &json);
+            }
+        }
+    }
+
+    /// Flushes all pending debounced writes immediately (called on shutdown).
+    pub fn flush_all(&self) {
+        let entries: Vec<((String, String), (String, Instant))> = self.pending_writes.borrow_mut().drain().collect();
+        for ((ext_id, key), (json, _)) in entries {
+            self.write_now(&ext_id, &key, &json);
+        }
+    }
+
     pub fn remove_all(&self, extension_id: &str) {
+        self.pending_writes
+            .borrow_mut()
+            .retain(|(ext, _), _| ext != extension_id);
         let dir = self.root.join(sanitize_component(extension_id));
         if dir.is_dir()
             && let Err(error) = fs::remove_dir_all(&dir)

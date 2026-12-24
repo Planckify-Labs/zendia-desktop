@@ -8,12 +8,12 @@ use crate::session::Torrents;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
-use zendia_service::IpcStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use zendia_download_protocol::TORRENT_SERVICE_NAME;
 use zendia_download_protocol::torrent::{TORRENT_PROTOCOL_VERSION, TorrentCoreToServer, TorrentServerToCore};
 use zendia_sandbox::{SandboxProfile, enter_sandbox};
+use zendia_service::IpcStream;
 use zendia_service::{Frame, FrameKind, ServiceConnection};
 
 #[derive(Deserialize)]

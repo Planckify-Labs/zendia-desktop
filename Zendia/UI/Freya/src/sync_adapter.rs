@@ -62,6 +62,7 @@ pub struct SyncAdapter {
     tx_ui: async_channel::Sender<SyncUiEvent>,
     rx_ui: async_channel::Receiver<SyncUiEvent>,
     live: Mutex<LiveSyncService>,
+    start_lock: Mutex<()>,
     /// Itself, for the account's push messages, which arrive on the push service's thread.
     me: std::sync::Weak<SyncAdapter>,
     account_push_connected: std::sync::atomic::AtomicBool,
@@ -98,6 +99,7 @@ impl SyncAdapter {
                 generation: 0,
                 started_at: None,
             }),
+            start_lock: Mutex::new(()),
             me: me.clone(),
             account_push_connected: std::sync::atomic::AtomicBool::new(false),
             synced_addon_attempts: Arc::new(Mutex::new(HashSet::new())),
@@ -107,6 +109,39 @@ impl SyncAdapter {
 
     pub fn receiver(&self) -> async_channel::Receiver<SyncUiEvent> {
         self.rx_ui.clone()
+    }
+
+    /// Whether a signed-in Sync account exists on disk, warranting automatic background startup on boot.
+    pub fn has_saved_account(&self) -> bool {
+        self.state_dir.join("signedInUser.json").is_file()
+    }
+
+    /// Lazily starts `zendia-sync-server` on demand if it is not already running.
+    pub fn ensure_started(&self) -> Result<(), String> {
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("SyncServer is shutting down".to_string());
+            }
+        }
+        let _guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("SyncServer is shutting down".to_string());
+            }
+        }
+        let arc = self
+            .me
+            .upgrade()
+            .ok_or_else(|| "SyncAdapter has been dropped".to_string())?;
+        arc.start()
     }
 
     /// Spawns (or respawns) `zendia-sync-server`, verifies the handshake, and initializes its sandbox.
@@ -278,7 +313,22 @@ impl SyncAdapter {
         }
     }
 
+    fn send_cmd_if_running(&self, cmd: CoreToSync) {
+        let Some(conn) = self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.clone() else {
+            return;
+        };
+        let _ = conn.send_event(json!({
+            "op": "cmd",
+            "cmd": cmd,
+        }));
+    }
+
     fn send_cmd(&self, cmd: CoreToSync) -> CommandResult {
+        if matches!(cmd, CoreToSync::Shutdown) {
+            self.send_cmd_if_running(cmd);
+            return Ok(());
+        }
+        self.ensure_started().map_err(CommandError::Failed)?;
         let conn = self
             .live
             .lock()
@@ -478,13 +528,7 @@ impl SyncAdapter {
         if upserts.is_empty() {
             return Vec::new();
         }
-        let installed_ids: HashSet<String> = self
-            .core
-            .model()
-            .extensions
-            .iter()
-            .map(|e| e.id.0.clone())
-            .collect();
+        let installed_ids: HashSet<String> = self.core.model().extensions.iter().map(|e| e.id.0.clone()).collect();
         let mut attempts = self.synced_addon_attempts.lock().unwrap_or_else(|e| e.into_inner());
         let mut missing = Vec::new();
         for ext in upserts {
@@ -643,7 +687,7 @@ impl SyncSource for SyncAdapter {
     }
 
     fn notify_local_change(&self, engine: &str) {
-        let _ = self.send_cmd(CoreToSync::NotifyLocalChange {
+        self.send_cmd_if_running(CoreToSync::NotifyLocalChange {
             engine: engine.to_string(),
         });
     }

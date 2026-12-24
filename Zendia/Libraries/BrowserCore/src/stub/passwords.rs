@@ -1046,12 +1046,7 @@ impl StubBackend {
         }
     }
 
-    fn fill_saved_login_request(
-        &self,
-        guid: &str,
-        username_ref: u64,
-        password_ref: u64,
-    ) -> Option<AutomationRequest> {
+    fn fill_saved_login_request(&self, guid: &str, username_ref: u64, password_ref: u64) -> Option<AutomationRequest> {
         let login = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state
@@ -1109,7 +1104,8 @@ impl StubBackend {
                 .and_then(|(_, forms)| {
                     forms.iter().find(|form| {
                         (password_ref != 0 && form.new_password_ref == password_ref)
-                            || (field_ref != 0 && (form.new_password_ref == field_ref || form.password_ref == field_ref))
+                            || (field_ref != 0
+                                && (form.new_password_ref == field_ref || form.password_ref == field_ref))
                             || (username_ref != 0 && form.username_ref == username_ref)
                     })
                 })
@@ -1146,7 +1142,11 @@ impl StubBackend {
             .generated
             .remove(&tab_id);
         let fill_password_ref = if password_ref != 0 { password_ref } else { field_ref };
-        let fill_confirm_ref = if confirm_ref != fill_password_ref { confirm_ref } else { 0 };
+        let fill_confirm_ref = if confirm_ref != fill_password_ref {
+            confirm_ref
+        } else {
+            0
+        };
         AutomationRequest::LoginFill {
             username_ref: 0,
             password_ref: fill_password_ref,
@@ -1727,7 +1727,8 @@ mod tests {
         );
         assert!(bare.model().login_dropdown.is_none());
         assert!(bare.model().focused_login_fields.contains_key(&bare_tab));
-        bare.invoke(Command::LoginGeneratePassword { tab_id: Some(bare_tab) }).unwrap();
+        bare.invoke(Command::LoginGeneratePassword { tab_id: Some(bare_tab) })
+            .unwrap();
         let bare_req = bare_src.0.lock().unwrap().pop().unwrap();
         match bare_req {
             AutomationRequest::LoginFill {

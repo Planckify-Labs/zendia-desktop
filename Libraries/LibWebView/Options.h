@@ -146,9 +146,9 @@ struct RequestServerOptions {
     HTTP::ProxyConfiguration proxy_configuration;
     // Per-session limit, excluding the RequestServer with no site. Sites beyond the limit share that server;
     // zero makes every process share it.
-    size_t maximum_site_request_servers { NumericLimits<size_t>::max() };
+    size_t maximum_site_request_servers { 8 };
     // How long a site's RequestServer is kept around once its last client is gone, in case the site is visited again.
-    AK::Duration idle_site_request_server_timeout { AK::Duration::from_seconds(60) };
+    AK::Duration idle_site_request_server_timeout { AK::Duration::from_seconds(5) };
 };
 
 enum class IsTestMode {

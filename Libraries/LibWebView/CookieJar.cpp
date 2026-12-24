@@ -57,7 +57,7 @@ static Utf16String partition_key_for(URL::URL const& url, Optional<HTTP::Cookie:
 
     // Zendia: a site the user let use its cookies under this top-level site (the Storage Access API) uses its own,
     //         unpartitioned cookies there, as Firefox's storage access grants do for every later load of the site.
-    if (site.has_value() && Application::the().zendia_has_storage_access(context->top_level_site, *site, is_private))
+    if (site.has_value() && Application::is_initialized() && Application::the().zendia_has_storage_access(context->top_level_site, *site, is_private))
         return {};
     return context->top_level_site;
 }

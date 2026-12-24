@@ -30,13 +30,13 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use zendia_service::IpcStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex as AsyncMutex, mpsc as tokio_mpsc, oneshot};
 use zendia_sandbox::{SandboxProfile, enter_sandbox};
+use zendia_service::IpcStream;
 use zendia_service::{Frame, FrameKind, ServiceConnection};
 use zendia_sync_protocol::{
     CMD_CLOSE_URI, CMD_OPEN_URI, CoreToSync, FXA_WEBCHANNEL_ID, PendingRemoteSpaceDelete, SCOPE_OLD_SYNC,
@@ -692,8 +692,11 @@ impl SyncRuntime {
                 scopes,
                 reauth_email,
             } => {
-                let email = reauth_email
-                    .or_else(|| (self.meta.needs_reauth || !self.meta.verified).then(|| self.meta.email.clone()).flatten());
+                let email = reauth_email.or_else(|| {
+                    (self.meta.needs_reauth || !self.meta.verified)
+                        .then(|| self.meta.email.clone())
+                        .flatten()
+                });
                 match begin_oauth_flow(&self.endpoints, &entrypoint, &scopes, email.as_deref()) {
                     Ok((flow, _params, url)) => {
                         self.oauth_flows.insert(flow.state.clone(), flow);
@@ -1525,16 +1528,13 @@ impl SyncRuntime {
         self.refresh_devices(false).await;
         self.poll_and_dispatch_commands().await;
 
-        let oauth_token = self
-            .ensure_access_token(SCOPE_OLD_SYNC)
-            .await
-            .map_err(|err| {
-                if err.to_string().contains("session_rejected_401") {
-                    StorageError::Unauthorized
-                } else {
-                    StorageError::Other(err)
-                }
-            })?;
+        let oauth_token = self.ensure_access_token(SCOPE_OLD_SYNC).await.map_err(|err| {
+            if err.to_string().contains("session_rejected_401") {
+                StorageError::Unauthorized
+            } else {
+                StorageError::Other(err)
+            }
+        })?;
         let oldsync_kb = self.secrets.oldsync_key_bundle().map_err(StorageError::Other)?;
         let oldsync_kid = self
             .secrets
@@ -1973,7 +1973,9 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
             {
                 let due = match guard.last_verification_check {
                     None => true,
-                    Some(prev) => now.saturating_duration_since(prev) >= Duration::from_secs(VERIFICATION_POLL_INTERVAL_SECS),
+                    Some(prev) => {
+                        now.saturating_duration_since(prev) >= Duration::from_secs(VERIFICATION_POLL_INTERVAL_SECS)
+                    }
                 };
                 if due {
                     guard.check_verification_status().await;
@@ -2138,7 +2140,9 @@ mod tests {
         tick: f64,
     }
 
-    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
+    async fn read_http_request(
+        stream: &mut tokio::net::TcpStream,
+    ) -> Option<(String, String, HashMap<String, String>, Vec<u8>)> {
         let mut buf = Vec::new();
         let mut tmp = [0u8; 4096];
         let header_end = loop {
@@ -3078,7 +3082,9 @@ mod tests {
                             }));
                         }
                     }
-                    SyncToCore::SecretSet { request_id, key, value, .. } => {
+                    SyncToCore::SecretSet {
+                        request_id, key, value, ..
+                    } => {
                         keyring_cb.lock().unwrap().insert(key.clone(), value.clone());
                         if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
                             let _ = c.send_event(json!({
@@ -3139,12 +3145,7 @@ mod tests {
             }
         };
         let parsed = url::Url::parse(&open_url).unwrap();
-        let oauth_state = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
+        let oauth_state = parsed.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
         let keys_jwk = parsed
             .query_pairs()
             .find(|(k, _)| k == "keys_jwk")
@@ -3621,7 +3622,9 @@ mod tests {
                             }));
                         }
                     }
-                    SyncToCore::SecretSet { request_id, key, value, .. } => {
+                    SyncToCore::SecretSet {
+                        request_id, key, value, ..
+                    } => {
                         keyring_cb.lock().unwrap().insert(key.clone(), value.clone());
                         if let Some(c) = ui_conn_ref.lock().unwrap().as_ref() {
                             let _ = c.send_event(json!({
@@ -3694,7 +3697,12 @@ mod tests {
         };
         let parsed = url::Url::parse(&open_url).unwrap();
         let oauth_state = parsed.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
-        let keys_jwk = parsed.query_pairs().find(|(k, _)| k == "keys_jwk").unwrap().1.into_owned();
+        let keys_jwk = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "keys_jwk")
+            .unwrap()
+            .1
+            .into_owned();
         fake_state.lock().unwrap().keys_jwk = keys_jwk;
 
         let origin = endpoints.webchannel_origin();
@@ -3743,25 +3751,39 @@ mod tests {
             }
         }
 
-        assert!(saw_last_sync, "fresh profile must record last_sync_unix after initial sync");
+        assert!(
+            saw_last_sync,
+            "fresh profile must record last_sync_unix after initial sync"
+        );
         let delta = downloaded_delta.expect("fresh profile must receive downloaded SyncRemoteDelta");
         assert!(
-            delta.upsert_history.iter().any(|h| h.url == "https://example.org/previous-visit"),
+            delta
+                .upsert_history
+                .iter()
+                .any(|h| h.url == "https://example.org/previous-visit"),
             "previous history must be downloaded"
         );
         assert!(
-            delta.upsert_logins.iter().any(|l| l.username == "dmi5692" && l.password == "secret-password"),
+            delta
+                .upsert_logins
+                .iter()
+                .any(|l| l.username == "dmi5692" && l.password == "secret-password"),
             "previous saved passwords must be downloaded"
         );
         assert!(
-            delta.upsert_extensions.iter().any(|e| e.id == "uBlock0@raymondhill.net" && e.enabled),
+            delta
+                .upsert_extensions
+                .iter()
+                .any(|e| e.id == "uBlock0@raymondhill.net" && e.enabled),
             "previous AMO add-ons must be downloaded for auto-install"
         );
         // Verify Chrome Web Store `zendia-extensions` was NOT queried/uploaded.
         {
             let g = fake_state.lock().unwrap();
             assert!(
-                !g.recorded_requests.iter().any(|(_, p, _, _)| p.contains("zendia-extensions")),
+                !g.recorded_requests
+                    .iter()
+                    .any(|(_, p, _, _)| p.contains("zendia-extensions")),
                 "Chrome Web Store zendia-extensions collection must not be synced"
             );
         }

@@ -517,10 +517,7 @@ impl PageSurfaceTracker {
                 {
                     (pos.clone(), screen.clone())
                 } else {
-                    (
-                        Web_DevicePixelPoint { x: 0, y: 0 },
-                        Web_DevicePixelPoint { x: 0, y: 0 },
-                    )
+                    (Web_DevicePixelPoint { x: 0, y: 0 }, Web_DevicePixelPoint { x: 0, y: 0 })
                 };
                 for button in pressed {
                     self.send_mouse_up(view_id, local.clone(), screen.clone(), button);
@@ -813,10 +810,7 @@ impl PageSurfaceTracker {
             {
                 (pos.clone(), screen.clone())
             } else {
-                (
-                    Web_DevicePixelPoint { x: 0, y: 0 },
-                    Web_DevicePixelPoint { x: 0, y: 0 },
-                )
+                (Web_DevicePixelPoint { x: 0, y: 0 }, Web_DevicePixelPoint { x: 0, y: 0 })
             };
             for button in buttons {
                 self.send_mouse_up(view_id, local.clone(), screen.clone(), button);
@@ -2079,7 +2073,7 @@ mod tests {
     fn os_window_modifiers_sync_clears_stuck_meta_without_key_up() {
         let sink = Rc::new(MockHubSink::default());
         let tracker = Rc::new(RefCell::new(PageSurfaceTracker::new(
-            Rc::clone(&sink) as Rc<dyn PageHubSink>,
+            Rc::clone(&sink) as Rc<dyn PageHubSink>
         )));
         let wid = freya::winit::window::WindowId::dummy();
         OS_WINDOW_TRACKERS.with(|map| {

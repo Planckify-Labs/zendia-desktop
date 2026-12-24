@@ -18,7 +18,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
@@ -68,6 +68,8 @@ pub struct DownloadAdapter {
     tx_ui: async_channel::Sender<DownloadUiEvent>,
     rx_ui: async_channel::Receiver<DownloadUiEvent>,
     live: Mutex<LiveDownloadService>,
+    start_lock: Mutex<()>,
+    me: Weak<Self>,
 }
 
 impl DownloadAdapter {
@@ -75,7 +77,7 @@ impl DownloadAdapter {
         let (tx_ui, rx_ui) = async_channel::unbounded();
         let mut allowed_dirs = BTreeSet::new();
         allowed_dirs.insert(default_user_downloads_dir());
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             core,
             torrents: Mutex::new(None),
             taskbar_last: Mutex::new((None, Instant::now())),
@@ -90,6 +92,8 @@ impl DownloadAdapter {
                 allowed_dirs,
                 restart_pending: false,
             }),
+            start_lock: Mutex::new(()),
+            me: me.clone(),
         })
     }
 
@@ -513,12 +517,30 @@ impl DownloadAdapter {
     }
 
     fn ensure_running(&self) -> Result<(), String> {
-        let has_conn = self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.is_some();
-        if has_conn {
-            Ok(())
-        } else {
-            Err("DownloadServer is not running".to_string())
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("DownloadServer is shutting down".to_string());
+            }
         }
+        let _guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("DownloadServer is shutting down".to_string());
+            }
+        }
+        let arc = self
+            .me
+            .upgrade()
+            .ok_or_else(|| "DownloadAdapter has been dropped".to_string())?;
+        arc.start()
     }
 
     /// Lets the sandboxed server write to `folder`; returns whether that restarts the server (a folder it was not
@@ -528,16 +550,22 @@ impl DownloadAdapter {
             return false;
         }
         let target = PathBuf::from(folder);
-        let (already_covered, restart_pending) = {
+        let (already_covered, restart_pending, running) = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            let running = live.conn.is_some();
             let covered = live.allowed_dirs.iter().any(|allowed| target.starts_with(allowed));
             let pending = live.restart_pending;
             if !covered {
                 live.allowed_dirs.insert(target);
-                live.restart_pending = true;
+                if running {
+                    live.restart_pending = true;
+                }
             }
-            (covered, pending)
+            (covered, pending, running)
         };
+        if !running {
+            return false;
+        }
         if already_covered {
             // Admitted, but the server that will admit it may not be up yet.
             return restart_pending;
@@ -636,6 +664,17 @@ impl DownloadAdapter {
     }
 
     fn send_cmd(&self, cmd: CoreToServer) -> CommandResult {
+        if matches!(
+            cmd,
+            CoreToServer::SetLimits { .. }
+                | CoreToServer::SetNetworkConfig { .. }
+                | CoreToServer::RefreshNetworkAdapters
+                | CoreToServer::Shutdown
+        ) && self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.is_none()
+        {
+            return Ok(());
+        }
+        self.ensure_running().map_err(CommandError::Failed)?;
         let conn = self
             .live
             .lock()

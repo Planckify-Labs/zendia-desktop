@@ -244,6 +244,17 @@ fn wait_for_display(window: &Window, last_present: &mut Option<std::time::Instan
         Instant,
     };
 
+    #[cfg(target_os = "windows")]
+    {
+        // Use DWM's hardware composition VSync rather than `std::thread::sleep` (whose default
+        // Windows timer resolution is 15.625 ms, which caps high-refresh monitors at <=64 FPS).
+        // SAFETY: `DwmFlush` takes no arguments and waits for the next DWM composition VBlank.
+        if unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() } >= 0 {
+            *last_present = Some(Instant::now());
+            return;
+        }
+    }
+
     #[cfg(target_os = "linux")]
     {
         use raw_window_handle::{
@@ -615,6 +626,42 @@ impl GraphicsDriver {
         #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
         if let Self::Vulkan(vk) = self {
             vk.poll_completed_fence();
+        }
+    }
+
+    /// Reclaim GPU cache resources unused for at least `not_used`.
+    pub fn perform_deferred_cleanup(&mut self, not_used: std::time::Duration) {
+        match self {
+            #[cfg(all(target_os = "windows", feature = "gpu"))]
+            Self::Angle(angle) => angle.perform_deferred_cleanup(not_used),
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows", target_os = "android"),
+                feature = "gpu"
+            ))]
+            Self::OpenGl(gl) => gl.perform_deferred_cleanup(not_used),
+            #[cfg(all(target_os = "macos", feature = "gpu"))]
+            Self::Metal(mtl) => mtl.perform_deferred_cleanup(not_used),
+            #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+            Self::Vulkan(vk) => vk.perform_deferred_cleanup(not_used),
+            Self::Software(_) => {}
+        }
+    }
+
+    /// Purge unlocked GPU cache resources (called when a window loses focus, minimizes, or goes idle).
+    pub fn purge_unlocked_resources(&mut self, scratch_only: bool) {
+        match self {
+            #[cfg(all(target_os = "windows", feature = "gpu"))]
+            Self::Angle(angle) => angle.purge_unlocked_resources(scratch_only),
+            #[cfg(all(
+                any(target_os = "linux", target_os = "windows", target_os = "android"),
+                feature = "gpu"
+            ))]
+            Self::OpenGl(gl) => gl.purge_unlocked_resources(scratch_only),
+            #[cfg(all(target_os = "macos", feature = "gpu"))]
+            Self::Metal(mtl) => mtl.purge_unlocked_resources(scratch_only),
+            #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+            Self::Vulkan(vk) => vk.purge_unlocked_resources(scratch_only),
+            Self::Software(_) => {}
         }
     }
 

@@ -57,20 +57,32 @@ impl StoreState {
         self.packages_dir.join("index.json")
     }
 
-    /// Reads `index.json` and returns `(entry, bytes)` for every kept package readable on disk.
-    pub fn read_kept_packages(&self) -> Vec<(KeptPackage, Vec<u8>)> {
+    /// Reads `index.json` metadata without loading package bytes into memory.
+    pub fn read_index(&self) -> Vec<KeptPackage> {
         let Ok(text) = fs::read_to_string(self.index_path()) else {
             return Vec::new();
         };
         let Ok(index) = serde_json::from_str::<PackageIndex>(&text) else {
             return Vec::new();
         };
+        index
+            .extensions
+            .into_iter()
+            .filter(|entry| !entry.file.contains('/') && !entry.file.contains('\\') && !entry.file.starts_with('.'))
+            .collect()
+    }
+
+    /// Full path on disk for a kept package entry.
+    pub fn package_path(&self, entry: &KeptPackage) -> PathBuf {
+        self.packages_dir.join(&entry.file)
+    }
+
+    /// Reads `index.json` and returns `(entry, bytes)` for every kept package readable on disk.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn read_kept_packages(&self) -> Vec<(KeptPackage, Vec<u8>)> {
         let mut out = Vec::new();
-        for entry in index.extensions {
-            if entry.file.contains('/') || entry.file.contains('\\') || entry.file.starts_with('.') {
-                continue;
-            }
-            let path = self.packages_dir.join(&entry.file);
+        for entry in self.read_index() {
+            let path = self.package_path(&entry);
             match fs::read(&path) {
                 Ok(bytes) => out.push((entry, bytes)),
                 Err(error) => eprintln!(
@@ -82,8 +94,8 @@ impl StoreState {
         out
     }
 
-    /// Persists a verified package to `ExtensionPackages/` and updates `index.json`.
-    pub fn save_kept_package(&mut self, extension_id: &str, store: &str, bytes: &[u8]) -> Result<(), String> {
+    /// Persists a verified package to `ExtensionPackages/` and updates `index.json`, returning the saved path.
+    pub fn save_kept_package_path(&mut self, extension_id: &str, store: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         fs::create_dir_all(&self.packages_dir).map_err(|error| format!("cannot create packages directory: {error}"))?;
         let ext = if store == "chrome" { "crx" } else { "xpi" };
         let file_name = safe_package_filename(extension_id, ext);
@@ -103,7 +115,13 @@ impl StoreState {
             store: store.to_string(),
         });
         self.write_index();
-        Ok(())
+        Ok(path)
+    }
+
+    /// Persists a verified package to `ExtensionPackages/` and updates `index.json`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn save_kept_package(&mut self, extension_id: &str, store: &str, bytes: &[u8]) -> Result<(), String> {
+        self.save_kept_package_path(extension_id, store, bytes).map(|_| ())
     }
 
     /// Removes a kept package file from disk if present.

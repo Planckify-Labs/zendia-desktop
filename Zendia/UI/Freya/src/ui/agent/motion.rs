@@ -526,9 +526,22 @@ impl OrbPhase {
             OrbPhase::Buffering
         } else if says(&["search", "find", "grep", "glob", "query", "filter", "match"]) {
             OrbPhase::Sifting
-        } else if says(&["read", "observe", "extract", "snapshot", "serialized", "state", "fetch", "get", "view", "list"]) {
+        } else if says(&[
+            "read",
+            "observe",
+            "extract",
+            "snapshot",
+            "serialized",
+            "state",
+            "fetch",
+            "get",
+            "view",
+            "list",
+        ]) {
             OrbPhase::Reading
-        } else if says(&["navigate", "open", "goto", "tab", "back", "forward", "reload", "url", "visit"]) {
+        } else if says(&[
+            "navigate", "open", "goto", "tab", "back", "forward", "reload", "url", "visit",
+        ]) {
             OrbPhase::Hopping
         } else if says(&["plan", "todo", "task", "outline"]) {
             OrbPhase::Plotting
@@ -546,7 +559,9 @@ impl OrbPhase {
         steps
             .iter()
             .rev()
-            .find(|s| s.status == StepStatus::Running && matches!(s.kind, StepKind::ToolCall { .. } | StepKind::Thinking))
+            .find(|s| {
+                s.status == StepStatus::Running && matches!(s.kind, StepKind::ToolCall { .. } | StepKind::Thinking)
+            })
             .map_or(OrbPhase::Thinking, |s| OrbPhase::for_step(&s.kind))
     }
 
@@ -583,7 +598,13 @@ pub(crate) fn orb_dots(phase: OrbPhase, t: f32, local: f32) -> [OrbDot; ORB_DOTS
                 let fi = i as f32;
                 let ang = fi * TAU / 8.0 + t * 0.9;
                 let bump = (0.5 + 0.5 * (TAU * (fi / 8.0 - t * 0.8)).cos()).powi(4);
-                *d = orb_dot(0.74 * ang.cos(), 0.74 * ang.sin(), 1.2 + 1.1 * bump, 0.3 + 0.7 * bump, bump);
+                *d = orb_dot(
+                    0.74 * ang.cos(),
+                    0.74 * ang.sin(),
+                    1.2 + 1.1 * bump,
+                    0.3 + 0.7 * bump,
+                    bump,
+                );
             }
             dots[8] = orb_dot(0.0, 0.0, 1.7 + 0.6 * (t * 3.0).sin(), 0.85, 0.0);
         }
@@ -613,7 +634,13 @@ pub(crate) fn orb_dots(phase: OrbPhase, t: f32, local: f32) -> [OrbDot; ORB_DOTS
             for (i, d) in dots.iter_mut().skip(2).enumerate() {
                 let fi = i as f32;
                 let a = fi * TAU / 7.0 - t * 0.35;
-                *d = orb_dot(0.88 * a.cos(), 0.88 * a.sin(), 0.8, 0.18 + 0.12 * (t * 1.3 + fi).sin(), 0.5);
+                *d = orb_dot(
+                    0.88 * a.cos(),
+                    0.88 * a.sin(),
+                    0.8,
+                    0.18 + 0.12 * (t * 1.3 + fi).sin(),
+                    0.5,
+                );
             }
         }
         OrbPhase::Tinkering => {
@@ -717,7 +744,13 @@ pub(crate) fn orb_dots(phase: OrbPhase, t: f32, local: f32) -> [OrbDot; ORB_DOTS
                 let tx = 0.72 * (t * 1.3 * (1.0 + fi * 0.17) + fi).sin();
                 let ty = 0.72 * (t * 1.7 * (1.0 + fi * 0.11) + fi * 2.0).cos();
                 let (lx, ly) = (-0.8 + 0.2 * fi, 0.0);
-                *d = orb_dot(tx + (lx - tx) * s, ty + (ly - ty) * s, 1.4, 0.45 + 0.45 * s, fi / (n - 1.0));
+                *d = orb_dot(
+                    tx + (lx - tx) * s,
+                    ty + (ly - ty) * s,
+                    1.4,
+                    0.45 + 0.45 * s,
+                    fi / (n - 1.0),
+                );
             }
         }
         OrbPhase::Distilling => {
@@ -788,7 +821,13 @@ pub(crate) fn orb_dots(phase: OrbPhase, t: f32, local: f32) -> [OrbDot; ORB_DOTS
             for (i, d) in dots.iter_mut().take(7).enumerate() {
                 let theta = i as f32 * TAU / 7.0 + t * 1.6;
                 let z = 0.5 + 0.5 * theta.cos();
-                *d = orb_dot(0.2 * theta.cos(), 0.72 * theta.sin(), 1.1 + 0.6 * z, 0.3 + 0.5 * z, 1.0 - z);
+                *d = orb_dot(
+                    0.2 * theta.cos(),
+                    0.72 * theta.sin(),
+                    1.1 + 0.6 * z,
+                    0.3 + 0.5 * z,
+                    1.0 - z,
+                );
             }
             let f = (t * 0.6).fract();
             let x = -0.95 + 1.9 * f;
@@ -1114,7 +1153,11 @@ pub(crate) fn paint_working_orb(
     let halo_spread = 2.0 + 0.8 * (w.min(h) / 26.0).min(1.0);
 
     let breath = 0.5 + 0.5 * (time_s * 1.7).sin();
-    let glow_alpha = if is_dark { 0.12 + 0.06 * breath } else { 0.09 + 0.05 * breath };
+    let glow_alpha = if is_dark {
+        0.12 + 0.06 * breath
+    } else {
+        0.09 + 0.05 * breath
+    };
     if let Some(sh) = radial(
         (cx, cy),
         half * 1.05,
@@ -1156,7 +1199,10 @@ pub(crate) fn paint_working_orb(
         }
         let mut core = Paint::default();
         core.set_anti_alias(true);
-        core.set_color(sk_color_with_alpha(mix_rgb(col, Color::WHITE, core_lift * dot.a), core_a));
+        core.set_color(sk_color_with_alpha(
+            mix_rgb(col, Color::WHITE, core_lift * dot.a),
+            core_a,
+        ));
         canvas.draw_circle((x, y), r, &core);
     }
 }
@@ -1944,7 +1990,11 @@ fn rgb_to_hsl(color: Color) -> (f32, f32, f32) {
     if d < 1e-5 {
         return (0.0, 0.0, l);
     }
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
     let h = if (max - r).abs() < 1e-5 {
         ((g - b) / d + if g < b { 6.0 } else { 0.0 }) * 60.0
     } else if (max - g).abs() < 1e-5 {
@@ -2352,7 +2402,9 @@ fn paint_page_control_glow(
             let s = total * i as f32 / samples as f32;
             let (x, y, nx, ny, limit) = rrect_perimeter_point(w, h, rad, s);
             let ripple = perimeter_wave(s, total, time_s, &band.waves);
-            let depth = ((band.depth + band.swing * ripple) * reach).clamp(0.6, max_depth).min(limit);
+            let depth = ((band.depth + band.swing * ripple) * reach)
+                .clamp(0.6, max_depth)
+                .min(limit);
             let p = (x + nx * depth, y + ny * depth);
             if i == 0 {
                 pb.move_to(p);
@@ -2413,8 +2465,14 @@ mod tests {
             for step in 0..240 {
                 let t = step as f32 * 0.071;
                 for dot in orb_dots(phase, t, t) {
-                    assert!(dot.x.is_finite() && dot.y.is_finite() && dot.r.is_finite(), "{phase:?} at {t}");
-                    assert!(dot.x.abs() <= 1.05 && dot.y.abs() <= 1.05, "{phase:?} dot {dot:?} at {t}");
+                    assert!(
+                        dot.x.is_finite() && dot.y.is_finite() && dot.r.is_finite(),
+                        "{phase:?} at {t}"
+                    );
+                    assert!(
+                        dot.x.abs() <= 1.05 && dot.y.abs() <= 1.05,
+                        "{phase:?} dot {dot:?} at {t}"
+                    );
                     assert!((0.0..=3.0).contains(&dot.r), "{phase:?} radius {} at {t}", dot.r);
                     assert!((0.0..=1.0).contains(&dot.a) && (0.0..=1.0).contains(&dot.tone));
                 }
@@ -2459,7 +2517,9 @@ mod tests {
         let b = orb_dots(OrbPhase::Weaving, 0.4, 0.4);
         let close = |x: &[OrbDot; ORB_DOTS], y: &[OrbDot; ORB_DOTS]| {
             x.iter().zip(y).all(|(p, q)| {
-                [p.x - q.x, p.y - q.y, p.r - q.r, p.a - q.a, p.tone - q.tone].iter().all(|d| d.abs() < 1e-5)
+                [p.x - q.x, p.y - q.y, p.r - q.r, p.a - q.a, p.tone - q.tone]
+                    .iter()
+                    .all(|d| d.abs() < 1e-5)
             })
         };
         assert!(close(&lerp_orb_dots(&a, &b, 0.0), &a));
@@ -2499,8 +2559,18 @@ mod tests {
     #[test]
     fn perimeter_wave_is_seamless_and_bounded() {
         let waves = [
-            PerimeterWave { wavelength: 290.0, speed: -96.0, weight: 1.0, phase: 0.9 },
-            PerimeterWave { wavelength: 170.0, speed: 64.0, weight: 0.5, phase: 2.6 },
+            PerimeterWave {
+                wavelength: 290.0,
+                speed: -96.0,
+                weight: 1.0,
+                phase: 0.9,
+            },
+            PerimeterWave {
+                wavelength: 170.0,
+                speed: 64.0,
+                weight: 0.5,
+                phase: 2.6,
+            },
         ];
         let total = 3137.0;
         for t in [0.0, 0.7, 5.3] {

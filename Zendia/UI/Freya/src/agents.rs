@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use zendia_automation::{AutomationRequest, AutomationResponse};
@@ -87,6 +87,8 @@ pub struct AgentAdapter {
     tx_ui: async_channel::Sender<AgentUiEvent>,
     rx_ui: async_channel::Receiver<AgentUiEvent>,
     live: Mutex<LiveService>,
+    start_lock: Mutex<()>,
+    me: Weak<Self>,
 }
 
 impl AgentAdapter {
@@ -103,7 +105,7 @@ impl AgentAdapter {
                 Arc::new(move || feed_resume.resume_after_external_client()),
             );
         }
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             core,
             hub_adapter,
             devtools_network,
@@ -115,7 +117,37 @@ impl AgentAdapter {
                 shutting_down: false,
                 generation: 0,
             }),
+            start_lock: Mutex::new(()),
+            me: me.clone(),
         })
+    }
+
+    /// Lazily starts `zendia-agent-server` on demand if it is not already running.
+    pub fn ensure_started(&self) -> Result<(), String> {
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("AgentServer is shutting down".to_string());
+            }
+        }
+        let _guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("AgentServer is shutting down".to_string());
+            }
+        }
+        let arc = self
+            .me
+            .upgrade()
+            .ok_or_else(|| "AgentAdapter has been dropped".to_string())?;
+        arc.start()
     }
 
     /// Exposes the engine-level DevTools network feed so the runtime can start watching tabs when the agent panel
@@ -261,12 +293,16 @@ impl AgentAdapter {
         }
     }
 
+    fn connection_if_running(&self) -> Option<Arc<ServiceConnection>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.clone()
+    }
+
     fn connection(&self) -> Result<Arc<ServiceConnection>, CommandError> {
-        self.live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .conn
-            .clone()
+        if let Some(conn) = self.connection_if_running() {
+            return Ok(conn);
+        }
+        self.ensure_started().map_err(CommandError::Failed)?;
+        self.connection_if_running()
             .ok_or_else(|| CommandError::BackendUnavailable("AgentServer is not running".to_string()))
     }
 
@@ -274,6 +310,12 @@ impl AgentAdapter {
         let conn = self.connection()?;
         conn.send_event(payload)
             .map_err(|e| CommandError::Failed(format!("AgentServer send failed: {e}")))
+    }
+
+    fn send_op_if_running(&self, payload: Value) {
+        if let Some(conn) = self.connection_if_running() {
+            let _ = conn.send_event(payload);
+        }
     }
 
     fn on_service_disconnected(&self, generation: u64) {
@@ -478,7 +520,7 @@ impl AgentAdapter {
         let func = frame.json.get("fn").and_then(Value::as_str).unwrap_or("");
         let args = frame.json.get("args").cloned().unwrap_or_else(|| json!({}));
         let res = self.dispatch_host_call(func, &args);
-        if let Ok(conn) = self.connection() {
+        if let Some(conn) = self.connection_if_running() {
             let reply = match res {
                 Ok(data) => Frame::response_ok(frame.id, data),
                 Err(err) => Frame::response_err(frame.id, err),
@@ -1309,7 +1351,7 @@ impl AgentSource for AgentAdapter {
     }
 
     fn sync_settings(&self, loop_enabled: bool, steal_focus: bool) {
-        let _ = self.send_op(json!({
+        self.send_op_if_running(json!({
             "op": "agent_set_prefs",
             "loopEnabled": loop_enabled,
             "stealFocus": steal_focus,
@@ -1326,7 +1368,7 @@ impl AgentSource for AgentAdapter {
 
     fn on_tab_closed(&self, tab_id: TabId) {
         self.devtools_network.unwatch_tab(tab_id);
-        let _ = self.send_op(json!({
+        self.send_op_if_running(json!({
             "op": "tab_closed",
             "tabId": tab_id.0,
         }));
@@ -1339,7 +1381,7 @@ impl AgentSource for AgentAdapter {
         how: Option<String>,
         has_detections: bool,
     ) {
-        let _ = self.send_op(json!({
+        self.send_op_if_running(json!({
             "op": "captcha_state",
             "tabId": tab_id.0,
             "state": state,

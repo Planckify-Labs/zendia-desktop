@@ -20,8 +20,8 @@ use skia_safe::{Canvas, Paint, Rect as SkRect};
 
 use super::appearance::{GlassAppearance, use_glass_appearance};
 use super::geometry::Shape;
-use super::glass::{GlassMaterial, GlassVariant, rim_image};
-use super::skia::{draw_stretched, linear};
+use super::glass::{GlassMaterial, GlassVariant, paint_rim};
+use super::skia::linear;
 use super::tokens::GlassTokens;
 
 /// The corners the desktop gives windows: their radius in logical px, and the exponent of their curve (2 for a
@@ -138,9 +138,15 @@ impl Component for WindowGlass {
             };
             if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
                 paint_sheen(canvas, width, height, sheen);
-                if let Some(rim) = rim_image(&shape, material.rim_shine, material.rim_lit, ctx.scale_factor) {
-                    draw_stretched(canvas, &rim, SkRect::from_wh(width, height), 1.0);
-                }
+                paint_rim(
+                    canvas,
+                    &shape,
+                    (width, height),
+                    material.rim_shine,
+                    material.rim_lit,
+                    1.0,
+                    ctx.scale_factor,
+                );
                 if let Some(border) = border {
                     paint_border(canvas, &shape, border.sk());
                 }

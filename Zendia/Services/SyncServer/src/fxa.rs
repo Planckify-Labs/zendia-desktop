@@ -415,13 +415,9 @@ async fn send_fxa_hawk_request(
     for attempt in 0..2 {
         let payload_ref = body.as_deref().map(|b| (b, "application/json"));
         let auth = hawk.authorization_header(method.as_str(), url, payload_ref, ts, None)?;
-        let mut req = http
-            .request(method.clone(), url.clone())
-            .header("Authorization", auth);
+        let mut req = http.request(method.clone(), url.clone()).header("Authorization", auth);
         if let Some(ref bytes) = body {
-            req = req
-                .header("Content-Type", "application/json")
-                .body(bytes.clone());
+            req = req.header("Content-Type", "application/json").body(bytes.clone());
         }
         let resp = req
             .send()

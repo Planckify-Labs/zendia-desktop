@@ -359,8 +359,8 @@ impl StubBackend {
     pub fn allocate_tab_id_for_view(&self, view_id: u64) -> TabId {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let candidate = TabId(view_id);
-        let collides = state.model.tabs.iter().any(|t| t.id == candidate)
-            || state.model.unloaded_tabs.contains(&candidate);
+        let collides =
+            state.model.tabs.iter().any(|t| t.id == candidate) || state.model.unloaded_tabs.contains(&candidate);
         if collides {
             state.alloc_unloaded_tab_id()
         } else {
@@ -1830,11 +1830,7 @@ impl StubBackend {
             }
             let is_unused_pane = state.vim.last_empty_split_tab == Some(tab_id) && closed_tab.url == "about:newtab";
             let mut closed_tabs_snapshot = None;
-            if !is_private_tab
-                && !is_unused_pane
-                && !closed_tab.url.is_empty()
-                && closed_tab.url != "about:blank"
-            {
+            if !is_private_tab && !is_unused_pane && !closed_tab.url.is_empty() && closed_tab.url != "about:blank" {
                 let next_closed_id = state.model.closed_tabs.iter().map(|e| e.id.0).max().unwrap_or(100_000) + 1;
                 let entry = HistoryEntry {
                     id: HistoryEntryId(next_closed_id),
@@ -6501,9 +6497,7 @@ impl BrowserCore for StubBackend {
             command @ (Command::TabNewAt { .. }
             | Command::SpaceOpenUrl { .. }
             | Command::DndDrop { .. }
-            | Command::DndAsk { .. }) => {
-                self.handle_dnd_command(command, tab_source)
-            }
+            | Command::DndAsk { .. }) => self.handle_dnd_command(command, tab_source),
             command @ (Command::PageDialogAnswer { .. } | Command::PageDialogColor { .. }) => {
                 self.handle_page_dialog_command(command)
             }

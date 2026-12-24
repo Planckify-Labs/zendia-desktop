@@ -14,6 +14,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use zendia_browser_core::BrowserCore;
@@ -41,6 +42,9 @@ struct Live {
 pub struct TorrentAdapter {
     core: Arc<StubBackend>,
     live: Mutex<Live>,
+    start_lock: Mutex<()>,
+    feed_timer_started: AtomicBool,
+    me: Weak<Self>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -51,7 +55,7 @@ impl TorrentAdapter {
     pub fn new(core: Arc<StubBackend>) -> Arc<Self> {
         let mut allowed_dirs = BTreeSet::new();
         allowed_dirs.insert(default_user_downloads_dir());
-        let adapter = Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             core,
             live: Mutex::new(Live {
                 conn: None,
@@ -62,9 +66,38 @@ impl TorrentAdapter {
                 allowed_dirs,
                 restarts: 0,
             }),
-        });
-        Self::spawn_feed_timer(Arc::downgrade(&adapter));
-        adapter
+            start_lock: Mutex::new(()),
+            feed_timer_started: AtomicBool::new(false),
+            me: me.clone(),
+        })
+    }
+
+    /// Starts `zendia-torrent-server` on demand if not already running.
+    pub fn ensure_started(&self) -> Result<(), String> {
+        {
+            let live = lock(&self.live);
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("TorrentServer is shutting down".to_string());
+            }
+        }
+        let _guard = lock(&self.start_lock);
+        {
+            let live = lock(&self.live);
+            if live.conn.is_some() {
+                return Ok(());
+            }
+            if live.shutting_down {
+                return Err("TorrentServer is shutting down".to_string());
+            }
+        }
+        let arc = self
+            .me
+            .upgrade()
+            .ok_or_else(|| "TorrentAdapter has been dropped".to_string())?;
+        arc.start()
     }
 
     /// Spawns (or respawns) the server and configures its session; torrents are added again once it is ready.
@@ -127,6 +160,9 @@ impl TorrentAdapter {
             live.child = Some(child);
             live.started_at = Some(Instant::now());
         }
+        if !self.feed_timer_started.swap(true, Ordering::SeqCst) {
+            Self::spawn_feed_timer(Arc::downgrade(self));
+        }
         self.send_raw(TorrentCoreToServer::Configure {
             settings: self.core.torrent_settings(),
         })
@@ -135,7 +171,10 @@ impl TorrentAdapter {
 
     /// Stops the server when the window closes; the session saves what it has.
     pub fn shutdown(&self) {
-        let _ = self.send_raw(TorrentCoreToServer::Shutdown);
+        let was_running = lock(&self.live).conn.is_some();
+        if was_running {
+            let _ = self.send_raw(TorrentCoreToServer::Shutdown);
+        }
         let mut live = lock(&self.live);
         live.shutting_down = true;
         live.conn = None;
@@ -152,26 +191,35 @@ impl TorrentAdapter {
         }
     }
 
-    /// Sends a command, first widening the sandbox when an added torrent's folder is not allowed yet.
+    /// Sends a command, lazily starting `TorrentServer` on first real use and widening the sandbox when an added
+    /// torrent's folder is not allowed yet.
     pub fn send(self: &Arc<Self>, cmd: TorrentCoreToServer) -> CommandResult {
+        if matches!(
+            cmd,
+            TorrentCoreToServer::Configure { .. } | TorrentCoreToServer::Shutdown
+        ) && lock(&self.live).conn.is_none()
+        {
+            return Ok(());
+        }
         if let TorrentCoreToServer::Add { options, .. } = &cmd
             && !options.folder.is_empty()
         {
             let folder = PathBuf::from(&options.folder);
-            let covered = {
+            let (covered, running) = {
                 let mut live = lock(&self.live);
                 let covered = live.allowed_dirs.iter().any(|d| folder.starts_with(d));
                 if !covered {
                     let _ = std::fs::create_dir_all(&folder);
                     live.allowed_dirs.insert(folder);
                 }
-                covered
+                (covered, live.conn.is_some())
             };
-            if !covered {
+            if !covered && running {
                 // A restart admits the folder; the restarted session adds every torrent row, this one included.
                 return self.start().map_err(CommandError::Failed);
             }
         }
+        self.ensure_started().map_err(CommandError::Failed)?;
         self.send_raw(cmd)
     }
 

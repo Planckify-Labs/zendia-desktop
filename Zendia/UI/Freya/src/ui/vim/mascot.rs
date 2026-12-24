@@ -23,9 +23,7 @@ use crate::ui::liquid_glass::{
     field_glass_effect, paint_field_glass, use_glass_appearance,
 };
 use crate::ui::theme::{Rgba, use_theme};
-use crate::ui::vim::mascot_data::{
-    LETTER_E, LETTER_I, LETTER_L, LETTER_N, LETTER_T, LETTER_V, LETTER_W, LetterSpec,
-};
+use crate::ui::vim::mascot_data::{LETTER_E, LETTER_I, LETTER_L, LETTER_N, LETTER_T, LETTER_V, LETTER_W, LetterSpec};
 use freya::engine::prelude::{Canvas, Paint, PathBuilder, SkColor, SkPathFillType, SkPoint, SkRect};
 use freya::prelude::*;
 use skia_safe::RuntimeEffect;

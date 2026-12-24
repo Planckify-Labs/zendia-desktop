@@ -382,9 +382,10 @@ pub fn paint_icon(
             colour: style.colour,
             ..*style
         };
+        let progress_bounds = Rect::from_xywh(-size * 0.5, -size * 0.5, size * 2.0, size * 2.0);
         canvas.save();
         canvas.clip_rect(Rect::from_xywh(-size, -size, size * 3.0, split + size), None, true);
-        canvas.save_layer_alpha_f(None, style.progress_secondary);
+        canvas.save_layer_alpha_f(Some(progress_bounds), style.progress_secondary);
         paint_icon(canvas, drawing, size, &faint, fx);
         canvas.restore();
         canvas.restore();
@@ -400,8 +401,15 @@ pub fn paint_icon(
     let extra = style.extra_weight / scale;
     let colour = style.colour;
     let fx_of = |layer: &IconLayer| fx.map(|fx| fx(layer)).unwrap_or_default();
+    // Bound offscreen layers tightly to the icon's local grid (plus stroke/halo/animation margin)
+    // instead of passing `None` bounds, which otherwise allocates a full-window GPU render target
+    // for every icon on every redraw.
+    let halo_pad = style.halo.map_or(0.0, |(_, w)| w / scale);
+    let pad = (extra + halo_pad + drawing.gap + 4.0).max(4.0);
+    let layer_bounds = Rect::from_xywh(-pad, -pad, drawing.grid + pad * 2.0, drawing.grid + pad * 2.0);
+    let layer_rec = skia_safe::canvas::SaveLayerRec::default().bounds(&layer_bounds);
     if style.secondary_only {
-        canvas.save_layer(&Default::default());
+        canvas.save_layer(&layer_rec);
         for layer in drawing.layers.iter().filter(|layer| layer.role == LayerRole::Secondary) {
             draw_layer(
                 canvas,
@@ -421,7 +429,7 @@ pub fn paint_icon(
     if let Some((halo, width)) = style.halo {
         // The silhouette, widened, under the icon: every area and line, not what is cut out of them.
         let grow = width / scale;
-        canvas.save_layer(&Default::default());
+        canvas.save_layer(&layer_rec);
         for layer in &drawing.layers {
             if matches!(layer.role, LayerRole::Cut | LayerRole::Hole) {
                 continue;
@@ -442,7 +450,16 @@ pub fn paint_icon(
     let duotone = style.duotone.filter(|_| drawing.has_secondary());
     match duotone {
         None => {
-            canvas.save_layer(&Default::default());
+            // Simple mono icons with no DstOut cutouts and no translucent multi-layer overlap can
+            // draw directly onto the canvas without allocating any offscreen GPU layer.
+            let needs_layer = drawing
+                .layers
+                .iter()
+                .any(|l| matches!(l.role, LayerRole::Front | LayerRole::Cut | LayerRole::Hole))
+                || (colour.a < 1.0 && drawing.layers.len() > 1);
+            if needs_layer {
+                canvas.save_layer(&layer_rec);
+            }
             for layer in &drawing.layers {
                 let layer_fx = fx_of(layer);
                 match layer.role {
@@ -483,13 +500,15 @@ pub fn paint_icon(
                     }
                 }
             }
-            canvas.restore();
+            if needs_layer {
+                canvas.restore();
+            }
         }
         Some(secondary) => {
             if !style.hide_secondary {
                 // The faint pass: secondary areas in one layer, so overlaps don't add up, with what is in front of
                 // them, and what is cut out of them, taken away.
-                canvas.save_layer_alpha_f(None, secondary.clamp(0.0, 1.0));
+                canvas.save_layer_alpha_f(Some(layer_bounds), secondary.clamp(0.0, 1.0));
                 for layer in &drawing.layers {
                     let layer_fx = fx_of(layer);
                     match layer.role {
@@ -522,7 +541,20 @@ pub fn paint_icon(
                 canvas.restore();
             }
             // The full pass: the main layer, which reads on its own.
-            canvas.save_layer(&Default::default());
+            let primary_needs_layer = drawing
+                .layers
+                .iter()
+                .any(|l| matches!(l.role, LayerRole::Front | LayerRole::Hole))
+                || (colour.a < 1.0
+                    && drawing
+                        .layers
+                        .iter()
+                        .filter(|l| matches!(l.role, LayerRole::Primary | LayerRole::Cut))
+                        .count()
+                        > 1);
+            if primary_needs_layer {
+                canvas.save_layer(&layer_rec);
+            }
             for layer in &drawing.layers {
                 let layer_fx = fx_of(layer);
                 match layer.role {
@@ -564,7 +596,9 @@ pub fn paint_icon(
                     LayerRole::Secondary => {}
                 }
             }
-            canvas.restore();
+            if primary_needs_layer {
+                canvas.restore();
+            }
         }
     }
     canvas.restore_to_count(count);

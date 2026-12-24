@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io;
-use zendia_service::IpcStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -27,7 +26,7 @@ use webext::bus::ContextInfo;
 use webext::content_scripts::{self, Target, matching_content_scripts};
 use webext::dispatch::{Dispatcher, InstallOptions};
 use webext::host::{ApiCall, ApiError, ContextKind, ErrorKind, ExtensionHost, Reply};
-use webext::loader::{Files, load_extension};
+use webext::loader::{Files, load_extension_for_locale};
 use webext::manifest::Severity;
 use webext::package::Package;
 use webext::permissions::PermissionRequest;
@@ -37,6 +36,7 @@ use webext::store::{
     preview_manifest, store_for_url,
 };
 use zendia_sandbox::{SandboxOutcome, SandboxProfile, enter_sandbox};
+use zendia_service::IpcStream;
 use zendia_service::{Frame, FrameKind, read_frame, write_frame};
 
 /// Wire protocol version spoken between the UI process and `ExtensionServer`.
@@ -501,6 +501,7 @@ struct ServerState {
     last_idle_intervals: Vec<u64>,
     last_cookie_interest: bool,
     startup_network_ready_sent: bool,
+    icon_cache: RefCell<HashMap<(String, String), Value>>,
 }
 
 impl ServerState {
@@ -543,6 +544,7 @@ impl ServerState {
             last_idle_intervals: Vec::new(),
             last_cookie_interest: false,
             startup_network_ready_sent: false,
+            icon_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -893,15 +895,24 @@ impl ServerState {
             let _ = self.dispatcher.host_event("bookmarksState", bookmarks);
         }
 
-        // 1. Load kept store packages from disk.
+        // 1. Stream kept store packages from disk one at a time, backing each lazily by its on-disk archive.
         let mut kept_ids = Vec::new();
         let kept_entries = self
             .store
             .as_ref()
-            .map(StoreState::read_kept_packages)
+            .map(|store| {
+                store
+                    .read_index()
+                    .into_iter()
+                    .map(|entry| {
+                        let path = store.package_path(&entry);
+                        (entry, path)
+                    })
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
-        for (entry, bytes) in kept_entries {
-            match self.install_package_internal(bytes, "", "auto") {
+        for (entry, path) in kept_entries {
+            match self.install_package_file_internal(&path, "", "auto") {
                 Ok(id) => {
                     if let Some(store) = self.store.as_mut() {
                         store.kept.push(entry);
@@ -919,10 +930,7 @@ impl ServerState {
             let result = if path.is_dir() {
                 self.install_directory_internal(path, "", "auto")
             } else {
-                match std::fs::read(path) {
-                    Ok(bytes) => self.install_package_internal(bytes, "", "auto"),
-                    Err(error) => Err(format!("cannot read {}: {error}", path.display())),
-                }
+                self.install_package_file_internal(path, "", "auto")
             };
             match result {
                 Ok(id) => {
@@ -944,6 +952,8 @@ impl ServerState {
                 self.start_background_page(&id, StartReason::Startup);
             }
         }
+        // Release transient startup parsing/decompression arenas back to the OS.
+        release_unused_heap();
 
         self.push_network_interest();
         self.push_watch_interest();
@@ -962,9 +972,10 @@ impl ServerState {
                 .info_for(id)
                 .and_then(|info| info.get("permissions").and_then(Value::as_array).cloned())
                 .is_some_and(|perms| {
-                    perms.iter().filter_map(Value::as_str).any(|p| {
-                        matches!(p, "webRequest" | "webRequestBlocking" | "webNavigation")
-                    })
+                    perms
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .any(|p| matches!(p, "webRequest" | "webRequestBlocking" | "webNavigation"))
                 })
         })
     }
@@ -1307,10 +1318,7 @@ impl ServerState {
         if entry.is_store || self.disabled_ids.contains(&entry.extension_id) {
             return None;
         }
-        let args = serde_json::from_str::<Value>(args_json)
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+        let args = parse_json_array(args_json);
         let call = ApiCall {
             extension_id: entry.extension_id,
             function: name.to_string(),
@@ -1367,10 +1375,7 @@ impl ServerState {
             return;
         }
 
-        let args = serde_json::from_str::<Value>(args_json)
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+        let args = parse_json_array(args_json);
         let call = ApiCall {
             extension_id: entry.extension_id,
             function: name.to_string(),
@@ -1410,10 +1415,7 @@ impl ServerState {
     }
 
     fn handle_store_api_call(&mut self, context_id: u64, request_id: u64, store: &str, name: &str, args_json: &str) {
-        let args = serde_json::from_str::<Value>(args_json)
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+        let args = parse_json_array(args_json);
         let str_arg = |idx: usize| -> String { args.get(idx).and_then(Value::as_str).unwrap_or("").to_string() };
 
         if store == "chrome" && name.starts_with("cws.") {
@@ -1867,24 +1869,14 @@ impl ServerState {
         keep: bool,
     ) -> Result<Value, String> {
         let was_installed = false;
-        let id = self.install_package_internal(bytes.clone(), id_override, base_url)?;
-        if keep && let Some(store) = self.store.as_mut() {
-            let store_kind = if self
-                .dispatcher
-                .info_for(&id)
-                .and_then(|v| {
-                    v.get("baseUrl")
-                        .and_then(Value::as_str)
-                        .map(|u| u.starts_with("moz-extension://"))
-                })
-                .unwrap_or(false)
-            {
-                "firefox"
-            } else {
-                "chrome"
-            };
-            let _ = store.save_kept_package(&id, store_kind, &bytes);
-        }
+        let locale = self.shared.borrow().locale.clone();
+        let id = if keep && let Some(store) = self.store.as_mut() {
+            install_package_and_keep(&self.dispatcher, bytes, &locale, id_override, base_url, store)?
+        } else {
+            self.install_package_internal(bytes, id_override, base_url)?
+        };
+        self.apply_default_unpinned_if_new(&id);
+        self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != &id);
         self.disabled_ids.remove(&id);
         self.stop_background_page(&id);
         self.start_background_page(
@@ -1898,6 +1890,7 @@ impl ServerState {
         self.push_network_interest();
         self.push_watch_interest();
         self.push_ui_state();
+        release_unused_heap();
         Ok(self
             .dispatcher
             .management_info(&id)
@@ -1954,7 +1947,22 @@ impl ServerState {
         id_override: &str,
         base_url: &str,
     ) -> Result<String, String> {
-        let id = install_package_into_dispatcher(&self.dispatcher, bytes, id_override, base_url)?;
+        let locale = self.shared.borrow().locale.clone();
+        let id = install_package_into_dispatcher(&self.dispatcher, bytes, &locale, id_override, base_url)?;
+        self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != &id);
+        self.apply_default_unpinned_if_new(&id);
+        Ok(id)
+    }
+
+    fn install_package_file_internal(
+        &mut self,
+        path: &Path,
+        id_override: &str,
+        base_url: &str,
+    ) -> Result<String, String> {
+        let locale = self.shared.borrow().locale.clone();
+        let id = install_package_file_into_dispatcher(&self.dispatcher, path, &locale, id_override, base_url)?;
+        self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != &id);
         self.apply_default_unpinned_if_new(&id);
         Ok(id)
     }
@@ -1963,7 +1971,7 @@ impl ServerState {
         let canonical = std::fs::canonicalize(path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| path.to_string_lossy().into_owned());
-        let files = Files::from_dir(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
+        let files = Files::from_dir_lazy(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
         self.install_files_with_zendia_defaults(files, None, id_override, base_url, Some(&canonical))
     }
 
@@ -1975,7 +1983,17 @@ impl ServerState {
         base_url: &str,
         derive_id_from: Option<&str>,
     ) -> Result<String, String> {
-        let id = install_files_into_dispatcher(&self.dispatcher, files, crx_id, id_override, base_url, derive_id_from)?;
+        let locale = self.shared.borrow().locale.clone();
+        let id = install_files_into_dispatcher(
+            &self.dispatcher,
+            files,
+            crx_id,
+            &locale,
+            id_override,
+            base_url,
+            derive_id_from,
+        )?;
+        self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != &id);
         self.apply_default_unpinned_if_new(&id);
         Ok(id)
     }
@@ -2095,9 +2113,10 @@ impl ServerState {
         self.dispatcher.uninstall(id);
         self.disabled_ids.remove(id);
         self.loaded_cli_ids.remove(id);
+        self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != id);
         if let Some(store) = self.store.as_mut() {
             // Re-sync kept list from disk in case a store install updated it in a callback.
-            store.kept = store.read_kept_packages().into_iter().map(|(k, _)| k).collect();
+            store.kept = store.read_index();
             store.remove_kept_package(id);
         }
         if let Some(storage) = self.shared.borrow().storage.as_ref() {
@@ -2122,6 +2141,7 @@ impl ServerState {
         self.push_network_interest();
         self.push_watch_interest();
         self.push_ui_state();
+        release_unused_heap();
         true
     }
 
@@ -2306,17 +2326,23 @@ impl ServerState {
             let paths = obj.get("paths").and_then(Value::as_array)?;
             let chosen = pick_best(paths, desired_px)?;
             let path = chosen.get("path").and_then(Value::as_str)?;
+            let cache_key = (ext_id.to_string(), path.to_string());
+            if let Some(cached) = self.icon_cache.borrow().get(&cache_key) {
+                return Some(cached.clone());
+            }
             let bytes = self
                 .dispatcher
-                .with_extension(ext_id, |e| e.files.get(path).map(<[u8]>::to_vec))
+                .with_extension(ext_id, |e| e.files.read_bytes(path).map(|b| b.into_owned()))
                 .flatten()?;
             let mime = mime_for_icon_path(path, &bytes);
             let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            return Some(json!({
+            let payload = json!({
                 "kind": "encoded",
                 "mime": mime,
                 "data": encoded,
-            }));
+            });
+            self.icon_cache.borrow_mut().insert(cache_key, payload.clone());
+            return Some(payload);
         }
 
         if kind == "pixels" {
@@ -2432,10 +2458,10 @@ fn activate_installed(
     s.network_interest_dirty = true;
 }
 
-fn keep_package(packages_dir: &Path, installed_id: &str, store: &str, bytes: &[u8]) {
+fn keep_package(packages_dir: &Path, installed_id: &str, store: &str, bytes: &[u8]) -> Option<PathBuf> {
     let mut kept = StoreState::new(packages_dir.to_path_buf());
-    kept.kept = kept.read_kept_packages().into_iter().map(|(k, _)| k).collect();
-    let _ = kept.save_kept_package(installed_id, store, bytes);
+    kept.kept = kept.read_index();
+    kept.save_kept_package_path(installed_id, store, bytes).ok()
 }
 
 /// A readable name for the card while an addons.mozilla.org package downloads, from its file name
@@ -2525,10 +2551,11 @@ impl CwsDownload {
 
         shared.borrow_mut().install_stage(install_id, Stage::Installing);
         let was_installed = self.dispatcher.management_info(&self.extension_id).is_some();
-        match install_package_into_dispatcher(&self.dispatcher, bytes.clone(), "", "auto") {
+        let locale = shared.borrow().locale.clone();
+        match install_store_package_into_dispatcher(&self.dispatcher, &self.packages_dir, "chrome", bytes, &locale) {
             Ok(installed_id) => {
-                keep_package(&self.packages_dir, &installed_id, "chrome", &bytes);
                 activate_installed(&shared, &self.dispatcher, &installed_id, was_installed);
+                release_unused_heap();
                 let info = self.dispatcher.management_info(&installed_id);
                 let mut s = shared.borrow_mut();
                 if let Some(info) = info {
@@ -2724,10 +2751,11 @@ impl AmoDownload {
                 ),
             );
         }
-        match install_package_into_dispatcher(&self.dispatcher, bytes.clone(), "", "auto") {
+        let locale = shared.borrow().locale.clone();
+        match install_store_package_into_dispatcher(&self.dispatcher, &self.packages_dir, "firefox", bytes, &locale) {
             Ok(installed_id) => {
-                keep_package(&self.packages_dir, &installed_id, "firefox", &bytes);
                 activate_installed(&shared, &self.dispatcher, &installed_id, is_update);
+                release_unused_heap();
                 let mut s = shared.borrow_mut();
                 s.send_to_page_context(
                     self.context_id,
@@ -2768,9 +2796,201 @@ impl AmoDownload {
     }
 }
 
+fn parse_json_array(json_text: &str) -> Vec<Value> {
+    match serde_json::from_str::<Value>(json_text) {
+        Ok(Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
+/// Returns unused allocator arenas back to the OS after large startup/install parsing spikes.
+fn release_unused_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: `malloc_trim(0)` is thread-safe in glibc and only releases free heap pages to the OS.
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        unsafe extern "C" {
+            fn _heapmin() -> i32;
+        }
+        // SAFETY: `_heapmin()` releases unused committed CRT heap pages back to Windows.
+        unsafe {
+            let _ = _heapmin();
+        }
+    }
+}
+
+fn install_package_file_into_dispatcher(
+    dispatcher: &Dispatcher,
+    path: &Path,
+    locale: &str,
+    id_override: &str,
+    base_url: &str,
+) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let seed: String = webext::encoding::sha256(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let pkg = Package::open(bytes).map_err(|e| e.to_string())?;
+    let files = Files::from_package_file(path.to_path_buf(), &pkg).map_err(|e| e.to_string())?;
+    let crx_id = pkg.crx_header().and_then(|c| c.extension_id());
+    let signed_id = pkg.mozilla_signed_id();
+    drop(pkg);
+    let effective_override = if id_override.is_empty() && crx_id.is_none() {
+        signed_id.as_deref().unwrap_or("")
+    } else {
+        id_override
+    };
+    install_files_into_dispatcher(
+        dispatcher,
+        files,
+        crx_id.as_deref(),
+        locale,
+        effective_override,
+        base_url,
+        Some(&seed),
+    )
+}
+
+fn install_package_and_keep(
+    dispatcher: &Dispatcher,
+    bytes: Vec<u8>,
+    locale: &str,
+    id_override: &str,
+    base_url: &str,
+    store: &mut StoreState,
+) -> Result<String, String> {
+    let seed: String = webext::encoding::sha256(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let raw_for_save = bytes.clone();
+    let pkg = Package::open(bytes).map_err(|e| e.to_string())?;
+    let crx_id = pkg.crx_header().and_then(|c| c.extension_id());
+    let signed_id = pkg.mozilla_signed_id();
+    let effective_override = if id_override.is_empty() && crx_id.is_none() {
+        signed_id.as_deref().unwrap_or("")
+    } else {
+        id_override
+    };
+    let manifest_text = pkg
+        .read_text("manifest.json")
+        .ok_or_else(|| "manifest.json: the package has no manifest.json".to_string())?;
+    let parsed_manifest = webext::manifest::parse_manifest(&manifest_text);
+    let manifest = parsed_manifest
+        .manifest
+        .ok_or_else(|| "manifest.json: invalid manifest".to_string())?;
+    let preview_id = if !effective_override.is_empty() {
+        effective_override.to_string()
+    } else if !manifest.key.is_empty()
+        && let Some(der) = webext::encoding::base64_decode(&manifest.key)
+    {
+        webext::encoding::chrome_extension_id_from_public_key(&der)
+    } else if let Some(crx) = &crx_id {
+        crx.clone()
+    } else if !manifest.gecko_id.is_empty() {
+        manifest.gecko_id.clone()
+    } else {
+        webext::encoding::chrome_extension_id_from_public_key(seed.as_bytes())
+    };
+    let resolved_base = if base_url.is_empty() || base_url == "auto" {
+        webext::serve::default_base_url(&preview_id, &manifest)
+    } else {
+        base_url.to_string()
+    };
+    let store_kind = if resolved_base.starts_with("moz-extension://") {
+        "firefox"
+    } else {
+        "chrome"
+    };
+    let files = if let Ok(saved_path) = store.save_kept_package_path(&preview_id, store_kind, &raw_for_save) {
+        Files::from_package_file(saved_path, &pkg).map_err(|e| e.to_string())?
+    } else {
+        Files::from_package(&pkg).map_err(|e| e.to_string())?
+    };
+    drop(pkg);
+    drop(raw_for_save);
+    install_files_into_dispatcher(
+        dispatcher,
+        files,
+        crx_id.as_deref(),
+        locale,
+        effective_override,
+        base_url,
+        Some(&seed),
+    )
+}
+
+fn install_store_package_into_dispatcher(
+    dispatcher: &Dispatcher,
+    packages_dir: &Path,
+    store_kind: &str,
+    bytes: Vec<u8>,
+    locale: &str,
+) -> Result<String, String> {
+    let seed: String = webext::encoding::sha256(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let raw_for_save = bytes.clone();
+    let pkg = Package::open(bytes).map_err(|e| e.to_string())?;
+    let crx_id = pkg.crx_header().and_then(|c| c.extension_id());
+    let signed_id = pkg.mozilla_signed_id();
+    let effective_override = if crx_id.is_none() {
+        signed_id.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    let manifest_text = pkg
+        .read_text("manifest.json")
+        .ok_or_else(|| "manifest.json: the package has no manifest.json".to_string())?;
+    let parsed_manifest = webext::manifest::parse_manifest(&manifest_text);
+    let manifest = parsed_manifest
+        .manifest
+        .ok_or_else(|| "manifest.json: invalid manifest".to_string())?;
+    let preview_id = if !effective_override.is_empty() {
+        effective_override.to_string()
+    } else if !manifest.key.is_empty()
+        && let Some(der) = webext::encoding::base64_decode(&manifest.key)
+    {
+        webext::encoding::chrome_extension_id_from_public_key(&der)
+    } else if let Some(crx) = &crx_id {
+        crx.clone()
+    } else if !manifest.gecko_id.is_empty() {
+        manifest.gecko_id.clone()
+    } else {
+        webext::encoding::chrome_extension_id_from_public_key(seed.as_bytes())
+    };
+    let files = if let Some(saved_path) = keep_package(packages_dir, &preview_id, store_kind, &raw_for_save) {
+        Files::from_package_file(saved_path, &pkg).map_err(|e| e.to_string())?
+    } else {
+        Files::from_package(&pkg).map_err(|e| e.to_string())?
+    };
+    drop(pkg);
+    drop(raw_for_save);
+    install_files_into_dispatcher(
+        dispatcher,
+        files,
+        crx_id.as_deref(),
+        locale,
+        effective_override,
+        "auto",
+        Some(&seed),
+    )
+}
+
 fn install_package_into_dispatcher(
     dispatcher: &Dispatcher,
     bytes: Vec<u8>,
+    locale: &str,
     id_override: &str,
     base_url: &str,
 ) -> Result<String, String> {
@@ -2791,6 +3011,7 @@ fn install_package_into_dispatcher(
         dispatcher,
         files,
         crx_id.as_deref(),
+        locale,
         effective_override,
         base_url,
         Some(&seed),
@@ -2801,11 +3022,12 @@ fn install_files_into_dispatcher(
     dispatcher: &Dispatcher,
     files: Files,
     crx_id: Option<&str>,
+    locale: &str,
     id_override: &str,
     base_url: &str,
     derive_id_from: Option<&str>,
 ) -> Result<String, String> {
-    let ext = load_extension(&files, crx_id).map_err(|diags| {
+    let ext = load_extension_for_locale(&files, crx_id, locale).map_err(|diags| {
         diags
             .iter()
             .filter(|d| d.severity == Severity::Error)
@@ -2892,11 +3114,21 @@ pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()
     let mut state = ServerState::new(ui_stream, hub_writer);
 
     loop {
-        let wait_duration = state
+        let alarm_wait = state
             .shared
             .borrow()
             .next_alarm_at_ms
             .map(|at| Duration::from_millis((at - now_ms()).max(0) as u64));
+        let storage_wait = state
+            .shared
+            .borrow()
+            .storage
+            .as_ref()
+            .and_then(ExtensionStorage::next_flush_delay);
+        let wait_duration = match (alarm_wait, storage_wait) {
+            (Some(a), Some(s)) => Some(a.min(s)),
+            (a, s) => a.or(s),
+        };
 
         let msg = match wait_duration {
             Some(dur) => match rx.recv_timeout(dur) {
@@ -2916,7 +3148,20 @@ pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()
                 Inbox::UiDisconnected => break,
                 Inbox::Hub(frame) => state.handle_hub_frame(frame),
                 Inbox::HubDisconnected => {
-                    state.shared.borrow_mut().hub_writer = None;
+                    let (hub_calls, downloads): (Vec<Reply>, Vec<DownloadCallback>) = {
+                        let mut shared = state.shared.borrow_mut();
+                        shared.hub_writer = None;
+                        (
+                            shared.pending_hub_calls.drain().map(|(_, r)| r).collect(),
+                            shared.pending_downloads.drain().map(|(_, cb)| cb).collect(),
+                        )
+                    };
+                    for reply in hub_calls {
+                        reply(Err(ApiError::new(ErrorKind::Runtime, "Browser engine disconnected.")));
+                    }
+                    for cb in downloads {
+                        cb(Err("Browser engine disconnected.".to_string()));
+                    }
                 }
             }
         }
@@ -2928,7 +3173,15 @@ pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()
             state.dispatcher.tick();
         }
 
+        if let Some(storage) = state.shared.borrow().storage.as_ref() {
+            storage.flush_due();
+        }
+
         state.flush_side_effects();
+    }
+
+    if let Some(storage) = state.shared.borrow().storage.as_ref() {
+        storage.flush_all();
     }
 
     Ok(())

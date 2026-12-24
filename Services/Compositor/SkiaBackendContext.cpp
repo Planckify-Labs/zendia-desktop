@@ -50,7 +50,7 @@ constexpr bool AllocatedWithSystemAllocator<skgpu::VulkanExtensions> = true;
 
 namespace Gfx {
 
-static constexpr size_t skia_resource_cache_limit = 96 * MiB;
+static constexpr size_t skia_resource_cache_limit = 64 * MiB;
 static constexpr auto skia_deferred_cleanup_interval = AK::Duration::from_seconds(1);
 static constexpr auto skia_aggressive_cleanup_interval = AK::Duration::from_seconds(2);
 #ifdef AK_OS_MACOS

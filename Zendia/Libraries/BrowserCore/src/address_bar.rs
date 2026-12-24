@@ -672,6 +672,53 @@ pub fn fuzzy_score(target: &str, query: &str) -> i32 {
     if target_trim.is_empty() || query_trim.is_empty() {
         return 0;
     }
+    if target_trim.is_ascii() && query_trim.is_ascii() {
+        let target_bytes = target_trim.as_bytes();
+        let query_bytes = query_trim.as_bytes();
+        if query_bytes.len() > target_bytes.len() {
+            return 0;
+        }
+        if target_bytes.len() == query_bytes.len() && target_bytes.eq_ignore_ascii_case(query_bytes) {
+            return EXACT_MATCH_SCORE;
+        }
+        if target_bytes[..query_bytes.len()].eq_ignore_ascii_case(query_bytes) {
+            return PREFIX_MATCH_SCORE + query_bytes.len() as i32;
+        }
+
+        let mut score: i32 = 0;
+        let mut query_idx = 0usize;
+        let mut last_match: Option<usize> = None;
+        let mut consecutive = 0i32;
+
+        for (target_idx, &b) in target_bytes.iter().enumerate() {
+            if query_idx < query_bytes.len() && b.to_ascii_lowercase() == query_bytes[query_idx].to_ascii_lowercase() {
+                let mut bonus = 10;
+                if target_idx == 0 || matches!(target_bytes[target_idx - 1], b' ' | b'-' | b'_' | b'.' | b'/' | b':') {
+                    bonus += 15;
+                }
+                if last_match.is_some_and(|prev| prev + 1 == target_idx) {
+                    consecutive += 1;
+                    bonus += 20 * consecutive;
+                } else {
+                    consecutive = 0;
+                }
+                if let Some(prev) = last_match {
+                    let distance = (target_idx - prev) as i32;
+                    bonus -= (distance - 1).min(10);
+                }
+                score += bonus;
+                last_match = Some(target_idx);
+                query_idx += 1;
+            }
+        }
+
+        return if query_idx == query_bytes.len() {
+            score.max(1)
+        } else {
+            0
+        };
+    }
+
     let target_chars: Vec<char> = target_trim.to_lowercase().chars().collect();
     let query_chars: Vec<char> = query_trim.to_lowercase().chars().collect();
     if query_chars.len() > target_chars.len() {
@@ -779,13 +826,12 @@ pub fn shortcut_for_command_with_args(
         }
         let binding_args = binding.invocation.args_as_pairs();
         let rank = shortcut_display_rank(&binding.keys);
-        let display = binding.keys.display_human();
         if binding_args == args || (args.is_empty() && binding_args.is_empty()) {
             if best_exact.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
-                best_exact = Some((rank, display));
+                best_exact = Some((rank, binding.keys.display_human()));
             }
         } else if args.is_empty() && best_fallback.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
-            best_fallback = Some((rank, display));
+            best_fallback = Some((rank, binding.keys.display_human()));
         }
     }
     best_exact.or(best_fallback).map(|(_, display)| display)
@@ -2168,49 +2214,172 @@ pub fn query_palette(
     query: &str,
     key_table: Option<&KeyTable>,
 ) -> Vec<ResolvedPaletteItem> {
-    let mut items = Vec::new();
-    let mut covered_commands: HashSet<String> = HashSet::new();
+    let trimmed = query.trim();
+    let score_fields = |title: &str, command: &str, detail: Option<&str>| -> i32 {
+        let title_score = fuzzy_score(title, trimmed);
+        let cmd_score = fuzzy_score(command, trimmed) / 2;
+        let detail_score = detail.map(|d| fuzzy_score(d, trimmed) / 3).unwrap_or(0);
+        title_score.max(cmd_score).max(detail_score)
+    };
 
-    // 1. Contributed palette entries (Zen global actions, extension palette contributions) in curated order.
-    covered_commands.insert("tab.toggle_pin".to_string());
-    covered_commands.insert("tab.toggle_essential".to_string());
+    let mut covered_commands: HashSet<&str> = HashSet::with_capacity(model.contributions.palette_entries.len() + 2);
+    covered_commands.insert("tab.toggle_pin");
+    covered_commands.insert("tab.toggle_essential");
+
+    if trimmed.is_empty() {
+        let mut items = Vec::with_capacity(model.contributions.palette_entries.len() + commands.len());
+
+        // 1. Contributed palette entries (Zen global actions, extension palette contributions) in curated order.
+        for entry in &model.contributions.palette_entries {
+            if entry.command_args.is_empty() {
+                covered_commands.insert(entry.command.as_str());
+            }
+            if !is_palette_entry_available(model, entry) {
+                continue;
+            }
+            let shortcut_hint = key_table
+                .and_then(|table| shortcut_for_command_with_args(table, &entry.command, &entry.command_args))
+                .or_else(|| entry.shortcut_hint.clone());
+            items.push(ResolvedPaletteItem {
+                id: entry.id.as_str().to_string(),
+                title: entry.title.clone(),
+                detail: entry.detail.clone(),
+                category: entry.category.clone(),
+                icon: entry.icon.clone(),
+                command: entry.command.clone(),
+                command_args: entry.command_args.clone(),
+                shortcut_hint,
+                badge_text: None,
+                badge_accent: None,
+                score: 0,
+            });
+        }
+
+        // 1b. Dynamic workspace-switch and extension actions.
+        items.extend(dynamic_space_and_extension_actions(model));
+
+        // 2. Remaining registered commands from the registry so every zero-arg/defaultable command is reachable.
+        for desc in commands {
+            if covered_commands.contains(desc.name.as_str()) {
+                continue;
+            }
+            let has_required_arg = desc.arguments.iter().any(|arg| arg.required);
+            if has_required_arg {
+                continue;
+            }
+            let shortcut_hint = key_table.and_then(|table| shortcut_for_command_with_args(table, &desc.name, &[]));
+            let category = desc
+                .name
+                .split('.')
+                .next()
+                .map(|c| {
+                    let mut chars = c.chars();
+                    match chars.next() {
+                        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                        None => "Command".to_string(),
+                    }
+                })
+                .unwrap_or_else(|| "Command".to_string());
+            items.push(ResolvedPaletteItem {
+                id: format!("cmd:{}", desc.name),
+                title: desc.title.clone(),
+                detail: Some(desc.description.clone()),
+                category,
+                icon: Some(default_icon_for_command(&desc.name).to_string()),
+                command: desc.name.clone(),
+                command_args: Vec::new(),
+                shortcut_hint,
+                badge_text: None,
+                badge_accent: None,
+                score: 0,
+            });
+        }
+        return items;
+    }
+
+    let mut filtered: Vec<(i32, usize, ResolvedPaletteItem)> = Vec::new();
+    let mut seq = 0usize;
+
+    // Asked for by name, it is what Enter does.
+    let asked_id = if let Some(asked) = asked_profile_action(model, trimmed, true) {
+        let id = asked.id.clone();
+        filtered.push((i32::MAX, 0, asked));
+        Some(id)
+    } else {
+        None
+    };
+
+    // 1. Score contributed palette entries before resolving shortcuts or cloning strings.
     for entry in &model.contributions.palette_entries {
         if entry.command_args.is_empty() {
-            covered_commands.insert(entry.command.clone());
+            covered_commands.insert(entry.command.as_str());
         }
         if !is_palette_entry_available(model, entry) {
+            continue;
+        }
+        let idx = seq;
+        seq += 1;
+        if asked_id.as_deref() == Some(entry.id.as_str()) {
+            continue;
+        }
+        let best = score_fields(&entry.title, &entry.command, entry.detail.as_deref());
+        if best <= PALETTE_MIN_SCORE {
             continue;
         }
         let shortcut_hint = key_table
             .and_then(|table| shortcut_for_command_with_args(table, &entry.command, &entry.command_args))
             .or_else(|| entry.shortcut_hint.clone());
-        items.push(ResolvedPaletteItem {
-            id: entry.id.as_str().to_string(),
-            title: entry.title.clone(),
-            detail: entry.detail.clone(),
-            category: entry.category.clone(),
-            icon: entry.icon.clone(),
-            command: entry.command.clone(),
-            command_args: entry.command_args.clone(),
-            shortcut_hint,
-            badge_text: None,
-            badge_accent: None,
-            score: 0,
-        });
+        filtered.push((
+            best,
+            idx,
+            ResolvedPaletteItem {
+                id: entry.id.as_str().to_string(),
+                title: entry.title.clone(),
+                detail: entry.detail.clone(),
+                category: entry.category.clone(),
+                icon: entry.icon.clone(),
+                command: entry.command.clone(),
+                command_args: entry.command_args.clone(),
+                shortcut_hint,
+                badge_text: None,
+                badge_accent: None,
+                score: best,
+            },
+        ));
     }
 
     // 1b. Dynamic workspace-switch and extension actions.
-    items.extend(dynamic_space_and_extension_actions(model));
-
-    // 2. Remaining registered commands from the registry so every zero-arg/defaultable command is reachable.
-    for desc in commands {
-        if covered_commands.contains(&desc.name) {
+    for mut item in dynamic_space_and_extension_actions(model) {
+        let idx = seq;
+        seq += 1;
+        if asked_id.as_deref() == Some(item.id.as_str()) {
             continue;
         }
-        // Skip commands that require caller-specific IDs/text (like `tab.rename` or `page.replace_misspelling`)
-        // unless no curated entry covers them and all arguments are optional.
+        let best = score_fields(&item.title, &item.command, item.detail.as_deref());
+        if best > PALETTE_MIN_SCORE {
+            item.score = best;
+            filtered.push((best, idx, item));
+        }
+    }
+
+    // 2. Score remaining registered commands before resolving shortcuts or allocating strings.
+    for desc in commands {
+        if covered_commands.contains(desc.name.as_str()) {
+            continue;
+        }
         let has_required_arg = desc.arguments.iter().any(|arg| arg.required);
         if has_required_arg {
+            continue;
+        }
+        let idx = seq;
+        seq += 1;
+        if let Some(asked) = asked_id.as_deref()
+            && asked.strip_prefix("cmd:") == Some(desc.name.as_str())
+        {
+            continue;
+        }
+        let best = score_fields(&desc.title, &desc.name, Some(desc.description.as_str()));
+        if best <= PALETTE_MIN_SCORE {
             continue;
         }
         let shortcut_hint = key_table.and_then(|table| shortcut_for_command_with_args(table, &desc.name, &[]));
@@ -2226,42 +2395,23 @@ pub fn query_palette(
                 }
             })
             .unwrap_or_else(|| "Command".to_string());
-        items.push(ResolvedPaletteItem {
-            id: format!("cmd:{}", desc.name),
-            title: desc.title.clone(),
-            detail: Some(desc.description.clone()),
-            category,
-            icon: Some(default_icon_for_command(&desc.name).to_string()),
-            command: desc.name.clone(),
-            command_args: Vec::new(),
-            shortcut_hint,
-            badge_text: None,
-            badge_accent: None,
-            score: 0,
-        });
-    }
-
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return items;
-    }
-
-    let mut filtered = Vec::new();
-    // Asked for by name, it is what Enter does.
-    let asked = asked_profile_action(model, trimmed, true);
-    if let Some(asked) = asked {
-        items.retain(|item| item.id != asked.id);
-        filtered.push((i32::MAX, 0, asked));
-    }
-    for (idx, mut item) in items.into_iter().enumerate() {
-        let title_score = fuzzy_score(&item.title, trimmed);
-        let cmd_score = fuzzy_score(&item.command, trimmed) / 2;
-        let detail_score = item.detail.as_deref().map(|d| fuzzy_score(d, trimmed) / 3).unwrap_or(0);
-        let best = title_score.max(cmd_score).max(detail_score);
-        if best > PALETTE_MIN_SCORE {
-            item.score = best;
-            filtered.push((best, idx, item));
-        }
+        filtered.push((
+            best,
+            idx,
+            ResolvedPaletteItem {
+                id: format!("cmd:{}", desc.name),
+                title: desc.title.clone(),
+                detail: Some(desc.description.clone()),
+                category,
+                icon: Some(default_icon_for_command(&desc.name).to_string()),
+                command: desc.name.clone(),
+                command_args: Vec::new(),
+                shortcut_hint,
+                badge_text: None,
+                badge_accent: None,
+                score: best,
+            },
+        ));
     }
 
     filtered.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));

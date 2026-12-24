@@ -797,7 +797,10 @@ fn live_ublock_origin_popup_and_block_element() {
     hub_conn
         .post(server::ViewSetViewport {
             view_id: dash_vid,
-            size: Web_DevicePixelSize { width: 1024, height: 768 },
+            size: Web_DevicePixelSize {
+                width: 1024,
+                height: 768,
+            },
             device_pixel_ratio: 1.0,
         })
         .unwrap();

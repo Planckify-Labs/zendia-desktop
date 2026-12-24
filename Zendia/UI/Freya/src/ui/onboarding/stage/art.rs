@@ -11,7 +11,7 @@
 //! in the glass. So each picture is laid out as an atlas of its own levels, and the shader reads two and mixes them.
 
 use std::io::Cursor;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 
 use skia_safe::{AlphaType, ColorType, Data, ISize, Image, ImageInfo, images};
 
@@ -47,10 +47,22 @@ pub struct Art {
 
 pub const OUTLINE_WIDTH: usize = 4096;
 
-/// The pictures, read once. Blocks for as long as that takes the first time: ask off the UI thread.
-pub fn art() -> Option<&'static Art> {
-    static ART: OnceLock<Option<Art>> = OnceLock::new();
-    ART.get_or_init(read).as_ref()
+static ART: Mutex<Option<Arc<Art>>> = Mutex::new(None);
+
+/// The pictures, read on demand and cached while onboarding is active. Blocks for as long as that takes the first
+/// time: ask off the UI thread. Call [`release_art`] once onboarding closes to free ~48 MB of decoded mipmap atlases.
+pub fn art() -> Option<Arc<Art>> {
+    if let Some(cached) = ART.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some(cached);
+    }
+    let loaded = Arc::new(read()?);
+    let mut guard = ART.lock().unwrap_or_else(|e| e.into_inner());
+    Some(guard.get_or_insert(loaded).clone())
+}
+
+/// Drops the cached onboarding valley mipmap atlases so they do not stay resident after onboarding ends.
+pub fn release_art() {
+    *ART.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 fn read() -> Option<Art> {

@@ -6,8 +6,6 @@
 
 //! The two example sites: a village paper whose article scrolls and opens, and a train timetable that can be sorted.
 
-use std::sync::OnceLock;
-
 use skia_safe::{Data, Image, Rect};
 
 use super::look::Look;
@@ -259,14 +257,22 @@ pub fn lay_leaf(leaf: Leaf, w: f32, h: f32, look: &Look, kept: &mut Kept) -> She
     }
 }
 
+static HERO: std::sync::Mutex<Option<Image>> = std::sync::Mutex::new(None);
+
 /// The picture over the article: dusk, the clock from close by, and tonight's turn to push the hand forward.
-pub fn hero() -> Option<&'static Image> {
-    static HERO: OnceLock<Option<Image>> = OnceLock::new();
-    HERO.get_or_init(|| {
-        let bytes = include_bytes!("../assets/clock.jpg");
-        Image::from_encoded(Data::new_copy(bytes))?.make_raster_image(None, None)
-    })
-    .as_ref()
+pub fn hero() -> Option<Image> {
+    if let Some(cached) = HERO.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some(cached);
+    }
+    let bytes = include_bytes!("../assets/clock.jpg");
+    let loaded = Image::from_encoded(Data::new_copy(bytes))?.make_raster_image(None, None)?;
+    let mut guard = HERO.lock().unwrap_or_else(|e| e.into_inner());
+    Some(guard.get_or_insert(loaded).clone())
+}
+
+/// Drops the cached onboarding article hero picture when onboarding closes.
+pub fn release_hero() {
+    *HERO.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Draws a page of the paper, scrolled `up` px.
@@ -279,7 +285,7 @@ pub fn paint_sheet(pen: &Pen, sheet: &Sheet, w: f32, h: f32, up: f32, look: &Loo
         let share = (w / pw).max(sheet.hero / ph);
         let (sw, sh) = (w / share, sheet.hero / share);
         let from = Rect::from_xywh((pw - sw) / 2.0, (ph - sh) * 0.55, sw, sh);
-        pen.part(picture, from, Rect::from_xywh(0.0, -up, w, sheet.hero));
+        pen.part(&picture, from, Rect::from_xywh(0.0, -up, w, sheet.hero));
     }
     for each in &sheet.laid {
         let y = each.y - up;

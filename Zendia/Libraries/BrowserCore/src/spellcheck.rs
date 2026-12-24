@@ -167,7 +167,8 @@ pub fn platform_spell_check_backend(
 ) -> Arc<dyn SpellCheckBackend> {
     #[cfg(target_os = "windows")]
     {
-        if let Some(win) = windows_spell::WindowsSpellCheckBackend::new(profile_dir.clone(), initial_languages.clone()) {
+        if let Some(win) = windows_spell::WindowsSpellCheckBackend::new(profile_dir.clone(), initial_languages.clone())
+        {
             return Arc::new(win);
         }
     }
@@ -975,8 +976,7 @@ mod windows_spell {
     use std::ffi::c_void;
     use std::sync::mpsc;
     use windows_sys::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-        CoUninitialize,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
     use windows_sys::core::GUID;
 

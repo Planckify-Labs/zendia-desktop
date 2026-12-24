@@ -3657,8 +3657,7 @@ pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
                                     .filter(|v| !v.is_empty())
                                     .map(|d| PathBuf::from(d).join("zendia"))
                                     .or_else(|| {
-                                        std::env::var_os("HOME")
-                                            .map(|h| PathBuf::from(h).join(".local/share/zendia"))
+                                        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/zendia"))
                                     })
                                     .unwrap_or_else(|| std::env::temp_dir().join("zendia"))
                             });

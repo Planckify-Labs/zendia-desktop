@@ -785,10 +785,11 @@ impl Component for PageSurface {
                     && model
                         .tab(tab_id)
                         .is_some_and(|tab| crate::ui::chrome::is_empty_page(&tab.url));
-                let home_tab = (!is_first && crate::ui::profiles::shows_home_tab(&model, Some(tab_id)))
-                    .then_some(crate::ui::profiles::HomeTabSurface {
+                let home_tab = (!is_first && crate::ui::profiles::shows_home_tab(&model, Some(tab_id))).then_some(
+                    crate::ui::profiles::HomeTabSurface {
                         in_front: model.active_tab == Some(tab_id),
-                    });
+                    },
+                );
                 (is_empty, is_empty && is_private, is_first, home_tab)
             }
             SurfaceTarget::View(_) => (false, false, false, None),
@@ -805,8 +806,10 @@ impl Component for PageSurface {
         // avoiding any Freya component re-render or layout pass when new web frames arrive.
         let draw_state = use_hook(|| Rc::new(Cell::new((view_id, background, see_through))));
         draw_state.set((view_id, background, see_through));
+        let gpu_stage = use_hook(|| Rc::new(RefCell::new(frames::CpuFrameGpuStage::default())));
         let page_render_callback = use_hook(|| {
             let draw_state = Rc::clone(&draw_state);
+            let gpu_stage = Rc::clone(&gpu_stage);
             RenderCallback::new(move |ctx| {
                 let freya::prelude::RenderTarget::Background { canvas, .. } = &ctx.target else {
                     return;
@@ -831,7 +834,7 @@ impl Component for PageSurface {
                 if frame_w <= 0 || frame_h <= 0 {
                     return;
                 }
-                let sk_image = frame.sk_image();
+                let sk_image = frame.image_for_canvas(canvas, &mut gpu_stage.borrow_mut());
                 let src = skia_safe::Rect::from_xywh(0.0, 0.0, frame_w as f32, frame_h as f32);
                 let frame_dpr = if frame.device_pixel_ratio > 0.0 {
                     frame.device_pixel_ratio as f32
@@ -857,7 +860,7 @@ impl Component for PageSurface {
                     canvas.save();
                     canvas.reset_matrix();
                     canvas.draw_image_rect_with_sampling_options(
-                        sk_image,
+                        &sk_image,
                         Some((&src, skia_safe::canvas::SrcRectConstraint::Strict)),
                         dst,
                         sampling,
@@ -870,7 +873,7 @@ impl Component for PageSurface {
                     let sampling =
                         skia_safe::SamplingOptions::new(skia_safe::FilterMode::Linear, skia_safe::MipmapMode::None);
                     canvas.draw_image_rect_with_sampling_options(
-                        sk_image,
+                        &sk_image,
                         Some((&src, skia_safe::canvas::SrcRectConstraint::Strict)),
                         dst,
                         sampling,

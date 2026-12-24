@@ -184,9 +184,9 @@ impl ChromiumPasswordDecryptor for WindowsChromiumCrypto {
             );
         }
         if blob.len() > 3 && (&blob[..3] == b"v10" || &blob[..3] == b"v11") {
-            let key = self.gcm_key.ok_or_else(|| {
-                "Windows Chromium Local State key could not be unwrapped via DPAPI".to_string()
-            })?;
+            let key = self
+                .gcm_key
+                .ok_or_else(|| "Windows Chromium Local State key could not be unwrapped via DPAPI".to_string())?;
             // Layout: 3-byte version ("v10"/"v11") + 12-byte GCM nonce + ciphertext + 16-byte GCM tag.
             if blob.len() < 3 + 12 + 16 {
                 return Err("truncated Windows Chromium AES-256-GCM password blob".to_string());
@@ -929,7 +929,9 @@ mod tests {
         let nonce = [0x11u8; 12];
         let cipher = Aes256Gcm::new((&key).into());
 
-        let ct = cipher.encrypt(Nonce::from_slice(&nonce), b"win-secret!".as_ref()).unwrap();
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce), b"win-secret!".as_ref())
+            .unwrap();
         let mut v10_blob = Vec::new();
         v10_blob.extend_from_slice(b"v10");
         v10_blob.extend_from_slice(&nonce);

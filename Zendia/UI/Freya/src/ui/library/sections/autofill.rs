@@ -146,29 +146,21 @@ impl Component for AutofillVirtualList {
             let item = &self.items[idx];
             let guid = item.guid.clone();
             let mut selected_state = self.selected_state;
-            slice = slice.child(
-                rect().key(&item.guid).width(Size::fill()).child(RecordRow {
-                    icon: item.icon,
-                    title: item.title.clone(),
-                    subtitle: item.subtitle.clone(),
-                    selected: self.selected_guid.as_deref() == Some(guid.as_str()),
-                    on_select: EventHandler::new(move |_| selected_state.set(Some(guid.clone()))),
-                }),
-            );
+            slice = slice.child(rect().key(&item.guid).width(Size::fill()).child(RecordRow {
+                icon: item.icon,
+                title: item.title.clone(),
+                subtitle: item.subtitle.clone(),
+                selected: self.selected_guid.as_deref() == Some(guid.as_str()),
+                on_select: EventHandler::new(move |_| selected_state.set(Some(guid.clone()))),
+            }));
         }
         rect()
             .width(Size::fill())
-            .maybe_child((win.top_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.top_spacer))
-            }))
+            .maybe_child((win.top_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.top_spacer))))
             .child(slice)
-            .maybe_child((win.bottom_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.bottom_spacer))
-            }))
+            .maybe_child(
+                (win.bottom_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.bottom_spacer))),
+            )
     }
 }
 

@@ -408,9 +408,7 @@ mod windows {
             return E_NOINTERFACE;
         }
         let iid = unsafe { &*riid };
-        if guid_eq(iid, &IID_IUNKNOWN)
-            || guid_eq(iid, &IID_IAGILE_OBJECT)
-            || guid_eq(iid, &IID_BUTTON_PRESSED_HANDLER)
+        if guid_eq(iid, &IID_IUNKNOWN) || guid_eq(iid, &IID_IAGILE_OBJECT) || guid_eq(iid, &IID_BUTTON_PRESSED_HANDLER)
         {
             unsafe {
                 (*this).refs.fetch_add(1, Ordering::Relaxed);

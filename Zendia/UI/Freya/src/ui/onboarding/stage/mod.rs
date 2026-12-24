@@ -45,3 +45,9 @@ pub fn read_pictures() {
         scope.spawn(pages::hero);
     });
 }
+
+/// Releases cached decoded onboarding pictures once onboarding closes.
+pub fn release_pictures() {
+    art::release_art();
+    pages::release_hero();
+}

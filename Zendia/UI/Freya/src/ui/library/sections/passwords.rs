@@ -709,17 +709,11 @@ impl Component for LoginsVirtualList {
                 .corner_radius(10.0)
                 .key("login-lens"),
             )
-            .maybe_child((win.top_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.top_spacer))
-            }))
+            .maybe_child((win.top_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.top_spacer))))
             .child(slice)
-            .maybe_child((win.bottom_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.bottom_spacer))
-            }))
+            .maybe_child(
+                (win.bottom_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.bottom_spacer))),
+            )
     }
 }
 

@@ -69,37 +69,37 @@ impl Component for HistorySection {
             }
         }
 
-        let (entries, closed_tabs) = {
-            let model = core.model().read();
-            (model.history.clone(), model.closed_tabs.clone())
-        };
         let current_query = query.read().clone();
         let current_when = *when_filter.read();
         let current_sort = *sort_mode.read();
         let current_source = *source_mode.read();
 
-        let source_entries: &[HistoryEntry] = match current_source {
-            HistorySource::History => &entries,
-            HistorySource::ClosedTabs => &closed_tabs,
+        let (groups, has_any_history) = {
+            let model = core.model().read();
+            let source_entries: &[HistoryEntry] = match current_source {
+                HistorySource::History => &model.history,
+                HistorySource::ClosedTabs => &model.closed_tabs,
+            };
+            // Anchor "Today" to the newest entry when fixture timestamps are ahead of or behind the clock,
+            // otherwise use the real clock.
+            let now_unix = source_entries
+                .iter()
+                .map(|e| e.visited_at_unix)
+                .max()
+                .map(|latest| latest.max(current_unix_secs()))
+                .unwrap_or_else(current_unix_secs);
+            let history_query = HistoryQuery {
+                query: current_query.clone(),
+                when: current_when,
+                sort: current_sort,
+                source: current_source,
+                now_unix,
+            };
+            (
+                filter_and_group_history(source_entries, &history_query),
+                !model.history.is_empty(),
+            )
         };
-
-        // Anchor "Today" to the newest entry when fixture timestamps are ahead of or behind the clock,
-        // otherwise use the real clock.
-        let now_unix = source_entries
-            .iter()
-            .map(|e| e.visited_at_unix)
-            .max()
-            .map(|latest| latest.max(current_unix_secs()))
-            .unwrap_or_else(current_unix_secs);
-
-        let history_query = HistoryQuery {
-            query: current_query.clone(),
-            when: current_when,
-            sort: current_sort,
-            source: current_source,
-            now_unix,
-        };
-        let groups = filter_and_group_history(source_entries, &history_query);
 
         let showing_closed = current_source == HistorySource::ClosedTabs;
         if let Some(lib) = library {
@@ -234,7 +234,7 @@ impl Component for HistorySection {
         let list_body: Element = if groups.is_empty() {
             let empty_text = if showing_closed {
                 "No closed tabs"
-            } else if has_active_search_or_filter && !entries.is_empty() {
+            } else if has_active_search_or_filter && has_any_history {
                 "No matching history found"
             } else {
                 "No history found"
@@ -251,7 +251,7 @@ impl Component for HistorySection {
                         .color(theme.color(ThemeRole::Text))
                         .opacity(0.6),
                 )
-                .maybe_child((has_active_search_or_filter && !entries.is_empty()).then(|| {
+                .maybe_child((has_active_search_or_filter && has_any_history).then(|| {
                     let chip_bg = match theme.scheme {
                         ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.09).to_color(),
                         ResolvedScheme::Light => Rgba::from_rgb_alpha(0, 0, 0, 0.07).to_color(),
@@ -398,17 +398,11 @@ impl Component for HistoryVirtualList {
         rect()
             .width(Size::fill())
             .padding(Gaps::new(0.0, 10.0, 12.0, 10.0))
-            .maybe_child((win.top_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.top_spacer))
-            }))
+            .maybe_child((win.top_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.top_spacer))))
             .child(slice)
-            .maybe_child((win.bottom_spacer > 0.0).then(|| {
-                rect()
-                    .width(Size::fill())
-                    .height(Size::px(win.bottom_spacer))
-            }))
+            .maybe_child(
+                (win.bottom_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.bottom_spacer))),
+            )
     }
 }
 

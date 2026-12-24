@@ -37,9 +37,11 @@ const VISITS_KEPT: usize = 20;
 
 fn json_u64(val: Option<&Value>) -> Option<u64> {
     match val {
-        Some(Value::Number(n)) => n
-            .as_u64()
-            .or_else(|| n.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f.round() as u64)),
+        Some(Value::Number(n)) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f.round() as u64)
+        }),
         _ => None,
     }
 }

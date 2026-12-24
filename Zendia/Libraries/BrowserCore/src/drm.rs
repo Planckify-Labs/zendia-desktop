@@ -798,7 +798,11 @@ pub fn shared_widevine_root_dir() -> PathBuf {
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(std::env::temp_dir);
     data_home.join("zendia").join("widevine")
@@ -1172,7 +1176,11 @@ mod tests {
         let manifest = br#"{"version":"4.10.3112.0","x-cdm-codecs":"vp8,vp09,avc1,av01","x-cdm-supported-encryption-schemes":["cenc","cbcs"]}"#;
         let zip_x64 = build_test_zip(&[
             ("manifest.json", manifest, false),
-            ("_platform_specific/win_x64/widevinecdm.dll", b"MZ-fake-win64-cdm", false),
+            (
+                "_platform_specific/win_x64/widevinecdm.dll",
+                b"MZ-fake-win64-cdm",
+                false,
+            ),
         ]);
         let dir_x64 = tmp.join("x64");
         extract_zip_to_dir(&zip_x64, &dir_x64).unwrap();
@@ -1181,12 +1189,15 @@ mod tests {
 
         let zip_arm64 = build_test_zip(&[
             ("manifest.json", manifest, false),
-            ("_platform_specific/win_arm64/widevinecdm.dll", b"MZ-fake-winarm64-cdm", false),
+            (
+                "_platform_specific/win_arm64/widevinecdm.dll",
+                b"MZ-fake-winarm64-cdm",
+                false,
+            ),
         ]);
         let dir_arm64 = tmp.join("arm64");
         extract_zip_to_dir(&zip_arm64, &dir_arm64).unwrap();
-        let found_arm64 =
-            find_cdm_library_for_platform(&dir_arm64, "windows", "aarch64").expect("win_arm64 dll found");
+        let found_arm64 = find_cdm_library_for_platform(&dir_arm64, "windows", "aarch64").expect("win_arm64 dll found");
         assert!(found_arm64.ends_with(Path::new("_platform_specific/win_arm64/widevinecdm.dll")));
 
         let _ = std::fs::remove_dir_all(&tmp);

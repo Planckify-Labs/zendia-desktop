@@ -224,7 +224,12 @@ def check_uses() -> list[str]:
                 strict = [name for match in INTERFACE_USE.finditer(line) for name in match.groups() if name]
                 loose = FIELD_USE.findall(line)
                 if "icon" in current.lower():
-                    strict += re.findall(r'=> (?:Some\()?"([a-z0-9/-]+)"', line)
+                    found_names = re.findall(r'=> (?:Some\()?"([a-z0-9/-]+)"', line)
+                    # `profiles/look.rs` returns space icons rendered via `SpaceIcon::new`.
+                    if path.name == "look.rs":
+                        loose += found_names
+                    else:
+                        strict += found_names
                 for name in strict:
                     if name in names or name in BRANDS:
                         continue

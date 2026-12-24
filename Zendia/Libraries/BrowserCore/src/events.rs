@@ -815,33 +815,54 @@ pub struct ConfirmPrompt {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ViewRequest {
     /// Start renaming a tab inline in the sidebar.
-    TabRename { tab_id: TabId },
+    TabRename {
+        tab_id: TabId,
+    },
     /// Start renaming a folder inline in the sidebar.
-    FolderRename { folder_id: FolderId },
+    FolderRename {
+        folder_id: FolderId,
+    },
     /// Slide the compact mode sidebar out or back (Zen's `toggleSidebar`).
     CompactSidebarReveal,
     /// Write `@name` tokens for these tabs into the agent composer.
-    AgentMention { tab_ids: Vec<TabId> },
+    AgentMention {
+        tab_ids: Vec<TabId>,
+    },
     /// Open a side panel if it is closed, close it if it is the one in front.
-    PanelToggle { panel_id: SidePanelId },
+    PanelToggle {
+        panel_id: SidePanelId,
+    },
     /// Open a side panel, focusing its primary input when `focus` is set.
-    PanelOpen { panel_id: SidePanelId, focus: bool },
+    PanelOpen {
+        panel_id: SidePanelId,
+        focus: bool,
+    },
     /// Close a side panel.
-    PanelClose { panel_id: SidePanelId },
+    PanelClose {
+        panel_id: SidePanelId,
+    },
     /// Move keyboard focus to `panel_id` (`Some`) or back to the active page (`None`) along the panel row (`WIN-06`).
-    PanelFocusChanged { panel_id: Option<SidePanelId> },
+    PanelFocusChanged {
+        panel_id: Option<SidePanelId>,
+    },
     /// Toggle the model card on the agent panel's model chip.
     AgentModelCard,
     /// Open the instructions page inside the agent panel.
     AgentInstructions,
     /// Reload the Hub view of a web chat site.
-    WebChatReload { site_id: ChatSiteId },
+    WebChatReload {
+        site_id: ChatSiteId,
+    },
     /// Load a web chat site's home URL in its Hub view, for a fresh chat.
-    WebChatNavigateHome { site_id: ChatSiteId },
+    WebChatNavigateHome {
+        site_id: ChatSiteId,
+    },
     /// Start a fresh chat on every open Web Chat site view and clear per-page topic memory.
     WebChatNewChatAll,
     /// Clear unseen-reply badge state for `site_id` inside the Web Chat controller.
-    WebChatMarkSeen { site_id: ChatSiteId },
+    WebChatMarkSeen {
+        site_id: ChatSiteId,
+    },
     /// Run a Web Chat Ask workflow (gather page/selection/image/link/tabs, render template, send or stage in box).
     WebChatAskRun {
         request: Box<crate::webchat::WebChatAskRequest>,
@@ -853,7 +874,9 @@ pub enum ViewRequest {
         send: bool,
     },
     /// Put the latest finished Web Chat reply back into the remembered editable field on `tab_id`.
-    WebChatPutReply { tab_id: Option<TabId> },
+    WebChatPutReply {
+        tab_id: Option<TabId>,
+    },
     /// Label visible images on `tab_id` for keyboard Web Chat image picking.
     WebChatPickImage {
         tab_id: Option<TabId>,
@@ -891,7 +914,9 @@ pub enum ViewRequest {
         filter: crate::address_bar::AddressBarFilter,
     },
     /// Open the command palette.
-    PaletteOpen { initial_query: Option<String> },
+    PaletteOpen {
+        initial_query: Option<String>,
+    },
     /// Toggle the site data panel.
     SitePanelToggle,
     /// Open the identity popup ("Site information for <host>") from the site panel's security pill.
@@ -902,9 +927,13 @@ pub enum ViewRequest {
         section: crate::site_info::PageInfoSection,
     },
     /// Ask "Removing cookies and site data may log you out of websites…" for `base_domain`.
-    ClearSiteDataConfirm { base_domain: String },
+    ClearSiteDataConfirm {
+        base_domain: String,
+    },
     /// Start the screenshot tool on `tab_id`'s page (the old fork's Firefox Screenshots).
-    ScreenshotOpen { tab_id: TabId },
+    ScreenshotOpen {
+        tab_id: TabId,
+    },
     /// Open the bookmark panel for `bookmark_id` under the site button: "Add bookmark" when `is_new`, otherwise
     /// "Edit bookmark".
     BookmarkEditorOpen {
@@ -912,23 +941,35 @@ pub enum ViewRequest {
         is_new: bool,
     },
     /// Open the all-keymaps which-key popup (`<leader>?`).
-    WhichKeyAll { mode: InputMode },
+    WhichKeyAll {
+        mode: InputMode,
+    },
     /// Toggle the app menu.
     AppMenuToggle,
     /// Show the about dialog.
     AboutDialog,
     /// Show a picker modal.
-    PickerOpen { request: PickerRequest },
+    PickerOpen {
+        request: PickerRequest,
+    },
     /// A picker modal closed.
-    PickerClosed { request_id: Option<PickerRequestId> },
+    PickerClosed {
+        request_id: Option<PickerRequestId>,
+    },
     /// Enter the page region picker overlay.
-    RegionPick { tab_id: Option<TabId> },
+    RegionPick {
+        tab_id: Option<TabId>,
+    },
     /// Region picking was cancelled.
     RegionPickCancelled,
     /// Open the library, or close it when it already shows `section` (any section when `None`).
-    LibraryToggle { section: Option<LibrarySection> },
+    LibraryToggle {
+        section: Option<LibrarySection>,
+    },
     /// Open the library on `section`, or on the section it last showed.
-    LibraryOpen { section: Option<LibrarySection> },
+    LibraryOpen {
+        section: Option<LibrarySection>,
+    },
     /// Close the library.
     LibraryClose,
     /// Open the extensions menu, or close it if it is open.
@@ -942,17 +983,27 @@ pub enum ViewRequest {
     /// Close any open WebExtension HTML popup view.
     ExtensionPopupClose,
     /// Start renaming a space inline in the library's Spaces section.
-    SpaceRename { space_id: SpaceId },
+    SpaceRename {
+        space_id: SpaceId,
+    },
     /// Open the icon picker for a space in the library's Spaces section.
-    SpaceIconPicker { space_id: SpaceId },
+    SpaceIconPicker {
+        space_id: SpaceId,
+    },
     /// Open the edit form for a routing rule in the library's Space routing section.
-    SpaceRoutingEdit { rule_id: SpaceRouteId },
+    SpaceRoutingEdit {
+        rule_id: SpaceRouteId,
+    },
     /// Open the library's full-size media preview on `media_id`.
-    LibraryMediaPreviewOpen { media_id: LibraryMediaId },
+    LibraryMediaPreviewOpen {
+        media_id: LibraryMediaId,
+    },
     /// Close the library's media preview overlay.
     LibraryMediaPreviewClose,
     /// Move the open media preview by `delta` items (`-1` previous, `+1` next).
-    LibraryMediaPreviewStep { delta: i32 },
+    LibraryMediaPreviewStep {
+        delta: i32,
+    },
     /// Open the full-window onboarding overlay in this window.
     OnboardingOpen,
     /// Close the onboarding overlay in this window.
@@ -962,23 +1013,35 @@ pub enum ViewRequest {
     /// Close the sidebar space creation form.
     SpaceCreateFormClose,
     /// Open the gradient generator theme picker for `space_id` (or the active space when `None`).
-    ThemePickerOpen { space_id: Option<SpaceId> },
+    ThemePickerOpen {
+        space_id: Option<SpaceId>,
+    },
     /// Close the gradient generator theme picker.
     ThemePickerClose,
     /// Open the share link confirmation modal for `payload`.
-    ShareConfirmOpen { payload: SharePayload },
+    ShareConfirmOpen {
+        payload: SharePayload,
+    },
     /// Close the share link confirmation modal.
     ShareConfirmClose,
     /// Open Zendia's native settings window, optionally focused on a specific group.
-    SettingsOpen { group: Option<SettingsGroupId> },
+    SettingsOpen {
+        group: Option<SettingsGroupId>,
+    },
     /// Close Zendia's native settings window.
     SettingsClose,
     /// Open the context menu for `tab_id` (`tab.menu`).
-    TabMenu { tab_id: TabId },
+    TabMenu {
+        tab_id: TabId,
+    },
     /// Select these tabs in the sidebar (`tab.select_all`).
-    TabSelect { tab_ids: Vec<TabId> },
+    TabSelect {
+        tab_ids: Vec<TabId>,
+    },
     /// Open the context menu for `folder_id` (`explorer.menu`).
-    FolderMenu { folder_id: FolderId },
+    FolderMenu {
+        folder_id: FolderId,
+    },
     /// Open the `+` create-new menu anchored to the sidebar footer (`explorer.create`).
     CreateNewMenu,
     /// Open the context or history menu for a toolbar item (`toolbar.menu`).
@@ -987,9 +1050,13 @@ pub enum ViewRequest {
     },
     /// Ask before running a command that cannot be undone: deleting a space with tabs (`<leader><Tab>d`, `NAV-13`),
     /// clearing history, forgetting a site.
-    Confirm { prompt: Box<ConfirmPrompt> },
+    Confirm {
+        prompt: Box<ConfirmPrompt>,
+    },
     /// Read the clipboard and open its URL or search in the current tab (`p`) or a new tab (`P`).
-    UrlPaste { new_tab: bool },
+    UrlPaste {
+        new_tab: bool,
+    },
     /// Open find in page (`/`).
     PageFind,
     /// Minimize the current browser window (`<leader>qm`).
@@ -999,7 +1066,9 @@ pub enum ViewRequest {
     /// Toggle full screen on the current browser window (`F11`).
     WindowToggleFullscreen,
     /// Explicitly set the OS window's borderless fullscreen state.
-    WindowSetFullscreen { fullscreen: bool },
+    WindowSetFullscreen {
+        fullscreen: bool,
+    },
     /// Close the current browser window (`<leader>qw`).
     WindowClose,
     /// Immediately close the OS window after preflight and warnings have already succeeded.
@@ -1012,23 +1081,35 @@ pub enum ViewRequest {
     /// Toggle the accounts dropdown menu inside the Web Chat panel (`webchat.accounts`).
     WebChatAccountsToggle,
     /// Destroy any live Web Chat auxiliary views belonging to a removed account container.
-    WebChatAccountRemoved { container: String },
+    WebChatAccountRemoved {
+        container: String,
+    },
     /// Open the floating URL prompt to start a new download (`download.prompt_url` / `"Download URL..."`).
     DownloadUrlPromptOpen,
     /// Open the Download Details popover anchored to `download_id` (`download.open_details`).
-    OpenDownloadDetails { download_id: DownloadId },
+    OpenDownloadDetails {
+        download_id: DownloadId,
+    },
     /// Close the Download Details popover (`download.close_details`).
     CloseDownloadDetails,
     /// Open the properties sheet of a download (`download.properties.open`).
-    OpenDownloadProperties { download_id: DownloadId },
+    OpenDownloadProperties {
+        download_id: DownloadId,
+    },
     /// Ask for the password of a download's archive.
-    OpenArchivePassword { download_id: DownloadId },
+    OpenArchivePassword {
+        download_id: DownloadId,
+    },
     /// Show the sheet with the websites an extension may run on.
-    OpenExtensionSites { extension_id: crate::modules::ExtensionId },
+    OpenExtensionSites {
+        extension_id: crate::modules::ExtensionId,
+    },
     /// Show the link grabber.
     OpenGrabber,
     /// Gather links from the current page into the grabber (`page`, `selection`, `images`, `media`).
-    GrabberCollect { scope: String },
+    GrabberCollect {
+        scope: String,
+    },
     /// Bring the browser window to the foreground (e.g. after clicking a desktop notification).
     FocusWindow,
     /// Open (or focus) the Task Manager window.
@@ -1036,7 +1117,9 @@ pub enum ViewRequest {
     /// Close the Task Manager window.
     TaskManagerClose,
     /// Open (or focus) the Compositor Layers inspector window for `tab_id` (or the active tab).
-    CompositorLayersOpen { tab_id: Option<TabId> },
+    CompositorLayersOpen {
+        tab_id: Option<TabId>,
+    },
     /// Close the Compositor Layers inspector window.
     CompositorLayersClose,
     /// Open the Crash Reports viewer/review modal.
@@ -1046,7 +1129,9 @@ pub enum ViewRequest {
     /// Open the Keyboard Shortcuts reference modal.
     ShortcutsOpen,
     /// "Save Page As…" for `tab_id`: the UI asks where, serializes the page and saves it with its files.
-    SavePage { tab_id: TabId },
+    SavePage {
+        tab_id: TabId,
+    },
     /// Render `tab_id`'s page for the print dialog's `settings` (its preview and sheets), as job `job`.
     PrintRender {
         tab_id: TabId,
@@ -1069,11 +1154,18 @@ pub enum ViewRequest {
         is_document: bool,
     },
     /// Update the Picture-in-Picture window's aspect ratio and size for a new `video_size`.
-    PipWindowResize { pip_view_id: u64, video_size: (i32, i32) },
+    PipWindowResize {
+        pip_view_id: u64,
+        video_size: (i32, i32),
+    },
     /// Hide the Picture-in-Picture window while its page finishes closing.
-    PipWindowHide { pip_view_id: u64 },
+    PipWindowHide {
+        pip_view_id: u64,
+    },
     /// Destroy the Picture-in-Picture window.
-    PipWindowClose { pip_view_id: u64 },
+    PipWindowClose {
+        pip_view_id: u64,
+    },
     /// Bring the main browser window forward (used by PiP "Back to tab" and MPRIS `Raise`).
     FocusMainWindow,
     /// Open the browser data import glass dialog.
@@ -1100,7 +1192,10 @@ pub enum ViewRequest {
     /// Open the card a new profile is named in.
     ProfileNameNew,
     /// Launch another profile in a separate Zendia process.
-    ProfileLaunchRequested { profile_id: String, root_dir: String },
+    ProfileLaunchRequested {
+        profile_id: String,
+        root_dir: String,
+    },
     /// Save a clean print-ready simplified HTML version of an article (`Print → Simplify page` / Save Simplified Page).
     ReaderSaveSimplified {
         tab_id: TabId,
@@ -1112,11 +1207,16 @@ pub enum ViewRequest {
     /// Close the Clear Recent History / Clear Browsing Data glass dialog.
     ClearDataDialogClose,
     /// Open the address-bar full-page translation panel for `tab_id` (`auto_opened` when triggered by auto-popup).
-    TranslationPanelOpen { tab_id: TabId, auto_opened: bool },
+    TranslationPanelOpen {
+        tab_id: TabId,
+        auto_opened: bool,
+    },
     /// Close the address-bar full-page translation panel.
     TranslationPanelClose,
     /// Search the tabs of one folder, in the list that opens beside its header.
-    FolderSearch { folder_id: FolderId },
+    FolderSearch {
+        folder_id: FolderId,
+    },
 }
 
 /// Returned when the core's event bus has been dropped.

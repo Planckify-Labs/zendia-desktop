@@ -1,8 +1,9 @@
 # Performance
 
-What we measure, how, and where Zendia stands. On 2026-12-22 we recorded it, fixed what stood out, and recorded it
-again. Compare later changes with `Tests/Performance/Results/2026-12-22-after-fixes.json`; the state before the fixes is
-in `2026-12-22-baseline.json` beside it.
+What we measure, how, and where Zendia stands. On 2026-12-22 we recorded the first baseline and fixes; on 2026-12-25 we
+ran a full-stack startup, memory, high-refresh, and UI optimization pass and recorded before and after again. Compare
+later changes with `Tests/Performance/Results/2026-12-25-after-optimizations.json`; its baseline is in
+`2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside them.
 
 ## Measuring
 
@@ -10,7 +11,7 @@ in `2026-12-22-baseline.json` beside it.
 Zendia/Meta/zendia.py build
 Zendia/Tests/Performance/perf.py install ~/zendia-perf/copy
 Zendia/Tests/Performance/perf.py run --prefix ~/zendia-perf/copy --out after.json            # about 6 minutes
-Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-22-after-fixes.json after.json
+Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-25-after-optimizations.json after.json
 ```
 
 - Name suites to run only those: `size startup ui page memory idle engine`.
@@ -28,7 +29,98 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
 
-## Before and after the fixes
+## 2026-12-25: Full-stack optimization pass
+
+Base commit `70dbee71ed5`, before (`2026-12-25-baseline.json`) and after (`2026-12-25-after-optimizations.json`). Ryzen
+7 8845HS, Radeon 780M, 12 GB, Linux 7.3.7, `power-saver`, on mains. Virtual 1600x1000 at 60 Hz (KWin), new profile, vim
+mode off, no extensions, ad blocking off. Medians.
+
+### Starting, quitting and size
+
+| | Before | After | Delta |
+| --- | ---: | ---: | ---: |
+| First-ever start: first frame | 692.1 ms | **527.4 ms** | −23.8% |
+| First-ever start: answers a key | 872.6 ms | **552.2 ms** | −36.7% |
+| Cold start: engine ready | 335.4 ms | **221.9 ms** | −33.8% |
+| Cold start: window created | 561.7 ms | **384.1 ms** | −31.6% |
+| Cold start: first frame | 626.3 ms | **435.1 ms** | −30.5% |
+| Cold start: answers a key | 818.0 ms | **449.1 ms** | −45.1% |
+| Cold start: longest stall | 165.5 ms | **0.0 ms** | −100.0% |
+| Warm start: Hub spawned | 45.6 ms | **37.2 ms** | −18.4% |
+| Warm start: engine ready | 181.1 ms | **76.9 ms** | −57.5% |
+| Warm start: window created | 296.0 ms | **211.1 ms** | −28.7% |
+| Warm start: first frame | 349.1 ms | **252.2 ms** | −27.7% |
+| Warm start: answers a key | 411.9 ms | **260.3 ms** | −36.8% |
+| Warm start with page: first frame | 340.6 ms | **260.1 ms** | −23.6% |
+| Warm start with page: page shown | 453.0 ms | **378.8 ms** | −16.4% |
+| Quitting: services stopped | 109.2 ms | **23.0 ms** | −78.9% |
+| Quitting: Hub stopped | 119.4 ms | **33.1 ms** | −72.3% |
+| Quitting: process ended | 134.1 ms | **51.7 ms** | −61.5% |
+| Installed size | 472.5 MB | 472.9 MB | +0.1% |
+
+### UI response
+
+| Action | Answer | Slowest frame | Notes |
+| --- | --- | --- | --- |
+| Open the command palette | 18.7 -> 17.6 ms | 17.8 -> 16.0 ms | done 793.6 -> **702.8 ms** (−11.4%) |
+| Search in the palette | 19.0 -> **13.4 ms** | 18.0 -> **12.0 ms** | keys over 16.7 ms: 70.37% -> **3.70%** (−94.7%) |
+| Type in the palette | 18.6 -> **11.7 ms** | 17.7 -> **10.7 ms** | done 30.0 -> **12.1 ms** (−59.9%) |
+| Open the new-tab bar | 10.8 -> 13.3 ms | 15.0 -> **11.8 ms** | done 809.1 -> **710.6 ms** (−12.2%) |
+| Open the app menu | 14.2 -> 14.4 ms | 21.0 -> **16.2 ms** | late frames 4.62% -> **2.48%** (−46.2%) |
+| Open the library | 23.7 -> 21.1 ms | 22.2 -> 21.2 ms | |
+| Toggle compact mode | 17.9 -> 16.3 ms | 15.7 -> 16.2 ms | done 313.4 -> **235.2 ms** (−24.9%) |
+| Switch tabs | 17.2 -> 16.1 ms | 15.6 -> 13.8 ms | p95 work 6.68 -> **4.21 ms**, late frames 0.21% -> **0.0%** |
+| Open a new window | created 59.8 -> **42.3 ms** | first frame 75.8 -> **48.9 ms** | −35.4% first frame |
+| Hover sidebar | 60.5 -> **61.5 fps** | 7.1 -> **4.7 ms** | −33.4% slowest frame |
+| UI stalls over 50 ms / longest stall | 1 -> **0** | 206.7 -> **0.0 ms** | −100.0% |
+
+### Left open, pages and memory
+
+| | Before | After | Delta |
+| --- | ---: | ---: | ---: |
+| Empty: total RAM / Zendia UI / VRAM | 339.5 / 86.0 / 95.1 MB | **304.4 / 77.8 / 63.2 MB** | −10.3% / −9.5% / **−33.5%** |
+| Empty: processes | 11 | **6** | −45.5% |
+| 10 tabs: total RAM / Zendia UI / VRAM | 910.7 / 96.4 / 297.4 MB | **861.1 / 83.3 / 206.5 MB** | −5.4% / −13.7% / **−30.6%** |
+| 10 tabs: processes | 30 | **23** | −23.3% |
+| 9 tabs closed: total RAM / `net` / VRAM | 404.8 / 57.3 / 99.4 MB | **326.7 / 17.6 / 89.7 MB** | **−19.3%** / **−69.2%** / −9.7% |
+| 9 tabs closed: processes | 21 | **7** | **−66.7%** |
+| Idle (empty / page): wakeups per second | 30.9 / 25.6 | **22.2 / 18.9** | −28.2% / −26.2% |
+| Palette left open: CPU (of one core) | 8.9 % | **1.5 %** | −83.1% |
+| Palette left open: wakeups per second | 167.5 | **42.5** | −74.6% |
+| Palette left open: GPU busy | 4.54 % | **0.58 %** | −87.3% |
+| Palette left open: frames per second | 15.3 | **1.9** | −87.6% |
+| Page scroll: frames per second | 59.20 fps | **59.81 fps** | +1.0% |
+| Page load: DCL / Load | 157.8 / 159.1 ms | **120.2** / 160.9 ms | −23.8% / +1.1% |
+
+### What changed in 2026-12-25
+
+1. **Pipelined boot and zero Frame-1 stalls.** Graphical Hub launches defer spawning `Compositor` and `RequestServer`
+   (and delay the 24-hour automatic filter-list check by 60 s) until right after `hub_initialize` replies, overlapping
+   helper start-up with window and GPU creation (`LibWebView/Application.cpp`, `Services/Hub/Operations.cpp`). In the
+   UI, `open_initial_tabs_once` always runs off the UI thread (with a post-adoption display-metadata re-sync),
+   pre-Hub OS permission/geolocation probes run concurrently with GPU probing, `DESKTOP_SETTINGS_WAIT` is zero, Wayland
+   DMA-BUF GPU info is cached across probe and Vulkan init, `runtime::prewarm()` overlaps profile loading with window
+   creation, and all five child helper services (`DownloadServer`, `TorrentServer`, `SyncServer`, `AgentServer`,
+   `ExtensionServer`) start lazily on demand.
+2. **High-refresh frame pacing (>60 Hz) and zero-copy frames.** Implemented native Windows `DwmFlush()`, removed double
+   VSync waits when ANGLE/GL swap interval is active, lowered skipped-frame retry (`250 -> 8 ms`) and fence polling
+   (`2 -> 1 ms`), widened `display_id` to `u64` (preserving Win32 `HMONITOR`), switched `EventLoop::compute_deadline` to
+   the display's actual refresh rate, enabled triple-buffered backing stores for presented views on all platforms, and
+   eliminated per-frame CPU pixel copies via `Arc<Mapping>` (`SharedCpuFrameImage`) and a reusable GPU upload stage.
+3. **LiquidGlass GPU shaders and UI hot paths.** Replaced CPU SDF maps with analytical GPU SkSL (`RIM_SKSL` 4-strip edge
+   draws and `BEZEL_LENS_SKSL`), added byte-bounded LRU caches (`MAPS`, `FACES`, `FIELDS`, `PICTURES`,
+   `BACKDROP_FILTERS`), replaced the 60 fps text-field caret fade loop with a 530 ms blink timer, added a zero-alloc
+   ASCII fast path in `fuzzy_score` with pre-filter scoring in `query_palette`, and removed redundant `Vec` clones in
+   `FloatingAddressBarCard` and History.
+4. **Engine, VRAM, and extension memory bounds.** Tightened LibGC growth/budget ceilings (`Heap.cpp`), lowered default
+   per-renderer memory pressure limits (`ProcessManager.cpp`), capped per-site `RequestServer` instances to 8 with a 5 s
+   idle timeout (`Options.h`), trimmed Compositor D3D12 retained heaps (`256 -> 64 MiB`), Skia GPU resource caches
+   (`96 / 256 -> 64 MiB`), hidden-tab backing-store retention (`10 s / 5 min -> 5 s / 30 s`), and spare tile budgets,
+   and cut `ExtensionServer` / `cgx-webext` footprint via compact `Box<str>` storage (`serde_json/raw_value`), 64 KiB
+   regex DFA caps, lazy on-disk `DiskZip`/`DiskDir` package reads with a 2 MiB LRU, locale-filtered i18n loading,
+   250 ms debounced writes, and `malloc_trim` / `_heapmin`.
+
+## 2026-12-22: Initial baseline and fixes
 
 Commit `b693833ac4b` plus the performance log, without and with the fixes. Ryzen 7 8845HS, Radeon 780M, 12 GB, Linux
 7.3.7, `power-saver`, on mains. New profile, vim mode off, no extensions, ad blocking off. Medians.
@@ -108,8 +200,11 @@ refresh more.
 
 ## What was no problem
 
-- **Network processes that outlive their tabs.** Ladybird keeps a site's process for 60 s in case it is needed again
-  (`idle_site_request_server_timeout`). 5 s after closing the tabs 5 were left, after 65 s only the 2 in use.
+- **Network processes that outlive their tabs (2026-12-22 note, later tightened on 2026-12-25).** Upstream Ladybird
+  kept an unlimited number of per-site `RequestServer` processes for 60 s after their last client left
+  (`idle_site_request_server_timeout`). On 2026-12-25 we capped `maximum_site_request_servers` at 8 and lowered the idle
+  timeout to 5 s, reducing `memory.nine_closed.net` from 57.3 MB to 17.6 MB and `memory.nine_closed.processes` from 21
+  to 7.
 - **Late frames while typing.** Most were the text cursor beginning to fade some time after a key. The harness now
   counts a gap only if the UI was working in it.
 - **Speedometer's `TodoMVC-jQuery`** takes 690 to 770 ms in any run, and the other tests much less. Its profile is flat:

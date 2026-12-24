@@ -5330,7 +5330,10 @@ mod tests {
         };
         let locked_items = build_page_context_menu(&locked, &[], None);
         assert!(!locked_items.iter().any(|i| i.id.as_str() == "ctx.password.generate"));
-        let locked_sub = locked_items.iter().find(|i| i.id.as_str() == "ctx.password.menu").unwrap();
+        let locked_sub = locked_items
+            .iter()
+            .find(|i| i.id.as_str() == "ctx.password.menu")
+            .unwrap();
         assert_eq!(locked_sub.children[0].id.as_str(), "ctx.password.unlock");
         assert_eq!(locked_sub.children[0].command, "settings.open");
     }

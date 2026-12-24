@@ -30,8 +30,8 @@ pub use instructions::AgentInstructionsPage;
 pub use markdown::MarkdownView;
 pub use model_card::AgentModelCard;
 pub use motion::{
-    AgentAvatarOrbit, AgentPageControlGlow, RollingText, StepCardLiveOverlay, StreamingCursorOrb,
-    OrbPhase, WorkingComposerAura, WorkingHeaderBeam, WorkingOrb, WorkingRow, user_bubble_fill,
+    AgentAvatarOrbit, AgentPageControlGlow, OrbPhase, RollingText, StepCardLiveOverlay, StreamingCursorOrb,
+    WorkingComposerAura, WorkingHeaderBeam, WorkingOrb, WorkingRow, user_bubble_fill,
 };
 pub use panel::AgentPanel;
 pub use ui_view::{

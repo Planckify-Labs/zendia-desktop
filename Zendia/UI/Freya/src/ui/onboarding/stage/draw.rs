@@ -113,7 +113,7 @@ impl Play {
         if self.is_flipped() {
             surface.canvas().translate((small(w) as f32, 0.0)).scale((-1.0, 1.0));
         }
-        if !paint_scene(surface.canvas(), art, small(w) as f32, small(h) as f32, &scene) {
+        if !paint_scene(surface.canvas(), &art, small(w) as f32, small(h) as f32, &scene) {
             return None;
         }
         let mut image = surface.image_snapshot();

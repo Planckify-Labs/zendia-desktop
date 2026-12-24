@@ -699,7 +699,7 @@ impl LayerTiles {
             spare_tiles.sort_unstable();
             spare_tiles
         };
-        let spare_pixel_budget = pixel_count_of_surfaces_of_held_tiles;
+        let spare_pixel_budget = pixel_count_of_surfaces_of_held_tiles / 2;
         let mut pixel_count_of_spare_tiles: u64 = spare_tiles_least_recently_held_first
             .iter()
             .map(|(_, _, pixel_count)| pixel_count)
@@ -714,7 +714,7 @@ impl LayerTiles {
             evicted_count += 1;
         }
         self.spare_surfaces
-            .set_pixel_budget(pixel_count_of_surfaces_of_held_tiles);
+            .set_pixel_budget(pixel_count_of_surfaces_of_held_tiles / 2);
         for content_hash in content_hashes_of_tiles_to_evict {
             if let Some(evicted_tile) = self.pool.remove(&content_hash) {
                 self.spare_surfaces.keep_surface_of(evicted_tile, now);

@@ -167,7 +167,7 @@ pub fn use_provide_core_for_window(
                 while let Ok(event) = subscription.recv().await {
                     match &event {
                         Event::ViewRequested { window: target, .. } => {
-                            if !core.model().view_request_is_for(*target, window_id) {
+                            if !model.peek().view_request_is_for(*target, window_id) {
                                 continue;
                             }
                         }

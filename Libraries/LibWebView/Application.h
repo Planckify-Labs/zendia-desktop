@@ -631,6 +631,7 @@ public:
     void dump_cookies() const;
     void crash_compositor_process();
     bool has_compositor_process() const { return m_compositor_client; }
+    void ensure_deferred_helpers_launched();
 
     FileDownloader& file_downloader() { return m_file_downloader; }
 
@@ -685,6 +686,7 @@ protected:
     virtual Optional<pid_t> ui_process_id() const { return {}; }
     virtual bool captures_browser_crashes() const { return false; }
     virtual bool should_use_os_geolocation() const { return true; }
+    virtual bool defers_helper_launches_until_ui_ready() const { return false; }
 
     virtual NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const;
 
@@ -895,6 +897,7 @@ private:
     JsonValue m_site_compatibility_data;
     Optional<Core::AnonymousBuffer> m_content_blocker_list_buffer;
     RefPtr<Core::Timer> m_content_blocker_list_update_timer;
+    RefPtr<Core::Timer> m_deferred_content_blocker_update_timer;
     ByteString m_instance_data_directory;
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     OwnPtr<UpdateChecker> m_update_checker;
@@ -1012,6 +1015,7 @@ private:
     RefPtr<Core::Timer> m_compositor_relaunch_timer;
     ByteString m_compositor_launched_features;
     bool m_compositor_gpu_painting_enabled { true };
+    bool m_compositor_launch_deferred { false };
 
     FeatureOverrides m_feature_overrides;
     HashMap<PlatformFeatures::Feature, String> m_feature_runtime_failures;

@@ -78,7 +78,11 @@ use crate::{
 };
 
 /// How long a window whose frame was skipped waits before it tries again, so that other windows and events get a turn.
-const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(250);
+const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(8);
+/// Interval between periodic Skia deferred GPU cache cleanups during active rendering.
+const GPU_DEFERRED_CLEANUP_INTERVAL: Duration = Duration::from_secs(2);
+/// Idle duration after the last present before purging unlocked Skia GPU resources.
+const GPU_IDLE_PURGE_DELAY: Duration = Duration::from_secs(5);
 
 pub struct WinitRenderer {
     pub windows_configs: Vec<WindowConfig>,
@@ -1412,6 +1416,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
         self.process_pending_events();
         let now = Instant::now();
         let mut any_in_flight_gpu = false;
+        let mut next_idle_purge: Option<Instant> = None;
         for app in self.windows.values_mut() {
             app.driver.poll_completed_fence();
             any_in_flight_gpu |= app.driver.has_in_flight_resources();
@@ -1419,14 +1424,25 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 app.deferred_redraw = None;
                 app.window.request_redraw();
             }
+            if !app.gpu_cache_purged_idle
+                && let Some(last) = app.last_present
+            {
+                let due = last + GPU_IDLE_PURGE_DELAY;
+                if now >= due {
+                    app.driver.purge_unlocked_resources(false);
+                    app.gpu_cache_purged_idle = true;
+                } else {
+                    next_idle_purge = Some(next_idle_purge.map_or(due, |prev| prev.min(due)));
+                }
+            }
         }
         if !matches!(event_loop.control_flow(), ControlFlow::Poll) {
-            let fence_poll_deadline = any_in_flight_gpu.then(|| now + Duration::from_millis(2));
+            let fence_poll_deadline = any_in_flight_gpu.then(|| now + Duration::from_millis(1));
             let deadline = self
                 .windows
                 .values()
                 .flat_map(|app| [app.event_buffer.deadline(), app.deferred_redraw])
-                .chain(std::iter::once(fence_poll_deadline))
+                .chain([fence_poll_deadline, next_idle_purge])
                 .flatten()
                 .min();
             event_loop.set_control_flow(match deadline {
@@ -1557,6 +1573,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     } else {
                         // Window switches (e.g. Alt+Tab, Super+workspace) swallow key, modifier, and mouse
                         // releases, so reset them unconditionally on focus loss.
+                        app.driver.purge_unlocked_resources(true);
                         app.mouse_state = ElementState::Released;
                         app.modifiers_state = winit::keyboard::ModifiersState::default();
                         self.plugins.send(
@@ -1593,6 +1610,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     }
                     app.last_present = Some(now);
                     app.deferred_redraw = None;
+                    app.gpu_cache_purged_idle = false;
                     let scale_factor = app.effective_scale_factor();
                     hotpath::measure_block!("RedrawRequested", {
                         app.measure_layout(
@@ -1675,6 +1693,14 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         }
                         if app.driver.take_skipped_frame() {
                             app.deferred_redraw = Some(Instant::now() + SKIPPED_FRAME_RETRY);
+                        }
+                        if app
+                            .last_gpu_cleanup
+                            .is_none_or(|last| now.duration_since(last) >= GPU_DEFERRED_CLEANUP_INTERVAL)
+                        {
+                            app.driver
+                                .perform_deferred_cleanup(Duration::from_secs(3));
+                            app.last_gpu_cleanup = Some(now);
                         }
 
                         self.plugins.send(

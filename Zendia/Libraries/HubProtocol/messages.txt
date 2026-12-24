@@ -230,6 +230,7 @@ download_removed
 view_open_new_view
 view_activate_tab
 view_close
+view_discard
 view_install_backing_stores
 view_add_backing_stores
 view_retire_backing_stores

@@ -738,13 +738,13 @@ impl LaunchConfig {
     /// Register a callback notified when a window's display identity or refresh rate changes.
     pub fn with_display_metadata_handler<F>(self, handler: F) -> Self
     where
-        F: FnMut(WindowId, u32, f64) + 'static,
+        F: FnMut(WindowId, u64, f64) + 'static,
     {
         struct DisplayMetadataPlugin<F>(F);
 
         impl<F> FreyaPlugin for DisplayMetadataPlugin<F>
         where
-            F: FnMut(WindowId, u32, f64) + 'static,
+            F: FnMut(WindowId, u64, f64) + 'static,
         {
             fn plugin_id(&self) -> &'static str {
                 "freya_winit.display_metadata_handler"

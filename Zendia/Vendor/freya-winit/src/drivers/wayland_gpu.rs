@@ -1,6 +1,7 @@
 use std::{
     os::fd::AsRawFd,
     ptr,
+    sync::OnceLock,
 };
 
 use raw_window_handle::{
@@ -110,22 +111,36 @@ fn query_feedback(connection: &Connection) -> Option<WaylandGpuInfo> {
     })
 }
 
+/// Cached Wayland DMA-BUF feedback so `probe_presentation_gpu()` and window Vulkan initialization
+/// share a single compositor query instead of repeating Wayland roundtrips and `mmap`/`munmap`.
+static WAYLAND_GPU_INFO: OnceLock<Option<WaylandGpuInfo>> = OnceLock::new();
+
 /// Read the compositor's preferred DRM device from an existing window's Wayland display.
 pub(crate) fn preferred_device(window: &Window) -> Option<DrmDevice> {
     let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
         return None;
     };
+    if let Some(cached) = WAYLAND_GPU_INFO.get() {
+        return cached.as_ref().map(|info| info.device);
+    }
     // The window keeps the borrowed display alive until this connection is dropped.
     let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
     let connection = Connection::from_backend(backend);
-    query_feedback(&connection).map(|info| info.device)
+    let info = query_feedback(&connection);
+    let device = info.as_ref().map(|info| info.device);
+    let _ = WAYLAND_GPU_INFO.set(info);
+    device
 }
 
 /// Read the compositor's preferred DRM device and supported modifiers by opening a
 /// temporary Wayland connection before any window is created.
 pub(crate) fn query_wayland_gpu_info() -> Option<WaylandGpuInfo> {
-    let connection = Connection::connect_to_env().ok()?;
-    query_feedback(&connection)
+    WAYLAND_GPU_INFO
+        .get_or_init(|| {
+            let connection = Connection::connect_to_env().ok()?;
+            query_feedback(&connection)
+        })
+        .clone()
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for WaylandFeedback {

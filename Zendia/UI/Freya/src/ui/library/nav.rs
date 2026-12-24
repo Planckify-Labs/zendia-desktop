@@ -943,7 +943,11 @@ impl Component for LibraryCursorRing {
 
         let hint_badge = hint_suffix.map(|suffix| {
             let h = library
-                .and_then(|lib| self.row_key.as_deref().and_then(|rk| lib.nav.row_areas.peek().get(rk).map(|a| a.3)))
+                .and_then(|lib| {
+                    self.row_key
+                        .as_deref()
+                        .and_then(|rk| lib.nav.row_areas.peek().get(rk).map(|a| a.3))
+                })
                 .unwrap_or(36.0);
             let top = ((h - 16.0) * 0.5).max(2.0);
             rect()

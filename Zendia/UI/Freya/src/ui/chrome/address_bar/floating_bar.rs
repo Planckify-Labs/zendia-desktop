@@ -360,6 +360,10 @@ impl Component for FloatingAddressBarCard {
         let core = use_core();
         let theme = use_theme();
         let key_table = use_hook(KeyTable::standard);
+        let static_commands = use_hook({
+            let core = core.clone();
+            move || core.commands()
+        });
         let fallback_a11y_id = use_hook(AccessibilityId::new_unique);
         let input_a11y_id = self.input_a11y_id.unwrap_or(fallback_a11y_id);
 
@@ -423,10 +427,9 @@ impl Component for FloatingAddressBarCard {
             if is_download_url {
                 (Vec::new(), Vec::new(), None)
             } else if is_actions {
-                let commands = core.commands();
                 (
                     Vec::new(),
-                    query_palette(&model, &commands, &query_text, Some(&key_table)),
+                    query_palette(&model, &static_commands, &query_text, Some(&key_table)),
                     None,
                 )
             } else {
@@ -492,8 +495,8 @@ impl Component for FloatingAddressBarCard {
 
         let run_index = {
             let core = core.clone();
-            let address_results = address_results.clone();
-            let palette_results = palette_results.clone();
+            let address_results = std::rc::Rc::new(address_results);
+            let palette_results = std::rc::Rc::new(palette_results);
             let on_close = self.on_submit_close.clone().or_else(|| self.on_close.clone());
             move |idx: usize| {
                 let mut keep_open = false;

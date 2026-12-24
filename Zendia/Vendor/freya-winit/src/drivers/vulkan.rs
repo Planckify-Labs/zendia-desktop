@@ -1231,6 +1231,25 @@ impl VulkanDriver {
         }
     }
 
+    pub fn perform_deferred_cleanup(&mut self, not_used: Duration) {
+        self.shared
+            .gr_context
+            .borrow_mut()
+            .perform_deferred_cleanup(not_used, None);
+    }
+
+    pub fn purge_unlocked_resources(&mut self, scratch_only: bool) {
+        let opts = if scratch_only {
+            gpu::PurgeResourceOptions::ScratchResourcesOnly
+        } else {
+            gpu::PurgeResourceOptions::AllResources
+        };
+        self.shared
+            .gr_context
+            .borrow_mut()
+            .purge_unlocked_resources(opts);
+    }
+
     /// Whether [`Self::present`] drew nothing since the last call, as the GPU or the compositor was not done with the
     /// frames before. The frame is still to be drawn.
     pub fn take_skipped_frame(&mut self) -> bool {

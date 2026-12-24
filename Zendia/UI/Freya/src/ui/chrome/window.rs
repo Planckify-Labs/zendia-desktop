@@ -1802,7 +1802,10 @@ impl Component for WindowShell {
                 floating: compact_sidebar,
                 sidebar_width: floating_sidebar_width,
             })
-            .maybe_child((cfg!(target_os = "windows") && self.interactive_window_controls && !dom_fs).then_some(WindowsResizeEdges))
+            .maybe_child(
+                (cfg!(target_os = "windows") && self.interactive_window_controls && !dom_fs)
+                    .then_some(WindowsResizeEdges),
+            )
             // Shallow, so it paints under the chrome; last, so mounting it never shifts its siblings.
             .maybe_child(window_glass.then(|| WindowGlass::new(glass_tokens)))
     }

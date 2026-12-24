@@ -1999,7 +1999,13 @@ mod tests {
         let mac_archive = dir.join("zendia-0.2.0-macos.tar.gz");
         assert!(
             ProcessCommand::new("tar")
-                .args(["-czf", mac_archive.to_str().unwrap(), "-C", new_src.to_str().unwrap(), "Zendia.app"])
+                .args([
+                    "-czf",
+                    mac_archive.to_str().unwrap(),
+                    "-C",
+                    new_src.to_str().unwrap(),
+                    "Zendia.app"
+                ])
                 .status()
                 .unwrap()
                 .success()
@@ -2031,10 +2037,7 @@ mod tests {
         let prepared = mac_backend.stage_update(&mac_staged).unwrap();
         let relaunch = mac_backend.apply_prepared(&prepared, &[]).unwrap();
         assert_eq!(relaunch.executable, current_app.join("Contents/MacOS/zendia"));
-        assert_eq!(
-            fs::read(current_app.join("Contents/MacOS/zendia")).unwrap(),
-            b"new-mac"
-        );
+        assert_eq!(fs::read(current_app.join("Contents/MacOS/zendia")).unwrap(), b"new-mac");
 
         // 2. Windows setup update
         let current_win = dir.join("ZendiaWin");
@@ -2074,7 +2077,10 @@ mod tests {
         );
         let relaunch_win = win_backend.apply_prepared(&prepared_win, &[]).unwrap();
         assert_eq!(relaunch_win.executable, current_win.join("zendia.exe"));
-        assert_eq!(relaunch_win.windows_setup.as_deref(), Some(prepared_win.staged_path.as_path()));
+        assert_eq!(
+            relaunch_win.windows_setup.as_deref(),
+            Some(prepared_win.staged_path.as_path())
+        );
 
         let script = build_windows_update_script(
             4242,

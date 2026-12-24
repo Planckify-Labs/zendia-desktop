@@ -298,7 +298,7 @@ pub enum PluginEvent<'a> {
     /// A window's display identity or refresh rate changed (initial map, monitor move, or display mode change).
     DisplayMetadataChanged {
         window: &'a Window,
-        display_id: u32,
+        display_id: u64,
         refresh_rate_fps: f64,
     },
 

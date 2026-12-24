@@ -82,7 +82,7 @@ fn verify_tile_keys_enabled() -> bool {
 // one color takes the pixels it shows, and any other tile those of a whole cell, which its surface holds whatever part
 // of the cell the tile needs. The layers of a page show two or three viewports of tiles. A frame whose plan shows more
 // is drawn as one layer, which shows no more than one such layer.
-const MAXIMUM_LAYERS_OF_TILES_A_PLAN_SHOWS: u64 = 16;
+const MAXIMUM_LAYERS_OF_TILES_A_PLAN_SHOWS: u64 = 10;
 // Each shown tile costs work whatever part of its cell it shows, so a frame drawn with a plan may show at most this many
 // tiles per cell that one such layer can touch. The pages of the tests show at most about twenty.
 const MAXIMUM_TILES_A_PLAN_SHOWS_PER_CELL_ONE_LAYER_SHOWS: u64 = 64;

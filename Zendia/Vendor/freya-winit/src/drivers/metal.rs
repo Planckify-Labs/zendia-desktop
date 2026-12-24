@@ -5,6 +5,7 @@ use freya_engine::prelude::{
     SurfaceOrigin,
     backend_render_targets,
     direct_contexts,
+    gpu::PurgeResourceOptions,
     mtl,
 };
 use objc2::{
@@ -175,5 +176,18 @@ impl MetalDriver {
     pub fn resize(&mut self, size: PhysicalSize<u32>) {
         self.metal_layer
             .setDrawableSize(CGSize::new(size.width as f64, size.height as f64));
+    }
+
+    pub fn perform_deferred_cleanup(&mut self, not_used: std::time::Duration) {
+        self.gr_context.perform_deferred_cleanup(not_used, None);
+    }
+
+    pub fn purge_unlocked_resources(&mut self, scratch_only: bool) {
+        let opts = if scratch_only {
+            PurgeResourceOptions::ScratchResourcesOnly
+        } else {
+            PurgeResourceOptions::AllResources
+        };
+        self.gr_context.purge_unlocked_resources(opts);
     }
 }

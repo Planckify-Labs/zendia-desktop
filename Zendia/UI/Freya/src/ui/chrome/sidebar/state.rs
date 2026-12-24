@@ -214,6 +214,28 @@ impl SidebarViewState {
     pub fn folder_anchor(&self, folder_id: FolderId) -> Option<AnchorRect> {
         self.folder_anchors.peek().get(&folder_id).copied()
     }
+
+    pub fn remove_tab_anchor(&self, tab_id: TabId) {
+        let mut anchors = self.tab_anchors;
+        if anchors.peek().contains_key(&tab_id) {
+            anchors.write().remove(&tab_id);
+        }
+    }
+
+    pub fn remove_folder_anchor(&self, folder_id: FolderId) {
+        let mut anchors = self.folder_anchors;
+        if anchors.peek().contains_key(&folder_id) {
+            anchors.write().remove(&folder_id);
+        }
+    }
+
+    pub fn prune_space_anchors(&self, live_spaces: &[zendia_browser_core::model::Space]) {
+        let mut anchors = self.space_anchors;
+        let has_stale = anchors.peek().keys().any(|id| !live_spaces.iter().any(|s| s.id == *id));
+        if has_stale {
+            anchors.write().retain(|id, _| live_spaces.iter().any(|s| s.id == *id));
+        }
+    }
     /// Begins inline renaming for `tab_id` seeded with its current display title.
     pub fn start_tab_rename(&self, tab_id: TabId, initial_title: String) {
         let mut folder = self.renaming_folder;

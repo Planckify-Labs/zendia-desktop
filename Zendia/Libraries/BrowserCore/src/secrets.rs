@@ -178,7 +178,10 @@ mod windows_cred {
     }
 
     fn legacy_target_wide(key: &str) -> Vec<u16> {
-        format!("Zendia:{key}").encode_utf16().chain(std::iter::once(0)).collect()
+        format!("Zendia:{key}")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     fn read_target(target: &[u16]) -> Option<String> {

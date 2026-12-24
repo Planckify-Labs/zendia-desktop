@@ -493,9 +493,8 @@ mod windows {
         let _ = unsafe {
             ((*loc_vtbl).request_permissions)(loc_ptr, std::ptr::null_mut(), report_types.as_mut_ptr(), 1, 0)
         };
-        let registered = unsafe {
-            ((*loc_vtbl).register_for_report)(loc_ptr, std::ptr::null_mut(), &IID_ILATLONG_REPORT, 0)
-        } >= 0;
+        let registered =
+            unsafe { ((*loc_vtbl).register_for_report)(loc_ptr, std::ptr::null_mut(), &IID_ILATLONG_REPORT, 0) } >= 0;
         struct UnregisterGuard {
             loc_ptr: *mut c_void,
             vtbl: *const ILocationVtbl,

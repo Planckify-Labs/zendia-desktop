@@ -49,9 +49,7 @@ fn system_locale() -> String {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-fn to_hub_capture_auth(
-    perm: zendia_browser_core::permissions::OsCapturePermission,
-) -> WebView_CaptureAuthorization {
+fn to_hub_capture_auth(perm: zendia_browser_core::permissions::OsCapturePermission) -> WebView_CaptureAuthorization {
     match perm {
         zendia_browser_core::permissions::OsCapturePermission::Authorized => WebView_CaptureAuthorization::Authorized,
         zendia_browser_core::permissions::OsCapturePermission::Denied => WebView_CaptureAuthorization::Denied,
@@ -61,8 +59,9 @@ fn to_hub_capture_auth(
     }
 }
 
-/// How long starting the Hub waits for the desktop's motion and contrast settings. The Hub is told of later answers.
-const DESKTOP_SETTINGS_WAIT: Duration = Duration::from_millis(100);
+/// How long starting the Hub waits for the desktop's motion and contrast settings. Zero because `send_late_settings`
+/// already updates Hub asynchronously as soon as the desktop probe returns, keeping boot off D-Bus / registry latency.
+const DESKTOP_SETTINGS_WAIT: Duration = Duration::ZERO;
 
 /// The desktop's settings, when they didn't come in time for the Hub's start.
 type LateDesktopSettings = mpsc::Receiver<GlassAppearance>;
@@ -73,41 +72,53 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
     std::thread::spawn(move || {
         let _ = answer.send(GlassAppearance::from_desktop());
     });
-    let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
-    let location_authorization = has_location_source.then(|| {
-        match zendia_browser_core::permissions::check_os_capture_permission(
-            zendia_browser_core::permissions::OsCaptureKind::Location,
-        ) {
-            zendia_browser_core::permissions::OsCapturePermission::Denied => Core_GeolocationAuthorization::Denied,
-            _ => Core_GeolocationAuthorization::Authorized,
-        }
+    // Run geolocation and OS capture permission checks concurrently with GPU probing so D-Bus / registry queries
+    // overlap with Wayland/Vulkan/DXGI probing instead of adding serial boot latency.
+    let os_probes = std::thread::spawn(|| {
+        let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
+        let location_authorization = has_location_source.then(|| {
+            match zendia_browser_core::permissions::check_os_capture_permission(
+                zendia_browser_core::permissions::OsCaptureKind::Location,
+            ) {
+                zendia_browser_core::permissions::OsCapturePermission::Denied => Core_GeolocationAuthorization::Denied,
+                _ => Core_GeolocationAuthorization::Authorized,
+            }
+        });
+        #[cfg(target_os = "windows")]
+        let (microphone_authorization, camera_authorization) = (
+            Some(to_hub_capture_auth(
+                zendia_browser_core::permissions::check_os_capture_permission(
+                    zendia_browser_core::permissions::OsCaptureKind::Microphone,
+                ),
+            )),
+            Some(to_hub_capture_auth(
+                zendia_browser_core::permissions::check_os_capture_permission(
+                    zendia_browser_core::permissions::OsCaptureKind::Camera,
+                ),
+            )),
+        );
+        #[cfg(target_os = "linux")]
+        let (microphone_authorization, camera_authorization) = (
+            None,
+            zendia_browser_core::permissions::is_running_in_flatpak().then(|| {
+                to_hub_capture_auth(zendia_browser_core::permissions::check_os_capture_permission(
+                    zendia_browser_core::permissions::OsCaptureKind::Camera,
+                ))
+            }),
+        );
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        let (microphone_authorization, camera_authorization) = (None, None);
+        (
+            has_location_source,
+            location_authorization,
+            microphone_authorization,
+            camera_authorization,
+        )
     });
-    #[cfg(target_os = "windows")]
-    let (microphone_authorization, camera_authorization) = (
-        Some(to_hub_capture_auth(
-            zendia_browser_core::permissions::check_os_capture_permission(
-                zendia_browser_core::permissions::OsCaptureKind::Microphone,
-            ),
-        )),
-        Some(to_hub_capture_auth(
-            zendia_browser_core::permissions::check_os_capture_permission(
-                zendia_browser_core::permissions::OsCaptureKind::Camera,
-            ),
-        )),
-    );
-    #[cfg(target_os = "linux")]
-    let (microphone_authorization, camera_authorization) = (
-        None,
-        zendia_browser_core::permissions::is_running_in_flatpak().then(|| {
-            to_hub_capture_auth(zendia_browser_core::permissions::check_os_capture_permission(
-                zendia_browser_core::permissions::OsCaptureKind::Camera,
-            ))
-        }),
-    );
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    let (microphone_authorization, camera_authorization) = (None, None);
 
     let gpu_info = freya_winit::probe_presentation_gpu();
+    let (has_location_source, location_authorization, microphone_authorization, camera_authorization) =
+        os_probes.join().unwrap_or((false, None, None, None));
     let presentation_gpu_device = gpu_info.as_ref().map(|info| Gfx_GpuDeviceIdentity {
         bytes: info.device_identity.to_vec(),
     });
@@ -116,9 +127,13 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         .and_then(|info| info.render_node)
         .map(|(major, minor)| Gfx_DrmRenderNode { major, minor });
     let presentation_drm_format_modifiers = gpu_info.map(|info| info.drm_format_modifiers).unwrap_or_default();
-    let desktop = desktop_settings
-        .recv_timeout(DESKTOP_SETTINGS_WAIT.saturating_sub(asked_at.elapsed()))
-        .ok();
+    let desktop = if DESKTOP_SETTINGS_WAIT.is_zero() {
+        desktop_settings.try_recv().ok()
+    } else {
+        desktop_settings
+            .recv_timeout(DESKTOP_SETTINGS_WAIT.saturating_sub(asked_at.elapsed()))
+            .ok()
+    };
     let late_settings = desktop.is_none().then_some(desktop_settings);
     let desktop = desktop.unwrap_or_default();
     let info = Hub_UIInfo {
@@ -763,7 +778,12 @@ fn report_windows_fatal_error(title: &str, detail: &str) {
     let body_w: Vec<u16> = OsStr::new(detail).encode_wide().chain(Some(0)).collect();
     // SAFETY: Both strings are valid NUL-terminated UTF-16 buffers alive for the duration of MessageBoxW.
     unsafe {
-        MessageBoxW(std::ptr::null_mut(), body_w.as_ptr(), title_w.as_ptr(), MB_OK | MB_ICONERROR);
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
 }
 
@@ -821,16 +841,24 @@ fn main() {
             #[cfg(windows)]
             report_windows_fatal_error(
                 "Zendia failed to start",
-                &format!("Zendia could not start its browser engine:\n\n{error}\n\nDetails were saved to %LOCALAPPDATA%\\Zendia\\startup-error.log."),
+                &format!(
+                    "Zendia could not start its browser engine:\n\n{error}\n\nDetails were saved to %LOCALAPPDATA%\\Zendia\\startup-error.log."
+                ),
             );
             exit_now(1);
         }
     };
 
+    // Pre-initialize BrowserRuntime (profile loads + async ExtensionServer boot) on a background thread right after
+    // Hub is ready so it overlaps completely with winit / Vulkan / ANGLE window creation instead of blocking Frame 1.
+    zendia::runtime::prewarm();
+
     // Touchpad pinch on X11, which winit doesn't read.
     zendia::ui::page::x11_pinch::start();
 
-    let mut launch_config = LaunchConfig::new();
+    // Cap Skia's per-window GPU resource cache to 64 MiB (down from Freya's 256 MiB default)
+    // so UI windows do not hoard hundreds of megabytes of stale glyph/texture caches.
+    let mut launch_config = LaunchConfig::new().with_gpu_resource_cache_limit(64 * 1024 * 1024);
     if zendia::perf::enabled() {
         launch_config = launch_config.with_plugin(zendia::perf::PerfPlugin::default());
     }
@@ -848,9 +876,10 @@ fn main() {
                 );
             })
             .with_double_tap_handler(|cursor, modifiers| {
-                zendia::ui::page::gestures::emit_double_tap_gesture(
-                    zendia::ui::page::gestures::RawDoubleTapGesture { cursor, modifiers },
-                );
+                zendia::ui::page::gestures::emit_double_tap_gesture(zendia::ui::page::gestures::RawDoubleTapGesture {
+                    cursor,
+                    modifiers,
+                });
             })
             .with_vertical_swipe_handler(|direction_up, cursor, modifiers| {
                 zendia::ui::page::gestures::emit_vertical_swipe_gesture(
@@ -922,7 +951,10 @@ fn main() {
                 &script_path,
             );
             if let Err(err) = std::fs::write(&script_path, script) {
-                eprintln!("zendia: failed to write Windows updater script {}: {err}", script_path.display());
+                eprintln!(
+                    "zendia: failed to write Windows updater script {}: {err}",
+                    script_path.display()
+                );
                 std::process::exit(1);
             }
             if let Err(err) = std::process::Command::new("powershell.exe")

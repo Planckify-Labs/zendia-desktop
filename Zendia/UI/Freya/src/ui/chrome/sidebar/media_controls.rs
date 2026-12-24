@@ -72,8 +72,7 @@ fn stack_card_geometry(level: usize, front_expanded_height: f32, open: f32, show
     let rest_inset = STACK_INSET * level_f;
     let rest_presence = (1.0 - 0.24 * level_f).max(0.5);
 
-    let fan_bottom =
-        front_expanded_height + FAN_GAP + (level - 1) as f32 * (COMPACT_SECONDARY_HEIGHT + FAN_GAP);
+    let fan_bottom = front_expanded_height + FAN_GAP + (level - 1) as f32 * (COMPACT_SECONDARY_HEIGHT + FAN_GAP);
 
     StackCardGeometry {
         bottom: rest_bottom + (fan_bottom - rest_bottom) * t,
@@ -1123,19 +1122,28 @@ mod tests {
         let r1 = stack_card_geometry(1, front_full, 0.0, 1.0);
         let r2 = stack_card_geometry(2, front_full, 0.0, 1.0);
         assert_eq!((r0.bottom, r0.inset, r0.height), (0.0, 0.0, REST_CARD_HEIGHT));
-        assert_eq!((r1.bottom, r1.inset, r1.height), (STACK_PEEK, STACK_INSET, REST_CARD_HEIGHT));
+        assert_eq!(
+            (r1.bottom, r1.inset, r1.height),
+            (STACK_PEEK, STACK_INSET, REST_CARD_HEIGHT)
+        );
         assert_eq!(
             (r2.bottom, r2.inset, r2.height),
             (STACK_PEEK * 2.0, STACK_INSET * 2.0, REST_CARD_HEIGHT)
         );
-        assert_eq!(stack_overlay_height(&sessions, 0.0), REST_CARD_HEIGHT + STACK_PEEK * 2.0);
+        assert_eq!(
+            stack_overlay_height(&sessions, 0.0),
+            REST_CARD_HEIGHT + STACK_PEEK * 2.0
+        );
 
         // Expanded stack: full front card + compact secondary rows with exact FAN_GAP spacing and zero inset.
         let e0 = stack_card_geometry(0, front_full, 1.0, 1.0);
         let e1 = stack_card_geometry(1, front_full, 1.0, 1.0);
         let e2 = stack_card_geometry(2, front_full, 1.0, 1.0);
         assert_eq!((e0.bottom, e0.height), (0.0, front_full));
-        assert_eq!((e1.bottom, e1.inset, e1.height), (front_full + FAN_GAP, 0.0, COMPACT_SECONDARY_HEIGHT));
+        assert_eq!(
+            (e1.bottom, e1.inset, e1.height),
+            (front_full + FAN_GAP, 0.0, COMPACT_SECONDARY_HEIGHT)
+        );
         assert_eq!(
             (e2.bottom, e2.inset, e2.height),
             (
@@ -1146,12 +1154,18 @@ mod tests {
         );
         let expanded_total = stack_overlay_height(&sessions, 1.0);
         assert_eq!(expanded_total, e2.bottom + e2.height);
-        assert!(expanded_total < 220.0, "3 stacked expanded cards should stay compact, got {expanded_total}");
+        assert!(
+            expanded_total < 220.0,
+            "3 stacked expanded cards should stay compact, got {expanded_total}"
+        );
 
         // Continuous across open == 0.0..=1.0 (no jump at 0.05).
         let before = stack_overlay_height(&sessions, 0.04);
         let after = stack_overlay_height(&sessions, 0.06);
-        assert!((after - before).abs() < 6.0, "overlay height jumped from {before} to {after}");
+        assert!(
+            (after - before).abs() < 6.0,
+            "overlay height jumped from {before} to {after}"
+        );
     }
 
     #[test]

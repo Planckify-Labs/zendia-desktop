@@ -1043,3 +1043,40 @@ has no `fourcc_mod_get_vendor`, so the engine defines it where it is missing. It
 
 - `Libraries/LibGfx/LinuxDmaBufHandle.cpp`
 - `Services/CameraServer/PipeWireCameraBackend.cpp`
+
+### High-refresh frame pacing and engine memory efficiency
+
+Unlocks native high-refresh-rate (>60 Hz) frame delivery and trims idle/peak engine memory usage without sacrificing
+rendering fidelity:
+
+- **Dynamic refresh-rate deadlines & triple buffering**: `EventLoop::compute_deadline` reads the active display's
+  `maximum_frames_per_second()` instead of hardcoding `1000.0 / 60.0` ms, and `Compositor` allocates 3 backing stores
+  on all platforms for presented views so Linux DMA-BUF and Windows CPU/DXGI presentation do not stall on 2-store
+  pipeline bubbles.
+- **Tighter GC & WebContent memory bounds**: lowers LibGC's max growth factor (`8` → `3`), max budget floor
+  (`256 MiB` → `64 MiB`), and minimum collection threshold (`32 MiB` → `16 MiB`) so JS heaps do not balloon past 1 GB
+  between collections, and lowers `ProcessManager::default_web_content_memory_limit` (`8–16 GiB` → `2–4 GiB`, capped at
+  `max(1 GiB, physical_memory / 4)`) so `async_release_memory()` triggers promptly under pressure.
+- **Compositor GPU/VRAM trimming**: lowers D3D12 kept-heap retention (`256 MiB` → `64 MiB`), Skia GPU resource cache
+  (`96 MiB` → `64 MiB`), hidden-tab backing-store retirement (`10 s / 5 min` → `5 s / 30 s`), max tile plan layers
+  (`16` → `10`), and spare tile/surface budgets (`1×` → `0.5×`).
+- **Pipelined graphical Hub startup & idle RequestServer reclamation**: graphical Hub launches (`!headless &&
+  !webdriver`) defer spawning `Compositor` and `RequestServer` (and the initial 24h automatic content-blocker check)
+  until immediately after `hub_initialize` replies to the UI, overlapping helper startup with UI window creation while
+  skipping an unused `RequestServer` process on empty-tab launches; `RequestServerOptions` caps per-site
+  `RequestServer` processes at `8` and lowers their idle timeout from `60 s` to `5 s`.
+
+- `Libraries/LibGC/Heap.cpp`
+- `Libraries/LibWeb/HTML/EventLoop/EventLoop.cpp`
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/Options.h`
+- `Libraries/LibWebView/ProcessManager.cpp`
+- `Services/Compositor/Rust/src/backing_stores.rs`
+- `Services/Compositor/Rust/src/presenting/layers.rs`
+- `Services/Compositor/Rust/src/presenting/mod.rs`
+- `Services/Compositor/Rust/src/presenting/tiles.rs`
+- `Services/Compositor/SkiaBackendContext.cpp`
+- `Services/Compositor/SkiaDirect3DMemoryAllocator.cpp`
+- `Services/Hub/Application.h`
+- `Services/Hub/Operations.cpp`

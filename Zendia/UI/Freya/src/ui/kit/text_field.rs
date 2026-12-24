@@ -16,7 +16,6 @@
 //!   [`TextFocusTracker`].
 
 use crate::ui::theme::{ThemeRole, use_theme};
-use freya::animation::*;
 use freya::elements::paragraph::ParagraphCursorExt;
 use freya::prelude::*;
 use freya::text_edit::*;
@@ -628,8 +627,15 @@ impl Component for TextField {
             || EditableConfig::new().with_allow_write_clipboard(true),
         );
 
-        // Clear the focus tracker if this field unmounts while focused.
+        let mut caret_visible = use_state(|| true);
+        let mut blink_task = use_state(|| None::<TaskHandle>);
+        let mut blink_epoch = use_state(|| 0u64);
+
+        // Clear the focus tracker and stop the caret blink task if this field unmounts while focused.
         use_drop(move || {
+            if let Some(handle) = blink_task.write().take() {
+                handle.cancel();
+            }
             if let Some(tracker) = focus_tracker {
                 tracker.mark_unfocused(a11y_id);
             }
@@ -684,23 +690,32 @@ impl Component for TextField {
             }
         }
 
-        // Subtle caret blink that stops animating when unfocused.
-        let blink = use_animation_with_dependencies(&is_focused, |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::reverse_with_delay(Duration::from_millis(520)));
-            } else {
-                conf.on_creation(OnCreation::Finish);
+        // Crisp caret blink (530ms cadence, ~1.9 redraws/s instead of a 60fps fade loop)
+        // that stops completely when unfocused and resets solid while actively editing.
+        let blink_epoch_val = if is_focused { *blink_epoch.read() } else { 0 };
+        use_side_effect_with_deps(&(is_focused, blink_epoch_val), move |&(focused, _)| {
+            if let Some(handle) = blink_task.write().take() {
+                handle.cancel();
             }
-            AnimNum::new(255.0, 25.0).duration(Duration::from_millis(100))
+            caret_visible.set_if_modified(true);
+            if focused {
+                let task = spawn(async move {
+                    loop {
+                        timer(Duration::from_millis(530)).await;
+                        let next = !*caret_visible.peek();
+                        caret_visible.set_if_modified(next);
+                    }
+                });
+                blink_task.set(Some(task));
+            }
         });
 
         let text_color = self.color.unwrap_or_else(|| theme.color(ThemeRole::Text));
         let placeholder_color = self
             .placeholder_color
             .unwrap_or_else(|| theme.color(ThemeRole::TextMuted));
-        let cursor_color = text_color.with_a(blink.get().value().clamp(0.0, 255.0) as u8);
+        let caret_alpha = if is_focused && !*caret_visible.read() { 25 } else { 255 };
+        let cursor_color = text_color.with_a(caret_alpha);
         let selection_highlight = theme.rgba(ThemeRole::Accent).with_alpha(0.32).to_color();
 
         let display_placeholder =
@@ -777,6 +792,8 @@ impl Component for TextField {
             if read_only {
                 return;
             }
+            let next_epoch = blink_epoch.peek().wrapping_add(1);
+            blink_epoch.set(next_epoch);
             // A value written since the last frame (a mention just picked, a draft cleared on send) is what this key
             // edits; without this it would be overwritten by the text from before.
             take_external(value, editable, caret_request, selection_out);
@@ -885,6 +902,8 @@ impl Component for TextField {
                 listener.0.call(());
             }
             if !read_only {
+                let next_epoch = blink_epoch.peek().wrapping_add(1);
+                blink_epoch.set(next_epoch);
                 is_dragging.set_if_modified(true);
                 if !display_placeholder {
                     let area = text_area.read().to_f64();
@@ -908,6 +927,8 @@ impl Component for TextField {
                 listener.0.call(());
             }
             if !read_only {
+                let next_epoch = blink_epoch.peek().wrapping_add(1);
+                blink_epoch.set(next_epoch);
                 is_dragging.set_if_modified(true);
                 if !display_placeholder {
                     editable.process_event(EditableEvent::Down {

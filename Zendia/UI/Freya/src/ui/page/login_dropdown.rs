@@ -55,11 +55,7 @@ fn compute_dropdown_layout(
     let mut at = 0.0f32;
     for (idx, &h) in entry_heights.iter().enumerate() {
         offsets.push((at, h));
-        let step = if idx + 1 < entry_heights.len() {
-            h + LIST_GAP
-        } else {
-            h
-        };
+        let step = if idx + 1 < entry_heights.len() { h + LIST_GAP } else { h };
         at += step;
         prefix_tops.push(at);
     }
@@ -75,8 +71,7 @@ fn compute_dropdown_layout(
         }
     };
 
-    let natural_no_scroll =
-        entries_content_height + divider_chrome(false) + footer_block_height + OUTER_PADDING * 2.0;
+    let natural_no_scroll = entries_content_height + divider_chrome(false) + footer_block_height + OUTER_PADDING * 2.0;
 
     let below = anchor_top + anchor_height + 2.0;
     let space_below = (viewport_height - VIEWPORT_MARGIN - below).max(0.0);
@@ -92,7 +87,9 @@ fn compute_dropdown_layout(
     } else {
         entries_content_height
     };
-    let popup_height = (entries_viewport_height + chrome_height).min(viewport_height - VIEWPORT_MARGIN * 2.0).max(0.0);
+    let popup_height = (entries_viewport_height + chrome_height)
+        .min(viewport_height - VIEWPORT_MARGIN * 2.0)
+        .max(0.0);
     let raw_top = if open_below {
         below
     } else {
@@ -474,21 +471,17 @@ impl Component for DropdownEntriesList {
             let slot_h = row_height(entry) + if index + 1 < len { LIST_GAP } else { 0.0 };
             let pick_core = core.clone();
             rows = rows.child(
-                rect()
-                    .key(index)
-                    .width(Size::fill())
-                    .height(Size::px(slot_h))
-                    .child(
-                        DropdownRow {
-                            entry: Some(entry.clone()),
-                            footer: self.footer,
-                            on_pick: EventHandler::new(move |_| {
-                                pick_core.invoke_or_log(Command::LoginDropdownPick { index: Some(index) });
-                            }),
-                            key: DiffKey::None,
-                        }
-                        .key(index),
-                    ),
+                rect().key(index).width(Size::fill()).height(Size::px(slot_h)).child(
+                    DropdownRow {
+                        entry: Some(entry.clone()),
+                        footer: self.footer,
+                        on_pick: EventHandler::new(move |_| {
+                            pick_core.invoke_or_log(Command::LoginDropdownPick { index: Some(index) });
+                        }),
+                        key: DiffKey::None,
+                    }
+                    .key(index),
+                ),
             );
         }
 
@@ -504,17 +497,14 @@ impl Component for DropdownEntriesList {
             .child(
                 rect()
                     .width(Size::fill())
-                    .maybe_child((win.top_spacer > 0.0).then(|| {
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(win.top_spacer))
-                    }))
+                    .maybe_child(
+                        (win.top_spacer > 0.0).then(|| rect().width(Size::fill()).height(Size::px(win.top_spacer))),
+                    )
                     .child(rows)
-                    .maybe_child((win.bottom_spacer > 0.0).then(|| {
-                        rect()
-                            .width(Size::fill())
-                            .height(Size::px(win.bottom_spacer))
-                    })),
+                    .maybe_child(
+                        (win.bottom_spacer > 0.0)
+                            .then(|| rect().width(Size::fill()).height(Size::px(win.bottom_spacer))),
+                    ),
             )
     }
 
