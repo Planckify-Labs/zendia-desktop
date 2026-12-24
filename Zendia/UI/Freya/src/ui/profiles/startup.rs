@@ -5,37 +5,42 @@
  */
 
 //! The window that asks which profile to open, before there is a browser. It only comes up for somebody who turned that
-//! on, and only while no profile is open (`profiles::resolve_startup_profile`).
+//! on, and only while no profile is open (`profiles::resolve_startup_profile`). As the Windows setup, the window is
+//! nothing but one tile of glass.
 
 use super::panel::{ProfilesPage, ProfilesPanel};
+use super::startup_stage::{STAGE_WIDTH, StartupStage, stage_height};
 use super::{ProfileAsk, ProfileAsker, page_subject, panel_in_room};
-use crate::ui::kit::use_provide_text_focus;
+use crate::ui::kit::tile::plate_edge;
+use crate::ui::kit::{IconButton, use_provide_text_focus};
+use crate::ui::liquid_glass::appearance::desktop_window_corner;
 use crate::ui::liquid_glass::ink::Backdrop;
 use crate::ui::liquid_glass::{GlassAppearance, use_glass_appearance, use_provide_glass_appearance, window_pane_alpha};
 use crate::ui::settings::controls::SettingsPalette;
 use crate::ui::theme::ink::{rgb, use_optional_ink_surface, use_raw_theme, window_ink_enabled};
-use crate::ui::theme::{ResolvedTheme, Rgba, use_provide_theme_state};
+use crate::ui::theme::{ResolvedTheme, Rgba, use_provide_theme_state, use_theme};
 use freya::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use zendia_browser_core::model::ThemeSettings;
 use zendia_browser_core::profiles::{NewProfile, ProfileEntry, ProfileManagerState, ProfileSummary, ProfilesRegistry};
 
-const WINDOW_WIDTH: f32 = 560.0;
-const HEADING_HEIGHT: f32 = 38.0;
-const HEADING_GAP: f32 = 18.0;
+const SIDE: f32 = 24.0;
+/// How much of the desktop the tile hides at least, as not every desktop blurs what is behind a window.
+const COAT: f32 = 0.82;
+const WINDOW_WIDTH: f32 = STAGE_WIDTH + 2.0 * SIDE;
+const HEADING_HEIGHT: f32 = 56.0;
+/// The tile's corners where the desktop doesn't round windows itself.
+const CORNER: f32 = 40.0;
 
-/// What there is above and under the panel: the heading, and the window's edges.
-const AROUND: f32 = 26.0 + HEADING_HEIGHT + HEADING_GAP + 22.0;
+/// What there is above and under the profiles: the heading, and the window's edge.
+const AROUND: f32 = HEADING_HEIGHT + SIDE;
 /// The tallest the window makes itself. A small screen has room for that.
 const TALLEST: f32 = 720.0;
 
 /// How tall the window is for `profiles`: all of them in sight, or as many as fit.
 fn window_height(profiles: usize) -> f32 {
-    let tiles = profiles + 1;
-    let rows = (tiles / 2) as f32 * 146.0 + (tiles % 2) as f32 * 84.0;
-    let ask = if profiles > 1 { 54.0 } else { -8.0 };
-    (AROUND + rows + ask).min(TALLEST)
+    (AROUND + stage_height(profiles)).round().min(TALLEST)
 }
 
 /// Asks which profile to open. `link` is what this start is to open, if anything. None when nothing is to be opened
@@ -51,15 +56,19 @@ pub fn run_startup_profile_picker(
     let state = read_state(&config_root, &data_root);
     let height = window_height(state.profiles.len());
     let glass = crate::ui::chrome::window_glass_enabled();
+    let rounds_itself = !glass || desktop_window_corner().is_some();
     let window = crate::ui::identity::window_config(StartupPicker {
         config_root,
         data_root,
         link,
         chosen: Arc::clone(&chosen),
+        corner: if rounds_itself { 0.0 } else { CORNER },
     })
     .with_title("Zendia")
     .with_size(WINDOW_WIDTH as f64, height as f64)
-    .with_min_size(320.0, 300.0)
+    .with_decorations(false)
+    // It has the size of what it shows. A tiling desktop lets such a window float, too.
+    .with_resizable(false)
     .with_transparency(glass)
     .with_background(if glass { Color::TRANSPARENT } else { Color::WHITE })
     .with_on_close(|_, _| CloseDecision::Close);
@@ -85,6 +94,7 @@ pub struct StartupPicker {
     data_root: PathBuf,
     link: Option<String>,
     chosen: Arc<Mutex<Option<ProfileEntry>>>,
+    corner: f32,
 }
 
 impl App for StartupPicker {
@@ -162,6 +172,7 @@ impl App for StartupPicker {
             ask,
             on_close: EventHandler::new(|_| Platform::get().exit()),
             owns_window: true,
+            corner: self.corner,
         }
     }
 }
@@ -177,6 +188,8 @@ pub struct StartupPickerView {
     pub on_close: EventHandler<()>,
     /// Whether the window is there for this alone, and may change its size with it.
     pub owns_window: bool,
+    /// The radius of its corners.
+    pub corner: f32,
 }
 
 impl Component for StartupPickerView {
@@ -188,7 +201,7 @@ impl Component for StartupPickerView {
         let palette = SettingsPalette::for_scheme(raw.scheme);
         let canvas = Rgba::rgb(palette.canvas_bg.r(), palette.canvas_bg.g(), palette.canvas_bg.b());
         let alpha = if crate::ui::chrome::window_glass_enabled() {
-            window_pane_alpha(&appearance)
+            window_pane_alpha(&appearance).max(COAT)
         } else {
             1.0
         };
@@ -203,9 +216,32 @@ impl Component for StartupPickerView {
         let mut fitted = use_state(|| first_height);
         let shown = page.read().clone();
         let on_close = self.on_close.clone();
-        let heading = match &self.link {
-            Some(link) => format!("Open {link} in"),
-            None => "Pick a profile".to_string(),
+        let close = self.on_close.clone();
+        let surface_theme = use_theme();
+        let heading = match (&shown, &self.link) {
+            (ProfilesPage::Edit(_), _) => "Change a profile".to_string(),
+            (ProfilesPage::Naming | ProfilesPage::ListNaming, _) => "New profile".to_string(),
+            (ProfilesPage::List, Some(link)) => format!("Open {link} in"),
+            (ProfilesPage::List, None) => "Pick a profile".to_string(),
+        };
+        let content = if shown == ProfilesPage::List {
+            StartupStage {
+                state: self.state.clone(),
+                page,
+                ask: self.ask.clone(),
+            }
+            .into_element()
+        } else {
+            rect()
+                .width(Size::px(STAGE_WIDTH))
+                .child(ProfilesPanel::new(
+                    self.state.clone(),
+                    page,
+                    picks_look,
+                    self.ask.clone(),
+                    |_| {},
+                ))
+                .into_element()
         };
         let room = (*height.read() - AROUND).max(120.0);
         // A window that is taller, as in a tiling desktop, has it all in its middle.
@@ -213,8 +249,10 @@ impl Component for StartupPickerView {
         rect()
             .width(Size::fill())
             .height(Size::fill())
-            .padding(Gaps::new(26.0 + spare, 22.0, 22.0, 22.0))
-            .spacing(HEADING_GAP)
+            .padding(Gaps::new(spare, 0.0, 0.0, 0.0))
+            .corner_radius(CornerRadius::new_all(self.corner))
+            .overflow(Overflow::Clip)
+            .maybe(self.corner > 0.0, |tile| tile.border(plate_edge(&surface_theme)))
             .background(canvas.with_alpha(alpha).to_color())
             .color(surface.text_colour())
             .on_sized(move |e: Event<SizedEventData>| {
@@ -222,10 +260,10 @@ impl Component for StartupPickerView {
             })
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
                 if e.key == Key::Named(NamedKey::Escape) {
-                    let back = page.peek().back();
-                    match back {
-                        Some(back) => page.set(back),
-                        None => on_close.call(()),
+                    if *page.peek() == ProfilesPage::List {
+                        on_close.call(());
+                    } else {
+                        page.set(ProfilesPage::List);
                     }
                 }
             })
@@ -239,12 +277,27 @@ impl Component for StartupPickerView {
                         label()
                             .a11y_role(AccessibilityRole::Heading)
                             .text(heading)
-                            .font_size(28.0)
+                            .max_width(Size::px(WINDOW_WIDTH - 120.0))
+                            .font_size(15.0)
                             .font_weight(FontWeight::SEMI_BOLD)
                             .max_lines(1)
                             .text_overflow(TextOverflow::Ellipsis)
                             .color(surface.text_colour()),
-                    ),
+                    )
+                    .child(
+                        rect().position(Position::new_absolute().right(14.0).top(12.0)).child(
+                            IconButton::new("close", "Close")
+                                .size(32.0)
+                                .on_press(move |_| close.call(())),
+                        ),
+                    )
+                    .maybe_child((shown != ProfilesPage::List).then(|| {
+                        rect().position(Position::new_absolute().left(14.0).top(12.0)).child(
+                            IconButton::new("back", "Back")
+                                .size(32.0)
+                                .on_press(move |_| page.set(ProfilesPage::List)),
+                        )
+                    })),
             )
             .child(panel_in_room(
                 room,
@@ -268,9 +321,8 @@ impl Component for StartupPickerView {
                             });
                         }
                     })
-                    .child(
-                        ProfilesPanel::new(self.state.clone(), page, picks_look, self.ask.clone(), |_| {}).starting(),
-                    ),
+                    .cross_align(Alignment::center())
+                    .child(content),
             ))
     }
 }
@@ -302,8 +354,8 @@ mod tests {
 
     #[test]
     fn the_window_has_room_for_the_profiles() {
-        assert_eq!(window_height(2), 388.0);
-        assert!(window_height(5) > window_height(3));
+        assert_eq!(window_height(3), window_height(5));
+        assert!(window_height(6) > window_height(5));
         assert_eq!(window_height(40), 720.0);
     }
 }

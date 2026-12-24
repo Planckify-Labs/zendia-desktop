@@ -16,15 +16,29 @@ choice of a search engine comes along by itself.
 | Before the first window | "Pick a profile", or "Open bakery.example in" for a link, if Zendia is to ask |
 | A new profile's first tab | Its mark and name, the address field, what can be copied, and the tour |
 
-- **One step to make one.** A name and Enter, or one press on a suggestion. The symbol and the colour come from the name
+- **One step to make one.** A name and Enter, or one press on a suggestion. The avatar and the colour come with the name
   (`profiles/look.rs`); the mark opens the choice of both. Without a name it is "Profile 2". A name that is taken opens
   the profile that has it.
-- **The mark is the profile, the glass is the space.** A profile's colour is only on its mark. Its first space starts in
-  that colour, and is changed like any other space's.
+- **Avatars** are characters of eight by eight pixels, twelve with six faces each (`profiles/avatar.rs`), such as
+  `frog-winking`. They are worked out from their names whenever they are drawn, so there are no pictures to store. Two
+  profiles get different characters while there are any left, as an outline is easier to remember than a pattern. Only
+  the first letter of the name counts, so the avatar holds still while the rest is typed, and a new name keeps it. The
+  picker offers five and "Other avatars", and symbols or the name's letter instead. Profiles that had the letter from
+  before there were avatars get one; a symbol stays.
+- **The colour picked last is the window's.** A new profile's window opens in the profile's colour. Picking another for the
+  profile colours its mark and the space somebody is in, at once. Picking one for the space colours only that space, and
+  the mark stays: it tells the profile, whatever the spaces look like. Other spaces, the texture and light or dark are
+  never touched. Picked in another profile's window or before Zendia starts, it waits in `picked-colour` in the profile's
+  folder until that window comes to the front.
 - **The default** is the first profile until somebody chooses another. Using one, or picking one at startup, doesn't
   change it. Deleting it makes the oldest one left the default.
 - **Ask at startup** is off until it is turned on, also when a second profile is made. The default is ready for Enter,
   the arrows and h, j, k and l move, and Escape opens nothing.
+- **The picker is one tile of glass** (`ui/profiles/startup.rs`, `startup_stage.rs`), after the Windows setup: no title
+  bar, and the profile that Enter opens is the disc over the logo's bowl, which has its colour. Pointing at another one
+  puts that there; a pointer that rests where the window opens doesn't. Whichever is pressed sinks into the bowl and
+  opens, at once with reduced motion. The desktop rounds the window where it does that (Hyprland, Windows); elsewhere
+  Zendia does. The bowl is `ui/liquid_glass/bowl.rs`, which the setup draws too.
 - **Copying** (`profiles/copy.rs`): settings, extensions, bookmarks and passwords, each by itself, from the profile the
   new one was made from. What that one has none of isn't offered. They are copies: neither profile hears of the other's
   changes. Copied extensions start unpinned, and an extension loaded from a folder stays behind.
@@ -50,14 +64,21 @@ choice of a search engine comes along by itself.
 
 "Used last" is the time of the file `last-used` in each profile, which its window touches when it comes to the front.
 
+## Arriving at a window
+
+Whoever arrives at a window from another profile's sees whose it is at the top of the page, in the middle, for two
+seconds (`ui/profiles/arrival.rs`), with vim mode on or off: profiles may share a colour, so the window's doesn't tell.
+It says so once for each arrival, always in that place: scrolling doesn't bring it back, and it doesn't follow the
+mascot. Between windows of one profile, with a single profile, and in fullscreen it says nothing.
+
 ## Vim mode
 
-In vim mode the window's glass is in the colour of the mode, so it can't tell one profile from another. The mark does,
-and whoever arrives at a window from another profile's sees whose it is beside the mascot for two seconds.
+In vim mode the window's glass is in the colour of the mode, so it can't tell one profile from another. The mark does.
 
 Settings → Vim Mode → "Window colour in Vim mode" (`vim.window_colour`, `window_colour=` in `vim.conf`) lets the glass
-keep the space's colour instead. The mascot shows the mode either way. While the colour of a space is being picked, the
-window shows that colour whatever the setting says.
+keep the space's colour instead. The mascot shows the mode either way. While the colour of the space or of its profile is
+being picked, the window shows that colour whatever the setting says. An amber tile under the colours warns that vim mode
+hides it, and "Keep my colour" changes the setting there (`ui/vim/colour_warning.rs`).
 
 ## How it works
 

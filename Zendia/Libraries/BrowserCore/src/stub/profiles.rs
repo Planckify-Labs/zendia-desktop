@@ -11,7 +11,7 @@ use crate::BrowserCore;
 use crate::commands::{CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
 use crate::import::ImportPayload;
-use crate::model::SpaceGradient;
+use crate::model::SpaceId;
 use crate::profiles::copy::{CopySource, CopyStep, NewProfileStart, ProfileItem};
 use crate::profiles::look::{ProfileColour, ProfileSymbol};
 use crate::profiles::{
@@ -20,23 +20,9 @@ use crate::profiles::{
 };
 use std::path::PathBuf;
 
-/// What the first space of a profile with this colour starts out in. The window's glass is the space's from then on,
-/// and changes with it alone.
-fn first_space_gradient(colour: ProfileColour) -> SpaceGradient {
-    let (from, to) = match colour {
-        ProfileColour::Blue => ((38, 58, 108), (52, 88, 138)),
-        ProfileColour::Violet => ((62, 54, 102), (96, 64, 118)),
-        ProfileColour::Pink => ((96, 46, 84), (122, 62, 96)),
-        ProfileColour::Coral => ((104, 50, 44), (126, 72, 52)),
-        ProfileColour::Amber => ((92, 66, 28), (118, 88, 40)),
-        ProfileColour::Teal => ((20, 80, 80), (34, 114, 108)),
-    };
-    SpaceGradient {
-        stops: vec![from, to],
-        angle_deg: 135.0,
-        opacity: 0.9,
-    }
-}
+/// How strongly, at least, a space is in the profile's colour when that is picked: about as much as vim mode colours the glass
+/// by its mode. A paler one vanishes under the glass's wash.
+const PROFILE_COLOUR_OPACITY: f32 = 0.65;
 
 impl StubBackend {
     /// Overrides the `(config_root, data_root)` roots used for profile registry operations (for isolated unit tests).
@@ -130,6 +116,9 @@ impl StubBackend {
             });
         crate::profiles::note_used();
         self.refresh_profile_manager_state();
+        if let Some(active) = active_profile() {
+            self.take_picked_colour(&active.zendia_dir);
+        }
         arrives
     }
 
@@ -148,12 +137,13 @@ impl StubBackend {
         let registry = ProfilesRegistry::load_or_init(&config, &data);
         let start = registry.find_by_id(&from).map(NewProfileStart::from_giver);
         let colour = registry.find_by_id(&active.id).map(|entry| entry.look().colour);
-        {
+        let first_space = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.model.onboarding = crate::onboarding::OnboardingState::default_seen();
-            if let (Some(colour), Some(space)) = (colour, state.model.spaces.first_mut()) {
-                space.gradient = first_space_gradient(colour);
-            }
+            state.model.spaces.first().map(|space| space.id)
+        };
+        if let (Some(colour), Some(space)) = (colour, first_space) {
+            self.colour_space(space, colour);
         }
         let onboarding = crate::onboarding::OnboardingState::default_seen();
         // NB: Whoever saves this on its event isn't listening yet.
@@ -167,6 +157,42 @@ impl StubBackend {
             self.start_with_search_engine_of(&CopySource::new(&start.from_dir), &CopySource::new(&active.root_dir));
         }
         self.change_profiles(|state| state.new_start = start);
+    }
+
+    /// Colours a space as if somebody had picked the profile's colour for it there.
+    fn colour_space(&self, space: SpaceId, colour: ProfileColour) {
+        let mut appearance = self.model().space_appearance(space);
+        appearance.set_colour(colour.rgb(), PROFILE_COLOUR_OPACITY);
+        self.apply_space_appearance(space, appearance);
+    }
+
+    /// The spaces are the ones this browser goes on with, so a colour that was picked while it was closed can come.
+    pub fn note_spaces_are_here(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).has_its_spaces = true;
+        if let Some(active) = active_profile() {
+            self.take_picked_colour(&active.zendia_dir);
+        }
+    }
+
+    /// Puts the space somebody is in into the colour that was picked for the profile, here or in another browser. The
+    /// colour picked last is the one that shows, for the profile or for the space.
+    fn take_picked_colour(&self, zendia_dir: &std::path::Path) {
+        let space = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.has_its_spaces {
+                return;
+            }
+            let model = &state.model;
+            // A private window has a colour of its own.
+            let here = model.active_space.filter(|_| !model.is_private_window());
+            let shared = |id: &SpaceId| !model.space_owners.contains_key(id);
+            here.or_else(|| model.spaces.iter().map(|space| space.id).find(shared))
+        };
+        if let Some(space) = space
+            && let Some(colour) = crate::profiles::take_picked_colour(zendia_dir)
+        {
+            self.colour_space(space, colour);
+        }
     }
 
     /// Makes the search engine of the profile `giver` the one of the new profile `own`. The onboarding asks for it, and a
@@ -294,7 +320,11 @@ impl StubBackend {
             registry
                 .edit_profile(config, profile_id, name, symbol, colour)
                 .map(|_| ())
-        })
+        })?;
+        if let Some(active) = active_profile().filter(|active| active.id == profile_id) {
+            self.take_picked_colour(&active.zendia_dir);
+        }
+        Ok(())
     }
 
     /// Deletes a profile, for which a browser that has it closes first (`Event::ProfileCloseRequested`).
@@ -683,6 +713,64 @@ mod tests {
         assert_eq!(core.model().profile_manager.deleting, None);
         assert_eq!(core.model().profile_manager.profiles.len(), 1);
         assert!(!PathBuf::from(&work.path).exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The colour used to be so pale that the window looked like any other's.
+    #[test]
+    fn a_new_profile_starts_in_a_colour_that_shows() {
+        let (core, base) = core_with_roots("colour");
+        let space = core.model().spaces[0].id;
+        for colour in ProfileColour::ALL {
+            core.colour_space(space, colour);
+            let model = core.model();
+            let look = model.space_appearance(space);
+            assert_eq!(look.dots[0].rgb, colour.rgb());
+            for is_dark in [false, true] {
+                let (r, g, b) = crate::space_appearance::compute_gradient(&look, is_dark).stops[0];
+                let spread = r.max(g).max(b) - r.min(g).min(b);
+                assert!(spread >= 50, "{colour:?} is almost grey: {r}, {g}, {b}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_colour_picked_last_is_the_windows() {
+        let (core, base) = core_with_roots("picked");
+        core.invoke(create("Work")).unwrap();
+        let registry = ProfilesRegistry::load_or_init(&base.join("cfg"), &base.join("data"));
+        let work = registry.named("Work").unwrap();
+        let pick = |colour| Command::ProfileEdit {
+            profile_id: work.id.clone(),
+            name: None,
+            symbol: None,
+            colour: Some(colour),
+        };
+        let space = core.model().active_space.unwrap();
+        let shown = || core.model().space_appearance(space).dots.first().map(|dot| dot.rgb);
+
+        core.invoke(pick(ProfileColour::Violet)).unwrap();
+        core.take_picked_colour(&work.zendia_dir());
+        assert_eq!(shown(), None, "the last session would take its place");
+        core.note_spaces_are_here();
+        core.take_picked_colour(&work.zendia_dir());
+        assert_eq!(shown(), Some(ProfileColour::Violet.rgb()));
+
+        let mut green = core.model().space_appearance(space);
+        green.set_colour((40, 200, 90), 0.5);
+        core.apply_space_appearance(space, green);
+        core.take_picked_colour(&work.zendia_dir());
+        assert_eq!(shown(), Some((40, 200, 90)), "a colour is taken once");
+
+        // The same one again is a pick as well.
+        core.invoke(pick(ProfileColour::Violet)).unwrap();
+        core.take_picked_colour(&work.zendia_dir());
+        assert_eq!(shown(), Some(ProfileColour::Violet.rgb()));
+
+        let others = core.model().spaces.iter().filter(|other| other.id != space).count();
+        let coloured = core.model().space_appearances.len();
+        assert_eq!((others, coloured), (1, 1), "only this space");
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -4,17 +4,22 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! The round mark that tells one profile from another: a symbol on a colour. Both come from the profile's name until
-//! somebody picks others.
+//! The round mark that tells one profile from another: an avatar or a symbol on a colour. A profile gets an avatar and a
+//! colour that others don't have, until somebody picks others.
 
+use super::avatar::Avatar;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// What a profile's mark shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum ProfileSymbol {
-    /// The first letter of its name.
+    /// None yet: a profile gets its avatar when the list is read.
     #[default]
+    Unset,
+    Avatar(Avatar),
+    /// The first letter of its name.
     Letter,
     Briefcase,
     Graduation,
@@ -30,6 +35,7 @@ pub enum ProfileSymbol {
 }
 
 impl ProfileSymbol {
+    /// Those that aren't avatars.
     pub const ALL: [Self; 12] = [
         Self::Letter,
         Self::Briefcase,
@@ -45,31 +51,46 @@ impl ProfileSymbol {
         Self::Music,
     ];
 
-    /// Its name in commands and in the registry, which is also that of its space icon.
-    pub fn as_str(self) -> &'static str {
+    /// Its name in commands and in the registry.
+    pub fn name(self) -> Cow<'static, str> {
         match self {
-            Self::Letter => "letter",
-            Self::Briefcase => "briefcase",
-            Self::Graduation => "graduation",
-            Self::Home => "home",
-            Self::People => "people",
-            Self::Heart => "heart",
-            Self::Gamepad => "gamepad",
-            Self::Coin => "coin",
-            Self::Cart => "cart",
-            Self::Flask => "flask",
-            Self::Airplane => "airplane",
-            Self::Music => "music",
+            Self::Unset => "unset".into(),
+            Self::Avatar(avatar) => avatar.name().into(),
+            // NB: "letter" alone was written for every profile without a symbol, before there were avatars.
+            Self::Letter => "first-letter".into(),
+            _ => self.icon().unwrap_or_default().into(),
         }
     }
 
-    /// The space icon drawn for it, or none where the name's letter stands.
+    /// The space icon drawn for it, if it's one.
     pub fn icon(self) -> Option<&'static str> {
-        (self != Self::Letter).then(|| self.as_str())
+        match self {
+            Self::Unset | Self::Avatar(_) | Self::Letter => None,
+            Self::Briefcase => Some("briefcase"),
+            Self::Graduation => Some("graduation"),
+            Self::Home => Some("home"),
+            Self::People => Some("people"),
+            Self::Heart => Some("heart"),
+            Self::Gamepad => Some("gamepad"),
+            Self::Coin => Some("coin"),
+            Self::Cart => Some("cart"),
+            Self::Flask => Some("flask"),
+            Self::Airplane => Some("airplane"),
+            Self::Music => Some("music"),
+        }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn avatar(self) -> Option<Avatar> {
         match self {
+            Self::Avatar(avatar) => Some(avatar),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> Cow<'static, str> {
+        let label = match self {
+            Self::Unset => "None",
+            Self::Avatar(avatar) => return avatar.label().into(),
             Self::Letter => "First letter",
             Self::Briefcase => "Briefcase",
             Self::Graduation => "Graduation cap",
@@ -82,18 +103,20 @@ impl ProfileSymbol {
             Self::Flask => "Flask",
             Self::Airplane => "Airplane",
             Self::Music => "Music",
-        }
+        };
+        label.into()
     }
 
     pub fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim();
         Self::ALL
             .into_iter()
-            .find(|symbol| symbol.as_str().eq_ignore_ascii_case(raw))
+            .find(|symbol| symbol.name().eq_ignore_ascii_case(raw))
+            .or_else(|| Avatar::parse(raw).map(Self::Avatar))
     }
 }
 
-// NB: A symbol from a later version reads as the letter, so one unknown word doesn't lose the whole registry.
+// NB: A symbol from a later version reads as none, so one unknown word doesn't lose the whole registry.
 impl From<String> for ProfileSymbol {
     fn from(raw: String) -> Self {
         Self::parse(&raw).unwrap_or_default()
@@ -102,7 +125,7 @@ impl From<String> for ProfileSymbol {
 
 impl From<ProfileSymbol> for String {
     fn from(symbol: ProfileSymbol) -> Self {
-        symbol.as_str().to_string()
+        symbol.name().into_owned()
     }
 }
 
@@ -196,7 +219,7 @@ impl ProfileLook {
     /// The mark of the profile named `name` as an icon's name (`MARK_ICON`, the symbol, the colour and the letter).
     pub fn icon_name(self, name: &str) -> String {
         let letter = letter_of(name);
-        format!("{MARK_ICON}{}:{}:{letter}", self.symbol.as_str(), self.colour.as_str())
+        format!("{MARK_ICON}{}:{}:{letter}", self.symbol.name(), self.colour.as_str())
     }
 
     /// The mark an icon's name stands for, and its letter.
@@ -213,25 +236,25 @@ pub const SUGGESTED_NAMES: [&str; 4] = ["Work", "School", "Family", "Testing"];
 /// How many of them are offered at once.
 pub const SUGGESTIONS_SHOWN: usize = 3;
 
-/// The words of a name that say what the profile is for.
+/// The words of a name that say what the profile is for, and the colours that go with them.
 #[rustfmt::skip]
-const KNOWN_WORDS: &[(&[&str], ProfileSymbol, ProfileColour)] = &[
-    (&["work", "working", "office", "job", "business", "company", "client", "freelance"], ProfileSymbol::Briefcase, ProfileColour::Blue),
-    (&["school", "uni", "university", "college", "study", "studies", "class", "classes", "student"], ProfileSymbol::Graduation, ProfileColour::Amber),
-    (&["family", "kid", "children", "mum", "mom", "dad", "parent", "guest", "shared"], ProfileSymbol::People, ProfileColour::Pink),
-    (&["home", "personal", "private", "me", "mine"], ProfileSymbol::Home, ProfileColour::Violet),
-    (&["test", "testing", "dev", "development", "lab", "demo", "sandbox"], ProfileSymbol::Flask, ProfileColour::Teal),
-    (&["game", "gaming", "play", "twitch", "stream", "streaming"], ProfileSymbol::Gamepad, ProfileColour::Violet),
-    (&["bank", "banking", "money", "finance", "tax", "taxes", "crypto"], ProfileSymbol::Coin, ProfileColour::Teal),
-    (&["shop", "shopping", "store", "deal"], ProfileSymbol::Cart, ProfileColour::Coral),
-    (&["travel", "travelling", "traveling", "trip", "holiday", "vacation"], ProfileSymbol::Airplane, ProfileColour::Blue),
-    (&["music", "band", "studio"], ProfileSymbol::Music, ProfileColour::Pink),
-    (&["date", "dating", "love", "wedding"], ProfileSymbol::Heart, ProfileColour::Coral),
+const KNOWN_WORDS: &[(&[&str], ProfileColour)] = &[
+    (&["work", "working", "office", "job", "business", "company", "client", "freelance"], ProfileColour::Blue),
+    (&["school", "uni", "university", "college", "study", "studies", "class", "classes", "student"], ProfileColour::Amber),
+    (&["family", "kid", "children", "mum", "mom", "dad", "parent", "guest", "shared"], ProfileColour::Pink),
+    (&["home", "personal", "private", "me", "mine"], ProfileColour::Violet),
+    (&["test", "testing", "dev", "development", "lab", "demo", "sandbox"], ProfileColour::Teal),
+    (&["game", "gaming", "play", "twitch", "stream", "streaming"], ProfileColour::Violet),
+    (&["bank", "banking", "money", "finance", "tax", "taxes", "crypto"], ProfileColour::Teal),
+    (&["shop", "shopping", "store", "deal"], ProfileColour::Coral),
+    (&["travel", "travelling", "traveling", "trip", "holiday", "vacation"], ProfileColour::Blue),
+    (&["music", "band", "studio"], ProfileColour::Pink),
+    (&["date", "dating", "love", "wedding"], ProfileColour::Coral),
 ];
 
-/// The mark for a profile named `name` beside others with the colours `taken`, so no two windows look alike while there
-/// are colours left.
-pub fn look_for_name(name: &str, taken: &[ProfileColour]) -> ProfileLook {
+/// The mark for a profile named `name` beside others with the marks `taken`, so no two look alike while there are
+/// colours and characters left.
+pub fn look_for_name(name: &str, taken: &[ProfileLook]) -> ProfileLook {
     let words: Vec<String> = name
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -240,20 +263,21 @@ pub fn look_for_name(name: &str, taken: &[ProfileColour]) -> ProfileLook {
     let known = words.iter().find_map(|word| {
         KNOWN_WORDS
             .iter()
-            .find(|(known, ..)| known.iter().any(|k| word == k || word.strip_suffix('s') == Some(k)))
+            .find(|(known, _)| known.iter().any(|k| word == k || word.strip_suffix('s') == Some(k)))
     });
-    let free = |colour: &ProfileColour| !taken.contains(colour);
+    let free = |colour: &ProfileColour| taken.iter().all(|other| other.colour != *colour);
     // With every colour taken, the one fewest others have.
     let next_colour = || {
         ProfileColour::ALL
             .into_iter()
-            .min_by_key(|colour| taken.iter().filter(|other| *other == colour).count())
+            .min_by_key(|colour| taken.iter().filter(|other| other.colour == *colour).count())
             .unwrap_or_default()
     };
+    let avatars: Vec<_> = taken.iter().filter_map(|other| other.symbol.avatar()).collect();
     ProfileLook {
-        symbol: known.map_or(ProfileSymbol::Letter, |(_, symbol, _)| *symbol),
+        symbol: ProfileSymbol::Avatar(Avatar::for_name(name, &avatars)),
         colour: known
-            .map(|(.., colour)| *colour)
+            .map(|(_, colour)| *colour)
             .filter(free)
             .unwrap_or_else(next_colour),
     }
@@ -274,7 +298,12 @@ mod tests {
 
     #[test]
     fn a_mark_goes_by_name_where_icons_do() {
-        for (symbol, name) in [(ProfileSymbol::Coin, "Bank"), (ProfileSymbol::Letter, "")] {
+        let avatar = ProfileSymbol::Avatar(Avatar::for_name("Zoë", &[]));
+        for (symbol, name) in [
+            (ProfileSymbol::Coin, "Bank"),
+            (ProfileSymbol::Letter, ""),
+            (avatar, "Zoë"),
+        ] {
             let look = ProfileLook {
                 symbol,
                 colour: ProfileColour::Teal,
@@ -289,50 +318,53 @@ mod tests {
     }
 
     #[test]
-    fn a_name_brings_its_symbol_and_colour() {
+    fn a_name_brings_its_colour_and_an_avatar() {
         let look = |name| look_for_name(name, &[]);
-        assert_eq!(
-            look("Work"),
-            ProfileLook {
-                symbol: ProfileSymbol::Briefcase,
-                colour: ProfileColour::Blue
-            }
-        );
-        assert_eq!(look("my clients").symbol, ProfileSymbol::Briefcase);
-        assert_eq!(look("Old school").symbol, ProfileSymbol::Graduation);
-        assert_eq!(look("Games!").symbol, ProfileSymbol::Gamepad);
-        assert_eq!(look("Personal").symbol, ProfileSymbol::Home);
+        assert_eq!(look("Work").colour, ProfileColour::Blue);
+        assert_eq!(look("Old school").colour, ProfileColour::Amber);
+        assert_eq!(look("Games!").colour, ProfileColour::Violet);
         // A word inside another says nothing.
-        assert_eq!(look("Network").symbol, ProfileSymbol::Letter);
-        assert_eq!(look("Database").symbol, ProfileSymbol::Letter);
-        assert_eq!(look("").symbol, ProfileSymbol::Letter);
+        assert_eq!(look("Homework").colour, ProfileColour::Blue);
+        for name in ["Work", "Zoë", ""] {
+            assert!(look(name).symbol.avatar().is_some());
+        }
     }
 
     #[test]
     fn a_colour_that_is_taken_makes_room_for_a_free_one() {
+        let taken = |colours: &[ProfileColour]| {
+            colours
+                .iter()
+                .map(|&colour| ProfileLook {
+                    colour,
+                    ..ProfileLook::default()
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            look_for_name("Work", &[ProfileColour::Blue]).colour,
+            look_for_name("Work", &taken(&[ProfileColour::Blue])).colour,
             ProfileColour::Violet
         );
         assert_eq!(
-            look_for_name("Zoë", &[ProfileColour::Blue, ProfileColour::Violet]).colour,
+            look_for_name("Zoë", &taken(&[ProfileColour::Blue, ProfileColour::Violet])).colour,
             ProfileColour::Pink
         );
-        let mut taken = ProfileColour::ALL.to_vec();
-        taken.extend([ProfileColour::Blue, ProfileColour::Violet]);
-        assert_eq!(look_for_name("Seventh", &taken).colour, ProfileColour::Pink);
+        let mut colours = ProfileColour::ALL.to_vec();
+        colours.extend([ProfileColour::Blue, ProfileColour::Violet]);
+        assert_eq!(look_for_name("Seventh", &taken(&colours)).colour, ProfileColour::Pink);
     }
 
     #[test]
     fn symbols_and_colours_have_names_of_their_own() {
-        for symbol in ProfileSymbol::ALL {
-            assert_eq!(ProfileSymbol::parse(symbol.as_str()), Some(symbol));
+        let avatar = ProfileSymbol::Avatar(Avatar::for_name("Work", &[]));
+        for symbol in ProfileSymbol::ALL.into_iter().chain([avatar]) {
+            assert_eq!(ProfileSymbol::parse(&symbol.name()), Some(symbol));
         }
         for colour in ProfileColour::ALL {
             assert_eq!(ProfileColour::parse(colour.as_str()), Some(colour));
         }
         let later: ProfileLook = serde_json::from_str(r#"{"symbol":"submarine","colour":"teal"}"#).unwrap();
-        assert_eq!(later.symbol, ProfileSymbol::Letter);
+        assert_eq!(later.symbol, ProfileSymbol::Unset);
         assert_eq!(later.colour, ProfileColour::Teal);
     }
 

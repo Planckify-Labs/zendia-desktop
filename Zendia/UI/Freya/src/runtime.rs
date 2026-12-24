@@ -789,6 +789,7 @@ impl BrowserRuntime {
                     self.core.restore_session_at_startup(&file)
                 }
             });
+        self.core.note_spaces_are_here();
         self.hub_adapter.open_initial_tabs(restored);
     }
 

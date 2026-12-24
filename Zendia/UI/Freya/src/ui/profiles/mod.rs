@@ -10,6 +10,7 @@
 //! before the first window ([`run_startup_profile_picker`]). What somebody does in it goes out as a [`ProfileAsk`],
 //! which the browser turns into a command and the window before it into a change of the registry.
 
+mod arrival;
 mod edit;
 mod first_tab;
 mod look_picker;
@@ -17,7 +18,9 @@ mod mark;
 mod naming;
 mod panel;
 mod startup;
+mod startup_stage;
 
+pub use arrival::ProfileArrival;
 pub use edit::EditCard;
 pub use first_tab::{FirstTab, FirstTabSurface, shows_first_tab};
 pub use look_picker::{LookPart, LookPicker};
@@ -30,6 +33,7 @@ use crate::ui::chrome::menus::state::{compute_app_menu_origin, use_menu_state};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::{ControlTile, DiscTone, HeightGlide, MorphPopup, surface_glass};
 use crate::ui::liquid_glass::use_glass_appearance;
+use crate::ui::vim::{VIM_COLOUR_WARNING_HEIGHT, use_vim_colour_warning};
 use freya::prelude::*;
 use zendia_browser_core::commands::{Command, CommandError};
 use zendia_browser_core::profiles::ProfileManagerState;
@@ -144,7 +148,10 @@ impl Component for ProfilesPopup {
         let window = (root.width.max(320.0), root.height.max(240.0));
         let width = PANEL_WIDTH.min(window.0 - 20.0);
         let room = window.1 - 32.0;
-        let height = panel_height(&state, &shown, *picks_look.read()).min(room);
+        let edits_this = matches!(&shown, ProfilesPage::Edit(id) if state.active_profile_id.as_ref() == Some(id));
+        let warning = use_vim_colour_warning().filter(|_| edits_this);
+        let warning_height = warning.map_or(0.0, |_| VIM_COLOUR_WARNING_HEIGHT + edit::GAP);
+        let height = (panel_height(&state, &shown, *picks_look.read()) + warning_height).min(room);
         let origin = compute_app_menu_origin(anchor, (width, height), window);
 
         MorphPopup::new(

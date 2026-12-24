@@ -2170,9 +2170,8 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     if !*prev_app_focused.peek() && app_focused_now {
         core.invoke_or_log(Command::WindowFocus { window_id });
         if stub_core.note_window_used() {
-            let mut arrivals = vim_statusline_state.arrivals;
-            let next = *arrivals.peek() + 1;
-            arrivals.set(next);
+            let mut arrival_due = vim_statusline_state.arrival_due;
+            arrival_due.set(true);
         }
     } else if *prev_app_focused.peek() && !app_focused_now {
         let hold_spec = core.model().peek().settings.dictation_hold_key.clone();

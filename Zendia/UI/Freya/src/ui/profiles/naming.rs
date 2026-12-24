@@ -92,7 +92,9 @@ impl Component for NamingCard {
 
         let typed = name.read().clone();
         let twin = self.state.named(&typed).cloned();
-        let mut look = self.state.look_for(&typed);
+        // Without a name it's a numbered one, such as "Profile 2".
+        let named = if typed.trim().is_empty() { "Profile" } else { &typed };
+        let mut look = self.state.look_for(named);
         look.symbol = symbol().unwrap_or(look.symbol);
         look.colour = colour().unwrap_or(look.colour);
         let busy = opening.read().is_some();
@@ -132,10 +134,13 @@ impl Component for NamingCard {
         let face = if busy || twin.is_some() || clean_profile_name(&typed).is_some() || symbol().is_some() {
             match &twin {
                 Some(twin) => ProfileMark::of(twin),
-                None => ProfileMark::new(look, if typed.trim().is_empty() { "P" } else { &typed }),
+                None => ProfileMark::new(look, named),
             }
         } else if let Some(colour) = colour() {
-            ProfileMark::new(zendia_browser_core::profiles::look::ProfileLook { colour, ..look }, "P")
+            ProfileMark::new(
+                zendia_browser_core::profiles::look::ProfileLook { colour, ..look },
+                named,
+            )
         } else {
             ProfileMark::empty()
         };
@@ -244,7 +249,7 @@ impl Component for NamingCard {
     }
 }
 
-/// A profile's mark that opens the symbols and colours.
+/// A profile's mark that opens the avatars, symbols and colours.
 #[derive(Clone, PartialEq)]
 pub struct MarkButton {
     mark: ProfileMark,
@@ -269,13 +274,13 @@ impl Component for MarkButton {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let on_press = self.on_press.clone();
-        KitTooltip::new("Symbol and colour").enabled(!self.open).child(
+        KitTooltip::new("Avatar and colour").enabled(!self.open).child(
             liquid.attach(
                 rect()
                     .a11y_id(a11y_id)
                     .a11y_focusable(true)
                     .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt("Symbol and colour")
+                    .a11y_alt("Avatar and colour")
                     .corner_radius(CornerRadius::new_all(999.0))
                     .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
                     .cursor(CursorIcon::Pointer)

@@ -15,6 +15,7 @@
 //!   `onboarding.conf`, `layout.conf`, `vim.conf`, `zendia-yank.json`, `persdict.dat`, `upload-dirs.json`,
 //!   `downloads/`, `update-state.json`).
 
+pub mod avatar;
 pub mod copy;
 pub mod look;
 
@@ -56,6 +57,8 @@ pub const MAX_PROFILE_NAME_CHARS: usize = 40;
 /// Lies in a profile that was made and not used yet, with the id of the profile it was made from. Until it's gone, the
 /// profile's first tab offers to copy things from there.
 const NEW_PROFILE_FILE: &str = "new-profile.json";
+/// Holds the colour somebody just picked for the profile, until its window has taken it.
+const PICKED_COLOUR_FILE: &str = "picked-colour";
 
 /// Its modification time is when a window of the profile last came to the front.
 const LAST_USED_FILE: &str = "last-used";
@@ -231,7 +234,11 @@ pub struct ProfileEntry {
 
 impl ProfileEntry {
     pub fn look(&self) -> ProfileLook {
-        self.look.unwrap_or_else(|| look_for_name(&self.name, &[]))
+        let mut look = self.look.unwrap_or_else(|| look_for_name(&self.name, &[]));
+        if look.symbol == ProfileSymbol::Unset {
+            look.symbol = look_for_name(&self.name, &[]).symbol;
+        }
+        look
     }
 
     /// Directory inside this profile where Zendia writes its own stores.
@@ -343,7 +350,7 @@ impl ProfileManagerState {
 
     /// The mark a new profile named `name` gets.
     pub fn look_for(&self, name: &str) -> ProfileLook {
-        let taken: Vec<_> = self.profiles.iter().map(|profile| profile.look.colour).collect();
+        let taken: Vec<_> = self.profiles.iter().map(|profile| profile.look).collect();
         look_for_name(name, &taken)
     }
 
@@ -791,9 +798,13 @@ impl ProfilesRegistry {
             }
         }
         for index in 0..registry.profiles.len() {
-            if registry.profiles[index].look.is_none() {
-                let look = look_for_name(&registry.profiles[index].name, &registry.colours());
-                registry.profiles[index].look = Some(look);
+            let look = registry.profiles[index].look;
+            if look.is_none_or(|look| look.symbol == ProfileSymbol::Unset) {
+                let given = look_for_name(&registry.profiles[index].name, &registry.looks());
+                registry.profiles[index].look = Some(ProfileLook {
+                    symbol: given.symbol,
+                    colour: look.map_or(given.colour, |look| look.colour),
+                });
                 dirty = true;
             }
         }
@@ -873,11 +884,8 @@ impl ProfilesRegistry {
             .max_by_key(|profile| (profile.last_used(), profile.is_default))
     }
 
-    fn colours(&self) -> Vec<ProfileColour> {
-        self.profiles
-            .iter()
-            .filter_map(|profile| profile.look.map(|look| look.colour))
-            .collect()
+    fn looks(&self) -> Vec<ProfileLook> {
+        self.profiles.iter().filter_map(|profile| profile.look).collect()
     }
 
     /// The next numbered name that is free.
@@ -899,7 +907,7 @@ impl ProfilesRegistry {
         if let Some(twin) = self.named(&name) {
             return Err(already_have(&twin.name));
         }
-        let guessed = look_for_name(&name, &self.colours());
+        let guessed = look_for_name(&name, &self.looks());
         let look = ProfileLook {
             symbol: new.symbol.unwrap_or(guessed.symbol),
             colour: new.colour.unwrap_or(guessed.colour),
@@ -978,6 +986,10 @@ impl ProfilesRegistry {
         });
         let changed = entry.clone();
         self.save(config_root)?;
+        // Its window follows, and that may be another browser's, or open later.
+        if let Some(colour) = colour {
+            let _ = fs::write(changed.zendia_dir().join(PICKED_COLOUR_FILE), colour.as_str());
+        }
         Ok(changed)
     }
 
@@ -1087,6 +1099,14 @@ pub fn made_from(zendia_dir: &Path) -> Option<String> {
 /// The profile in `zendia_dir` is in use from now on.
 pub fn note_no_longer_new(zendia_dir: &Path) {
     let _ = fs::remove_file(zendia_dir.join(NEW_PROFILE_FILE));
+}
+
+/// The colour picked for the profile in `zendia_dir` that its window hasn't taken yet. It's asked for once.
+pub fn take_picked_colour(zendia_dir: &Path) -> Option<ProfileColour> {
+    let file = zendia_dir.join(PICKED_COLOUR_FILE);
+    let colour = ProfileColour::parse(&fs::read_to_string(&file).ok()?);
+    let _ = fs::remove_file(file);
+    colour
 }
 
 /// A window of the active profile came to the front.
@@ -1269,7 +1289,7 @@ mod tests {
         let reg = ProfilesRegistry::load_or_init(&cfg, &data);
         assert_eq!(reg.profiles.len(), 1);
         assert_eq!(reg.profiles[0].name, "Personal");
-        assert_eq!(reg.profiles[0].look().symbol, ProfileSymbol::Home);
+        assert!(reg.profiles[0].look().symbol.avatar().is_some());
         assert!(reg.profiles[0].is_default);
         assert!(made_from(&reg.profiles[0].zendia_dir()).is_none());
         assert_eq!(
@@ -1376,9 +1396,36 @@ mod tests {
         let reg = ProfilesRegistry::load_or_init(&cfg, &data);
         assert!(!reg.ask_at_startup);
         assert_eq!(reg.profiles[0].name, "Personal");
-        assert_eq!(reg.profiles[1].look().symbol, ProfileSymbol::Briefcase);
+        assert_ne!(reg.profiles[0].look().symbol, reg.profiles[1].look().symbol);
         assert_ne!(reg.profiles[0].look().colour, reg.profiles[1].look().colour);
         assert_eq!(reg.find_by_name("default (RELEASE)").unwrap().id, FIRST_PROFILE_ID);
+        assert_eq!(ProfilesRegistry::load_or_init(&cfg, &data), reg);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Every profile without a symbol of its own used to be written down with "letter".
+    #[test]
+    fn a_letter_nobody_picked_becomes_an_avatar_that_stays() {
+        let (base, cfg, data) = temp_roots("letters");
+        fs::create_dir_all(&cfg).unwrap();
+        let entry = |id: &str, symbol: &str| {
+            format!(
+                r#"{{"id":"{id}","name":"{id}","path":"/nowhere/{id}","is_default":false,"look":{{"symbol":"{symbol}","colour":"coral"}}}}"#
+            )
+        };
+        let old = format!(
+            r#"{{"version":1,"profiles":[{},{},{}]}}"#,
+            entry("Research", "letter"),
+            entry("Work", "briefcase"),
+            entry("Rest", "first-letter")
+        );
+        fs::write(ProfilesRegistry::registry_path(&cfg), old).unwrap();
+        let reg = ProfilesRegistry::load_or_init(&cfg, &data);
+        let looks: Vec<_> = reg.profiles.iter().map(ProfileEntry::look).collect();
+        assert!(looks[0].symbol.avatar().is_some());
+        assert_eq!(looks[1].symbol, ProfileSymbol::Briefcase);
+        assert_eq!(looks[2].symbol, ProfileSymbol::Letter);
+        assert!(looks.iter().all(|look| look.colour == ProfileColour::Coral));
         assert_eq!(ProfilesRegistry::load_or_init(&cfg, &data), reg);
         let _ = fs::remove_dir_all(&base);
     }

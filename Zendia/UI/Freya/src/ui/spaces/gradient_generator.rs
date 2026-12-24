@@ -32,6 +32,7 @@ use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::liquid_glass::use_glass_appearance;
 use crate::ui::spaces::state::{SpaceEditingState, try_use_space_editing_state};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ThemeRole, motion, use_theme};
+use crate::ui::vim::use_vim_colour_warning;
 use freya::animation::*;
 use freya::engine::prelude::{Canvas, Paint, PaintStyle, PathBuilder, Rect as SkRect, SkColor, SkPoint};
 use freya::prelude::*;
@@ -340,6 +341,7 @@ struct PickerTiles {
 
 impl Component for PickerTiles {
     fn render(&self) -> impl IntoElement {
+        let warning = use_vim_colour_warning();
         let mut custom_open = use_state(|| false);
         let own_page = use_state(|| 0usize);
 
@@ -447,6 +449,7 @@ impl Component for PickerTiles {
                                 .child(column(actions.map(IntoElement::into_element).to_vec())),
                         ),
                     )
+                    .maybe_child(warning)
                     .child(Presets {
                         appearance: now.clone(),
                         target: target.clone(),

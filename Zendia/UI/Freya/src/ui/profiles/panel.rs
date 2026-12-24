@@ -5,7 +5,7 @@
  */
 
 //! [`ProfilesPanel`]: every profile as a tile, and one more to make another in the same place. It opens from the
-//! sidebar's mark, inside the main menu, and before the first window when Zendia asks which profile to open.
+//! sidebar's mark and inside the main menu.
 
 use super::edit::{EDIT_HEIGHT, EditCard};
 use super::mark::ProfileMark;
@@ -30,9 +30,6 @@ const PADDING: f32 = 12.0;
 const NAMING_PADDING: f32 = 14.0;
 const TILE_HEIGHT: f32 = 108.0;
 const WIDE_TILE_HEIGHT: f32 = 68.0;
-/// Before the first window the marks are what one picks by.
-const STARTING_TILE_HEIGHT: f32 = 138.0;
-const STARTING_WIDE_TILE_HEIGHT: f32 = 76.0;
 /// The narrowest a tile gets where Settings asks for the default.
 const CHOICE_TILE_WIDTH: f32 = 130.0;
 
@@ -115,8 +112,6 @@ pub struct ProfilesPanel {
     picks_look: State<bool>,
     ask: ProfileAsker,
     on_done: EventHandler<()>,
-    /// Before the first window: the marks are larger, and the default is ready for Enter.
-    starting: bool,
     /// Whether keys pressed anywhere in the window are for the panel.
     takes_keys: bool,
 }
@@ -136,23 +131,13 @@ impl ProfilesPanel {
             picks_look,
             ask,
             on_done: on_done.into(),
-            starting: false,
             takes_keys: true,
         }
-    }
-
-    pub fn starting(mut self) -> Self {
-        self.starting = true;
-        self
     }
 
     pub fn takes_keys(mut self, takes_keys: bool) -> Self {
         self.takes_keys = takes_keys;
         self
-    }
-
-    fn default_index(&self) -> Option<usize> {
-        self.state.profiles.iter().position(|profile| profile.is_default)
     }
 }
 
@@ -161,13 +146,7 @@ impl Component for ProfilesPanel {
         let mut page = self.page;
         let mut picks_look = self.picks_look;
         let mut before = use_state(|| None::<ProfileManagerState>);
-        let mut cursor = use_state(|| {
-            if self.starting {
-                self.default_index().or(Some(0))
-            } else {
-                None
-            }
-        });
+        let mut cursor = use_state(|| None::<usize>);
         let vim = try_use_core().is_some_and(|core| core.model().read().vim_mode_enabled);
         let shown = page.read().clone();
 
@@ -212,7 +191,7 @@ impl Component for ProfilesPanel {
             return match known.state.profiles.iter().find(|profile| profile.id == *id) {
                 Some(profile) => rect()
                     .width(Size::fill())
-                    .padding(Gaps::new_all(if known.starting { 0.0 } else { NAMING_PADDING }))
+                    .padding(Gaps::new_all(NAMING_PADDING))
                     .child(EditCard {
                         state: known.state.clone(),
                         profile: profile.clone(),
@@ -240,7 +219,6 @@ impl Component for ProfilesPanel {
                     title: profile.name.clone(),
                     detail: known.words_of(profile),
                     mark: ProfileMark::of(profile),
-                    starting: known.starting,
                     wide: !naming && known.is_wide(index),
                     pointed: *cursor.read() == Some(index),
                     enabled: known.state.deleting.as_ref() != Some(&profile.id),
@@ -261,7 +239,6 @@ impl Component for ProfilesPanel {
                     title: "New profile".to_string(),
                     detail: String::new(),
                     mark: ProfileMark::empty(),
-                    starting: known.starting,
                     wide: known.is_wide(index),
                     pointed: *cursor.read() == Some(index),
                     enabled: true,
@@ -291,13 +268,12 @@ impl Component for ProfilesPanel {
         let tiles = known.state.profiles.len() + 1;
         let (state, open_pointed) = (known.state.clone(), open);
         let takes_keys = known.takes_keys && !naming;
-        let letters = known.starting || vim;
         rect()
             .width(Size::fill())
-            .padding(Gaps::new_all(if known.starting { 0.0 } else { PADDING }))
+            .padding(Gaps::new_all(PADDING))
             .spacing(TILE_GAP)
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                if !takes_keys || (!letters && matches!(e.key, Key::Character(_))) {
+                if !takes_keys || (!vim && matches!(e.key, Key::Character(_))) {
                     return;
                 }
                 let at = *cursor.peek();
@@ -351,8 +327,6 @@ impl ProfilesPanel {
     fn words_of(&self, profile: &ProfileSummary) -> String {
         let state = if self.state.deleting.as_ref() == Some(&profile.id) {
             "Closing its window"
-        } else if self.starting {
-            ""
         } else if profile.is_active {
             "This window"
         } else if profile.in_use {
@@ -389,7 +363,6 @@ struct ProfileTile {
     title: String,
     detail: String,
     mark: ProfileMark,
-    starting: bool,
     wide: bool,
     /// The arrows are on it: Enter opens it.
     pointed: bool,
@@ -408,12 +381,8 @@ impl Component for ProfileTile {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let text = theme.color(ThemeRole::Text);
-        let (height, mark) = match (self.starting, self.wide) {
-            (true, true) => (STARTING_WIDE_TILE_HEIGHT, 48.0),
-            (true, false) => (STARTING_TILE_HEIGHT, 60.0),
-            (false, true) => (WIDE_TILE_HEIGHT, 42.0),
-            (false, false) => (TILE_HEIGHT, 42.0),
-        };
+        let mark = 42.0;
+        let height = if self.wide { WIDE_TILE_HEIGHT } else { TILE_HEIGHT };
         let padding = Gaps::new_all(13.0);
         let on_edit = match &self.kind {
             TileKind::Profile(on_edit) => Some(on_edit.clone()),
@@ -430,10 +399,7 @@ impl Component for ProfileTile {
         };
         let words = rect()
             .maybe(!self.wide, |words| words.width(Size::fill()))
-            .maybe(self.wide && !self.starting, |words| words.width(Size::flex(1.0)))
-            .maybe(self.starting && !self.wide, |words| {
-                words.cross_align(Alignment::center())
-            })
+            .maybe(self.wide, |words| words.width(Size::flex(1.0)))
             .child(
                 label()
                     .text(self.title.clone())
@@ -474,16 +440,7 @@ impl Component for ProfileTile {
                     .cross_align(Alignment::center())
                     .spacing(13.0)
             })
-            .maybe(self.wide && self.starting, |content| {
-                content.main_align(Alignment::center())
-            })
             .maybe(!self.wide, |content| content.spacing(9.0))
-            .maybe(!self.wide && self.starting, |content| {
-                content
-                    .main_align(Alignment::center())
-                    .cross_align(Alignment::center())
-                    .spacing(10.0)
-            })
             .child(mark)
             .child(words);
 
@@ -611,7 +568,6 @@ impl Component for DefaultProfileTiles {
                         title: profile.name.clone(),
                         detail: String::new(),
                         mark: ProfileMark::of(profile),
-                        starting: false,
                         wide: false,
                         pointed: false,
                         enabled: true,
@@ -641,9 +597,9 @@ impl Component for DefaultProfileTiles {
 }
 
 #[derive(Clone, PartialEq)]
-struct EditButton {
-    name: String,
-    on_press: EventHandler<()>,
+pub(super) struct EditButton {
+    pub name: String,
+    pub on_press: EventHandler<()>,
 }
 
 impl Component for EditButton {

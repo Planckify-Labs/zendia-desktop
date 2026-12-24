@@ -386,6 +386,20 @@ impl SpaceAppearance {
         Some(appearance)
     }
 
+    /// Makes `rgb` its only colour, with the dot where the wheel has that hue and lightness, and at least as strong as
+    /// `opacity`. The texture, the light or dark and the container stay.
+    pub fn set_colour(&mut self, rgb: (u8, u8, u8), opacity: f32) {
+        let (hue, _, lightness) = rgb_to_hsl(rgb.0, rgb.1, rgb.2);
+        let (centre, angle) = (PAD_COORD_SIZE * 0.5, hue.to_radians());
+        self.dots.clear();
+        self.set_opacity(self.opacity.max(opacity));
+        self.move_primary_dot(
+            centre + centre * lightness * angle.cos(),
+            centre + centre * lightness * angle.sin(),
+        );
+        self.dots[0].rgb = rgb;
+    }
+
     /// Adds a dot at `(x, y)` (when empty) or spawns the next harmony dot (up to [`MAX_GRADIENT_DOTS`]).
     pub fn add_dot(&mut self, at: Option<(f32, f32)>) {
         if self.dots.len() >= MAX_GRADIENT_DOTS {
@@ -1489,6 +1503,26 @@ mod tests {
             assert!((rgb.0 as i32 - back.0 as i32).abs() <= 1);
             assert!((rgb.1 as i32 - back.1 as i32).abs() <= 1);
             assert!((rgb.2 as i32 - back.2 as i32).abs() <= 1);
+        }
+    }
+
+    #[test]
+    fn a_colour_has_its_dot_where_the_wheel_shows_it() {
+        for rgb in [(185, 155, 255), (255, 196, 107), (255, 143, 122), (130, 170, 255)] {
+            let mut appearance = SpaceAppearance::from_preset(1, 3).unwrap();
+            appearance.set_texture(TextureKind::Sand, 0.5);
+            appearance.profile = "Work".to_string();
+            appearance.set_colour(rgb, 0.65);
+            assert_eq!((appearance.texture_amount, appearance.profile.as_str()), (0.5, "Work"));
+            assert_eq!((appearance.preset, appearance.harmony), (None, ColorHarmony::Floating));
+            let [dot] = &appearance.dots[..] else {
+                panic!("one colour is one dot");
+            };
+            assert_eq!((dot.rgb, appearance.opacity), (rgb, 0.65));
+            let (wheel, _) = color_from_pad_position(dot.x, dot.y, PAD_COORD_SIZE, dot.mode, 50.0);
+            for (wheel, given) in [(wheel.0, rgb.0), (wheel.1, rgb.1), (wheel.2, rgb.2)] {
+                assert!(wheel.abs_diff(given) <= 6, "{rgb:?} is {wheel} on the wheel");
+            }
         }
     }
 

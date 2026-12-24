@@ -15,6 +15,7 @@ use crate::ui::core_view::{try_use_core, use_core};
 use crate::ui::kit::tile::{Plate, detail_color, plate_color, plate_edge};
 use crate::ui::kit::{CapsuleButton, ControlTile, DiscTone, Icon, IconSize, TILE_GAP, TextField, is_text_editing_key};
 use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::vim::use_vim_colour_warning;
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{BrowserModel, TabId};
@@ -96,6 +97,7 @@ impl Component for FirstTab {
         let quiet = detail_color(&theme);
         let vim = try_use_core().is_some_and(|core| core.model().read().vim_mode_enabled);
         let mut picks_look = use_state(|| false);
+        let warning = use_vim_colour_warning().filter(|_| *picks_look.read());
         let mut name = use_state(|| self.profile.name.clone());
         let address = use_state(String::new);
         let mut error = use_state(|| None::<String>);
@@ -184,6 +186,7 @@ impl Component for FirstTab {
                 });
                 error.set_if_modified(result.err());
             })
+            .colours_window(true)
         });
 
         let words = error.read().clone().unwrap_or_else(|| {
@@ -293,6 +296,7 @@ impl Component for FirstTab {
             .spacing(14.0)
             .child(who)
             .maybe_child(looks)
+            .maybe_child(warning)
             .child(
                 label()
                     .width(Size::fill())

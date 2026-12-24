@@ -283,6 +283,8 @@ struct StubState {
     profile_registry_roots: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// Whether some window of this browser came to the front before.
     was_window_used: bool,
+    /// Whether the last session is back, or there was none: until then it would take the place of a colour set here.
+    has_its_spaces: bool,
     /// Release metadata from the most recent update check, awaiting download.
     available_release: Option<crate::updater::AvailableRelease>,
     /// Verified, staged update waiting for restart-and-apply.
@@ -481,6 +483,7 @@ impl StubBackend {
                 sync_ids_path: None,
                 profile_registry_roots: None,
                 was_window_used: false,
+                has_its_spaces: false,
                 available_release: None,
                 prepared_update: None,
                 reader_scroll_positions: std::collections::HashMap::new(),

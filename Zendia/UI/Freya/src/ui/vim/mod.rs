@@ -6,6 +6,7 @@
 
 //! Vim mode overlays: statusline and mascot, which-key popup, hint labels, picker, and focus rings.
 
+pub mod colour_warning;
 pub mod explorer;
 pub mod hints;
 pub mod mascot;
@@ -19,6 +20,7 @@ pub mod toolbar_focus;
 pub mod which_key;
 pub mod window_mode;
 
+pub use colour_warning::{VIM_COLOUR_WARNING_HEIGHT, use_vim_colour_warning};
 pub use picker::{
     VimPickerCard, VimPickerOverlay, VimPickerViewState, try_use_vim_picker_state, use_provide_vim_picker_state,
     use_vim_picker_state,
@@ -41,9 +43,10 @@ use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{BrowserModel, InputMode};
 
-/// Combined vim statusline (mascot, typed keys, announcements) and which-key popup floated over the page.
+/// Combined vim statusline (mascot, typed keys, announcements) and which-key popup floated over the page, and the name of
+/// the profile somebody arrives at.
 ///
-/// Replaces phase 0's `DebugInputOverlay`. Renders nothing when `model.vim_mode_enabled` is false.
+/// Replaces phase 0's `DebugInputOverlay`. Only the profile's name shows when `model.vim_mode_enabled` is false.
 #[derive(Clone, PartialEq)]
 pub struct VimOverlayLayer {
     pub force_shrunk: bool,
@@ -119,6 +122,7 @@ impl Component for VimOverlayLayer {
                 key: DiffKey::None,
             })
             .child(WhichKeyPopup::new().static_preview(self.static_preview))
+            .child(crate::ui::profiles::ProfileArrival)
     }
 
     fn render_key(&self) -> DiffKey {

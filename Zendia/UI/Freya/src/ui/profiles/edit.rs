@@ -12,13 +12,14 @@ use super::{ProfileAsk, ProfileAsker};
 use crate::ui::kit::tile::detail_color;
 use crate::ui::kit::{CapsuleButton, ControlTile, DiscTone, TextField};
 use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::vim::use_vim_colour_warning;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
 use zendia_browser_core::profiles::{MAX_PROFILE_NAME_CHARS, ProfileManagerState, ProfileSummary, clean_profile_name};
 
 /// The longest there may be between the two presses of a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-const GAP: f32 = 12.0;
+pub const GAP: f32 = 12.0;
 const FOOT_HEIGHT: f32 = 38.0;
 /// How tall the card is without its padding and the tile that makes it the default.
 pub const EDIT_HEIGHT: f32 = 44.0 + GAP + LOOK_PICKER_HEIGHT + GAP + FOOT_HEIGHT;
@@ -62,6 +63,7 @@ impl Component for EditCard {
         let name = use_state(|| profile.name.clone());
         let mut error = use_state(|| None::<String>);
         let mut deletes = use_state(|| false);
+        let warning = use_vim_colour_warning().filter(|_| profile.is_active);
         // "Delete" comes to lie under the pointer that pressed "Delete…": a double click is no answer.
         let mut asked_at = use_state(Instant::now);
 
@@ -138,7 +140,8 @@ impl Component for EditCard {
                 });
                 error.set_if_modified(result.err());
             }
-        });
+        })
+        .colours_window(profile.is_active);
 
         let default_tile = self.state.are_several().then(|| {
             let (title, value) = if profile.is_default {
@@ -238,6 +241,7 @@ impl Component for EditCard {
             .spacing(GAP)
             .child(line)
             .child(picker)
+            .maybe_child(warning)
             .maybe_child(default_tile)
             .child(foot)
     }

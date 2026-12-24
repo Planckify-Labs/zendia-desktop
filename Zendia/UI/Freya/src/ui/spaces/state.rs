@@ -81,6 +81,10 @@ pub struct SpaceEditingState {
 
     // Gradient generator popup state
     pub theme_picker_open: State<bool>,
+    /// How many places are open to pick this profile's colour in, which the space takes on.
+    pub profile_colour_pickers: State<u32>,
+    /// Whether vim mode was just told to leave the window its colour, where a colour is picked.
+    pub vim_colour_kept: State<bool>,
     /// Target space being edited; `None` means the active space (unless `theme_picker_for_draft` is true).
     pub theme_picker_space_id: State<Option<SpaceId>>,
     /// When true, gradient generator edits mutate `draft_appearance` instead of an existing space in the core.
@@ -196,9 +200,11 @@ impl SpaceEditingState {
         *self.create_form_open.peek() || self.live_icon_picker_space.peek().is_some()
     }
 
-    /// Whether somebody is picking the colour of a space, new or not, which the window shows meanwhile.
+    /// Whether somebody is picking the colour of a space, new or not, or this profile's, which the window shows meanwhile.
     pub fn picks_colour(&self) -> bool {
-        *self.theme_picker_open.read() || self.active_draft_appearance().is_some()
+        *self.theme_picker_open.read()
+            || *self.profile_colour_pickers.read() > 0
+            || self.active_draft_appearance().is_some()
     }
 
     /// Returns a live preview appearance when the space creation form is active and has dots or texture set.
@@ -236,6 +242,8 @@ pub fn use_provide_space_editing_state() -> SpaceEditingState {
     let profile_menu_open = use_state(|| false);
 
     let theme_picker_open = use_state(|| false);
+    let profile_colour_pickers = use_state(|| 0u32);
+    let vim_colour_kept = use_state(|| false);
     let theme_picker_space_id = use_state(|| None::<SpaceId>);
     let theme_picker_for_draft = use_state(|| false);
     let theme_picker_anchor = use_state(|| (194.0f32, 86.0f32));
@@ -257,6 +265,8 @@ pub fn use_provide_space_editing_state() -> SpaceEditingState {
         icon_picker_anchor,
         profile_menu_open,
         theme_picker_open,
+        profile_colour_pickers,
+        vim_colour_kept,
         theme_picker_space_id,
         theme_picker_for_draft,
         theme_picker_anchor,

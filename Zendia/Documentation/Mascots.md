@@ -33,8 +33,6 @@ They replaced the six-cell flower, of which only the letters are left (`mascot_d
 - It dozes off after 90 seconds without a key or a pointer movement.
 - It is never in the way: it steps aside to the other corner of the page when the pointer reaches it, and ducks while the
   page scrolls.
-- Beside it stands the name of the profile for two seconds, when somebody arrives from another profile's window
-  ([Profiles.md](Profiles.md)).
 - With Reduce Motion it changes pose at once and does none of the rest.
 
 At rest it asks for no frames, apart from a blink every few seconds. Keep it that way: an animation that never stops keeps

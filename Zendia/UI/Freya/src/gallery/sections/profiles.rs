@@ -18,6 +18,7 @@ use crate::ui::profiles::{
 use freya::prelude::*;
 use std::sync::Arc;
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::profiles::avatar::Avatar;
 use zendia_browser_core::profiles::copy::{CopyOffer, CopyStep, NewProfileStart, ProfileItem};
 use zendia_browser_core::profiles::look::{ProfileColour, ProfileLook, ProfileSymbol};
 use zendia_browser_core::profiles::{NewProfile, ProfileManagerState, ProfilesRegistry};
@@ -239,7 +240,7 @@ impl Component for ProfilesSection {
             ),
             "profiles-naming" => demo_card(
                 "New profile",
-                "The symbol and the colour come from the name; the mark opens the choice of both.",
+                "The avatar and the colour come from the name; the mark opens the choice of both.",
                 glass_backdrop(beside(vec![
                     captioned("ON ITS OWN", PanelSample::new(ProfilesPage::Naming)),
                     captioned("IN THE LIST", PanelSample::new(ProfilesPage::ListNaming)),
@@ -289,7 +290,7 @@ impl Component for ProfilesSection {
             ),
             "profiles-marks" => demo_card(
                 "Marks",
-                "A name's letter or a symbol, on one of six colours.",
+                "An avatar, a symbol or a name's letter, on one of six colours.",
                 rect()
                     .spacing(12.0)
                     .children(ProfileColour::ALL.into_iter().map(|colour| {
@@ -314,6 +315,22 @@ impl Component for ProfilesSection {
                                 .into_element()
                             }))
                             .into_element()
+                    }))
+                    .children((0..6).map(|turn| {
+                        let avatars = Avatar::for_name("Quiet", &[]).offers(turn);
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::center())
+                            .spacing(12.0)
+                            .children(avatars.into_iter().enumerate().flat_map(|(place, avatar)| {
+                                let look = ProfileLook {
+                                    symbol: ProfileSymbol::Avatar(avatar),
+                                    colour: ProfileColour::ALL[(turn + place) % ProfileColour::ALL.len()],
+                                };
+                                [18.0, 22.0, 42.0, 60.0]
+                                    .map(|size| ProfileMark::new(look, "Quiet").size(size).into_element())
+                            }))
+                            .into_element()
                     })),
             ),
             _ => rect().into_element(),
@@ -328,10 +345,8 @@ impl Component for ProfilesSection {
 fn startup_sample(core: &crate::ui::core_view::CoreView, state: &ProfileManagerState, link: Option<&str>) -> Element {
     let close = core.clone();
     rect()
-        .width(Size::px(500.0))
-        .height(Size::px(560.0))
-        .corner_radius(CornerRadius::new_all(16.0))
-        .overflow(Overflow::Clip)
+        .width(Size::px(460.0))
+        .height(Size::px(600.0))
         .child(StartupPickerView {
             state: state.clone(),
             link: link.map(str::to_string),
@@ -341,6 +356,7 @@ fn startup_sample(core: &crate::ui::core_view::CoreView, state: &ProfileManagerS
                 close.invoke_or_log(Command::ProfileManagerClose);
             }),
             owns_window: false,
+            corner: 40.0,
         })
         .into_element()
 }
