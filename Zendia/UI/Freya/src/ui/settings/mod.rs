@@ -39,6 +39,7 @@ use crate::ui::settings::zendia_groups::{AgentsSettingsGroup, VimSettingsGroup, 
 use crate::ui::theme::{ThemeRole, use_provide_theme};
 use crate::ui::vim::{StatuslineInput, VimStatusline, VimStatuslineState, use_provide_vim_statusline_state};
 use freya::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::Command;
@@ -131,6 +132,9 @@ impl SettingsWindowHost {
         let window_id_slot = Arc::clone(&self.window_id);
         let window_id_on_close = Arc::clone(&self.window_id);
         let group_tx_on_close = Arc::clone(&self.group_tx);
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_for_app = Arc::clone(&closed);
+        let closed_on_close = Arc::clone(&closed);
 
         spawn_global(async move {
             let app = SettingsOsWindowApp {
@@ -139,6 +143,7 @@ impl SettingsWindowHost {
                 group_rx: rx,
                 window_id_slot: Arc::clone(&window_id_slot),
                 group_tx_slot: Arc::clone(&group_tx_on_close),
+                closed: closed_for_app,
             };
             let glass = crate::ui::chrome::window_glass_enabled();
             let config = crate::ui::identity::window_config(app)
@@ -149,12 +154,16 @@ impl SettingsWindowHost {
                 .with_size(1080.0, 800.0)
                 .with_min_size(760.0, 520.0)
                 .with_on_close(move |_, _| {
+                    closed_on_close.store(true, Ordering::Release);
                     *window_id_on_close.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     *group_tx_on_close.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     CloseDecision::Close
                 });
             let launched_id = Platform::get().launch_window(config).await;
-            *window_id_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(launched_id);
+            let mut slot = window_id_slot.lock().unwrap_or_else(|e| e.into_inner());
+            if !closed.load(Ordering::Acquire) {
+                *slot = Some(launched_id);
+            }
         });
     }
 
@@ -186,6 +195,7 @@ struct SettingsOsWindowApp {
     /// `Platform::close_window`, which runs no `with_on_close`, and a stale id would make Settings never open again.
     window_id_slot: Arc<Mutex<Option<freya::winit::window::WindowId>>>,
     group_tx_slot: Arc<Mutex<Option<async_channel::Sender<SettingsGroupId>>>>,
+    closed: Arc<AtomicBool>,
 }
 
 impl App for SettingsOsWindowApp {
@@ -200,8 +210,10 @@ impl App for SettingsOsWindowApp {
         use_drop({
             let window_id_slot = Arc::clone(&self.window_id_slot);
             let group_tx_slot = Arc::clone(&self.group_tx_slot);
+            let closed = Arc::clone(&self.closed);
             let own_id = Platform::window_id();
             move || {
+                closed.store(true, Ordering::Release);
                 let mut slot = window_id_slot.lock().unwrap_or_else(|e| e.into_inner());
                 if *slot == Some(own_id) {
                     *slot = None;

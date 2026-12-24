@@ -179,7 +179,8 @@ impl Component for KitTooltip {
         let mut delay_task = use_state(|| None::<TaskHandle>);
 
         use_drop(move || {
-            if let Some(handle) = delay_task.write().take() {
+            let handle = delay_task.try_write().and_then(|mut guard| guard.take());
+            if let Some(handle) = handle {
                 handle.cancel();
             }
         });

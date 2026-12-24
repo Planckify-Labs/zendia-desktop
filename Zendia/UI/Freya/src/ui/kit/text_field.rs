@@ -44,23 +44,38 @@ impl TextFocusTracker {
 
     /// Clears `id` if it is currently recorded as focused.
     pub fn mark_unfocused(&self, id: AccessibilityId) {
-        let mut state = self.focused_field;
-        if *state.peek() == Some(id) {
-            state.set(None);
+        let is_focused = self.focused_field.try_peek().is_some_and(|guard| *guard == Some(id));
+        if is_focused {
+            let mut state = self.focused_field;
+            if let Some(mut guard) = state.try_write() {
+                *guard = None;
+            }
         }
     }
 
     /// Returns `true` while any [`TextField`] in this window holds keyboard focus.
     pub fn is_any_focused(&self) -> bool {
-        self.focused_field.peek().is_some_and(|id| id.is_focused())
+        self.focused_field
+            .try_peek()
+            .and_then(|guard| *guard)
+            .is_some_and(|id| id.is_focused())
+    }
+
+    /// Clears and returns the currently tracked [`TextField`], if any.
+    fn take_focused(&self) -> Option<AccessibilityId> {
+        // Release the `peek` borrow before writing so clearing the state never conflicts with it.
+        let focused = self.focused_field.try_peek().and_then(|guard| *guard)?;
+        let mut state = self.focused_field;
+        if let Some(mut guard) = state.try_write() {
+            *guard = None;
+        }
+        Some(focused)
     }
 
     /// Unfocuses the currently tracked [`TextField`], if any (`PG-01`).
     pub fn blur_all(&self) {
-        if let Some(id) = *self.focused_field.peek() {
+        if let Some(id) = self.take_focused() {
             id.request_unfocus();
-            let mut state = self.focused_field;
-            state.set(None);
         }
     }
 }
@@ -633,7 +648,8 @@ impl Component for TextField {
 
         // Clear the focus tracker and stop the caret blink task if this field unmounts while focused.
         use_drop(move || {
-            if let Some(handle) = blink_task.write().take() {
+            let handle = blink_task.try_write().and_then(|mut guard| guard.take());
+            if let Some(handle) = handle {
                 handle.cancel();
             }
             if let Some(tracker) = focus_tracker {
@@ -1201,5 +1217,26 @@ mod tests {
             Some(true)
         );
         assert_eq!(ed.committed_text(), "");
+    }
+
+    #[test]
+    fn text_focus_tracker_clears_focus_without_borrow_conflict_or_drop_panic() {
+        let runner = freya_core::integration::Runner::new(|| rect().into_element());
+        let tracker = runner.run_in(|| TextFocusTracker {
+            focused_field: State::create(None),
+        });
+        let field_id = AccessibilityId(42);
+        tracker.mark_focused(field_id);
+        assert_eq!(tracker.take_focused(), Some(field_id));
+        assert_eq!(tracker.take_focused(), None);
+
+        tracker.mark_focused(field_id);
+        tracker.mark_unfocused(field_id);
+        assert_eq!(tracker.take_focused(), None);
+
+        // Once the owning runner drops its root scope, teardown calls must no-op instead of panicking.
+        drop(runner);
+        tracker.mark_unfocused(field_id);
+        assert_eq!(tracker.take_focused(), None);
     }
 }
