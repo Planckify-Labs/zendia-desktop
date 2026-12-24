@@ -35,6 +35,7 @@ use crate::ui::liquid_glass::{
     use_glass_appearance, window_glass_alpha, window_pane_alpha,
 };
 use crate::ui::page::{FullscreenNoticeLayer, LoadBarGap, PageLoadBar};
+use crate::ui::panels::auto_hide::{is_page_click, panel_is_busy};
 use crate::ui::panels::{
     DockClosedPill, DockFrame, SPLIT_GAP, SlideGutter, active_agent_accent, build_dock_slide_handles,
     resolve_open_dock_panels, try_use_dock_state,
@@ -48,7 +49,7 @@ use freya::prelude::*;
 use std::time::Duration;
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID};
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::contributions::{SidePanelLayout, SidePanelSide};
+use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
 use zendia_browser_core::input_state::VimWindowColour;
 use zendia_browser_core::model::{ConversationStatus, InputMode, SidebarSide, SpaceId, TabId};
 use zendia_browser_core::shell_layout::effective_sidebar_width_for_window;
@@ -148,6 +149,8 @@ impl Component for WindowShell {
         let statusline_state = try_use_vim_statusline_state();
         let mut shell_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
         let mut stage_width = use_state(|| 1120.0f32);
+        // Where the primary button went down on the page, while it is held.
+        let mut page_press = use_state(|| None::<(f32, f32)>);
         let mut toolbar_revealed = use_state(|| false);
         let mut toolbar_hide_seq = use_state(|| 0u64);
         let mut last_compact_mode = use_state(|| false);
@@ -872,7 +875,11 @@ impl Component for WindowShell {
             )
             .on_pointer_down({
                 let page_click_core = core.clone();
-                move |_| {
+                move |e: Event<PointerEventData>| {
+                    if e.button().is_none_or(|button| button == MouseButton::Left) {
+                        let at = e.global_location();
+                        page_press.set(Some((at.x as f32, at.y as f32)));
+                    }
                     if let Some(mut ds) = dock_state {
                         ds.set_focus(None);
                         ds.model_card_open.set_if_modified(false);
@@ -1610,6 +1617,11 @@ impl Component for WindowShell {
                     .window_drag()
             });
 
+        let slide_panels: Vec<SidePanelId> = resolved_panels
+            .iter()
+            .filter(|p| !p.closing && p.effective_layout == SidePanelLayout::Slide)
+            .map(|p| p.panel_id.clone())
+            .collect();
         let drag_ctx_up = drag_ctx.clone();
         let drag_core_up = core.clone();
         let drag_page_up = page_ctx.clone();
@@ -1627,6 +1639,18 @@ impl Component for WindowShell {
             }
             if e.button() == Some(MouseButton::Right) {
                 return;
+            }
+            // A click on the page puts the Slide panels away; a selection or a drag there may be meant for one of them.
+            if let Some(down) = page_press.take()
+                && is_page_click(down, (e.global_location().x as f32, e.global_location().y as f32))
+                && let Some(mut ds) = dock_state
+            {
+                for id in &slide_panels {
+                    let busy = panel_is_busy(&drag_core_up.model().peek(), ds, id);
+                    if !busy {
+                        ds.close_panel(id);
+                    }
+                }
             }
             if let Some(ref dnd) = drag_ctx_up {
                 let wid = drag_core_up.window_id();

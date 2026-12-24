@@ -9,6 +9,7 @@
 //! Tracks which side panels are open (or animating closed) in this window, keyboard focus, per-panel hover/slide
 //! auto-hide state, live resize drag preview, and view-local overlays for the agent and web chat panels.
 
+use super::auto_hide::PanelZone;
 use crate::ui::theme::motion;
 use freya::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,6 +66,12 @@ pub struct DockHostState {
     pub resize_preview: State<Option<(SidePanelId, f32)>>,
     /// Set of slide-mode panels whose pointer is currently inside their frame (`DF-13`).
     pub slide_pointer_inside: State<BTreeSet<SidePanelId>>,
+    /// Slide-mode panels the pointer has been in since they opened: only these hide when it leaves (`DF-13`).
+    pub slide_visited: State<BTreeSet<SidePanelId>>,
+    /// Slide-mode panels whose web page was typed into since they opened.
+    pub slide_typed: State<BTreeSet<SidePanelId>>,
+    /// Where each mounted floating or sliding panel rests.
+    pub panel_zones: State<BTreeMap<SidePanelId, PanelZone>>,
     /// Per-panel sequence counters for cancelling stale slide-hide or slide-handle-open timers (`DF-13`).
     pub slide_timer_seq: State<BTreeMap<SidePanelId, u64>>,
     /// Set of panels currently being edge-resized so Slide auto-hide stays paused (`DF-08`, `DF-13`).
@@ -147,6 +154,11 @@ impl DockHostState {
             self.closing_panels.set(closing);
         }
         let mut open = self.open_panels.peek().clone();
+        // Asked for on purpose, or asked for again: it waits for the pointer. A hovered stick opens without focus and has
+        // already marked the panel visited.
+        if (focus || open.contains(&panel_id)) && !self.is_slide_pointer_inside(&panel_id) {
+            self.summon_slide_panel(&panel_id);
+        }
         open.retain(|id| id != &panel_id);
         open.push(panel_id.clone());
         self.open_panels.set(open);
@@ -195,6 +207,10 @@ impl DockHostState {
 
         self.set_slide_pointer_inside(panel_id, false);
         self.set_slide_resizing(panel_id, false);
+        self.summon_slide_panel(panel_id);
+        if self.slide_typed.peek().contains(panel_id) {
+            self.slide_typed.write().remove(panel_id);
+        }
 
         if panel_id.0 == AGENT_PANEL_ID {
             self.model_card_open.set_if_modified(false);
@@ -258,6 +274,82 @@ impl DockHostState {
     /// Returns whether the pointer is currently inside slide-mode `panel_id`.
     pub fn is_slide_pointer_inside(&self, panel_id: &SidePanelId) -> bool {
         self.slide_pointer_inside.peek().contains(panel_id)
+    }
+
+    /// Notes that the pointer reached slide-mode `panel_id`, so that leaving it hides it.
+    pub fn mark_slide_visited(&mut self, panel_id: &SidePanelId) {
+        if !self.slide_visited.peek().contains(panel_id) {
+            self.slide_visited.write().insert(panel_id.clone());
+        }
+    }
+
+    /// Returns whether the pointer has been in slide-mode `panel_id` since it opened.
+    pub fn is_slide_visited(&self, panel_id: &SidePanelId) -> bool {
+        self.slide_visited.peek().contains(panel_id)
+    }
+
+    /// Has slide-mode `panel_id` wait for the pointer before leaving hides it, dropping any hide already waiting.
+    pub fn summon_slide_panel(&mut self, panel_id: &SidePanelId) {
+        if self.slide_visited.peek().contains(panel_id) {
+            self.slide_visited.write().remove(panel_id);
+            self.bump_slide_timer_seq(panel_id);
+        }
+    }
+
+    /// Notes that the web page in slide-mode `panel_id` was typed into.
+    pub fn mark_slide_typed(&mut self, panel_id: &SidePanelId) {
+        if !self.slide_typed.peek().contains(panel_id) {
+            self.slide_typed.write().insert(panel_id.clone());
+        }
+    }
+
+    /// Returns whether `panel_id` has the keyboard and something is being written in it: a draft or an attachment
+    /// in the agent's composer, or a web chat that was typed into (its page doesn't tell what is still unsent).
+    pub fn is_typing_in_panel(&self, panel_id: &SidePanelId) -> bool {
+        if self.focused_panel.peek().as_ref() != Some(panel_id) {
+            return false;
+        }
+        if panel_id.0 == AGENT_PANEL_ID {
+            !self.composer_text.peek().trim().is_empty() || !self.staged_attachments.peek().is_empty()
+        } else {
+            self.slide_typed.peek().contains(panel_id)
+        }
+    }
+
+    /// Records where `panel_id` rests. One that moved to the other side left the pointer behind, so it waits for it.
+    pub fn set_panel_zone(&mut self, panel_id: &SidePanelId, zone: PanelZone) {
+        let previous = self.panel_zones.peek().get(panel_id).copied();
+        if previous == Some(zone) {
+            return;
+        }
+        if previous.is_some_and(|prev| prev.side != zone.side) {
+            self.summon_slide_panel(panel_id);
+        }
+        self.panel_zones.write().insert(panel_id.clone(), zone);
+    }
+
+    /// Forgets where `panel_id` rested when its frame unmounts.
+    pub fn remove_panel_zone(&mut self, panel_id: &SidePanelId) {
+        if self.panel_zones.peek().contains_key(panel_id) {
+            self.panel_zones.write().remove(panel_id);
+        }
+    }
+
+    /// Returns where `panel_id` rests, once it was laid out.
+    pub fn panel_zone(&self, panel_id: &SidePanelId) -> Option<PanelZone> {
+        self.panel_zones.peek().get(panel_id).copied()
+    }
+
+    /// Returns whether the point is in another open panel on the same side as `panel_id`.
+    pub fn is_point_in_panel_beside(&self, panel_id: &SidePanelId, x: f32, y: f32) -> bool {
+        let zones = self.panel_zones.peek();
+        let Some(side) = zones.get(panel_id).map(|zone| zone.side) else {
+            return false;
+        };
+        let open = self.open_panels.peek();
+        zones
+            .iter()
+            .any(|(id, zone)| id != panel_id && zone.side == side && open.contains(id) && zone.keeps(x, y))
     }
 
     /// Increments and returns the per-panel slide timer sequence number for `panel_id`.
@@ -450,6 +542,9 @@ pub fn use_provide_dock_state() -> DockHostState {
         dictation: use_state(|| DictationState::Idle),
         resize_preview: use_state(|| None),
         slide_pointer_inside: use_state(BTreeSet::new),
+        slide_visited: use_state(BTreeSet::new),
+        slide_typed: use_state(BTreeSet::new),
+        panel_zones: use_state(BTreeMap::new),
         slide_timer_seq: use_state(BTreeMap::new),
         slide_resizing: use_state(BTreeSet::new),
         slide_keep_open: use_state(|| false),

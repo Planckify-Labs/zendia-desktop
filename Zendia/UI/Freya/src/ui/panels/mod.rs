@@ -9,9 +9,8 @@
 //! Implements Zendia's dock frame contract (`ZendiaDockFrame` in the legacy fork):
 //! - **Float**: glass card inset `10px` from top, bottom, and its docked edge, `16px` radius, elevated shadow.
 //! - **Slide**: identical geometry and look to Float (`10px` inset, `16px` radius, same shadow/border/focus ring),
-//!   differing only in behaviour: auto-hides `400ms` after pointer leave (keeping open while resting in the gap
-//!   between the panel and the window edge, or while pinned by typing, pending confirmation, dictation, resizing, or
-//!   a sub-popover), paired with a gutter stick (`4px x 56px` growing to `4px x 88px` on hover/unseen) per closed
+//!   differing only in behaviour: hides `400ms` after the pointer was in it and left, or on a click on the page
+//!   ([`auto_hide`]), paired with a gutter stick (`4px x 56px` growing to `4px x 88px` on hover/unseen) per closed
 //!   slide panel that re-opens only when hovering (`100ms`) or clicking the stick itself, leaving the rest of the
 //!   window edge free for the compact sidebar or sidebar resize strip.
 //! - **Split**: in-flow glass sibling beside the page card with an `8px` gap and `10px` radius; automatically falls
@@ -24,12 +23,14 @@
 //! - **Closed pill**: animated floating glass pill centered near the bottom of the stage without blocking bottom-edge
 //!   page clicks (`DF-14`, `XIX-06`).
 
+pub mod auto_hide;
 pub mod state;
 
 pub use state::{
     DictationState, DockHostState, slide_handle_rect_contains, try_use_dock_state, use_provide_dock_state,
 };
 
+use self::auto_hide::{PanelZone, SlideWatch};
 use crate::ui::agent::{OrbPhase, WorkingOrb};
 use crate::ui::chrome::sidebar::{SidebarViewState, try_use_sidebar_state};
 use crate::ui::core_view::{CoreView, use_core};
@@ -53,7 +54,7 @@ use zendia_browser_core::agent::{
 };
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
-use zendia_browser_core::model::{BrowserModel, ConversationStatus, ServiceId, ServiceStatus, SidebarSide, StepKind};
+use zendia_browser_core::model::{BrowserModel, ConversationStatus, ServiceId, ServiceStatus, SidebarSide};
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 
 /// Inset from the stage edges in Float and Slide modes.
@@ -220,62 +221,6 @@ pub fn active_agent_accent(model: &BrowserModel, theme: &crate::ui::theme::Resol
         }
     }
     theme.color(ThemeRole::Accent)
-}
-
-/// Returns whether pointer `(px, py)` (in window coordinates) lies inside a Slide-mode panel's keep-open zone:
-/// the panel card itself plus the inset gap between the panel and its docked window/stage edge (and the vertical
-/// float insets), so resting in the gap never counts as leaving.
-pub fn slide_keep_open_contains(
-    card_area: (f32, f32, f32, f32),
-    side: SidePanelSide,
-    offset: f32,
-    px: f32,
-    py: f32,
-) -> bool {
-    let (cx, cy, cw, ch) = card_area;
-    if cw <= 1.0 || ch <= 1.0 {
-        return false;
-    }
-    let side_gap = if offset <= 0.5 {
-        FLOAT_INSET + SLIDE_WINDOW_EDGE_GAP
-    } else {
-        FLOAT_INSET
-    };
-    let in_x = match side {
-        SidePanelSide::Right => px >= cx && px <= cx + cw + side_gap,
-        SidePanelSide::Left => px >= cx - side_gap && px <= cx + cw,
-    };
-    let in_y = py >= cy - FLOAT_INSET && py <= cy + ch + FLOAT_INSET + SLIDE_WINDOW_EDGE_GAP;
-    in_x && in_y
-}
-
-/// Returns whether a slide-mode panel must stay open despite the pointer leaving (`DF-13`).
-fn slide_panel_keep_open(model: &BrowserModel, ds: DockHostState, panel_id: &SidePanelId) -> bool {
-    if ds.is_slide_resizing(panel_id) || *ds.file_picker_depth.peek() > 0 {
-        return true;
-    }
-    match panel_id.0.as_str() {
-        AGENT_PANEL_ID => {
-            let pending_confirm = model
-                .active_tab
-                .and_then(|tid| model.active_conversation_for_tab(tid))
-                .is_some_and(|conv| {
-                    conv.steps
-                        .iter()
-                        .any(|s| matches!(s.kind, StepKind::Confirmation { resolved: None, .. }))
-                });
-            *ds.slide_keep_open.peek()
-                || *ds.model_card_open.peek()
-                || *ds.agent_picker_open.peek()
-                || *ds.others_picker_open.peek()
-                || *ds.instructions_open.peek()
-                || *ds.dictation.peek() != DictationState::Idle
-                || pending_confirm
-        }
-        AGENTS_PANEL_ID => *ds.agents_new_picker_open.peek(),
-        WEBCHAT_PANEL_ID => *ds.webchat_accounts_open.peek() || *ds.webchat_add_site_open.peek(),
-        _ => false,
-    }
 }
 
 /// Side of a panel header's buttons: round, so a row of them reads as one family on the panel's glass.
@@ -642,7 +587,7 @@ impl Component for DockLayoutControls {
                 "slide",
                 SidePanelLayout::Slide,
                 if left { "panel-left" } else { "panel-right" },
-                "Slide in from the side, hide when the mouse leaves",
+                "Slide in from the side, hide when you leave it or click the page",
             ),
             (
                 "split",
@@ -777,8 +722,9 @@ impl Component for DockFrame {
         let mut drag_start_x = use_state(|| 0.0f32);
         let mut drag_start_width = use_state(|| self.resolved.width);
         let mut last_click_ms = use_state(|| 0u128);
-        let mut card_area = use_state(|| (0.0f32, 0.0f32, 0.0f32, 0.0f32));
-        let mut slide_hide_armed = use_state(|| false);
+        let hide_pending = use_state(|| None::<u64>);
+        let mut held = use_state(|| false);
+        let mut last_layout = use_state(|| self.resolved.effective_layout);
 
         let panel_id = self.resolved.panel_id.clone();
         let side = self.resolved.prefs.side;
@@ -789,6 +735,30 @@ impl Component for DockFrame {
         let focused = self.resolved.focused;
         let open_target = !self.resolved.closing;
         let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
+
+        let pid_drop = panel_id.clone();
+        use_drop(move || {
+            if let Some(mut ds) = dock_state {
+                ds.remove_panel_zone(&pid_drop);
+            }
+        });
+        // Told to slide by a key, the panel may be nowhere near the pointer: it waits for it, as when it opens.
+        if *last_layout.peek() != layout {
+            last_layout.set(layout);
+            if let Some(mut ds) = dock_state {
+                ds.summon_slide_panel(&panel_id);
+            }
+        }
+        let slide_watch = dock_state
+            .filter(|_| layout == SidePanelLayout::Slide && open_target)
+            .map(|dock| SlideWatch {
+                core: core.clone(),
+                dock,
+                page: page_ctx.clone(),
+                panel_id: panel_id.clone(),
+                pending: hide_pending,
+                held,
+            });
 
         // DF-01: 360ms spring entrance and 180ms ease-in exit.
         // Liquid glass motion (LiquidGlassMotion.md): the panel springs in with a little bounce (`MORPH_OPEN`) and
@@ -872,7 +842,7 @@ impl Component for DockFrame {
         let pid_move = panel_id.clone();
         let core_up = core.clone();
         let pid_up = panel_id.clone();
-        let core_up_check = core.clone();
+        let watch_resized = slide_watch.clone();
 
         // Layer above nested PageSurface frames and use a 1/255 alpha fill so Freya's hit-tester treats the grip
         // strip as opaque and never passes hover/drag pointer events through to the website behind it.
@@ -947,7 +917,7 @@ impl Component for DockFrame {
                     ds.resize_preview.set(Some((pid_move.clone(), next_w)));
                 }
             })
-            .on_global_pointer_up(move |_| {
+            .on_global_pointer_up(move |e: Event<PointerEventData>| {
                 if !*dragging.peek() {
                     return;
                 }
@@ -967,30 +937,10 @@ impl Component for DockFrame {
                         width: final_w,
                     });
                 }
-                // DF-08: Resume Slide auto-hide if pointer already left the panel while resizing.
-                if layout == SidePanelLayout::Slide
-                    && let Some(mut ds) = dock_state
-                    && !ds.is_slide_pointer_inside(&pid_up)
-                {
-                    let keep = {
-                        let model = core_up_check.model().peek();
-                        slide_panel_keep_open(&model, ds, &pid_up)
-                    };
-                    if !keep {
-                        let seq = ds.bump_slide_timer_seq(&pid_up);
-                        let pid = pid_up.clone();
-                        let core_timer = core_up_check.clone();
-                        spawn(async move {
-                            timer(motion::DOCK_KEEP_HOVER).await;
-                            let still_keep = {
-                                let model = core_timer.model().peek();
-                                slide_panel_keep_open(&model, ds, &pid)
-                            };
-                            if ds.slide_timer_seq_for(&pid) == seq && !ds.is_slide_pointer_inside(&pid) && !still_keep {
-                                ds.close_panel(&pid);
-                            }
-                        });
-                    }
+                // DF-08: the pointer may have left the panel while resizing it.
+                if let Some(watch) = &watch_resized {
+                    let at = e.global_location();
+                    watch.pointer_at(at.x as f32, at.y as f32);
                 }
             })
             .maybe_child((grip_t > 0.01).then(|| {
@@ -1031,11 +981,11 @@ impl Component for DockFrame {
 
         let panel_offset = self.resolved.offset;
         let pid_focus = panel_id.clone();
-        let pid_enter = panel_id.clone();
-        let pid_leave = panel_id.clone();
-        let pid_global_move = panel_id.clone();
-        let core_leave = core.clone();
-        let core_global_move = core.clone();
+        let pid_sized = panel_id.clone();
+        let pid_typed = panel_id.clone();
+        let watch_move = slide_watch.clone();
+        let watch_up = slide_watch.clone();
+        let tracks_typing = slide_watch.is_some() && panel_id.0 == WEBCHAT_PANEL_ID;
         let pid_esc = panel_id.clone();
         let core_esc = core.clone();
         let page_ctx_esc = page_ctx.clone();
@@ -1045,102 +995,41 @@ impl Component for DockFrame {
             .height(Size::fill())
             .corner_radius(radius)
             .overflow(Overflow::Clip)
-            .on_sized(move |e: Event<SizedEventData>| {
-                let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
-                if *card_area.peek() != next {
-                    card_area.set(next);
-                }
-            })
             .on_pointer_down(move |_| {
+                held.set_if_modified(true);
                 if open_target && let Some(mut ds) = dock_state {
                     ds.set_focus(Some(pid_focus.clone()));
                 }
             })
-            .on_pointer_over(move |_| {
-                slide_hide_armed.set_if_modified(false);
-                if let Some(mut ds) = dock_state {
-                    ds.set_slide_pointer_inside(&pid_enter, true);
-                    ds.bump_slide_timer_seq(&pid_enter);
-                }
-            })
             .on_global_pointer_move(move |e: Event<PointerEventData>| {
-                if layout != SidePanelLayout::Slide || !open_target {
-                    return;
-                }
-                let area = *card_area.peek();
-                if area.2 <= 1.0 || area.3 <= 1.0 {
-                    return;
-                }
-                let px = e.global_location().x as f32;
-                let py = e.global_location().y as f32;
-                let inside = slide_keep_open_contains(area, side, panel_offset, px, py);
-                let Some(mut ds) = dock_state else {
-                    return;
-                };
-                if inside {
-                    slide_hide_armed.set_if_modified(false);
-                    ds.set_slide_pointer_inside(&pid_global_move, true);
-                    ds.bump_slide_timer_seq(&pid_global_move);
-                } else if !*slide_hide_armed.peek() {
-                    ds.set_slide_pointer_inside(&pid_global_move, false);
-                    let keep = {
-                        let model = core_global_move.model().peek();
-                        slide_panel_keep_open(&model, ds, &pid_global_move)
-                    };
-                    if !keep {
-                        slide_hide_armed.set(true);
-                        let seq = ds.bump_slide_timer_seq(&pid_global_move);
-                        let pid = pid_global_move.clone();
-                        let core_timer = core_global_move.clone();
-                        spawn(async move {
-                            timer(motion::DOCK_KEEP_HOVER).await;
-                            let still_keep = {
-                                let model = core_timer.model().peek();
-                                slide_panel_keep_open(&model, ds, &pid)
-                            };
-                            if ds.slide_timer_seq_for(&pid) == seq && !ds.is_slide_pointer_inside(&pid) && !still_keep {
-                                ds.close_panel(&pid);
-                            }
-                        });
-                    }
+                if let Some(watch) = &watch_move {
+                    let at = e.global_location();
+                    watch.pointer_at(at.x as f32, at.y as f32);
                 }
             })
-            .on_pointer_out(move |e: Event<PointerEventData>| {
-                if layout != SidePanelLayout::Slide {
+            // The capture event: a button in the panel may cancel the plain one.
+            .on_capture_global_pointer_up(move |e: Event<PointerEventData>| {
+                if !*held.peek() {
                     return;
                 }
-                let px = e.global_location().x as f32;
-                let py = e.global_location().y as f32;
-                if slide_keep_open_contains(*card_area.peek(), side, panel_offset, px, py) {
-                    return;
-                }
-                if let Some(mut ds) = dock_state {
-                    ds.set_slide_pointer_inside(&pid_leave, false);
-                    let keep = {
-                        let model = core_leave.model().peek();
-                        slide_panel_keep_open(&model, ds, &pid_leave)
-                    };
-                    if keep {
-                        return;
-                    }
-                    slide_hide_armed.set(true);
-                    let seq = ds.bump_slide_timer_seq(&pid_leave);
-                    let pid = pid_leave.clone();
-                    let core_timer = core_leave.clone();
-                    spawn(async move {
-                        timer(motion::DOCK_KEEP_HOVER).await;
-                        let still_keep = {
-                            let model = core_timer.model().peek();
-                            slide_panel_keep_open(&model, ds, &pid)
-                        };
-                        if ds.slide_timer_seq_for(&pid) == seq && !ds.is_slide_pointer_inside(&pid) && !still_keep {
-                            ds.close_panel(&pid);
-                        }
-                    });
+                held.set(false);
+                if let Some(watch) = &watch_up {
+                    let at = e.global_location();
+                    watch.pointer_at(at.x as f32, at.y as f32);
                 }
             })
             // XPN-01 & XIX-03: Central Escape handling for every focused side panel.
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                if tracks_typing
+                    && matches!(e.key, Key::Character(_))
+                    && !e
+                        .modifiers
+                        .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
+                    && let Some(mut ds) = dock_state
+                    && ds.focused_panel.peek().as_ref() == Some(&pid_typed)
+                {
+                    ds.mark_slide_typed(&pid_typed);
+                }
                 if !open_target || e.key != Key::Named(NamedKey::Escape) {
                     return;
                 }
@@ -1262,6 +1151,24 @@ impl Component for DockFrame {
                     .position(pos)
                     .height(Size::percent(100.0))
                     .padding(Gaps::new(0.0, 0.0, FLOAT_INSET * 2.0, 0.0))
+                    // Measured here and not on the card, which `offset_x` moves while it slides.
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if let Some(mut ds) = dock_state {
+                            ds.set_panel_zone(
+                                &pid_sized,
+                                PanelZone {
+                                    rect: (
+                                        e.area.min_x(),
+                                        e.area.min_y(),
+                                        e.area.width(),
+                                        e.area.height() - FLOAT_INSET * 2.0,
+                                    ),
+                                    side,
+                                    offset: panel_offset,
+                                },
+                            );
+                        }
+                    })
                     .offset_x(slide_x)
                     .child(card)
                     .into_element()
@@ -2077,6 +1984,8 @@ impl Component for DockSlideHandleItem {
                                 timer(motion::DOCK_HANDLE_HOVER).await;
                                 if ds.slide_timer_seq_for(&pid) == seq && !ds.is_open(&pid) {
                                     dismiss_compact_sidebar_on_side(&core_open, sidebar_state, entry_side);
+                                    // Only a peek: the pointer is at the panel already, so leaving hides it.
+                                    ds.mark_slide_visited(&pid);
                                     core_open.invoke_or_log(Command::PanelOpen {
                                         panel_id: pid,
                                         focus: false,
@@ -2267,68 +2176,6 @@ pub fn build_dock_slide_handles(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn slide_keep_open_includes_panel_and_edge_gap_only() {
-        let right_card = (1100.0, 18.0, 480.0, 964.0);
-        // Inside card
-        assert!(slide_keep_open_contains(
-            right_card,
-            SidePanelSide::Right,
-            0.0,
-            1300.0,
-            500.0
-        ));
-        // Inside gap between right edge of panel (1580) and window edge (1598)
-        assert!(slide_keep_open_contains(
-            right_card,
-            SidePanelSide::Right,
-            0.0,
-            1585.0,
-            500.0
-        ));
-        assert!(slide_keep_open_contains(
-            right_card,
-            SidePanelSide::Right,
-            0.0,
-            1598.0,
-            500.0
-        ));
-        // Moved onto page to the left of the panel
-        assert!(!slide_keep_open_contains(
-            right_card,
-            SidePanelSide::Right,
-            0.0,
-            1095.0,
-            500.0
-        ));
-        // Moved above stage into top bar
-        assert!(!slide_keep_open_contains(
-            right_card,
-            SidePanelSide::Right,
-            0.0,
-            1300.0,
-            4.0
-        ));
-
-        let left_card = (18.0, 18.0, 340.0, 964.0);
-        // Inside gap between window edge (0) and left edge of panel (18)
-        assert!(slide_keep_open_contains(
-            left_card,
-            SidePanelSide::Left,
-            0.0,
-            4.0,
-            500.0
-        ));
-        // Moved onto page to the right of the panel (358)
-        assert!(!slide_keep_open_contains(
-            left_card,
-            SidePanelSide::Left,
-            0.0,
-            365.0,
-            500.0
-        ));
-    }
 
     #[test]
     fn overlay_clearance_matches_for_float_and_slide() {
