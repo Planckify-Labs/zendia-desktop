@@ -8,20 +8,17 @@
 //! between them, lit from inside.
 
 use crate::play::{Act, Hit, Moment, Play, Role};
-use crate::scene::{BOWL, CORNER, DISC, Pose, TILE};
+use crate::scene::{DISC, Pose, TILE};
 use skia_safe::{Canvas, Image, Paint, RRect, Rect, RuntimeEffect};
 use std::cell::OnceCell;
-use zendia::ui::liquid_glass::GlassTokens;
-use zendia::ui::liquid_glass::field_glass::{FieldLook, field_glass_effect, paint_field_glass};
-use zendia::ui::liquid_glass::glass::{GlassMaterial, GlassVariant};
+use zendia::ui::liquid_glass::bowl::Bowl;
 use zendia::ui::liquid_glass::skia::Uniforms;
-use zendia::ui::liquid_glass::tokens::rgba;
 use zendia::ui::onboarding::stage::glass::{Material, Shape, paint_glass};
 use zendia::ui::onboarding::stage::pen::{Align, Ink, Pen, Type, Words, blend, grey, hex, thin};
 
-/// Widest bevel of the tile's glass and the bowl's.
+/// Widest bevel of the tile's glass.
 const BEVEL: f32 = 34.0;
-/// How far the bowl's and the disc's shadows reach, for drawing no more than that.
+/// How far the disc's shadow reaches, for drawing no more than that.
 const SHADOW: f32 = 44.0;
 
 /// How much of the desktop the tile hides, so that what is written on it reads on any wallpaper
@@ -73,35 +70,6 @@ pub fn coat(dark: bool, solid: bool) -> Ink {
     }
 }
 
-/// The bowl: half a disc with rounded corners, which can round itself into a drop.
-const FIELD: &str = r"
-uniform float4 bowl;
-uniform float2 axis;
-uniform float rounded;
-float half_disc(float2 p, float r, float h) {
-  float w = sqrt(r * r - h * h);
-  p.x = abs(p.x);
-  float s = max((h - r) * p.x * p.x + w * w * (h + r - 2. * p.y), h * p.x - w * p.y);
-  return s < 0. ? length(p) - r : p.x < w ? h - p.y : length(p - float2(w, h));
-}
-float field(float2 p) {
-  p -= bowl.xy;
-  float2 q = float2(dot(p, float2(axis.y, -axis.x)), dot(p, axis)) / bowl.z;
-  float r = bowl.w, corner = r * CORNER;
-  return mix(half_disc(q, r - corner, corner) - corner, length(q) - r, rounded) * bowl.z;
-}
-";
-
-/// The bowl's shadow, only outside it: inside it would darken what the glass shows.
-const UNDER_BOWL: &str = r"
-uniform float life, dpr;
-half4 main(float2 p) {
-  float outside = clamp(.5 + field(p) * dpr, 0., 1.);
-  float dark = .19 * (1. - smoothstep(-24., 26., field(p - float2(0., 11.))));
-  return half4(0., 0., 0., half(dark * outside * life));
-}
-";
-
 /// The disc and its shadow: the logo's first colours, or the first light's.
 const LIGHT: &str = r"
 uniform float4 disc;
@@ -124,28 +92,14 @@ half4 main(float2 p) {
 }
 ";
 
-struct Effects {
-    bowl: Option<RuntimeEffect>,
-    under_bowl: Option<RuntimeEffect>,
-    light: Option<RuntimeEffect>,
-}
-
 thread_local! {
-    static EFFECTS: OnceCell<Effects> = const { OnceCell::new() };
+    static LIGHT_EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
 }
 
-fn compile() -> Effects {
-    let effect = |name: &str, source: String| {
-        RuntimeEffect::make_for_shader(source, None)
-            .inspect_err(|error| eprintln!("zendia-setup: {name} failed to compile: {error}"))
-            .ok()
-    };
-    let field = FIELD.replace("CORNER", &format!("{:.6}", CORNER / BOWL));
-    Effects {
-        bowl: field_glass_effect(&field),
-        under_bowl: effect("the bowl's shadow", format!("{field}{UNDER_BOWL}")),
-        light: effect("the disc", LIGHT.into()),
-    }
+fn compile() -> Option<RuntimeEffect> {
+    RuntimeEffect::make_for_shader(LIGHT, None)
+        .inspect_err(|error| eprintln!("zendia-setup: the disc failed to compile: {error}"))
+        .ok()
 }
 
 /// What the stage is drawn over.
@@ -224,8 +178,7 @@ impl Play {
 
     /// The disc and the bowl, in logical px.
     fn paint_logo(&self, canvas: &Canvas, ground: &Ground) {
-        EFFECTS.with(|effects| {
-            let effects = effects.get_or_init(compile);
+        LIGHT_EFFECT.with(|light| {
             let (pose, middle) = (self.now(), ground.middle);
             let (x, y, r) = pose.disc_at();
             let disc = [
@@ -237,7 +190,7 @@ impl Play {
             let axis = pose.axis();
             let axis = [axis.0, axis.1];
             if disc[3] > 0.003
-                && let Some(effect) = &effects.light
+                && let Some(effect) = light.get_or_init(compile)
             {
                 let mut uniforms = Uniforms::new(effect);
                 uniforms
@@ -253,54 +206,18 @@ impl Play {
                     );
                 fill(canvas, effect, &uniforms, around(disc[0], disc[1], disc[2] + SHADOW));
             }
-            self.paint_bowl(canvas, ground, effects, &pose, axis);
-        });
-    }
-
-    fn paint_bowl(&self, canvas: &Canvas, ground: &Ground, effects: &Effects, pose: &Pose, axis: [f32; 2]) {
-        let life = pose.bowl_life.clamp(0.0, 1.0);
-        if life <= 0.003 {
-            return;
-        }
-        let scale = pose.scale.max(0.01);
-        let (x, y) = (ground.middle.0 + pose.mark_x, ground.middle.1 + pose.mark_y);
-        let bowl = [x, y, scale, BOWL];
-        let rounded = pose.round.clamp(0.0, 1.0);
-        if let Some(effect) = &effects.under_bowl {
-            let mut uniforms = Uniforms::new(effect);
-            uniforms
-                .floats("bowl", &bowl)
-                .floats("axis", &axis)
-                .float("rounded", rounded)
-                .float("life", life)
-                .float("dpr", ground.dpr);
-            fill(canvas, effect, &uniforms, around(x, y, BOWL * scale + SHADOW));
-        }
-        let Some(effect) = &effects.bowl else {
-            return;
-        };
-        // Glass goes as it came: it bends, frosts and shines less until there is none.
-        let tint = rgba(192.0, 153.0, 255.0, pose.bowl_tint.clamp(0.0, 1.0) * life);
-        let look = FieldLook {
-            material: GlassMaterial {
-                tint,
-                blur: 11.0 * scale * life,
-                saturate: 1.0 + 0.5 * life,
-                bend: Some(1.5 * life),
-                rim_shine: 0.5 * life,
-                ..GlassMaterial::of(&GlassTokens::LIGHT, GlassVariant::Default, None)
-            },
-            depth: (BOWL * scale * 0.3).min(BEVEL),
-            edge: 0.16 * life,
-            rim_line: 1.0,
-            light: (0.0, 0.0, 0.0),
-            reach: 1.0,
-        };
-        paint_field_glass(canvas, ground.size, effect, &look, |builder| {
-            let mut set = |name: &str, values: &[f32]| builder.set_uniform_float(name, values).ok();
-            set("bowl", &bowl)?;
-            set("axis", &axis)?;
-            set("rounded", &[rounded]).map(|_| ())
+            let bowl = Bowl {
+                x: middle.0 + pose.mark_x,
+                y: middle.1 + pose.mark_y,
+                scale: pose.scale,
+                axis,
+                rounded: pose.round,
+                life: pose.bowl_life,
+                tint: [192.0, 153.0, 255.0],
+                tinted: pose.bowl_tint,
+                over_desktop: false,
+            };
+            bowl.paint(canvas, ground.size, ground.dpr);
         });
     }
 

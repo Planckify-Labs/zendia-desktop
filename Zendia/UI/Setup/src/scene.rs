@@ -11,10 +11,7 @@
 
 use zendia::ui::onboarding::stage::motion::{Feel, Spring};
 
-/// The bowl's radius, the radius of its two corners, and the disc's.
-pub const BOWL: f32 = 276.0;
-pub const CORNER: f32 = 42.0;
-pub const DISC: f32 = 162.0;
+pub use zendia::ui::liquid_glass::bowl::{BOWL, DISC};
 
 /// How large the logo's units are while there are words under it.
 const SCALE: f32 = 0.42;

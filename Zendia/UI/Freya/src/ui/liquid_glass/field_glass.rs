@@ -29,6 +29,13 @@ uniform float rim_line;
 uniform float shade;
 uniform float3 light;
 uniform float reach;
+uniform float whole;
+
+// What is behind, whose own colour stands for the desktop where that shows through.
+float3 behind(float2 p) {
+  half4 c = backdrop.eval(p);
+  return whole > 0.5 ? float3(c.rgb) / max(float(c.a), 0.05) : float3(c.rgb);
+}
 
 half4 main(float2 p) {
   float d = field(p);
@@ -47,7 +54,7 @@ half4 main(float2 p) {
   float pull = bend * (1.0 - sqrt((2.0 - x) * x));
   float2 at = p - n * pull;
   float2 apart = n * pull * split;
-  float3 c = float3(backdrop.eval(at + apart).r, backdrop.eval(at).g, backdrop.eval(at - apart).b);
+  float3 c = float3(behind(at + apart).r, behind(at).g, behind(at - apart).b);
   c = min(c * gain, float3(1.0));
   float grey = dot(c, float3(0.2126, 0.7152, 0.0722));
   c = clamp(mix(float3(grey), c, saturation), 0.0, 1.0);
@@ -92,6 +99,8 @@ pub struct FieldLook {
     /// A press's light: where it is and how strong, 0 to 1, and how far it reaches.
     pub light: (f32, f32, f32),
     pub reach: f32,
+    /// Whether the desktop may show through what is behind it. Without this, such places look dark in the glass.
+    pub over_desktop: bool,
 }
 
 /// Draws the glass over what's on the canvas, within `size` px of its origin. `shape` sets the field's uniforms.
@@ -117,6 +126,7 @@ pub fn paint_field_glass(
         set("shade", &[look.edge])?;
         set("light", &[look.light.0, look.light.1, look.light.2])?;
         set("reach", &[look.reach])?;
+        set("whole", &[f32::from(u8::from(look.over_desktop))])?;
         let frost = if material.blur > 0.0 {
             image_filters::blur((material.blur, material.blur), skia_safe::TileMode::Clamp, None, None)
         } else {

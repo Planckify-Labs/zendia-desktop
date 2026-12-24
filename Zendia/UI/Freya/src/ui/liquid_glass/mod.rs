@@ -45,6 +45,7 @@
 
 pub mod adapt;
 pub mod appearance;
+pub mod bowl;
 pub mod content;
 pub mod corners;
 pub mod field;

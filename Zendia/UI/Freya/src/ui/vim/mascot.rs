@@ -841,6 +841,7 @@ fn paint_mascot(
             rim_line: 0.0,
             light: (0.0, 0.0, 0.0),
             reach: 1.0,
+            over_desktop: false,
         };
         paint_field_glass(canvas, (width, height), &effect, &look, |builder| {
             let mut set = |name: &str, values: &[f32]| builder.set_uniform_float(name, values).ok();

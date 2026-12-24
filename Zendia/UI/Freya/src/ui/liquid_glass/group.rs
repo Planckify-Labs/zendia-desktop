@@ -675,6 +675,7 @@ fn paint_group(canvas: &Canvas, scale_factor: f64, size: (f32, f32), frame: &Gro
         rim_line: 1.0,
         light: (frame.light.0 + ROOM, frame.light.1 + ROOM, frame.light.2),
         reach: frame.reach,
+        over_desktop: false,
     };
     with_effect(|effect| {
         paint_field_glass(canvas, visual.size(), effect, &look, |builder| {
