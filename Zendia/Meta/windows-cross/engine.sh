@@ -33,8 +33,10 @@ cmake -S "$ROOT" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MAKE_PROGRA
 # and then run through Wine, which gets a home of its own so that it writes nothing into the real one.
 WINE="${WINE:-$HOME/win-cross/wine/bin/wine}"
 TOOL="$B/bin/ua_stylesheet_compiler.exe"
+# Asked for on its own every time: after a change in what it links, ninja writes the program over the script below, and
+# would go on to run it in the same build.
+ninja -C "$B" -j "${JOBS:-12}" bin/ua_stylesheet_compiler.exe
 if [ "$(head -c2 "$TOOL" 2>/dev/null)" != '#!' ]; then
-  ninja -C "$B" -j "${JOBS:-12}" bin/ua_stylesheet_compiler.exe
   mv "$TOOL" "$WC/ua_stylesheet_compiler.real.exe"
   CRT="$(ls -d "${VS:-$HOME/win-cross/vs2026}"/VC/Redist/MSVC/*/x64/*CRT | head -1)"
   mkdir -p "$WC/wine-home"
