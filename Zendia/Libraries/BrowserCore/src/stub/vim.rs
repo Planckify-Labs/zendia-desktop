@@ -93,6 +93,8 @@ pub(super) struct VimState {
     pub(super) pane_focus_recency: Vec<PanePlace>,
     /// Active blank placeholder pane waiting for the floating URL bar (`WIN-20`).
     pub(super) empty_split_pane: Option<EmptySplitPane>,
+    /// The tab of the last such pane, also after it stopped waiting: closed while still empty, it isn't one to reopen.
+    pub(super) last_empty_split_tab: Option<TabId>,
     /// Pending `(anchor_tab, side)` when `"Open URL…"` opened a new-tab URL bar from an existing split (`WIN-20`).
     pub(super) pending_split_url_bar: Option<(TabId, crate::split::DropZone)>,
     /// Monotonic counter for `1.2 s` pane-chip flashes (`WIN-11`).

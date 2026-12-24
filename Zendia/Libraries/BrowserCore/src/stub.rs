@@ -1608,7 +1608,7 @@ impl StubBackend {
         if (url_changed || needs_initial_nav_sync)
             && let Some(url) = new_url
         {
-            if !url.is_empty() && url != "about:blank" {
+            if !url.is_empty() && url != "about:blank" && url != "about:newtab" {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                 if state.vim.empty_split_pane.is_some_and(|e| e.empty_tab == tab_id) {
                     state.vim.empty_split_pane = None;
@@ -1828,8 +1828,13 @@ impl StubBackend {
             {
                 state.vim.pending_split_url_bar = None;
             }
+            let is_unused_pane = state.vim.last_empty_split_tab == Some(tab_id) && closed_tab.url == "about:newtab";
             let mut closed_tabs_snapshot = None;
-            if !is_private_tab && !closed_tab.url.is_empty() && closed_tab.url != "about:blank" {
+            if !is_private_tab
+                && !is_unused_pane
+                && !closed_tab.url.is_empty()
+                && closed_tab.url != "about:blank"
+            {
                 let next_closed_id = state.model.closed_tabs.iter().map(|e| e.id.0).max().unwrap_or(100_000) + 1;
                 let entry = HistoryEntry {
                     id: HistoryEntryId(next_closed_id),

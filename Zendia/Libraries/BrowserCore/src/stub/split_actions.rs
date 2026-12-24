@@ -388,6 +388,12 @@ impl StubBackend {
         }
 
         let tab_source = self.current_tab_source();
+        // The pane is an empty tab like any other. Private windows have their own on a blank page.
+        let url = if self.model().is_private_window() {
+            "about:blank"
+        } else {
+            "about:newtab"
+        };
         let new_tab = {
             {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -395,8 +401,8 @@ impl StubBackend {
                 state.suppress_bg_tab_toast = true;
             }
             let open_res = match &tab_source {
-                Some(source) => source.new_tab(Some("about:blank"), Some(anchor), false),
-                None => self.handle_stub_tab_new(Some("about:blank".to_string()), Some(anchor), false),
+                Some(source) => source.new_tab(Some(url), Some(anchor), false),
+                None => self.handle_stub_tab_new(Some(url.to_string()), Some(anchor), false),
             };
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.suppress_bg_tab_toast = false;
@@ -409,6 +415,7 @@ impl StubBackend {
                 anchor_tab: anchor,
                 side,
             });
+            state.vim.last_empty_split_tab = Some(id);
             id
         };
 
@@ -1612,5 +1619,53 @@ mod tests {
         core.invoke(Command::from_name_and_args("panes.focus_left", &[]).unwrap())
             .unwrap();
         assert_eq!(core.state.lock().unwrap().vim.focused_panel, Some(left_panel));
+    }
+
+    #[test]
+    fn a_new_pane_is_an_empty_tab_until_it_goes_somewhere() {
+        let core = StubBackend::new();
+        core.invoke(Command::TabNew {
+            url: Some("https://anchor.example/".into()),
+            after: None,
+            activate: true,
+        })
+        .unwrap();
+        let anchor = core.model().active_tab.unwrap();
+        let open_pane = || {
+            core.open_url_pane(anchor, DropZone::Bottom).unwrap();
+            let pane = core.model().active_tab.unwrap();
+            assert_ne!(pane, anchor);
+            assert_eq!(core.model().tab(pane).unwrap().url, "about:newtab");
+            // The page says it has loaded.
+            core.feed_tab_updated(
+                pane,
+                crate::tab_source::TabUpdate {
+                    url: Some("about:newtab".into()),
+                    ..Default::default()
+                },
+            );
+            pane
+        };
+
+        let closed_before = core.model().closed_tabs.len();
+        let pane = open_pane();
+        core.handle_address_bar_cancelled().unwrap();
+        assert!(
+            core.model().tab(pane).is_none(),
+            "giving up the address closes the pane"
+        );
+        assert_eq!(core.model().active_tab, Some(anchor));
+        assert_eq!(
+            core.model().closed_tabs.len(),
+            closed_before,
+            "nothing was in it to reopen"
+        );
+
+        let pane = open_pane();
+        core.handle_stub_load_url(pane, "https://pane.example/".into()).unwrap();
+        core.handle_address_bar_cancelled().unwrap();
+        assert!(core.model().tab(pane).is_some(), "a pane with a page stays");
+        core.handle_stub_tab_close(pane).unwrap();
+        assert_eq!(core.model().closed_tabs.len(), closed_before + 1);
     }
 }
