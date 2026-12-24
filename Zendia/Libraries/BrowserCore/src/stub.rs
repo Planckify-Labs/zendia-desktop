@@ -2298,6 +2298,26 @@ impl StubBackend {
         Ok(())
     }
 
+    /// The empty tab `window_id` already has in its space, which a new tab would only repeat. A pane of a split isn't one,
+    /// and the empty tabs of private windows can't be told from a blank page a site opened.
+    fn unused_empty_tab(&self, window_id: WindowId) -> Option<TabId> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let model = &state.model;
+        let window = model.window(window_id)?;
+        let empty: Vec<TabId> = model
+            .normal_tabs_in_space(window.active_space.or(model.active_space)?)
+            .into_iter()
+            .filter(|tab| tab.url == "about:newtab" && !tab.closing)
+            .filter(|tab| !model.private_tabs.contains(&tab.id) && model.split_group_for_tab(tab.id).is_none())
+            .filter(|tab| model.is_tab_visible_in_window(tab, window_id))
+            .map(|tab| tab.id)
+            .collect();
+        window
+            .active_tab
+            .filter(|active| empty.contains(active))
+            .or(empty.first().copied())
+    }
+
     /// The home page, when new tabs open it (Firefox's "New tabs: Home page") rather than the address bar.
     fn home_page_for_new_tabs(&self) -> Option<String> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -6464,6 +6484,13 @@ impl BrowserCore for StubBackend {
                     let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     state.model.window(wid).is_some_and(|w| w.is_private)
                 };
+                if url.is_none()
+                    && after.is_none()
+                    && activate
+                    && let Some(tab_id) = self.unused_empty_tab(wid)
+                {
+                    return self.invoke(Command::TabActivate { tab_id });
+                }
                 let url = url.map(|u| self.apply_https_only_upgrade(&u, is_private));
                 if let Some(source) = tab_source {
                     source.new_tab_in_window(wid, url.as_deref(), after, activate, is_private)
@@ -9485,6 +9512,42 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
 mod tests {
     use super::*;
     use crate::events::TryRecvError;
+
+    #[test]
+    fn a_new_tab_goes_to_the_empty_one_that_is_there() {
+        let core = StubBackend::new();
+        let new_tab = |url: Option<&str>, after| {
+            core.invoke(Command::TabNew {
+                url: url.map(str::to_string),
+                after,
+                activate: true,
+            })
+            .unwrap();
+            core.model().active_tab.unwrap()
+        };
+        let empty = new_tab(None, None);
+        assert_eq!(new_tab(None, None), empty, "from the empty tab itself");
+        let page = new_tab(Some("https://page.example/"), None);
+        assert_ne!(page, empty);
+        assert_eq!(new_tab(None, None), empty, "from another tab");
+
+        let below = new_tab(None, Some(page));
+        assert_ne!(below, empty, "asked for in one place, it opens there");
+        core.invoke(Command::TabClose {
+            tab_id: Some(below),
+            force: true,
+        })
+        .unwrap();
+
+        core.feed_tab_updated(
+            empty,
+            TabUpdate {
+                url: Some("https://used.example/".into()),
+                ..TabUpdate::default()
+            },
+        );
+        assert_ne!(new_tab(None, None), empty, "one that went somewhere isn't empty");
+    }
 
     #[test]
     fn view_requests_go_to_the_invoking_window_or_the_focused_one() {

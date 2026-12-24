@@ -73,6 +73,8 @@ browser to browse. It never asks for anything, a name least of all.
   no room, or another pane of a split is in front, it opens where it always does.
 - **Pressing the avatar** lifts it out of the bowl and opens the choice of it and of the colour. Escape, or a press
   beside it, closes that.
+- **There is one.** A new tab goes to the empty one its space already has (`unused_empty_tab`). Panes of a split, tabs opened
+  beside a certain one, and private windows still get their own.
 - **It shows** without a tab and on `about:newtab`, which a new pane of a split opens too. Private windows and a new
   profile's first tab have their own, and `about:blank` stays bare, as sites open those. An engine setting that
   has a blank page for new tabs counts as `about:newtab` (`settings::new_tab_url`). Onboarding ends over the empty tab with a

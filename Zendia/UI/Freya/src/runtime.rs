@@ -2821,14 +2821,20 @@ impl BrowserRuntime {
                 if self.take_show_addresses(&mut urls) && urls.is_empty() {
                     return;
                 }
+                let new_tab = Command::TabNew {
+                    url: None,
+                    after: None,
+                    activate: true,
+                };
                 if urls.is_empty() {
-                    let _ = adapter.open_url_tab(None, None, true);
+                    let _ = core.invoke(new_tab.clone());
                 }
                 for url in urls {
-                    let url = hub_protocol::URL_URL::from_serialization(
-                        crate::settings::new_tab_url(url.as_str()).to_string(),
-                    );
-                    let _ = adapter.open_url_tab(Some(url), None, true);
+                    // Without an address to open, the Hub gives the new tab page's.
+                    let _ = match crate::settings::new_tab_url(url.as_str()) {
+                        "about:newtab" => core.invoke(new_tab.clone()),
+                        _ => adapter.open_url_tab(Some(url), None, true),
+                    };
                 }
             }
             HubMessage::AppOpenNewWindow(client::AppOpenNewWindow { mut urls, is_private }) => {

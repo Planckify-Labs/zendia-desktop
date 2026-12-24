@@ -246,7 +246,7 @@ impl StubBackend {
             let id = TabId(state.next_tab_id);
             state.next_tab_id += 1;
             let is_private = state.model.window(window_id).is_some_and(|w| w.is_private);
-            let raw_url = url.unwrap_or_else(|| "about:blank".to_string());
+            let raw_url = url.unwrap_or_else(|| if is_private { "about:blank" } else { "about:newtab" }.to_string());
             let resolved_url = crate::privacy::maybe_upgrade_https_only_url(
                 &raw_url,
                 state.model.settings.https_only_mode,
@@ -254,7 +254,7 @@ impl StubBackend {
                 &state.model.settings.https_only_exceptions,
             )
             .unwrap_or(raw_url);
-            let title = if resolved_url == "about:blank" || resolved_url.is_empty() {
+            let title = if matches!(resolved_url.as_str(), "" | "about:blank" | "about:newtab") {
                 "New Tab".to_string()
             } else {
                 resolved_url.clone()

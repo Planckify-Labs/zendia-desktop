@@ -2566,6 +2566,16 @@ impl HubTabAdapter {
         } else {
             url
         };
+        if url.as_str() == "about:newtab" {
+            // It is the empty tab before the engine says so: for the next new tab to find it, and not to show blank first.
+            self.core.feed_tab_updated(
+                tab_id,
+                TabUpdate {
+                    url: Some(url.as_str().to_string()),
+                    ..TabUpdate::default()
+                },
+            );
+        }
         load_in_hub(created.view_id, url);
         Ok(tab_id)
     }
