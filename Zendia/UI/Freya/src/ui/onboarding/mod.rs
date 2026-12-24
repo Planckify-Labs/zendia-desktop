@@ -8,10 +8,11 @@
 //! then the whole window, shows what the browser can do by letting people do it, and makes way for the browser.
 //!
 //! [`stage`] draws and plays all of it and knows nothing of the browser, [`view`] puts it in a window, and [`browser`]
-//! tells it about the browser and carries out what it asks for.
+//! tells it about the browser and carries out what it asks for. [`sounds`] plays what the stage says is to be heard.
 
 pub mod browser;
 pub mod logos;
+pub mod sounds;
 pub mod stage;
 pub mod view;
 

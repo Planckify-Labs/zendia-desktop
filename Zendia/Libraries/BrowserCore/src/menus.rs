@@ -1419,7 +1419,7 @@ pub fn build_app_menu(model: &BrowserModel, key_table: Option<&KeyTable>) -> Vec
     // The profiles, once there are some to choose from.
     if model.profile_manager.are_several() {
         let mut profiles = ResolvedMenuItem::action("zendia.app.profiles", "Profiles", "profiles.open");
-        profiles.icon = Some("selectable/people".to_string());
+        profiles.icon = Some("account".to_string());
         profiles.keeps_menu_open = true;
         let at = items
             .iter()

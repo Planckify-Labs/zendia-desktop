@@ -10,6 +10,7 @@
 //! One task a window moves everything, once a frame for as long as something moves. At rest it asks for no frames, and
 //! wakes for a press, for news from the browser, or when something is due.
 
+use super::sounds::Sounds;
 use super::stage::facts::{Answers, Facts, Moved, Order, Thing, Who};
 use super::stage::pen::Role;
 use super::stage::play::{Act, Key as StageKey, Mods, Play, Step};
@@ -158,6 +159,9 @@ struct Shared {
     pace: Cell<f32>,
     /// Whether the browser has been drawn once under the stage.
     prepared: Cell<bool>,
+    /// The sound card, once there was something to be heard.
+    sounds: RefCell<Option<Sounds>>,
+    muted: Cell<bool>,
 }
 
 /// Onboarding, in one window.
@@ -203,6 +207,9 @@ pub fn use_provide_onboarding(open: bool, waits: bool) -> Onboarding {
             looking: Cell::new(false),
             pace: Cell::new(0.0),
             prepared: Cell::new(false),
+            sounds: RefCell::new(None),
+            // For tests, which nobody listens to.
+            muted: Cell::new(std::env::var_os("ZENDIA_NO_AUDIO").is_some()),
         })
     });
     let onboarding = Onboarding {
@@ -276,6 +283,25 @@ impl Onboarding {
         self.read_pictures();
     }
 
+    /// Begins without sound. The button for it is there all the same.
+    pub fn begin_muted(self) {
+        self.shared().muted.set(true);
+    }
+
+    /// Plays what's to be heard now.
+    fn be_heard(play: &mut Play, shared: &Shared) {
+        let mut sounds = shared.sounds.borrow_mut();
+        let muted = play.is_muted();
+        if shared.muted.replace(muted) != muted
+            && let Some(sounds) = sounds.as_ref()
+        {
+            sounds.mute(muted);
+        }
+        for cue in play.take_cues() {
+            sounds.get_or_insert_with(Sounds::open).play(cue);
+        }
+    }
+
     fn read_pictures(self) {
         if *self.ready.peek() {
             return;
@@ -295,6 +321,8 @@ impl Onboarding {
     fn reset(&mut self) {
         let shared = self.shared();
         shared.play.replace(None);
+        // What still sounds rings out.
+        shared.sounds.replace(None);
         shared.gone_to.borrow_mut().clear();
         shared.host_at.set(None);
         shared.looking.set(false);
@@ -317,6 +345,8 @@ impl Onboarding {
         let mut moves = !shared.running.get()
             && play.advance(shared.last.replace(Instant::now()).elapsed().as_secs_f32() * time_scale());
         moves |= change(play);
+        // At once, and not with the next frame.
+        Self::be_heard(play, &shared);
         self.point(play);
         if moves {
             let _ = shared.news.try_send(News::Wake);
@@ -419,6 +449,7 @@ impl Onboarding {
             if moving {
                 play.no_rehearsal();
             }
+            Self::be_heard(play, &shared);
             self.point(play);
             (moving, play.take_orders(), play.step_now(), play.reveals())
         };
@@ -636,6 +667,10 @@ impl OnboardingStage {
         if shared.play.borrow().is_none() {
             let mut play = Play::new(facts, self.host.answers(), root.width, root.height, step);
             play.resize(root.width, root.height, dpr);
+            play.mute(shared.muted.get());
+            if !shared.muted.get() {
+                shared.sounds.replace(Some(Sounds::open()));
+            }
             play.meet(Box::new(Figure::new(Rc::clone(&shared.paints))));
             shared.play.replace(Some(play));
             shared.host_at.set(Some(step));

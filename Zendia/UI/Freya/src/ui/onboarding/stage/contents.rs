@@ -893,7 +893,7 @@ impl Play {
         let mut x = area.right - self.ways_wide() + 5.0;
         pen.clipped(area, 22.0, || {
             for (label, act) in ways {
-                let wide = self.way_wide(label);
+                let wide = self.way_wide(label, act);
                 let place = at(x, area.top, wide, area.height());
                 let hot = pen.ease(
                     (act, "way"),
@@ -901,9 +901,16 @@ impl Play {
                     0.12,
                 );
                 pen.plate(place.with_inset((0.0, 5.0)), 17.0, thin(look.well, hot));
-                let words = Words::new(*label, Type::new(15.0, 600), look.ink).align(Align::Middle);
-                pen.line(&words, place.center_x(), place.center_y());
-                pen.hit(act.clone(), place, 17.0, *label, Role::Button);
+                let role = if *act == Act::Sound {
+                    let icon = if self.is_muted() { "sound-off" } else { "sound" };
+                    pen.icon(icon, 18.0, place.center_x(), place.center_y(), look.ink);
+                    Role::Toggle(!self.is_muted())
+                } else {
+                    let words = Words::new(*label, Type::new(15.0, 600), look.ink).align(Align::Middle);
+                    pen.line(&words, place.center_x(), place.center_y());
+                    Role::Button
+                };
+                pen.hit(act.clone(), place, 17.0, *label, role);
                 x += wide;
             }
         });

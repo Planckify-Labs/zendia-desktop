@@ -6,6 +6,7 @@
 
 //! The first three moments, with only the drop on the stage: it's pressed, it asks for a name, and it holds the sun.
 
+use super::cue::Cue;
 use super::motion::{Feel, Goal};
 use super::play::{Act, Inside, Key, Place, Play, Step};
 use super::scene::{PALETTES, REST};
@@ -66,6 +67,7 @@ impl Play {
         if std::mem::replace(&mut self.pressed, true) {
             return;
         }
+        self.sound(Cue::Start);
         let answers = self.beat(0.14);
         self.after(answers, |play| play.go(Step::Name, false));
     }
@@ -156,7 +158,11 @@ impl Play {
     pub(super) fn hang_at(&mut self, x: f32, y: f32) {
         let reach = self.sun_reach();
         let (x, y) = (x.clamp(-reach, reach), y.clamp(LOWEST, HIGHEST));
+        let was = self.me.light;
         self.light_from(x / reach, y);
+        if self.me.light != was {
+            self.sound(Cue::Light(self.me.light));
+        }
         self.sky.pace = 13.0;
         (self.sky.to.x, self.sky.to.y) = (x, y);
         self.drop.feel(Feel(0.16, 0.05));

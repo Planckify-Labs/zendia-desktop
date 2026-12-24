@@ -6,6 +6,7 @@
 
 //! One shortcut. The drop opens into the command bar, over the page, and what's run there runs.
 
+use super::cue::Cue;
 use super::field::Field;
 use super::motion::{Feel, Goal, Piece};
 use super::play::{Act, Bar, Inside, Key, Mods, Play, Step};
@@ -108,6 +109,7 @@ impl Play {
             return;
         }
         self.commanding.open = true;
+        self.sound(Cue::Choose(true));
         self.commanding.find = Field::new("", 80);
         self.commanding.at = 0;
         self.drop.feel(Feel(0.4, 0.15));
@@ -141,6 +143,7 @@ impl Play {
         match key {
             Key::Char('k' | 'K') if mods.ctrl => self.open_bar(),
             Key::Escape if self.commanding.open => {
+                self.sound(Cue::Choose(false));
                 self.command_bar();
                 self.focus_on(Act::OpenBar);
             }
@@ -162,6 +165,7 @@ impl Play {
             return;
         };
         self.commanding.used = true;
+        self.sound(Cue::Choose(true));
         self.command_bar();
         let runs = self.beat(0.16);
         self.after(runs, move |play| play.run(does));

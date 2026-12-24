@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! The marks of the browsers to import from, the search engines, and the sites that can be pinned.
+//! The marks of the browsers to import from, the search engines, and the sites that can be pinned. Most are drawings;
+//! Dia's and Edge's are their own logos as pictures, 384 px square.
 
 use freya::prelude::*;
 
@@ -13,11 +14,11 @@ const CHROMIUM_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const FIREFOX_SVG: &[u8] = include_bytes!("assets/marks/firefox.svg");
 const ZEN_SVG: &[u8] = include_bytes!("assets/marks/zen.svg");
 const BRAVE_SVG: &[u8] = include_bytes!("assets/marks/brave.svg");
-const EDGE_SVG: &[u8] = include_bytes!("assets/marks/edge.svg");
 const OPERA_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#FF1B2D"/><ellipse cx="12" cy="12" rx="4.2" ry="6.6" fill="#FFFFFF"/></svg>"##;
 const VIVALDI_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="5.2" fill="#EF3939"/><path d="M7.2 7.5L12 16.8L16.8 7.5" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const ARC_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="#4B5EFF"/><path d="M7.2 17.2L12 6.4L16.8 17.2" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.8 13.8C10.8 12.6 13.2 12.6 15.2 13.8" fill="none" stroke="#FF8AE2" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
-const DIA_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="9.5" fill="#1F2430"/><circle cx="12" cy="12" r="5.2" fill="none" stroke="#7AE0FF" stroke-width="2.4"/><circle cx="12" cy="12" r="1.8" fill="#FFFFFF"/></svg>"##;
+const DIA_PNG: &[u8] = include_bytes!("assets/marks/dia.png");
+const EDGE_PNG: &[u8] = include_bytes!("assets/marks/edge.png");
 
 const GOOGLE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21.6 12.23c0-.71-.06-1.4-.18-2.05H12v3.88h5.39a4.6 4.6 0 0 1-2 3.02v2.5h3.24c1.9-1.75 2.97-4.32 2.97-7.35z" fill="#4285F4"/><path d="M12 22c2.7 0 4.96-.9 6.62-2.42l-3.24-2.5c-.9.6-2.04.95-3.38.95-2.6 0-4.8-1.76-5.59-4.12H3.06v2.58A10 10 0 0 0 12 22z" fill="#34A853"/><path d="M6.41 13.91a6 6 0 0 1 0-3.82V7.51H3.06a10 10 0 0 0 0 8.98l3.35-2.58z" fill="#FBBC05"/><path d="M12 5.97c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.95 2.99 14.7 2 12 2A10 10 0 0 0 3.06 7.51l3.35 2.58C7.2 7.73 9.4 5.97 12 5.97z" fill="#EA4335"/></svg>"##;
 const BING_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5.5 3.2L9.4 4.6V15.4L15.1 12.1L12.6 10.9L11.2 7.5L19.1 10.3V14.4L9.4 20L5.5 17.8V3.2Z" fill="#008373"/><path d="M9.4 15.4L19.1 10.3V14.4L9.4 20V15.4Z" fill="#258FFA"/></svg>"##;
@@ -34,6 +35,15 @@ const CALENDAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const FIGMA_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8.5 2.5H12V9H8.5A3.25 3.25 0 0 1 8.5 2.5Z" fill="#F24E1E"/><path d="M12 2.5H15.5A3.25 3.25 0 0 1 15.5 9H12V2.5Z" fill="#FF7262"/><path d="M12 9H15.5A3.25 3.25 0 1 1 15.5 15.5H12V9Z" fill="#1ABCFE"/><path d="M8.5 9H12V15.5H8.5A3.25 3.25 0 0 1 8.5 9Z" fill="#A259FF"/><path d="M8.5 15.5H12V18.75A3.25 3.25 0 1 1 8.5 15.5Z" fill="#0ACF83"/></svg>"##;
 const GENERIC_GLOBE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#4285F4" stroke-width="2"/><path d="M3.5 12H20.5M12 3.5C14.8 6.5 14.8 17.5 12 20.5M12 3.5C9.2 6.5 9.2 17.5 12 20.5" fill="none" stroke="#4285F4" stroke-width="1.6"/></svg>"##;
 
+/// Returns `(cache_key, png_bytes)` for a mark that is a picture. The others are drawings (`brand_svg_bytes`).
+pub fn brand_picture(id: &str) -> Option<(&'static str, &'static [u8])> {
+    match id.to_ascii_lowercase().as_str() {
+        "chromium-edge" | "edge" => Some(("zendia-onb-edge", EDGE_PNG)),
+        "dia" => Some(("zendia-onb-dia", DIA_PNG)),
+        _ => None,
+    }
+}
+
 /// Returns `(cache_key, svg_bytes)` for a search engine, import browser, or Essential app icon id.
 pub fn brand_svg_bytes(id: &str) -> (&'static str, &'static [u8]) {
     match id.to_ascii_lowercase().as_str() {
@@ -42,11 +52,9 @@ pub fn brand_svg_bytes(id: &str) -> (&'static str, &'static [u8]) {
         "firefox" => ("zendia-onb-firefox", FIREFOX_SVG),
         "zen" => ("zendia-onb-zen", ZEN_SVG),
         "brave" => ("zendia-onb-brave", BRAVE_SVG),
-        "chromium-edge" | "edge" => ("zendia-onb-edge", EDGE_SVG),
         "opera" => ("zendia-onb-opera", OPERA_SVG),
         "vivaldi" => ("zendia-onb-vivaldi", VIVALDI_SVG),
         "arc" => ("zendia-onb-arc", ARC_SVG),
-        "dia" => ("zendia-onb-dia", DIA_SVG),
         "google" => ("zendia-onb-google", GOOGLE_SVG),
         "bing" => ("zendia-onb-bing", BING_SVG),
         "duckduckgo" => ("zendia-onb-ddg", DUCKDUCKGO_SVG),
@@ -65,6 +73,12 @@ pub fn brand_svg_bytes(id: &str) -> (&'static str, &'static [u8]) {
 
 /// A mark in its own colours, `size` px wide.
 pub fn brand_logo_element(id: &str, size: f32) -> Element {
+    if let Some((key, bytes)) = brand_picture(id) {
+        return ImageViewer::new((key, Bytes::from_static(bytes)))
+            .width(Size::px(size))
+            .height(Size::px(size))
+            .into_element();
+    }
     let (key, bytes) = brand_svg_bytes(id);
     SvgViewer::new((key, Bytes::from_static(bytes)))
         .width(Size::px(size))
@@ -106,7 +120,24 @@ mod tests {
             "figma",
             "other",
         ] {
-            let (_, bytes) = brand_svg_bytes(id);
+            if let Some((_, bytes)) = brand_picture(id) {
+                let picture = sk::Image::from_encoded(sk::Data::new_copy(bytes));
+                assert!(
+                    picture.is_some_and(|picture| picture.width() == 384 && picture.height() == 384),
+                    "Skia failed to read the picture of `{id}`"
+                );
+                continue;
+            }
+            let (key, bytes) = brand_svg_bytes(id);
+            // Skia follows only links written `xlink:href`, and silently draws the rest of a mark without them.
+            assert!(
+                !bytes.windows(8).any(|part| part == b" x:href="),
+                "Skia would not follow the links of `{id}`"
+            );
+            assert!(
+                id == "other" || key != "zendia-onb-generic",
+                "`{id}` has no mark of its own"
+            );
             assert!(
                 sk::svg::Dom::from_bytes(bytes, font_mgr.clone()).is_ok(),
                 "Skia failed to parse brand SVG `{id}`"

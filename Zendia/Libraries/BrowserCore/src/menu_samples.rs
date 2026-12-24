@@ -15,6 +15,7 @@ use crate::menus::{
     build_tab_context_menu_for_tabs, builtin_create_new_menu_items, retarget_ask_menu_all,
 };
 use crate::model::{BrowserModel, TabId, ToolbarLayout};
+use crate::profiles::ProfileSummary;
 use crate::stub::StubBackend;
 
 /// A menu's name for a test's message, and its rows.
@@ -28,6 +29,10 @@ pub fn every_menu() -> Vec<NamedMenu> {
         (
             "app menu (closed windows, a page for Reader View)".to_string(),
             build_app_menu(&with_closed_window_and_reader(&model), None),
+        ),
+        (
+            "app menu (several profiles)".to_string(),
+            build_app_menu(&with_two_profiles(&model), None),
         ),
         ("create new menu".to_string(), builtin_create_new_menu_items(None)),
     ];
@@ -69,6 +74,22 @@ fn with_closed_window_and_reader(model: &BrowserModel) -> BrowserModel {
     if let Some(tab) = model.active_tab {
         model.tab_reader.insert(tab, (true, false));
     }
+    model
+}
+
+fn with_two_profiles(model: &BrowserModel) -> BrowserModel {
+    let mut model = model.clone();
+    model.profile_manager.profiles = ["Home", "Work"]
+        .map(|name| ProfileSummary {
+            id: name.to_string(),
+            name: name.to_string(),
+            look: Default::default(),
+            path: String::new(),
+            is_default: false,
+            is_active: false,
+            in_use: false,
+        })
+        .to_vec();
     model
 }
 

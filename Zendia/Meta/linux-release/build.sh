@@ -3,9 +3,9 @@
 # read-only and everything built goes to Build/linux-release, which takes the place of Build/ inside.
 # Zendia's extension host is the cgx-webext checkout next to this repository, so that is mounted too.
 #
-#   build.sh [deps|engine|zendia|package|all]
+#   build.sh [deps|engine|zendia|package|appimage|all]
 #
-# The package ends up in Build/linux-release/dist. JOBS limits what runs at once (default 8).
+# The tarball and the AppImage end up in Build/linux-release/dist. JOBS limits what runs at once (default 8).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 STAGE="${1:-all}"
@@ -57,8 +57,21 @@ package() {
     --zendia-bin-dir /src/Build/zendia-target/release --output /src/Build/dist
 }
 
+# Packed by the AppImage project's own tool, which is downloaded once. It runs unpacked, as a container has no FUSE.
+appimage() {
+  cd /src
+  if [ ! -x /src/Build/tools/appimagetool ]; then
+    mkdir -p /src/Build/tools
+    curl -sSfL --retry 3 -o /src/Build/tools/appimagetool \
+      https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+    chmod +x /src/Build/tools/appimagetool
+  fi
+  PATH="/src/Build/tools:$PATH" python3 Zendia/Meta/zendia.py package appimage --engine-build-dir "$B" \
+    --zendia-bin-dir /src/Build/zendia-target/release --output /src/Build/dist
+}
+
 case "$STAGE" in
-  all) deps; engine; zendia; package ;;
-  deps|engine|zendia|package) "$STAGE" ;;
+  all) deps; engine; zendia; package; appimage ;;
+  deps|engine|zendia|package|appimage) "$STAGE" ;;
   *) echo "unknown stage: $STAGE" >&2; exit 2 ;;
 esac

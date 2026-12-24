@@ -7,6 +7,7 @@
 //! Browsing without the mouse. Nobody can know whether they'd like it from being told, so it's tried first: the drop
 //! runs out into the row of keys your fingers rest on, and they work on the page. Only then is it a question.
 
+use super::cue::Cue;
 use super::facts::{Order, Who};
 use super::motion::{Curve, Fade, Feel, Goal};
 use super::pages::{LINK_LETTERS, Story, lay_leaf};
@@ -310,6 +311,7 @@ impl Play {
     pub(super) fn begin_keys(&mut self) {
         let from = self.piece(Id::Offer(0)).map(|piece| piece.now()).unwrap_or_default();
         self.trying.offers = false;
+        self.sound(Cue::Choose(true));
         // From here, Back is back to the question.
         self.past.push(Step::Keys);
         self.ask(Bar::new("Press J, the key with the little bump.").picks(Self::ways_on().into()));
@@ -401,6 +403,7 @@ impl Play {
         };
         window.story.open(link.to);
         window.show(Page::Reading);
+        self.sound(Cue::Choose(true));
         if self.trying.part != Part::Asking {
             self.verdict(mouse);
         }
@@ -510,6 +513,7 @@ impl Play {
     }
 
     fn in_mode(&mut self, mode: Mode) {
+        self.sound(Cue::Mode(mode));
         let does = [
             (Tap::Escape, "browse"),
             (Tap::Letter('i'), "type"),
@@ -543,6 +547,7 @@ impl Play {
 
     fn tapped(&mut self, tap: Tap, again: bool) {
         if !again {
+            self.sound(Cue::Key(tap));
             self.trying.count += 1;
         }
         if self.trying.list && tap != Tap::Space {

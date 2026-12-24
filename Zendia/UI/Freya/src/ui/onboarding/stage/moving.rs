@@ -7,6 +7,7 @@
 //! Moving in. Each browser found is a drop; pressed, it parts into what it carries. What stays attached comes along,
 //! and runs into the sidebar to the place it will live in.
 
+use super::cue::Cue;
 use super::facts::{Moved, Order, Source, Thing};
 use super::motion::{Feel, Goal};
 use super::play::{Act, Id, Key, Place, Play, SourceLook, Step, What};
@@ -40,6 +41,8 @@ pub struct Moving {
     answer: Option<Moved>,
     /// Whether what was picked is still on its way into the sidebar.
     flying: usize,
+    /// How much of it has landed.
+    landed: usize,
     pub folders: Vec<String>,
     pub spaces: usize,
     pub arrived: Vec<Thing>,
@@ -420,6 +423,7 @@ impl Play {
             return;
         };
         let name = source.name.clone();
+        self.sound(Cue::Choose(true));
         self.new_turn();
         self.drop_things(0.2);
         self.sweep_words();
@@ -469,6 +473,7 @@ impl Play {
         };
         let was = self.moving.profiles[index];
         self.moving.profiles[index] = profile;
+        self.sound(Cue::Choose(true));
         let brings = |play: &Self, profile: usize| play.source(index).map(|source| source.brings(profile).to_vec());
         if brings(self, was) == brings(self, profile) {
             for index in 0..self.moving.things.len() {
@@ -495,6 +500,7 @@ impl Play {
             *on = now;
             *small = if now { String::new() } else { "stays".into() };
         }
+        self.sound(Cue::Choose(now));
     }
 
     /// What was picked runs into the sidebar, each thing to the place it will live in, while the browser reads it.
@@ -527,6 +533,8 @@ impl Play {
         };
         let name = source.name.clone();
         self.orders.push(order);
+        self.sound(Cue::Choose(true));
+        self.moving.landed = 0;
         self.new_turn();
         self.moving.expect = Some(Expect::Browser(index));
         self.moving.answer = None;
@@ -583,6 +591,8 @@ impl Play {
                     window.win.bump(90.0, 0.0);
                 }
                 play.moving.flying -= 1;
+                play.moving.landed += 1;
+                play.sound(Cue::Into(play.moving.landed));
                 if thing != Thing::Bookmarks && !play.moving.arrived.contains(&thing) {
                     play.moving.arrived.push(thing);
                 }
@@ -666,6 +676,11 @@ impl Play {
 
     fn browser_is_in(&mut self, index: usize, moved: Moved) {
         let name = self.source_name(index);
+        self.sound(if moved.failed.is_some() || moved.locked {
+            Cue::Choose(false)
+        } else {
+            Cue::Done
+        });
         if let Some(why) = moved.failed {
             return self.choose(Some((format!("{name} couldn’t be read."), why)));
         }
@@ -767,6 +782,8 @@ impl Play {
             things: vec![Thing::Passwords],
         };
         self.orders.push(order);
+        self.sound(Cue::Choose(true));
+        self.moving.landed = 0;
         self.new_turn();
         self.sweep_words();
         self.moving.source = Some(index);
@@ -791,6 +808,7 @@ impl Play {
     }
 
     pub(super) fn files(&mut self) {
+        self.sound(Cue::Choose(true));
         if let Some(index) = self.moving.locked.take() {
             self.moving.done[index] = true;
         }
@@ -827,10 +845,16 @@ impl Play {
     pub(super) fn pick_file(&mut self, index: usize) {
         if let Some(held) = self.moving.things.get(index) {
             self.orders.push(Order::PickFile(held.thing));
+            self.sound(Cue::Choose(true));
         }
     }
 
     fn file_is_in(&mut self, moved: Moved) {
+        self.sound(if moved.failed.is_some() {
+            Cue::Choose(false)
+        } else {
+            Cue::Done
+        });
         if let Some(why) = moved.failed {
             return self.choose(Some(("That file couldn’t be read.".into(), why)));
         }

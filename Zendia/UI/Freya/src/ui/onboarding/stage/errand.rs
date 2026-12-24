@@ -7,6 +7,7 @@
 //! The agent, where it always is: in the side panel, over the right of the page. A drop comes off the drop and pours
 //! out into it. What it's asked here is an example, on an example page; its panel is the app's.
 
+use super::cue::Cue;
 use super::facts::{Agent, Order};
 use super::field::Field;
 use super::motion::{Curve, Fade, Feel, Goal};
@@ -213,6 +214,7 @@ impl Play {
     }
 
     pub(super) fn pick_agent(&mut self, index: usize) {
+        self.sound(Cue::Choose(true));
         self.me.agent = index;
         let agent = self.facts.agents[index].id.clone();
         self.orders.push(Order::Agent(agent));
@@ -232,6 +234,7 @@ impl Play {
             return;
         };
         self.orders.push(Order::Copy(agent.get.clone()));
+        self.sound(Cue::Choose(true));
         if let Some(panel) = &mut self.panel {
             panel.copied = Some(index);
         }
@@ -244,6 +247,7 @@ impl Play {
 
     pub(super) fn look_again(&mut self) {
         if !self.facts.looking {
+            self.sound(Cue::Choose(true));
             self.orders.push(Order::LookForAgents);
         }
     }
@@ -268,6 +272,8 @@ impl Play {
     pub(super) fn toggle_steps(&mut self) {
         if let Some(panel) = &mut self.panel {
             panel.open_steps = !panel.open_steps;
+            let opens = panel.open_steps;
+            self.sound(Cue::Choose(opens));
         }
     }
 
@@ -306,6 +312,7 @@ impl Play {
         panel.ask.clear();
         let errand = Errand::of(&text);
         let shown = panel.shown;
+        self.sound(Cue::Choose(true));
         self.focus_on(Act::AskField);
         self.add_line(Line::Mine(text));
         self.add_line(Line::Doing("Reading the page".into()));
@@ -362,6 +369,7 @@ impl Play {
     }
 
     fn errand_done(&mut self, errand: Errand) {
+        self.sound(Cue::Done);
         self.now_doing(Line::Did(vec![
             "Read the page".into(),
             format!("Pressed {}", errand.button()),

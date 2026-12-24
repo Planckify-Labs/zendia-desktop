@@ -634,7 +634,13 @@ impl<'a> Pen<'a> {
         let mut hasher = DefaultHasher::new();
         ("mark", id, (side as u32)).hash(&mut hasher);
         let image = self.kept_image(hasher.finish(), side, |canvas| {
-            if let Some(bytes) = marks::svg(id)
+            if let Some(bytes) = marks::picture(id)
+                && let Some(picture) = Image::from_encoded(Data::new_copy(bytes))
+            {
+                let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear);
+                let square = Rect::from_wh(side, side);
+                canvas.draw_image_rect_with_sampling_options(&picture, None, square, sampling, &Paint::default());
+            } else if let Some(bytes) = marks::svg(id)
                 && let Ok(mut dom) = svg::Dom::from_bytes(bytes, FontMgr::empty())
             {
                 dom.set_container_size((side, side));

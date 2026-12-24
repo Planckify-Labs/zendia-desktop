@@ -43,6 +43,7 @@ ones and overwrite them.
 UI/Freya/src/ui/onboarding/
   stage/      draws and plays all of it. Knows nothing of the browser: told `Facts`, starts from `Answers`, asks with `Order`s
   view.rs     puts the stage in a window: one loop, the pointer, the keyboard, input methods, the accessibility nodes
+  sounds.rs   what it sounds like: makes each `Cue` the stage hands over, on a thread that holds the sound card
   browser.rs  the browser's side: `Facts` and `Answers` from the model, each `Order` as commands
   assets/     the painted valley and village (baked by Meta/onboarding-art) and the marks
 Libraries/BrowserCore/src/onboarding.rs, stub/onboarding.rs
@@ -54,6 +55,16 @@ Libraries/BrowserCore/src/onboarding.rs, stub/onboarding.rs
 - The gallery's Onboarding section plays it with browsers and agents that aren't there, from any moment.
 - Commands: `onboarding.open`, `restart`, `goto`, `set_sites`, `set_agent`, `finish` (the browser is behind the last moment)
   and `close`. The rest goes through the commands Settings uses.
+
+## Sound
+
+- The stage says what's to be heard (`stage/cue.rs`), and `sounds.rs` makes it. Nothing is recorded: all of it is soft tones
+  on one five-note scale. The moments climb it, and so do the things that go into the sidebar.
+- Only what somebody does is heard, and what comes of it. Nothing sounds before the first press, at rest, while rehearsing,
+  or once the browser is there. Typing is silent.
+- The button for it is with the ways out. It's on at first, and the gallery begins without. `ZENDIA_NO_AUDIO=1` begins
+  without as well, for tests.
+- The sound card is let go 20 seconds after the last sound, and when onboarding is over. Without one, it's silent.
 
 ## Keeping it smooth
 

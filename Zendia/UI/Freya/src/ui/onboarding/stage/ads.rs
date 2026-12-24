@@ -11,6 +11,7 @@ use std::cell::RefCell;
 
 use skia_safe::{BlendMode, ClipOp, PaintCap, PaintStyle, PathBuilder, Rect, Surface};
 
+use super::cue::Cue;
 use super::glass::surface_like;
 use super::motion::{Feel, Goal, Spring};
 use super::pen::{Align, Ink, Pen, Type, Words, grey, hex, thin};
@@ -264,6 +265,7 @@ impl Play {
         if std::mem::replace(&mut self.wiping.over, true) {
             return;
         }
+        self.sound(Cue::Clear);
         self.dragged = None;
         self.wiping.held = false;
         let mut wave = Spring::new(0.0, Feel(0.8, 0.0), 1.0);

@@ -19,6 +19,7 @@ use skia_safe::Rect;
 use super::ads::Wiping;
 use super::apps::Catching;
 use super::command::Commanding;
+use super::cue::Cue;
 use super::end::Ending;
 use super::errand::Panel;
 use super::facts::{Answers, Facts, Moved, Order, WindowButton};
@@ -152,6 +153,7 @@ pub enum Act {
     MakeDefault,
     NotDefault,
     Window(WindowButton),
+    Sound,
 }
 
 /// The name and the light the browser's space has, so it's told only what's new to it.
@@ -487,6 +489,9 @@ pub struct Play {
     /// Whether the keyboard was used last, so the focus is to be seen.
     pub(super) by_keys: bool,
     pub(super) orders: Vec<Order>,
+    /// What's to be heard.
+    pub(super) cues: Vec<Cue>,
+    pub(super) muted: bool,
     /// What the browser has already.
     pub(super) given: Given,
     pub kept: Rc<RefCell<Kept>>,
@@ -561,6 +566,8 @@ impl Play {
             focus: None,
             by_keys: false,
             orders: Vec::new(),
+            cues: Vec::new(),
+            muted: false,
             given,
             kept: Rc::new(RefCell::new(Kept::default())),
             name,
@@ -914,6 +921,7 @@ impl Play {
     pub(super) fn go(&mut self, step: Step, back: bool) {
         if !back && self.turn > 0 {
             self.past.push(self.step);
+            self.sound_goes_on(step);
         }
         let was = self.stage;
         self.clear();
@@ -957,6 +965,7 @@ impl Play {
 
     pub(super) fn back(&mut self) {
         if let Some(to) = self.past.pop() {
+            self.sound(Cue::Step { to, back: true });
             self.go(to, true);
         }
     }
@@ -988,6 +997,7 @@ impl Play {
             Step::Ready | Step::End => vec![("Back", Act::Back)],
             _ => vec![("Back", Act::Back), ("Start browsing", Act::Start)],
         };
+        let ways = Self::with_sound(self.step, ways);
         if let Some(float) = self.float_mut(Id::Ways) {
             float.what = What::Ways(ways);
         }
@@ -996,14 +1006,17 @@ impl Play {
     pub(super) fn ways_wide(&self) -> f32 {
         match self.float(Id::Ways).map(|float| &float.what) {
             Some(What::Ways(ways)) if !ways.is_empty() => {
-                let labels: f32 = ways.iter().map(|(label, _)| self.way_wide(label)).sum();
+                let labels: f32 = ways.iter().map(|(label, act)| self.way_wide(label, act)).sum();
                 labels + 10.0
             }
             _ => 0.0,
         }
     }
 
-    pub(super) fn way_wide(&self, label: &str) -> f32 {
+    pub(super) fn way_wide(&self, label: &str, act: &Act) -> f32 {
+        if *act == Act::Sound {
+            return 44.0;
+        }
         let words = Words::new(label, Type::new(15.0, 600), self.look().ink);
         (self.kept.borrow_mut().measure(&words).0 + 28.0).max(44.0)
     }
@@ -1570,12 +1583,14 @@ impl Play {
     /* What a press means */
 
     pub fn act(&mut self, act: Act, by_pointer: bool) {
-        // What was pressed keeps the focus, for whoever goes on with the keyboard. The window's buttons are none of it.
-        if !matches!(act, Act::Window(_)) {
+        // What was pressed keeps the focus, for whoever goes on with the keyboard. The window's buttons and the sound are
+        // none of it.
+        if !matches!(act, Act::Window(_) | Act::Sound) {
             self.focus = Some(act.clone());
         }
         match act {
             Act::Window(button) => self.orders.push(Order::Window(button)),
+            Act::Sound => self.toggle_sound(),
             Act::Back => self.back(),
             Act::Skip => self.skip(),
             Act::Start => {
@@ -2043,6 +2058,70 @@ mod tests {
         enter(&mut play);
         run(&mut play, 2.0);
         assert_eq!(play.step_now(), Step::Command);
+    }
+
+    #[test]
+    fn what_is_done_is_heard_and_nothing_else() {
+        let mut play = at(Step::Hello, false);
+        draw(&mut play);
+        while play.wakes_in() != play.next_due() {
+            play.may_rehearse();
+            draw(&mut play);
+        }
+        run(&mut play, 20.0);
+        assert_eq!(play.take_cues(), [], "nothing was done yet");
+        enter(&mut play);
+        run(&mut play, 3.0);
+        assert_eq!(play.take_cues(), [Cue::Start]);
+        write(&mut play, "Sam");
+        enter(&mut play);
+        run(&mut play, 3.0);
+        let on = |to| Cue::Step { to, back: false };
+        assert_eq!(play.take_cues(), [on(Step::Light)]);
+        play.key(Key::Escape, Mods::default(), false);
+        let back = Cue::Step {
+            to: Step::Name,
+            back: true,
+        };
+        assert_eq!(play.take_cues(), [back]);
+
+        // Coming back to where it was left isn't something that was done.
+        for step in Step::ALL {
+            assert_eq!(at(step, true).take_cues(), [], "{step:?}");
+        }
+
+        let mut play = at(Step::Apps, false);
+        play.act(Act::Site(3), true);
+        play.act(Act::Site(1), true);
+        run(&mut play, 1.0);
+        play.act(Act::LetGo(3), true);
+        assert_eq!(play.take_cues(), [Cue::Into(1), Cue::Into(2), Cue::Out(2)]);
+        play.act(Act::Start, true);
+        run(&mut play, 12.0);
+        assert_eq!(play.take_cues(), [Cue::Finish]);
+    }
+
+    #[test]
+    fn the_sound_goes_off_from_its_button_and_the_name_goes_on() {
+        let mut play = at(Step::Name, false);
+        draw(&mut play);
+        let button = |play: &Play| {
+            let kept = play.kept.borrow();
+            let hit = kept.hits.iter().find(|hit| hit.act == Act::Sound).expect("a button");
+            (hit.area.center_x(), hit.area.center_y(), hit.role)
+        };
+        let (x, y, role) = button(&play);
+        assert_eq!(role, Role::Toggle(true));
+        play.pointer_down(x, y);
+        play.pointer_up(x, y);
+        assert!(play.is_muted() && play.typing());
+        draw(&mut play);
+        assert_eq!(button(&play).2, Role::Toggle(false));
+        enter(&mut play);
+        run(&mut play, 3.0);
+        assert_eq!((play.step_now(), play.take_cues()), (Step::Light, Vec::new()));
+        play.act(Act::Sound, true);
+        assert_eq!(play.take_cues(), [Cue::Choose(true)]);
     }
 
     #[test]

@@ -1027,6 +1027,14 @@ fn live_extension_popup_renders_and_initializes() {
                             }
                         }
                     }
+                    // Hand the frame back as the UI does, or the engine paints no further one and the first,
+                    // which can come before the page filled in, is all there is to judge.
+                    hub_conn
+                        .post(server::ReleaseBackingStore {
+                            page_id: present.page_id,
+                            bitmap_id: present.bitmap_id,
+                        })
+                        .expect("ReleaseBackingStore");
                 }
                 HubMessage::ViewLoadFinish(client::ViewLoadFinish { view_id: v, url, .. })
                     if v == view_id && url.as_str() == popup_url =>

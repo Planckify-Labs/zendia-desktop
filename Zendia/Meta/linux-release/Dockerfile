@@ -21,3 +21,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # vcpkg drops CC and CXX for some ports, which then look for `cc`: there is no GCC here to answer.
 RUN ln -s /usr/bin/clang-22 /usr/local/bin/cc && ln -s /usr/bin/clang++-22 /usr/local/bin/c++
 ENV PATH=/usr/lib/llvm-22/bin:$PATH LIBCLANG_PATH=/usr/lib/llvm-22/lib CC=clang-22 CXX=clang++-22
+# The AppImage's icons are drawn from the SVG, and appimagetool checks the desktop entry.
+RUN apt-get update && apt-get install -y --no-install-recommends librsvg2-bin desktop-file-utils && rm -rf /var/lib/apt/lists/*

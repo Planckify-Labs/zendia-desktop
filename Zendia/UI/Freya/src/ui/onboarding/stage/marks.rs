@@ -6,7 +6,12 @@
 
 //! The marks of other people's programs, by name.
 
-use crate::ui::onboarding::logos::brand_svg_bytes;
+use crate::ui::onboarding::logos::{brand_picture, brand_svg_bytes};
+
+/// The mark that is a picture rather than a drawing, as PNG.
+pub fn picture(id: &str) -> Option<&'static [u8]> {
+    brand_picture(id).map(|(_, bytes)| bytes)
+}
 
 /// The mark `id` goes by: a coding agent's, or a browser's, an app's or a search engine's.
 pub fn svg(id: &str) -> Option<&'static [u8]> {

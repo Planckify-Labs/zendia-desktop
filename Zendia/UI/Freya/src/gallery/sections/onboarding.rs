@@ -178,6 +178,8 @@ impl Host for Pretend {
 impl Component for OnboardingSection {
     fn render(&self) -> impl IntoElement {
         let onboarding = use_provide_onboarding(true, false);
+        // Whoever looks through the gallery turns the sound on themselves.
+        use_hook(move || onboarding.begin_muted());
         let host: Rc<dyn Host> = use_hook(|| Rc::new(Pretend::new(&self.state_id)) as Rc<dyn Host>);
         rect()
             .width(Size::fill())

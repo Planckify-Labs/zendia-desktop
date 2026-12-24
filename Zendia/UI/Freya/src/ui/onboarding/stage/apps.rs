@@ -6,6 +6,7 @@
 
 //! The sites people use every day, to catch: bubbles that are pressed or thrown into the sidebar's tiles.
 
+use super::cue::Cue;
 use super::facts::Order;
 use super::motion::{Feel, Goal};
 use super::play::{Act, Id, Place, Play, Step, What};
@@ -142,6 +143,7 @@ impl Play {
         let at = self.catching.out.iter().position(|out| *out == site);
         self.catching.out.retain(|out| *out != site);
         self.me.sites.push(site);
+        self.sound(Cue::Into(self.me.sites.len()));
         self.orders.push(Order::Sites(self.me.sites.clone()));
         self.wake_town(false);
         self.catching.caught.push(site);
@@ -170,6 +172,7 @@ impl Play {
         if self.step != Step::Apps || self.is_caught(site) {
             return;
         }
+        self.sound(Cue::Out(self.me.sites.len()));
         self.me.sites.retain(|kept| *kept != site);
         self.orders.push(Order::Sites(self.me.sites.clone()));
         if let Some(window) = &mut self.window {
