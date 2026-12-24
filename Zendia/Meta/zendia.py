@@ -40,7 +40,12 @@ def run(command: list[str], cwd: Path) -> None:
     subprocess.run(command, cwd=cwd, check=True)
 
 
+def check_closures() -> None:
+    run([sys.executable, str(ZENDIA_ROOT / "Meta" / "check_closure_captures.py")], SOURCE_ROOT)
+
+
 def build_upstream() -> None:
+    check_closures()
     run([sys.executable, str(SOURCE_ROOT / "Meta" / "ladybird.py"), "build"], SOURCE_ROOT)
 
 
@@ -77,12 +82,15 @@ def command_gallery(args: argparse.Namespace) -> None:
 
 
 def command_check_engine(args: argparse.Namespace) -> None:
+    check_closures()
     check_engine(*(["--full"] if args.full else []))
 
 
 def command_check(args: argparse.Namespace) -> None:
     # The icons written from their drawings are up to date, and the code asks only for icons that exist.
     run([sys.executable, str(ZENDIA_ROOT / "Meta" / "icons" / "build.py"), "--check"], ZENDIA_ROOT)
+    check_closures()
+    run([sys.executable, str(ZENDIA_ROOT / "Meta" / "test_check_closure_captures.py")], SOURCE_ROOT)
     run(["cargo", "fmt", "--all", "--check"], ZENDIA_ROOT)
     run(["cargo", "clippy", "--workspace", "--all-targets"], ZENDIA_ROOT)
     run(["cargo", "test", "--workspace"], ZENDIA_ROOT)

@@ -3,6 +3,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../../.." && pwd)"; WC="$ROOT/Build/win-cross"; B="$ROOT/Build/release-windows"
 . "$WC/env.sh"
+python3 "$ROOT/Zendia/Meta/check_closure_captures.py"
 RUST="$(dirname "$(rustup which --toolchain 1.98.0 cargo)")"
 INSTALLED="$WC/vcpkg_installed"
 export PKG_CONFIG_LIBDIR="$INSTALLED/x64-windows/lib/pkgconfig:$INSTALLED/x64-windows/share/pkgconfig" PKG_CONFIG_PATH="$INSTALLED/x64-windows/lib/pkgconfig:$INSTALLED/x64-windows/share/pkgconfig"

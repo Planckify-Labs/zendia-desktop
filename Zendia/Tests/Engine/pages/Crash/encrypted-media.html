@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html class="test-wait">
+<!--
+    Protected media reports its initialization data to the page's handler. The engine once destroyed that handler as soon
+    as it was set, so the report ran freed memory, which crashed tabs that play protected music now and then. Many elements
+    make that happen reliably. The last one plays, with a Clear Key license, so that the report is known to arrive.
+
+    encrypted-tone.mp4 is half a second of a sine from ffmpeg (-encryption_scheme cenc-aes-ctr) with a common "pssh" box.
+-->
+<body>
+<script>
+    const KEY_ID = "AAECAwQFBgcICQoLDA0ODw";
+    const KEY = "ABEiM0RVZneImaq7zN3u_w";
+
+    function load() {
+        const audio = document.createElement("audio");
+        audio.src = "encrypted-tone.mp4";
+        return new Promise((resolve, reject) => {
+            audio.onencrypted = () => resolve(audio);
+            audio.onerror = () => reject(audio.error);
+        });
+    }
+
+    async function play() {
+        const access = await navigator.requestMediaKeySystemAccess("org.w3.clearkey", [
+            { initDataTypes: ["keyids"], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] },
+        ]);
+        const audio = await load();
+        // The report that a key is missing takes the same way to the page.
+        audio.muted = true;
+        const waiting = new Promise(resolve => (audio.onwaitingforkey = resolve));
+        const playing = audio.play();
+        await waiting;
+        await audio.setMediaKeys(await access.createMediaKeys());
+        const session = audio.mediaKeys.createSession();
+        session.onmessage = () => {
+            const license = { keys: [{ kty: "oct", kid: KEY_ID, k: KEY }], type: "temporary" };
+            session.update(new TextEncoder().encode(JSON.stringify(license)));
+        };
+        // Clear Key takes only "keyids" here.
+        await session.generateRequest("keyids", new TextEncoder().encode(JSON.stringify({ kids: [KEY_ID] })));
+        const ended = new Promise(resolve => (audio.onended = resolve));
+        await playing;
+        await ended;
+    }
+
+    addEventListener("load", async () => {
+        for (let round = 0; round < 10; ++round)
+            await Promise.all(Array.from({ length: 10 }, load));
+        await play();
+        document.documentElement.classList.remove("test-wait");
+    });
+</script>
+</body>
+</html>

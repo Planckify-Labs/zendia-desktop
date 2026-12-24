@@ -9,12 +9,17 @@ use crate::connection::scripted_peer::{
     close_connection_unnoticed, send_from_server, take_posted, take_posted_message_ids,
 };
 use crate::event_loop::testing::{pump, pump_until};
+use crate::ffi::{
+    media_client_playback_manager_zendia_set_encrypted_handler,
+    media_client_playback_manager_zendia_set_waiting_for_key_handler, release_playback_manager_of_facade,
+};
 use libipc_rust::wire::Utf16String;
 use libmedia_rust::decoder_error::DecoderErrorCategory;
 use libmedia_rust::media_time::MediaTimeProgression;
 use libmedia_rust::test_support::AnchoredClock;
 use libmedia_rust::time_ranges::{TimeRanges, TrackBufferedRanges};
 use libmedia_rust::track::Kind;
+use std::ffi::c_void;
 
 fn track(r#type: TrackType, identifier: usize) -> Track {
     Track::new(
@@ -393,4 +398,97 @@ fn an_ended_live_playback_reads_as_playing_once_played() {
     );
     assert_eq!(playback_manager.state(), PlaybackState::Playing);
     assert_eq!(state_changes.get(), 1);
+}
+
+// Stands in for the C++ side of a Zendia handler: the calls it got, and whether Rust has let go of it.
+#[derive(Default)]
+struct FfiHandlerState {
+    calls: Vec<(Vec<u8>, Vec<u8>)>,
+    is_destroyed: bool,
+}
+
+unsafe extern "C" fn encrypted_handler_called(
+    context: *mut c_void,
+    init_data_type: *const u8,
+    init_data_type_length: usize,
+    init_data: *const u8,
+    init_data_length: usize,
+) {
+    // SAFETY: The tests pass a state that outlives the playback manager, and the data is lent for the call.
+    unsafe {
+        (*context.cast::<FfiHandlerState>()).calls.push((
+            std::slice::from_raw_parts(init_data_type, init_data_type_length).to_vec(),
+            std::slice::from_raw_parts(init_data, init_data_length).to_vec(),
+        ));
+    }
+}
+
+unsafe extern "C" fn waiting_for_key_handler_called(context: *mut c_void) {
+    // SAFETY: The tests pass a state that outlives the playback manager.
+    unsafe { (*context.cast::<FfiHandlerState>()).calls.push(Default::default()) };
+}
+
+unsafe extern "C" fn handler_destroyed(context: *mut c_void) {
+    // SAFETY: The tests pass a state that outlives the playback manager.
+    unsafe { (*context.cast::<FfiHandlerState>()).is_destroyed = true };
+}
+
+// Destroying the C++ handler early leaves a freed pointer behind, which crashed tabs that play protected media.
+#[test]
+fn the_encrypted_handler_lives_until_the_facade_lets_go() {
+    let playback_manager = create_playback_manager();
+    let state = Box::into_raw(Box::<FfiHandlerState>::default());
+    // SAFETY: The state is only used through the pointer until it is taken back below.
+    unsafe {
+        media_client_playback_manager_zendia_set_encrypted_handler(
+            &playback_manager,
+            state.cast(),
+            encrypted_handler_called,
+            handler_destroyed,
+        );
+        assert!(!(*state).is_destroyed);
+
+        playback_manager.zendia_encrypted("cenc".to_string(), vec![1, 2, 3]);
+        playback_manager.zendia_encrypted("cenc".to_string(), vec![4]);
+        assert!(!(*state).is_destroyed);
+        assert_eq!(
+            (*state).calls,
+            [(b"cenc".to_vec(), vec![1, 2, 3]), (b"cenc".to_vec(), vec![4])]
+        );
+
+        // Something else may still hold the playback manager.
+        let other_reference = Rc::clone(&playback_manager);
+        release_playback_manager_of_facade(playback_manager);
+        assert!((*state).is_destroyed);
+        other_reference.zendia_encrypted("cenc".to_string(), vec![5]);
+        assert_eq!((*state).calls.len(), 2);
+        drop(Box::from_raw(state));
+    }
+}
+
+#[test]
+fn the_waiting_for_key_handler_lives_until_the_facade_lets_go() {
+    let playback_manager = create_playback_manager();
+    let state = Box::into_raw(Box::<FfiHandlerState>::default());
+    // SAFETY: The state is only used through the pointer until it is taken back below.
+    unsafe {
+        media_client_playback_manager_zendia_set_waiting_for_key_handler(
+            &playback_manager,
+            state.cast(),
+            waiting_for_key_handler_called,
+            handler_destroyed,
+        );
+        assert!(!(*state).is_destroyed);
+
+        playback_manager.zendia_waiting_for_key();
+        assert!(!(*state).is_destroyed);
+        assert_eq!((*state).calls.len(), 1);
+
+        let other_reference = Rc::clone(&playback_manager);
+        release_playback_manager_of_facade(playback_manager);
+        assert!((*state).is_destroyed);
+        other_reference.zendia_waiting_for_key();
+        assert_eq!((*state).calls.len(), 1);
+        drop(Box::from_raw(state));
+    }
 }

@@ -388,6 +388,8 @@ pub fn release_playback_manager_of_facade(playback_manager: Rc<RemotePlaybackMan
     playback_manager.set_on_seek_decided(None);
     playback_manager.set_on_seekable_ranges_change(None);
     playback_manager.set_on_error(None);
+    playback_manager.set_on_encrypted(None);
+    playback_manager.set_on_waiting_for_key(None);
     drop(playback_manager);
 }
 
@@ -654,9 +656,10 @@ pub unsafe extern "C" fn media_client_playback_manager_zendia_set_encrypted_hand
         let context = CppCallbackContext { context, destroy };
         Rc::new(move |init_data_type: String, init_data: Vec<u8>| {
             let type_bytes = init_data_type.as_bytes();
+            // SAFETY: The context lives until the handler is dropped.
             unsafe {
                 invoke(
-                    context.context,
+                    context.get(),
                     type_bytes.as_ptr(),
                     type_bytes.len(),
                     init_data.as_ptr(),
@@ -677,7 +680,10 @@ pub unsafe extern "C" fn media_client_playback_manager_zendia_set_waiting_for_ke
 ) {
     let callback = (!context.is_null()).then(|| {
         let context = CppCallbackContext { context, destroy };
-        Rc::new(move || unsafe { invoke(context.context) }) as crate::remote_playback_manager::PlaybackManagerCallback
+        Rc::new(move || {
+            // SAFETY: The context lives until the handler is dropped.
+            unsafe { invoke(context.get()) };
+        }) as crate::remote_playback_manager::PlaybackManagerCallback
     });
     playback_manager.set_on_waiting_for_key(callback);
 }

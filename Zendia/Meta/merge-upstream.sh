@@ -35,12 +35,15 @@ git fetch "$remote"
 title="Zendia: Merge upstream Ladybird at $(git rev-parse --short "$remote/master")"
 if ! git merge --no-ff -m "$title" "$remote/master"; then
     echo "The merge stopped on conflicts. They can only be in the files Zendia/FORK.md lists. Resolve them, commit, then"
-    echo "run Zendia/Meta/fork-surface.sh $remote/master."
+    echo "run:"
+    echo "  Zendia/Meta/fork-surface.sh $remote/master && Zendia/Meta/check_closure_captures.py"
+    echo "  Zendia/Meta/zendia.py build && Zendia/Meta/zendia.py check-engine --full"
     exit 1
 fi
 
 Zendia/Meta/fork-surface.sh "$remote/master"
+Zendia/Meta/check_closure_captures.py
 
 echo
-echo "Merged. Now build it, and check that pages still survive extensions that read their style sheets:"
+echo "Merged. Now build it, and check that pages still survive protected media and extensions that read style sheets:"
 echo "  Zendia/Meta/zendia.py build && Zendia/Meta/zendia.py check-engine --full"

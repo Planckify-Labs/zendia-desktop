@@ -13,6 +13,14 @@ a few seconds. After a merge with upstream, or a change to style sheets, fonts o
 `Engine/frames.py PREFIX` opens and removes 60 frames in an installed Zendia on a hidden desktop, and fails if their
 documents stay in memory. Run it after changing `PageClient`'s embedder worlds or `ExtensionWorld`, and after a merge.
 
+`Engine/run.py` also plays protected media (`Engine/pages/Crash/encrypted-media.html`), and
+`Engine/protected_media.py PREFIX` does so in an installed Zendia. Run the second one on every package before it is
+published: 0.2.0 went out with a crash that hit music players.
+
+`Meta/check_closure_captures.py` finds the mistake behind that crash in the text of all Rust code: a closure that copies a
+field out of its owner, which then frees what the closure still uses. The merge script, `zendia.py build`, `check` and
+`check-engine`, and the release builds run it. Its own tests ask the Rust compiler who is right.
+
 ## Extensions
 
 - `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,

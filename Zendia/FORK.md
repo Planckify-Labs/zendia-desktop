@@ -672,6 +672,12 @@ element's MediaKeys sent to the media process (`zendia_set_decryption_key`), wai
 process reports encrypted tracks and waits back (`zendia_playback_session_encrypted`, `..._waiting_for_key`).
 Widevine is not here: it needs Google's licence.
 
+The handlers for those two reports take their C++ context through `CppCallbackContext::get()`. A closure that reads its
+`context` field copies the pointer only, so the context is destroyed at once and each report runs freed memory, which
+crashed Spotify tabs. When a merge changes how upstream hands callbacks to Rust, move both handlers to the new way and keep
+them owning their context. `Zendia/Meta/check_closure_captures.py` finds the mistake in the code, and
+`Zendia/Tests/Engine/run.py` and `protected_media.py` tell whether both reports still arrive.
+
 - `Libraries/LibMedia/Rust/src/cenc.rs` (new)
 - `Libraries/LibMedia/Rust/src/coded_frame.rs`
 - `Libraries/LibMedia/Rust/src/containers/isobmff/box_types.rs`
@@ -685,6 +691,7 @@ Widevine is not here: it needs Google's licence.
 - `Libraries/LibMediaClient/Rust/src/client.rs`
 - `Libraries/LibMediaClient/Rust/src/ffi.rs`
 - `Libraries/LibMediaClient/Rust/src/remote_playback_manager.rs`
+- `Libraries/LibMediaClient/Rust/src/remote_playback_manager/tests.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/clear_key.rs` (new)
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_encrypted_event.rs` (new)
 - `Libraries/LibWeb/Bindings/Rust/src/encrypted_media_extensions/media_key_message_event.rs` (new)

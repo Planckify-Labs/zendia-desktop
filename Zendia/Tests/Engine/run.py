@@ -6,7 +6,8 @@
 
 Extensions such as Dark Reader read every rule the moment a style sheet appears. The engine once let them do that in
 the middle of its own work on the sheet, which crashed the tab. This check loads the extension in ./style-reader, which
-does the same, into Ladybird's own test pages, and fails if a page crashes.
+does the same, into Ladybird's own test pages, and fails if a page crashes. It also plays protected media, which once
+crashed tabs too.
 
     Zendia/Tests/Engine/run.py [--full] [--build-dir DIR]
 
@@ -39,12 +40,13 @@ class Suite:
 
 
 QUICK = [
-    Suite("the extension reaches the pages", HERE / "pages", "Crash/*"),
+    Suite("the extension reaches the pages", HERE / "pages", "Crash/style-reader-is-running.html"),
+    Suite("protected media reports to its page", HERE / "pages", "Crash/encrypted-media.html", with_extension=False),
     Suite("CSS crash pages", PAGES, "Crash/CSS/*", with_extension=False),
     Suite("CSS crash pages, with the extension", PAGES, "Crash/CSS/*"),
 ]
 FULL = [
-    QUICK[0],
+    *QUICK[:2],
     Suite("all crash pages", PAGES, "Crash/*", with_extension=False),
     Suite("all crash pages, with the extension", PAGES, "Crash/*"),
     Suite("CSS text tests, with the extension", PAGES, "Text/input/css/*", only_crashes_count=True),

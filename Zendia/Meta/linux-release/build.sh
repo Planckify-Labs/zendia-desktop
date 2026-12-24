@@ -12,6 +12,7 @@ STAGE="${1:-all}"
 JOBS="${JOBS:-8}"
 
 if [ ! -f /.dockerenv ]; then
+  case "$STAGE" in all | engine) python3 "$ROOT/Zendia/Meta/check_closure_captures.py" ;; esac
   OUT="$ROOT/Build/linux-release"
   RUST="$(dirname "$(dirname "$(rustup which --toolchain 1.98.0 cargo)")")"
   CARGO="${CARGO_HOME:-$HOME/.cargo}"

@@ -25,6 +25,8 @@ Read these fully before writing code:
 
 - **Only `Zendia/` changes.** No upstream Ladybird file changes, and `Libraries/HubProtocol/messages.txt` stays as it
   is unless the task says otherwise. `Zendia/Meta/fork-surface.sh` must pass.
+- In a Rust closure that C++ calls back into, call a method of the value that owns the C++ pointer, never read its field:
+  reading copies the pointer and frees the owner. `Zendia/Meta/check_closure_captures.py` must pass after any Rust change.
 - **The core owns state; Freya draws it.** Browser state (tabs, spaces, split groups, toasts, settings, ...) lives in
   `Libraries/BrowserCore`, which must not depend on Freya. Freya keeps only view state: hover, focus, drags in
   progress, text being typed, animation progress, which popup is open.

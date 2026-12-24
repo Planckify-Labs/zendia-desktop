@@ -77,6 +77,9 @@ Windows 10, and x86-64 with SSE4.2), as a normal build on a newer computer does.
   `LADYBIRD_ENABLE_UPDATE_CHECK=OFF`, or it looks for new versions of Ladybird,
 - build everything for Linux on Ubuntu 22.04, in a container for example.
 
+Before you publish a package, unpack it and run `Zendia/Tests/Engine/protected_media.py` and
+`Zendia/Tests/Engine/frames.py` on its folder. The programs in it are not the ones the other checks ran.
+
 `Zendia/Meta/zendia.py release-feed --dir <packages>` then writes the `update-feed.json` that Zendia's updater reads.
 
 ## Merging upstream
@@ -86,5 +89,6 @@ Zendia/Meta/merge-upstream.sh
 ```
 
 It merges upstream's `master` and then runs `Meta/fork-surface.sh`, which fails if an upstream file we change is missing
-from `FORK.md`. Then build, and run `Zendia/Meta/zendia.py check-engine --full`: it checks that pages still survive
+from `FORK.md`, and `Meta/check_closure_captures.py`, which fails if a Rust closure lets go of something it still uses.
+Then build, and run `Zendia/Meta/zendia.py check-engine --full`: it checks that pages still survive protected media and
 extensions that read their style sheets.
