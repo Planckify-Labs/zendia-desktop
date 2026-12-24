@@ -74,8 +74,8 @@ pub use selection_plate::SelectionPlate;
 pub use smooth_scroll::{SmoothScroll, use_smooth_scroll};
 pub use steady_center::SteadyCenter;
 pub use text_field::{
-    TextField, TextFocusTracker, delete_line_back_range, delete_word_back_range, is_text_editing_key,
-    try_use_text_focus, use_provide_text_focus,
+    FieldPressListener, TextField, TextFocusTracker, delete_line_back_range, delete_word_back_range,
+    is_text_editing_key, try_use_text_focus, use_provide_text_focus,
 };
 pub(crate) use tile::enable_event;
 pub use tile::{

@@ -2683,6 +2683,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let page_ctx_down = page_ctx.clone();
     let drag_ctx_up = drag_ctx.clone();
     let page_ctx_up = page_ctx.clone();
+    let drag_ctx_released = drag_ctx.clone();
     rect()
         .width(Size::fill())
         .height(Size::fill())
@@ -2695,9 +2696,14 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 drag_ctx_down.set_primary_held(true);
             }
         })
+        // The capture event: a control may cancel the plain one, and side panels stay open for as long as this is held.
+        .on_capture_global_pointer_up(move |e: Event<PointerEventData>| {
+            if primary_press(&e) {
+                drag_ctx_released.set_primary_held(false);
+            }
+        })
         .on_global_pointer_up(move |e: Event<PointerEventData>| {
             if primary_press(&e) {
-                drag_ctx_up.set_primary_held(false);
                 let loc = e.global_location();
                 drag_ctx_up.end_page_only_drag(Some((loc.x as f32, loc.y as f32)), Some(&page_ctx_up));
             }

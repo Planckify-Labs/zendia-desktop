@@ -25,6 +25,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::time::Duration;
 
+/// Provided by a surface that has to know of a press in the text fields inside it: a field keeps the press to itself.
+#[derive(Clone, PartialEq)]
+pub struct FieldPressListener(pub EventHandler<()>);
+
 /// Window-level tracker recording which [`TextField`] currently owns keyboard focus so global shortcut handlers never
 /// steal text-editing keys (`Ctrl+W`, `Ctrl+U`, `Ctrl+H`, `Ctrl+A/C/X/V/Z/Y`, printable keys).
 #[derive(Clone, Copy, PartialEq)]
@@ -605,6 +609,7 @@ impl Component for TextField {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let focus_tracker = try_use_text_focus();
+        let press_listener = use_hook(try_consume_context::<FieldPressListener>);
         let core_opt = crate::ui::core_view::try_use_core();
         let a11y_id = use_hook(|| self.a11y_id.unwrap_or_else(AccessibilityId::new_unique));
         let focus = use_focus(a11y_id);
@@ -872,9 +877,13 @@ impl Component for TextField {
             }
         };
 
+        let input_press_listener = press_listener.clone();
         let on_input_focus_press = move |e: Event<FocusPressEventData>| {
             e.stop_propagation();
             e.prevent_default();
+            if let Some(listener) = &input_press_listener {
+                listener.0.call(());
+            }
             if !read_only {
                 is_dragging.set_if_modified(true);
                 if !display_placeholder {
@@ -895,6 +904,9 @@ impl Component for TextField {
         let on_para_focus_press = move |e: Event<FocusPressEventData>| {
             e.stop_propagation();
             e.prevent_default();
+            if let Some(listener) = &press_listener {
+                listener.0.call(());
+            }
             if !read_only {
                 is_dragging.set_if_modified(true);
                 if !display_placeholder {

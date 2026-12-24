@@ -875,10 +875,17 @@ impl Component for WindowShell {
             )
             .on_pointer_down({
                 let page_click_core = core.clone();
+                let page_click_drags = drag_ctx.clone();
                 move |e: Event<PointerEventData>| {
                     if e.button().is_none_or(|button| button == MouseButton::Left) {
+                        if let Some(drags) = &page_click_drags {
+                            drags.set_page_held();
+                        }
                         let at = e.global_location();
                         page_press.set(Some((at.x as f32, at.y as f32)));
+                        if let Some(mut ds) = dock_state {
+                            ds.hold_page_press(&page_click_core.model().peek());
+                        }
                     }
                     if let Some(mut ds) = dock_state {
                         ds.set_focus(None);
@@ -1450,11 +1457,13 @@ impl Component for WindowShell {
                 if dragging {
                     let mut drag = state.drag_state;
                     // Once away, only the screen edge brings the floating sidebar back (as hovering does), so what it
-                    // covered stays reachable.
+                    // covered stays reachable. Not at a sliding panel's stick or beside the panel, where the tab is on
+                    // its way into the panel.
                     let at_edge = match sidebar_side {
                         SidebarSide::Left => x <= COMPACT_EDGE,
                         SidebarSide::Right => x >= width - COMPACT_EDGE,
-                    };
+                    } && !slide_panel_open_on_sidebar_side
+                        && !dock_state.is_some_and(|ds| ds.is_drag_at_any_slide_handle(sidebar_panel_side, gx, gy));
                     let away = compact_sidebar
                         && if !in_sidebar_zone {
                             true
@@ -1627,6 +1636,9 @@ impl Component for WindowShell {
         let drag_page_up = page_ctx.clone();
         let sidebar_up = crate::ui::chrome::sidebar::try_use_sidebar_state();
         let on_global_pointer_up = move |e: Event<PointerEventData>| {
+            if let Some(mut ds) = dock_state {
+                ds.release_page_press();
+            }
             if let (Some(btn), Some(page_ctx)) = (e.button(), drag_page_up.as_ref()) {
                 let mapped = crate::input::mouse_button(btn);
                 if mapped != hub_protocol::Web_UIEvents_MouseButton::None {

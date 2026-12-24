@@ -15,6 +15,7 @@ use crate::ui::kit::{
     surface_glass, use_interactive_feedback, use_liquid_press,
 };
 use crate::ui::liquid_glass::Corners;
+use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ResolvedTheme, ThemeRole, use_theme};
 use base64::Engine as _;
 use freya::prelude::*;
@@ -742,6 +743,7 @@ fn render_article_column(
     let hl_accent = rgb(palette.highlight_accent);
 
     let title_highlighted = highlighted == Some(None);
+    let dock_state = try_use_dock_state();
     let domain_core = core.clone();
     let domain_url = article.url.clone();
     let domain_link = Pressable::new(6.0).child(
@@ -752,6 +754,9 @@ fn render_article_column(
             .cursor(CursorIcon::Pointer)
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
+                if dock_state.is_some_and(|ds| ds.is_page_press_held()) {
+                    return;
+                }
                 domain_core.invoke_or_log(Command::Reader(ReaderAction::OpenLink {
                     tab_id: Some(tab_id),
                     url: domain_url.clone(),
@@ -1005,6 +1010,7 @@ fn render_runs_element(
         p = p.highlight_color(code_bg).highlights(Some(code_highlights));
     }
 
+    let dock_state = try_use_dock_state();
     if single_link_only && links.len() == 1 {
         let (_, href, _) = links.remove(0);
         let open_core = core.clone();
@@ -1016,6 +1022,9 @@ fn render_runs_element(
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
+                        if dock_state.is_some_and(|ds| ds.is_page_press_held()) {
+                            return;
+                        }
                         open_core.invoke_or_log(Command::Reader(ReaderAction::OpenLink {
                             tab_id: Some(tab_id),
                             url: href.clone(),
@@ -1062,6 +1071,9 @@ fn render_runs_element(
                     .cursor(CursorIcon::Pointer)
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
+                        if dock_state.is_some_and(|ds| ds.is_page_press_held()) {
+                            return;
+                        }
                         open_core.invoke_or_log(Command::Reader(ReaderAction::OpenLink {
                             tab_id: Some(tab_id),
                             url: href.clone(),

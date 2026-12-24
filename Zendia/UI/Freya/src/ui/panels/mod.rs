@@ -30,7 +30,7 @@ pub use state::{
     DictationState, DockHostState, slide_handle_rect_contains, try_use_dock_state, use_provide_dock_state,
 };
 
-use self::auto_hide::{PanelZone, SlideWatch};
+use self::auto_hide::{DragPlace, DragWatch, PanelZone, SlideWatch};
 use crate::ui::agent::{OrbPhase, WorkingOrb};
 use crate::ui::chrome::sidebar::{SidebarViewState, try_use_sidebar_state};
 use crate::ui::core_view::{CoreView, use_core};
@@ -38,7 +38,7 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::selection_plate::SelectionPlate;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::tile::{Plate, plate_color, plate_edge};
-use crate::ui::kit::{Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::{FieldPressListener, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
@@ -742,6 +742,20 @@ impl Component for DockFrame {
                 ds.remove_panel_zone(&pid_drop);
             }
         });
+        // A press in the panel gives it the keyboard. Its text fields keep theirs from the card, so they report it.
+        let on_panel_press = use_hook(|| {
+            let pid = panel_id.clone();
+            EventHandler::new(move |()| {
+                held.set_if_modified(true);
+                if let Some(mut ds) = dock_state
+                    && ds.open_panels.peek().contains(&pid)
+                {
+                    ds.set_focus(Some(pid.clone()));
+                }
+            })
+        });
+        let field_press = on_panel_press.clone();
+        use_provide_context(move || FieldPressListener(field_press));
         // Told to slide by a key, the panel may be nowhere near the pointer: it waits for it, as when it opens.
         if *last_layout.peek() != layout {
             last_layout.set(layout);
@@ -749,16 +763,43 @@ impl Component for DockFrame {
                 ds.summon_slide_panel(&panel_id);
             }
         }
-        let slide_watch = dock_state
-            .filter(|_| layout == SidePanelLayout::Slide && open_target)
-            .map(|dock| SlideWatch {
-                core: core.clone(),
-                dock,
-                page: page_ctx.clone(),
-                panel_id: panel_id.clone(),
-                pending: hide_pending,
-                held,
-            });
+        let drags = use_hook(DragWatch::from_context);
+        let watch = dock_state.map(|dock| SlideWatch {
+            core: core.clone(),
+            dock,
+            page: page_ctx.clone(),
+            panel_id: panel_id.clone(),
+            pending: hide_pending,
+            held,
+            drags: drags.clone(),
+        });
+        // A drag that ends leaves the pointer wherever it was let go, and maybe no pointer event says so.
+        let drag_watch = watch.clone();
+        let mut was_dragging = false;
+        use_side_effect(move || {
+            let Some(watch) = &drag_watch else { return };
+            let place = watch.drags.follow();
+            let ended = was_dragging && place == DragPlace::Nowhere;
+            was_dragging = place != DragPlace::Nowhere;
+            if ended {
+                // The compositor keeps the release of a drag that began in the panel.
+                held.set_if_modified(false);
+            }
+            if *last_layout.peek() != SidePanelLayout::Slide || !watch.dock.open_panels.peek().contains(&watch.panel_id)
+            {
+                return;
+            }
+            match place {
+                DragPlace::At(x, y) => watch.pointer_at(x, y),
+                DragPlace::Nowhere if ended => {
+                    if let Some((x, y)) = watch.drags.last_pointer() {
+                        watch.pointer_at(x, y);
+                    }
+                }
+                DragPlace::Nowhere | DragPlace::Outside => {}
+            }
+        });
+        let slide_watch = watch.filter(|_| layout == SidePanelLayout::Slide && open_target);
 
         // DF-01: 360ms spring entrance and 180ms ease-in exit.
         // Liquid glass motion (LiquidGlassMotion.md): the panel springs in with a little bounce (`MORPH_OPEN`) and
@@ -980,7 +1021,6 @@ impl Component for DockFrame {
         });
 
         let panel_offset = self.resolved.offset;
-        let pid_focus = panel_id.clone();
         let pid_sized = panel_id.clone();
         let pid_typed = panel_id.clone();
         let watch_move = slide_watch.clone();
@@ -995,12 +1035,7 @@ impl Component for DockFrame {
             .height(Size::fill())
             .corner_radius(radius)
             .overflow(Overflow::Clip)
-            .on_pointer_down(move |_| {
-                held.set_if_modified(true);
-                if open_target && let Some(mut ds) = dock_state {
-                    ds.set_focus(Some(pid_focus.clone()));
-                }
-            })
+            .on_pointer_down(move |_| on_panel_press.call(()))
             .on_global_pointer_move(move |e: Event<PointerEventData>| {
                 if let Some(watch) = &watch_move {
                     let at = e.global_location();
@@ -1009,10 +1044,10 @@ impl Component for DockFrame {
             })
             // The capture event: a button in the panel may cancel the plain one.
             .on_capture_global_pointer_up(move |e: Event<PointerEventData>| {
-                if !*held.peek() {
-                    return;
+                if e.button().is_none_or(|button| button == MouseButton::Left) {
+                    drags.button_released();
                 }
-                held.set(false);
+                held.set_if_modified(false);
                 if let Some(watch) = &watch_up {
                     let at = e.global_location();
                     watch.pointer_at(at.x as f32, at.y as f32);
@@ -1896,6 +1931,7 @@ impl Component for DockSlideHandleItem {
         let dock_state = try_use_dock_state();
         let sidebar_state = try_use_sidebar_state();
         let mut hovered = use_state(|| false);
+        let drags = use_hook(DragWatch::from_context);
 
         let entry_side = self.entry.side;
         let pid_drop = self.entry.panel_id.clone();
@@ -1930,11 +1966,64 @@ impl Component for DockSlideHandleItem {
         let height = Size::percent(self.entry.share);
 
         let pid_sized = self.entry.panel_id.clone();
-        let pid_enter = self.entry.panel_id.clone();
-        let pid_leave = self.entry.panel_id.clone();
         let pid_click = self.entry.panel_id.clone();
-        let core_hover = core.clone();
         let core_click = core.clone();
+        let rest_on_stick = use_hook(|| {
+            let core = core.clone();
+            let panel_id = self.entry.panel_id.clone();
+            EventHandler::new(move |()| {
+                hovered.set_if_modified(true);
+                let Some(mut ds) = dock_state else { return };
+                let seq = ds.bump_slide_timer_seq(&panel_id);
+                let core = core.clone();
+                let panel_id = panel_id.clone();
+                spawn(async move {
+                    timer(motion::DOCK_HANDLE_HOVER).await;
+                    if ds.slide_timer_seq_for(&panel_id) == seq && !ds.is_open(&panel_id) {
+                        dismiss_compact_sidebar_on_side(&core, sidebar_state, entry_side);
+                        // Only a peek: the pointer is at the panel already, so leaving hides it.
+                        ds.mark_slide_visited(&panel_id);
+                        core.invoke_or_log(Command::PanelOpen { panel_id, focus: false });
+                    }
+                });
+            })
+        });
+        let leave_stick = use_hook(|| {
+            let panel_id = self.entry.panel_id.clone();
+            EventHandler::new(move |()| {
+                hovered.set_if_modified(false);
+                if let Some(mut ds) = dock_state {
+                    ds.bump_slide_timer_seq(&panel_id);
+                }
+            })
+        });
+        {
+            // Something dragged onto the stick opens its panel, to be dropped there. The Agents panel takes no drops.
+            let drags = drags.clone();
+            let panel_id = self.entry.panel_id.clone();
+            let rest_on_stick = rest_on_stick.clone();
+            let leave_stick = leave_stick.clone();
+            let mut was_over = false;
+            use_side_effect(move || {
+                let over = match drags.follow() {
+                    DragPlace::At(x, y) => {
+                        panel_id.0 != AGENTS_PANEL_ID
+                            && dock_state.is_some_and(|ds| ds.is_drag_at_slide_handle(&panel_id, entry_side, x, y))
+                    }
+                    DragPlace::Nowhere | DragPlace::Outside => false,
+                };
+                if over != was_over {
+                    was_over = over;
+                    if over {
+                        rest_on_stick.call(());
+                    } else {
+                        leave_stick.call(());
+                    }
+                }
+            });
+        }
+        let drags_over = drags.clone();
+        let drags_out = drags;
 
         let bar: Element = if self.entry.running {
             SlideHandlePulseBar {
@@ -1975,29 +2064,14 @@ impl Component for DockSlideHandleItem {
                         }
                     })
                     .on_pointer_over(move |_| {
-                        hovered.set_if_modified(true);
-                        if let Some(mut ds) = dock_state {
-                            let seq = ds.bump_slide_timer_seq(&pid_enter);
-                            let core_open = core_hover.clone();
-                            let pid = pid_enter.clone();
-                            spawn(async move {
-                                timer(motion::DOCK_HANDLE_HOVER).await;
-                                if ds.slide_timer_seq_for(&pid) == seq && !ds.is_open(&pid) {
-                                    dismiss_compact_sidebar_on_side(&core_open, sidebar_state, entry_side);
-                                    // Only a peek: the pointer is at the panel already, so leaving hides it.
-                                    ds.mark_slide_visited(&pid);
-                                    core_open.invoke_or_log(Command::PanelOpen {
-                                        panel_id: pid,
-                                        focus: false,
-                                    });
-                                }
-                            });
+                        // What is dragged opens it itself.
+                        if !drags_over.is_dragging() {
+                            rest_on_stick.call(());
                         }
                     })
                     .on_pointer_out(move |_| {
-                        hovered.set_if_modified(false);
-                        if let Some(mut ds) = dock_state {
-                            ds.bump_slide_timer_seq(&pid_leave);
+                        if !drags_out.is_dragging() {
+                            leave_stick.call(());
                         }
                     })
                     .on_press(move |e: Event<PressEventData>| {

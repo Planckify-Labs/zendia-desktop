@@ -937,6 +937,8 @@ pub struct DragContextState {
     /// Whether the window's primary button is down: the engine reports a page's drag a moment after it starts, and a
     /// drag reported after the release must not start then.
     primary_held: Rc<std::cell::Cell<bool>>,
+    /// Whether that press was on the page, where it may be selecting text or about to drag something.
+    page_held: Rc<std::cell::Cell<bool>>,
     /// A drag a page runs by itself, with nothing Zendia can carry (its view): only that page can take its drop.
     page_only_drag: Rc<std::cell::Cell<Option<u64>>>,
     /// A sidebar tab drag over the agent or web chat panel (the sidebar runs that drag itself): what it would do.
@@ -971,6 +973,7 @@ pub fn use_provide_drag_context(use_live_backend: bool) -> DragContextState {
     let agent_sink = use_hook(|| Rc::new(RefCell::new(None::<AgentDropSink>)));
     let drag_seq = use_hook(|| Rc::new(std::cell::Cell::new(0u64)));
     let primary_held = use_hook(|| Rc::new(std::cell::Cell::new(false)));
+    let page_held = use_hook(|| Rc::new(std::cell::Cell::new(false)));
     let page_only_drag = use_hook(|| Rc::new(std::cell::Cell::new(None::<u64>)));
     let tab_panel_hover = use_state(|| None::<(DragPayload, ResolvedDropHit)>);
     let agent_file_drop_taken = use_hook(|| Rc::new(std::cell::Cell::new(None::<std::time::Instant>)));
@@ -988,6 +991,7 @@ pub fn use_provide_drag_context(use_live_backend: bool) -> DragContextState {
         agent_sink,
         drag_seq,
         primary_held,
+        page_held,
         page_only_drag,
         tab_panel_hover,
         agent_file_drop_taken,
@@ -1383,6 +1387,19 @@ impl DragContextState {
     /// The window's primary button went down or up (its global pointer events).
     pub fn set_primary_held(&self, held: bool) {
         self.primary_held.set(held);
+        if !held {
+            self.page_held.set(false);
+        }
+    }
+
+    /// The primary button went down on the page.
+    pub fn set_page_held(&self) {
+        self.page_held.set(true);
+    }
+
+    /// Whether the primary button is down since a press on the page.
+    pub fn is_page_held(&self) -> bool {
+        self.page_held.get()
     }
 
     /// Whether a drag a page reports now is still going: its button is still down. One the engine reports after the
@@ -1550,6 +1567,9 @@ impl DragContextState {
         }
         let px = event.logical_x as f32;
         let py = event.logical_y as f32;
+        if event.phase != ExternalDndPhase::Leave {
+            self.last_pointer.set((px, py));
+        }
         match event.phase {
             ExternalDndPhase::Enter | ExternalDndPhase::Move => {
                 let Some((payload, extra_urls, is_pending)) = payload_from_external(event.payload) else {
@@ -1647,7 +1667,7 @@ impl DragContextState {
             }
             ExternalDndPhase::Drop => {
                 // The drop is the button's release, which the compositor keeps from the window.
-                self.primary_held.set(false);
+                self.set_primary_held(false);
                 // Over the page it came from, the page drops it into itself.
                 Self::forward_to_source_page(cur.source_view_id, px, py, true, page_ctx);
                 self.last_pointer.set((px, py));
@@ -1743,7 +1763,7 @@ impl DragContextState {
             }
             OutgoingDragStatus::Finished { dropped, .. } => {
                 // The drag ended at its button's release, which on Wayland the compositor keeps from the window.
-                self.primary_held.set(false);
+                self.set_primary_held(false);
                 if dropped {
                     // Another application took it. A page that started the drag ends its own (on Wayland it never
                     // saw the release).

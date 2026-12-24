@@ -376,6 +376,17 @@ pub struct PageSurfaceTracker {
     /// The last pointer move sent to a page: (view, position in the page, position in the window), device pixels.
     last_move: Option<(u64, Web_DevicePixelPoint, Web_DevicePixelPoint)>,
     pointer_lock: Option<PointerLockState>,
+    held_press: Option<HeldPress>,
+}
+
+/// A press of the primary button that the page hasn't been told of. It gets it once the pointer moves far enough for a
+/// selection or a drag; a press released before that was a click, which the page never hears of.
+struct HeldPress {
+    view_id: u64,
+    position: Web_DevicePixelPoint,
+    screen_position: Web_DevicePixelPoint,
+    /// The most the pointer may move, in device pixels, and still click.
+    click_travel: f64,
 }
 
 /// A page holds the pointer lock: its mouse events keep the position where the lock began (so `clientX`/`clientY` stay
@@ -476,6 +487,7 @@ impl PageSurfaceTracker {
             window_focused: true,
             last_move: None,
             pointer_lock: None,
+            held_press: None,
             next_drag_input_id: 1,
             active_drag: None,
             pending_drops: HashMap::new(),
@@ -658,6 +670,38 @@ impl PageSurfaceTracker {
         self.sink.node_picker_clear(view_id);
     }
 
+    /// Keeps a press of the primary button from the page unless it turns into a selection or a drag.
+    pub fn hold_press(
+        &mut self,
+        view_id: u64,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        click_travel: f64,
+    ) {
+        self.held_press = Some(HeldPress {
+            view_id,
+            position,
+            screen_position,
+            click_travel,
+        });
+    }
+
+    /// Forgets the press held back from the page: its button is up again and the page didn't hear the release.
+    pub fn forget_held_press(&mut self) {
+        self.held_press = None;
+    }
+
+    /// Gives the page the press held back from it if the pointer, now at `position`, is dragging.
+    fn pass_on_dragged_press(&mut self, view_id: u64, position: &Web_DevicePixelPoint) {
+        let dragged = self.held_press.take_if(|press| {
+            let (dx, dy) = (position.x - press.position.x, position.y - press.position.y);
+            press.view_id == view_id && f64::from(dx).hypot(f64::from(dy)) > press.click_travel
+        });
+        if let Some(press) = dragged {
+            self.send_mouse_down(view_id, press.position, press.screen_position, WebMouseButton::Primary);
+        }
+    }
+
     pub fn send_mouse_down(
         &mut self,
         view_id: u64,
@@ -679,6 +723,13 @@ impl PageSurfaceTracker {
         screen_position: Web_DevicePixelPoint,
         button: WebMouseButton,
     ) {
+        if button == WebMouseButton::Primary {
+            // Let go far from the press, with no move heard in between, it was a drag too.
+            self.pass_on_dragged_press(view_id, &position);
+            if self.held_press.take().is_some() {
+                return;
+            }
+        }
         let (position, screen_position, locked_pointer_movement) =
             self.positions_for_event(view_id, position, screen_position);
         let mut event = self.mouse_for(view_id).up(position, screen_position, button);
@@ -698,6 +749,9 @@ impl PageSurfaceTracker {
     pub fn release_orphaned_button(&mut self, button: WebMouseButton, global_pos: CursorPoint, dpr: f64) {
         if button == WebMouseButton::None {
             return;
+        }
+        if button == WebMouseButton::Primary {
+            self.held_press = None;
         }
         let stuck_views: Vec<u64> = self
             .mouse_states
@@ -744,6 +798,7 @@ impl PageSurfaceTracker {
     /// Releases any mouse buttons still marked pressed across all surfaces when the OS window loses focus
     /// mid-drag (e.g. Alt+Tab or Super+workspace swallowing the OS button release).
     pub fn release_all_pressed_buttons(&mut self) {
+        self.held_press = None;
         let stuck: Vec<(u64, Vec<WebMouseButton>)> = self
             .mouse_states
             .iter()
@@ -775,6 +830,7 @@ impl PageSurfaceTracker {
         position: Web_DevicePixelPoint,
         screen_position: Web_DevicePixelPoint,
     ) {
+        self.pass_on_dragged_press(view_id, &position);
         self.last_move = Some((view_id, position.clone(), screen_position.clone()));
         let (position, screen_position, locked_pointer_movement) =
             self.positions_for_event(view_id, position, screen_position);
@@ -1958,6 +2014,65 @@ mod tests {
         tracker.unmount_surface(10);
         assert!(!tracker.mouse_states[&10].has_button(WebMouseButton::Primary));
         assert_eq!(sink.take_calls(), vec!["mouse:10:40,40", "visible:10:false"]);
+    }
+
+    #[test]
+    fn a_held_press_reaches_the_page_only_as_a_drag() {
+        let at = |x: i32, y: i32| Web_DevicePixelPoint { x, y };
+        let sink = Rc::new(MockHubSink::default());
+        let mut tracker = PageSurfaceTracker::new(Rc::clone(&sink) as Rc<dyn PageHubSink>);
+
+        // A click with a small wobble: the page only sees the pointer pass.
+        tracker.hold_press(10, at(100, 100), at(100, 150), 6.0);
+        tracker.send_mouse_move(10, at(104, 102), at(104, 152));
+        tracker.send_mouse_up(10, at(104, 102), at(104, 152), WebMouseButton::Primary);
+        assert_eq!(sink.take_calls(), vec!["mouse:10:104,102"]);
+
+        // The next press is an ordinary one, and no move brings the held one back.
+        tracker.send_mouse_move(10, at(300, 100), at(300, 150));
+        assert!(!tracker.mouse_states[&10].has_button(WebMouseButton::Primary));
+        tracker.send_mouse_down(10, at(300, 100), at(300, 150), WebMouseButton::Primary);
+        tracker.send_mouse_up(10, at(300, 100), at(300, 150), WebMouseButton::Primary);
+        assert_eq!(
+            sink.take_calls(),
+            vec!["mouse:10:300,100", "mouse:10:300,100", "mouse:10:300,100"]
+        );
+
+        // A drag starts where the button went down.
+        tracker.hold_press(10, at(100, 100), at(100, 150), 6.0);
+        tracker.send_mouse_move(10, at(120, 100), at(120, 150));
+        assert!(tracker.mouse_states[&10].has_button(WebMouseButton::Primary));
+        tracker.send_mouse_up(10, at(140, 100), at(140, 150), WebMouseButton::Primary);
+        assert_eq!(
+            sink.take_calls(),
+            vec!["mouse:10:100,100", "mouse:10:120,100", "mouse:10:140,100"]
+        );
+
+        // So does one so quick that only its release was heard.
+        tracker.hold_press(10, at(100, 100), at(100, 150), 6.0);
+        tracker.send_mouse_up(10, at(140, 100), at(140, 150), WebMouseButton::Primary);
+        assert_eq!(sink.take_calls(), vec!["mouse:10:100,100", "mouse:10:140,100"]);
+
+        // The panel that loses the focus redraws, and the pointer can seem to leave the page for a moment.
+        tracker.hold_press(10, at(100, 100), at(100, 150), 6.0);
+        tracker.send_mouse_leave(10);
+        tracker.send_mouse_move(10, at(120, 100), at(120, 150));
+        tracker.send_mouse_up(10, at(120, 100), at(120, 150), WebMouseButton::Primary);
+        assert_eq!(
+            sink.take_calls(),
+            vec![
+                "mouse:10:0,0",
+                "mouse:10:100,100",
+                "mouse:10:120,100",
+                "mouse:10:120,100"
+            ]
+        );
+
+        // Released where the page couldn't hear it.
+        tracker.hold_press(10, at(100, 100), at(100, 150), 6.0);
+        tracker.release_orphaned_button(WebMouseButton::Primary, CursorPoint::new(10.0, 20.0), 1.0);
+        tracker.send_mouse_move(10, at(200, 100), at(200, 150));
+        assert_eq!(sink.take_calls(), vec!["mouse:10:200,100"]);
     }
 
     #[test]

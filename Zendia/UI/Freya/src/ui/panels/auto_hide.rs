@@ -7,11 +7,15 @@
 //! When a Slide-mode side panel hides (`DF-13`, `Documentation/SidePanels.md`).
 //!
 //! A panel only hides for a pointer that left it, so one opened by a key, a button or an agent waits until the pointer
-//! has been in it. A click on the page hides it at any time, except while [`panel_is_busy`].
+//! has been in it. A click on the page hides it at any time, except while [`panel_is_busy`]; when the panel had the
+//! keyboard, that click doesn't reach the website ([`DockHostState::hold_page_press`]). While something is dragged no
+//! panel hides ([`DragWatch`]).
 
 use super::state::DockHostState;
 use super::{FLOAT_INSET, SLIDE_WINDOW_EDGE_GAP};
+use crate::ui::chrome::sidebar::{SidebarViewState, try_use_sidebar_state};
 use crate::ui::core_view::CoreView;
+use crate::ui::dnd::{DragContextState, try_use_drag_context};
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::motion;
 use freya::prelude::*;
@@ -25,7 +29,7 @@ use super::DictationState;
 /// How far past its page-facing edge the pointer may stray and still count as in the panel.
 const LEAVE_SLACK: f32 = 24.0;
 /// The most a press on the page may move and still be a click; more is a selection or a drag.
-const CLICK_TRAVEL: f32 = 6.0;
+pub const CLICK_TRAVEL: f32 = 6.0;
 
 /// Where a floating or sliding panel rests, in window coordinates. The entrance animation doesn't move it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +106,82 @@ pub fn panel_is_busy(model: &BrowserModel, ds: DockHostState, panel_id: &SidePan
     }
 }
 
+/// The drags going on in the window, whoever runs them: Zendia's own and those of other applications, a sidebar tab's or
+/// folder's, and a button held since a press on the page (a selection, or a drag only the page knows of).
+#[derive(Clone)]
+pub struct DragWatch {
+    drags: Option<DragContextState>,
+    sidebar: Option<SidebarViewState>,
+}
+
+impl DragWatch {
+    pub fn from_context() -> Self {
+        Self {
+            drags: try_use_drag_context(),
+            sidebar: try_use_sidebar_state(),
+        }
+    }
+
+    /// Whether anything is being dragged.
+    pub fn is_dragging(&self) -> bool {
+        self.drags.as_ref().is_some_and(|drags| {
+            drags.is_page_held()
+                || drags
+                    .session
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|drag| !drag.is_gallery_preview)
+        }) || self.sidebar.is_some_and(|sidebar| {
+            sidebar.drag_state.peek().as_ref().is_some_and(|drag| !drag.is_preview)
+                || sidebar.dragging_folder.peek().is_some()
+        })
+    }
+
+    /// Follows what is dragged. Reactive. On Wayland the compositor has the pointer during a drag, so pointer events don't
+    /// tell where it is.
+    pub fn follow(&self) -> DragPlace {
+        if let Some(drags) = &self.drags
+            && let Some(drag) = drags.session.read().as_ref()
+            && !drag.is_gallery_preview
+        {
+            return if drag.outside_source_window {
+                DragPlace::Outside
+            } else {
+                DragPlace::At(drag.pointer_x, drag.pointer_y)
+            };
+        }
+        if let Some(sidebar) = &self.sidebar
+            && let Some(drag) = sidebar.drag_state.read().as_ref()
+            && !drag.is_preview
+        {
+            return DragPlace::At(drag.pointer_x, drag.pointer_y);
+        }
+        DragPlace::Nowhere
+    }
+
+    /// Where the pointer was last seen, by its own events or a drag's.
+    pub fn last_pointer(&self) -> Option<(f32, f32)> {
+        self.drags.as_ref().map(DragContextState::last_pointer)
+    }
+
+    /// The primary button went up. Heard before anything that may cancel the release.
+    pub fn button_released(&self) {
+        if let Some(drags) = &self.drags {
+            drags.set_primary_held(false);
+        }
+    }
+}
+
+/// Where a dragged item is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DragPlace {
+    /// Nothing is dragged.
+    Nowhere,
+    /// It left the window and may come back.
+    Outside,
+    At(f32, f32),
+}
+
 /// Follows the pointer for one Slide-mode panel and hides the panel once the pointer has left it.
 #[derive(Clone)]
 pub struct SlideWatch {
@@ -113,6 +193,7 @@ pub struct SlideWatch {
     pub pending: State<Option<u64>>,
     /// Whether a mouse button pressed in the panel is still down.
     pub held: State<bool>,
+    pub drags: DragWatch,
 }
 
 impl SlideWatch {
@@ -129,7 +210,7 @@ impl SlideWatch {
         // The panels stacked on one side count as one: hiding the outer one would pull the others from under the pointer.
         let inside = zone.keeps(x, y) || ds.is_point_in_panel_beside(id, x, y);
         ds.set_slide_pointer_inside(id, inside);
-        if inside || *self.held.peek() {
+        if inside || *self.held.peek() || self.drags.is_dragging() {
             if self.is_pending() {
                 ds.bump_slide_timer_seq(id);
             }
@@ -155,6 +236,7 @@ impl SlideWatch {
             && !ds.is_slide_pointer_inside(&self.panel_id)
             && !ds.is_typing_in_panel(&self.panel_id)
             && !*self.held.peek()
+            && !self.drags.is_dragging()
             && !panel_is_busy(&self.core.model().peek(), ds, &self.panel_id)
     }
 

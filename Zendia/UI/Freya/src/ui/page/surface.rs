@@ -20,6 +20,7 @@ use crate::ui::page::keymap_context::use_keymap;
 use crate::ui::page::page_dialog::PageDialogLayer;
 use crate::ui::page::page_tips::{PageTips, PointerTrack};
 use crate::ui::page::surface_store::{SurfaceRect, use_page_surfaces};
+use crate::ui::panels::auto_hide::CLICK_TRAVEL;
 use crate::ui::panels::try_use_dock_state;
 use crate::ui::theme::{ThemeRole, use_theme};
 use crate::ui::vim::try_use_vim_statusline_state;
@@ -427,12 +428,18 @@ impl Component for PageSurface {
                             }
                         }
                     } else {
-                        page_ctx.tracker().borrow_mut().send_mouse_down(
-                            view_id,
-                            pt,
-                            device_point(e.global_location, dpr),
-                            input::mouse_button(button),
-                        );
+                        let screen = device_point(e.global_location, dpr);
+                        // The click that puts a focused Slide panel away isn't the website's. A panel's own page is a
+                        // `View`.
+                        let held = button == MouseButton::Left
+                            && matches!(target, SurfaceTarget::Tab(_))
+                            && dock_state.is_some_and(|mut ds| ds.hold_page_press(&core.model().peek()));
+                        let mut tracker = page_ctx.tracker().borrow_mut();
+                        if held {
+                            tracker.hold_press(view_id, pt, screen, CLICK_TRAVEL as f64 * dpr);
+                        } else {
+                            tracker.send_mouse_down(view_id, pt, screen, input::mouse_button(button));
+                        }
                     }
                 }
                 dismiss_validation();
@@ -489,6 +496,7 @@ impl Component for PageSurface {
 
         let on_mouse_move = {
             let tracker = Rc::clone(page_ctx.tracker());
+            let drag_ctx_move = drag_ctx.clone();
             let pointer = pointer.clone();
             let core = core.clone();
             move |e: Event<MouseEventData>| {
@@ -507,6 +515,9 @@ impl Component for PageSurface {
                     return;
                 }
                 let screen = device_point(e.global_location, dpr);
+                if drag_ctx_move.as_ref().is_some_and(|drags| !drags.is_page_held()) {
+                    tracker.borrow_mut().forget_held_press();
+                }
                 tracker.borrow_mut().send_mouse_move(view_id, pt, screen.clone());
                 // Under the pointer lock the pointer is put back where the lock began once it strays, so it never
                 // reaches the window's edge (only its motion counts).

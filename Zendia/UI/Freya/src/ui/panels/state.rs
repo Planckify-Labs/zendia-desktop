@@ -10,15 +10,19 @@
 //! auto-hide state, live resize drag preview, and view-local overlays for the agent and web chat panels.
 
 use super::auto_hide::PanelZone;
+use super::resolve_open_dock_panels;
 use crate::ui::theme::motion;
 use freya::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID, InstructionAttachment};
-use zendia_browser_core::contributions::{SidePanelId, SidePanelSide};
+use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
 use zendia_browser_core::events::ViewRequest;
 use zendia_browser_core::mention::MentionBook;
-use zendia_browser_core::model::TabId;
+use zendia_browser_core::model::{BrowserModel, TabId};
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
+
+/// How far around a closed Slide panel's stick something dragged still opens it.
+const SLIDE_HANDLE_DRAG_REACH: f32 = 16.0;
 
 /// Microphone dictation state inside the agent composer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -70,6 +74,8 @@ pub struct DockHostState {
     pub slide_visited: State<BTreeSet<SidePanelId>>,
     /// Slide-mode panels whose web page was typed into since they opened.
     pub slide_typed: State<BTreeSet<SidePanelId>>,
+    /// Whether the primary button is down on the page from a press that took the keyboard from a Slide-mode panel.
+    pub page_press_held: State<bool>,
     /// Where each mounted floating or sliding panel rests.
     pub panel_zones: State<BTreeMap<SidePanelId, PanelZone>>,
     /// Per-panel sequence counters for cancelling stale slide-hide or slide-handle-open timers (`DF-13`).
@@ -316,6 +322,30 @@ impl DockHostState {
         }
     }
 
+    /// Takes the keyboard from the focused panel for a press of the primary button on the page, and returns whether the
+    /// website must not get the click: it only puts a Slide-mode panel away. The page card and the page's surface both
+    /// hear the press, in no fixed order, so the answer stays the same until [`Self::release_page_press`].
+    pub fn hold_page_press(&mut self, model: &BrowserModel) -> bool {
+        let from_slide = resolve_open_dock_panels(model, *self, *self.stage_width.peek())
+            .iter()
+            .any(|panel| panel.focused && panel.effective_layout == SidePanelLayout::Slide);
+        if from_slide {
+            self.page_press_held.set(true);
+        }
+        self.set_focus(None);
+        *self.page_press_held.peek()
+    }
+
+    /// Returns whether the press on the page is one the website must not get.
+    pub fn is_page_press_held(&self) -> bool {
+        *self.page_press_held.peek()
+    }
+
+    /// Ends the press on the page.
+    pub fn release_page_press(&mut self) {
+        self.page_press_held.set_if_modified(false);
+    }
+
     /// Records where `panel_id` rests. One that moved to the other side left the pointer behind, so it waits for it.
     pub fn set_panel_zone(&mut self, panel_id: &SidePanelId, zone: PanelZone) {
         let previous = self.panel_zones.peek().get(panel_id).copied();
@@ -428,6 +458,25 @@ impl DockHostState {
             })
     }
 
+    /// Returns whether something dragged to the point (`gx`, `gy`) is at `panel_id`'s closed stick. A drag is hard to steer
+    /// into the narrow gutter without leaving the window, so the page right beside the stick counts too.
+    pub fn is_drag_at_slide_handle(&self, panel_id: &SidePanelId, side: SidePanelSide, gx: f32, gy: f32) -> bool {
+        let key = (panel_id.clone(), side == SidePanelSide::Right);
+        self.slide_handle_rects
+            .peek()
+            .get(&key)
+            .is_some_and(|&rect| slide_handle_takes_drag(rect, gx, gy))
+    }
+
+    /// Returns whether something dragged to the point (`gx`, `gy`) is at any closed stick on `side`.
+    pub fn is_drag_at_any_slide_handle(&self, side: SidePanelSide, gx: f32, gy: f32) -> bool {
+        let side_is_right = side == SidePanelSide::Right;
+        self.slide_handle_rects
+            .peek()
+            .iter()
+            .any(|((_, is_right), &rect)| *is_right == side_is_right && slide_handle_takes_drag(rect, gx, gy))
+    }
+
     /// Returns `true` when any side panel surface is actively capturing text input (composer, model search,
     /// instructions editor, or web chat add-site field). Used by the window key handler so vim/global bindings do not
     /// intercept typing.
@@ -522,6 +571,11 @@ impl DockHostState {
     }
 }
 
+fn slide_handle_takes_drag((x, y, w, h): (f32, f32, f32, f32), gx: f32, gy: f32) -> bool {
+    let reach = SLIDE_HANDLE_DRAG_REACH;
+    slide_handle_rect_contains((x - reach, y - reach, w + reach * 2.0, h + reach * 2.0), gx, gy)
+}
+
 /// Installs [`DockHostState`] into Freya context for the current window or gallery fixture.
 pub fn use_provide_dock_state() -> DockHostState {
     let state = DockHostState {
@@ -544,6 +598,7 @@ pub fn use_provide_dock_state() -> DockHostState {
         slide_pointer_inside: use_state(BTreeSet::new),
         slide_visited: use_state(BTreeSet::new),
         slide_typed: use_state(BTreeSet::new),
+        page_press_held: use_state(|| false),
         panel_zones: use_state(BTreeMap::new),
         slide_timer_seq: use_state(BTreeMap::new),
         slide_resizing: use_state(BTreeSet::new),
