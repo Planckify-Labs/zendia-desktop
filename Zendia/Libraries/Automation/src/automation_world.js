@@ -11052,20 +11052,113 @@
     return element.localName === "input" && AUTOFILL_TYPES.has((element.getAttribute("type") || "").toLowerCase());
   }
 
-  function autofillHints(element) {
-    const parts = [element.name || "", element.id || "", element.getAttribute("placeholder") || "", element.getAttribute("aria-label") || ""];
-    try {
-      if (element.labels) for (const label of element.labels) parts.push(label.textContent || "");
-    } catch (_) {}
-    return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 300);
+  // The texts inside an element, one for each text node.
+  function autofillTexts(element, out) {
+    if (/^(script|noscript|option|style)$/.test(element.localName || "")) return out;
+    for (const node of element.childNodes) {
+      if (out.length >= 20) break;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = node.nodeValue.trim();
+        if (text) out.push(text.slice(0, 200));
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        autofillTexts(node, out);
+      }
+    }
+    return out;
   }
 
-  function autofillInfo(element) {
+  // The nodes before (or after) one in the page, nearest first, up to the next control, label or form.
+  function* autofillNodesFrom(node, backwards) {
+    const ends = (each) =>
+      each.nodeType === Node.ELEMENT_NODE &&
+      /^(button|input|label|meter|output|progress|select|textarea|form|fieldset|script|style)$/.test(each.localName);
+    while (node) {
+      let next = backwards ? node.previousSibling : node.nextSibling;
+      if (!next) {
+        node = node.parentNode;
+        if (node && ends(node)) return;
+        continue;
+      }
+      while (next) {
+        yield next;
+        if (ends(next)) return;
+        node = next;
+        next = backwards ? node.lastChild : node.firstChild;
+      }
+    }
+  }
+
+  // Labels tied to no field, by the field they stand next to.
+  function autofillLooseLabels(root) {
+    const out = new Map();
+    for (const label of root.querySelectorAll("label")) {
+      if (label.control) continue;
+      const near = (backwards) => {
+        for (const node of autofillNodesFrom(label, backwards)) if (autofillIsField(node)) return node;
+        return null;
+      };
+      const after = near(false);
+      const before = after && after.parentNode === label.parentNode ? null : near(true);
+      const field = before && before.parentNode === label.parentNode ? before : after;
+      if (field && !out.has(field)) out.set(field, label);
+    }
+    return out;
+  }
+
+  function autofillLabels(element, looseLabels) {
+    const labels = Array.from(element.labels || []);
+    if (!labels.length && looseLabels.has(element)) labels.push(looseLabels.get(element));
+    const out = [];
+    for (const label of labels) autofillTexts(label, out);
+    if (!labels.length) {
+      let text = "";
+      let count = 10;
+      for (const node of autofillNodesFrom(element, true)) {
+        if (!count-- || (text.trim() && node.localName === "div")) break;
+        if (node.nodeType === Node.TEXT_NODE) text = node.nodeValue + text;
+      }
+      text = text.replace(/\s+/g, " ").trim();
+      if (text) out.push(text.slice(-200));
+    }
+    const aria = element.getAttribute("aria-label");
+    if (aria) out.push(aria.slice(0, 200));
+    return out;
+  }
+
+  // What a list is for, when its options tell: a card's expiry month or year, or its network.
+  function autofillSelectKind(element) {
+    if (element.localName !== "select") return "";
+    const options = Array.from(element.options);
+    const counts = (from, length) =>
+      [(option) => Number(option.value), (option) => Number(option.label)].some((read) => {
+        const numbers = options.map(read);
+        return numbers.some((_, at) => Array.from({ length }, (_, i) => from + i).every((n, i) => numbers[at + i] === n));
+      });
+    if ((options.length === 12 || options.length === 13) && counts(1, 12)) return "cc-exp-month";
+    if (counts(new Date().getFullYear(), 3)) return "cc-exp-year";
+    const network = /^(visa|master ?card|mc|american express|amex|discover|jcb|diners( club)?|union ?pay|mir|cartes? bancaires?)$/i;
+    return options.some((option) => network.test(option.value.trim()) || network.test(option.text.trim())) ? "cc-type" : "";
+  }
+
+  function autofillIsVisible(element) {
+    try {
+      return element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    } catch (_) {
+      return isRendered(element);
+    }
+  }
+
+  function autofillInfo(element, looseLabels) {
+    const maxLength = Number(element.getAttribute("maxlength"));
     return {
       field_ref: loginRef(element),
       field_name: element.name || element.id || "",
       autocomplete: (element.getAttribute("autocomplete") || "").toLowerCase(),
-      hints: autofillHints(element),
+      names: [element.id || "", element.name || "", element.getAttribute("placeholder") || ""].map((name) => name.slice(0, 200)),
+      labels: autofillLabels(element, looseLabels),
+      select_kind: autofillSelectKind(element),
+      max_length: Number.isInteger(maxLength) && maxLength > 0 && maxLength < 10000 ? maxLength : null,
+      visible: autofillIsVisible(element),
       input_type: element.localName === "input" ? (element.getAttribute("type") || "text").toLowerCase() : element.localName,
       value: element.localName === "select" ? (element.selectedOptions[0] ? element.selectedOptions[0].textContent.trim() : "") : element.value || "",
       autocomplete_off: (element.getAttribute("autocomplete") || "").toLowerCase() === "off" ||
@@ -11073,12 +11166,13 @@
     };
   }
 
-  function autofillSiblings(element) {
-    const scope = element.form || element.ownerDocument;
+  // The fields of a form, or the page's fields that are in none. A list can be hidden behind the page's own drawing
+  // of it, so those are always taken.
+  function autofillFields(scope, looseLabels, wanted) {
     const out = [];
     for (const each of scope.querySelectorAll("input, select, textarea")) {
-      if ((scope.localName === "form" || !each.form) && autofillIsField(each) && !each.disabled && (isRendered(each) || each.value)) {
-        out.push(autofillInfo(each));
+      if ((scope.localName === "form" || !each.form) && autofillIsField(each) && wanted(each)) {
+        out.push(autofillInfo(each, looseLabels));
       }
       if (out.length >= 60) break;
     }
@@ -11090,7 +11184,14 @@
     if (!autofillIsField(element) || loginFieldRole(element)) return;
     const box = loginBox(element);
     trackDropdownField(element, box);
-    postEvent(Object.assign({ kind: "field_focus", origin: location.origin, box, siblings: autofillSiblings(element) }, autofillInfo(element)));
+    const scope = element.form || element.ownerDocument;
+    const looseLabels = autofillLooseLabels(scope);
+    const siblings = autofillFields(
+      scope,
+      looseLabels,
+      (each) => each === element || (!each.disabled && (each.localName === "select" || autofillIsVisible(each)))
+    );
+    postEvent(Object.assign({ kind: "field_focus", origin: location.origin, box, siblings }, autofillInfo(element, looseLabels)));
   }
 
   function autofillOnInput(event) {
@@ -11112,14 +11213,8 @@
   }
 
   function autofillReportForm(scope) {
-    const fields = [];
-    for (const each of scope.querySelectorAll("input, select, textarea")) {
-      if ((scope.localName === "form" || !each.form) && autofillIsField(each) && !loginFieldRole(each)) {
-        const info = autofillInfo(each);
-        if (info.value) fields.push(info);
-      }
-    }
-    if (fields.length) postEvent({ kind: "form_submitted", origin: location.origin, fields });
+    const fields = autofillFields(scope, autofillLooseLabels(scope), (each) => !loginFieldRole(each));
+    if (fields.some((field) => field.value)) postEvent({ kind: "form_submitted", origin: location.origin, fields });
   }
 
   function autofillWatch(doc) {

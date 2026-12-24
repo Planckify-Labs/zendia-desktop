@@ -10,6 +10,7 @@ use crate::BrowserCore;
 use crate::autofill::{
     self, Address, AutofillCapture, AutofillPrompt, AutofillPromptAction, AutofillStore, CreditCard, FieldKind,
     FormHistory,
+    fields::{self, FormField},
 };
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::Event;
@@ -22,13 +23,13 @@ use zendia_automation::{AutomationRequest, FieldValue, PageField};
 /// How many form history values the list shows (`browser.formfill.maxRows`... Firefox shows its popup's rows).
 const HISTORY_ROWS: usize = 6;
 
-/// The field with focus, and its form's other fields with their kinds.
+/// The field with focus. When it is part of an address or a card: its kind, and the fields a pick fills.
 #[derive(Clone, Debug)]
 pub(super) struct FocusedField {
     pub(super) tab_id: TabId,
     pub(super) field: PageField,
     kind: Option<FieldKind>,
-    siblings: Vec<(u64, FieldKind)>,
+    fills: Vec<FormField>,
     pub(super) anchor: (i32, i32, i32, i32),
 }
 
@@ -46,19 +47,6 @@ impl std::fmt::Debug for AutofillRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AutofillRuntime").finish_non_exhaustive()
     }
-}
-
-/// A field's kind: its `autocomplete` token, or a guess from its name and label.
-fn kind_of(field: &PageField) -> Option<FieldKind> {
-    FieldKind::from_autocomplete(&field.autocomplete).or_else(|| {
-        if field.input_type == "email" {
-            Some(FieldKind::Email)
-        } else if field.input_type == "tel" {
-            Some(FieldKind::Tel)
-        } else {
-            FieldKind::guess(&field.hints)
-        }
-    })
 }
 
 impl StubBackend {
@@ -218,18 +206,24 @@ impl StubBackend {
         _origin: String,
         anchor: (i32, i32, i32, i32),
         field: PageField,
-        siblings: Vec<PageField>,
+        mut siblings: Vec<PageField>,
     ) {
-        let kind = kind_of(&field);
-        let siblings: Vec<(u64, FieldKind)> = siblings
-            .iter()
-            .filter_map(|each| kind_of(each).map(|kind| (each.field_ref, kind)))
-            .collect();
+        if !siblings.iter().any(|each| each.field_ref == field.field_ref) {
+            siblings.push(field.clone());
+        }
+        let section = fields::sections(&siblings)
+            .into_iter()
+            .find(|section| section.field(field.field_ref).is_some());
+        let kind = section
+            .as_ref()
+            .and_then(|section| section.field(field.field_ref))
+            .map(|found| found.kind);
+        let fills = section.map(|section| section.fields_to_fill()).unwrap_or_default();
         let focused = FocusedField {
             tab_id,
             field,
             kind,
-            siblings,
+            fills,
             anchor,
         };
         self.state
@@ -374,18 +368,11 @@ impl StubBackend {
     pub(super) fn pick_autofill_entry(&self, dropdown: &LoginDropdown, entry: LoginDropdownEntry) -> CommandResult {
         let (values, touched) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let focused = state.autofill_runtime.focused.clone();
-            let siblings = focused
+            let fills = state
+                .autofill_runtime
+                .focused
                 .as_ref()
-                .map(|f| {
-                    let mut all = f.siblings.clone();
-                    if let Some(kind) = f.kind
-                        && !all.iter().any(|(r, _)| *r == f.field.field_ref)
-                    {
-                        all.push((f.field.field_ref, kind));
-                    }
-                    all
-                })
+                .map(|focused| focused.fills.clone())
                 .unwrap_or_default();
             match &entry {
                 LoginDropdownEntry::History { value } => (
@@ -400,12 +387,11 @@ impl StubBackend {
                         return Ok(());
                     };
                     (
-                        siblings
+                        fills
                             .iter()
-                            .filter(|(_, kind)| !kind.is_card())
-                            .map(|(field_ref, kind)| FieldValue {
-                                field_ref: *field_ref,
-                                value: address.value_for(*kind),
+                            .map(|field| FieldValue {
+                                field_ref: field.field_ref,
+                                value: address.value_for(field.kind),
                             })
                             .collect(),
                         Some(guid.clone()),
@@ -416,12 +402,14 @@ impl StubBackend {
                         return Ok(());
                     };
                     (
-                        siblings
+                        fills
                             .iter()
-                            .filter(|(_, kind)| kind.is_card())
-                            .map(|(field_ref, kind)| FieldValue {
-                                field_ref: *field_ref,
-                                value: card.value_for(*kind),
+                            .map(|field| FieldValue {
+                                field_ref: field.field_ref,
+                                value: match field.part {
+                                    0 => card.value_for(field.kind),
+                                    part => card.number_part(part),
+                                },
                             })
                             .collect(),
                         Some(guid.clone()),
@@ -450,7 +438,7 @@ impl StubBackend {
     }
 
     /// A form was sent: remember what was typed, and offer to save an address or card in it.
-    pub(super) fn on_form_submitted(&self, tab_id: TabId, _origin: String, fields: Vec<PageField>) {
+    pub(super) fn on_form_submitted(&self, tab_id: TabId, _origin: String, form: Vec<PageField>) {
         let now = now_millis();
         let (history_on, addresses_on, cards_on) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -461,21 +449,38 @@ impl StubBackend {
             let form_history_allowed = s.history_mode != crate::privacy::HistoryMode::NeverRemember && s.form_history;
             (form_history_allowed, s.autofill_addresses, s.autofill_cards)
         };
-        let mut by_kind: BTreeMap<FieldKind, String> = BTreeMap::new();
-        for field in &fields {
-            if let Some(kind) = kind_of(field)
-                && !field.value.trim().is_empty()
-            {
-                by_kind.entry(kind).or_insert_with(|| field.value.clone());
+        let sections = fields::sections(&form);
+        // What was sent in the first address, or the first card.
+        let sent = |card: bool| {
+            let mut by_kind: BTreeMap<FieldKind, String> = BTreeMap::new();
+            let section = sections.iter().find(|section| section.card == card);
+            for found in section.into_iter().flat_map(|section| &section.fields) {
+                let value = form
+                    .iter()
+                    .find(|field| field.field_ref == found.field_ref)
+                    .map(|field| field.value.trim())
+                    .unwrap_or_default();
+                if value.is_empty() {
+                    continue;
+                }
+                let kept = by_kind.entry(found.kind).or_default();
+                if kept.is_empty() || found.part > 1 {
+                    kept.push_str(value);
+                }
             }
-        }
+            by_kind
+        };
         if history_on {
             let mut recorded = false;
             {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                for field in &fields {
-                    let is_card = kind_of(field).is_some_and(FieldKind::is_card);
-                    if !field.autocomplete_off
+                for field in &form {
+                    let is_card = fields::is_security_code(field)
+                        || sections
+                            .iter()
+                            .any(|section| section.card && section.field(field.field_ref).is_some());
+                    if !field.value.trim().is_empty()
+                        && !field.autocomplete_off
                         && !is_card
                         && field.input_type != "select"
                         && field.input_type != "number"
@@ -494,9 +499,9 @@ impl StubBackend {
                 self.notify_sync_local_change("forms");
             }
         }
-        let card = cards_on.then(|| CreditCard::from_fields(&by_kind)).flatten();
+        let card = cards_on.then(|| CreditCard::from_fields(&sent(true))).flatten();
         let address = (addresses_on && card.is_none())
-            .then(|| Address::from_fields(&by_kind))
+            .then(|| Address::from_fields(&sent(false)))
             .filter(|a| a.filled_fields() >= autofill::ADDRESS_MIN_FIELDS);
         let (capture, address, card) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -730,10 +735,11 @@ mod tests {
             field_ref,
             field_name: name.into(),
             autocomplete: autocomplete.into(),
-            hints: name.into(),
+            names: vec![name.into()],
             input_type: "text".into(),
             value: value.into(),
-            autocomplete_off: false,
+            visible: true,
+            ..PageField::default()
         }
     }
 

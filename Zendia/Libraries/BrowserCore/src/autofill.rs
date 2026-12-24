@@ -8,11 +8,14 @@
 //! address fields offers to save the address (`extensions.formautofill.addresses.capture.requiredFields` count), one
 //! with a valid card number offers to save the card (never its security code); a new record that only adds to a
 //! saved one updates it; a field of a known kind lists the saved records under it and fills the form's other fields
-//! with the one picked. Form history keeps what was typed in text fields, per field name, and lists matches as the
+//! with the one picked. `autofill/fields.rs` finds out which fields those are. Form history keeps what was typed in text fields, per field name, and lists matches as the
 //! user types; it skips passwords, `autocomplete=off` fields and anything that looks like a card number.
 //!
 //! Addresses are kept as JSON in the profile; card numbers are sealed with the password manager's key
 //! (`passwords.rs`), as Firefox seals them with its OS key store.
+
+mod field_rules;
+pub mod fields;
 
 use crate::passwords::{LoginsKey, write_private};
 use serde::{Deserialize, Serialize};
@@ -28,7 +31,8 @@ pub const FORM_HISTORY_MAX: usize = 5000;
 /// Entries unused this long go (`browser.formfill.expire_days`, 180).
 pub const FORM_HISTORY_EXPIRE_MILLIS: i64 = 180 * 24 * 60 * 60 * 1000;
 
-/// The kind of a form field, as its `autocomplete` token names it (HTML's autofill field names).
+/// The kind of a form field, as its `autocomplete` token names it (HTML's autofill field names), and the parts of a
+/// street address that only the rules find. A saved record has no value for the split phone numbers and house numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FieldKind {
@@ -41,13 +45,24 @@ pub enum FieldKind {
     AddressLine1,
     AddressLine2,
     AddressLine3,
+    HouseNumber,
+    HouseSuffix,
+    AddressLevel3,
     AddressLevel2,
     AddressLevel1,
     PostalCode,
     Country,
     Tel,
+    TelCountryCode,
+    TelAreaCode,
+    TelLocalPrefix,
+    TelLocalSuffix,
+    TelExtension,
     Email,
     CcName,
+    CcGivenName,
+    CcAdditionalName,
+    CcFamilyName,
     CcNumber,
     CcExp,
     CcExpMonth,
@@ -57,10 +72,9 @@ pub enum FieldKind {
 }
 
 impl FieldKind {
-    /// The kind for an `autocomplete` token (`shipping street-address` → `StreetAddress`).
-    pub fn from_autocomplete(value: &str) -> Option<Self> {
-        let token = value.split_whitespace().last()?.to_ascii_lowercase();
-        Some(match token.as_str() {
+    /// The kind for an `autocomplete` field name (`street-address` → `StreetAddress`).
+    pub fn from_token(name: &str) -> Option<Self> {
+        Some(match name {
             "name" => Self::Name,
             "given-name" => Self::GivenName,
             "additional-name" => Self::AdditionalName,
@@ -70,13 +84,23 @@ impl FieldKind {
             "address-line1" => Self::AddressLine1,
             "address-line2" => Self::AddressLine2,
             "address-line3" => Self::AddressLine3,
+            "address-level3" => Self::AddressLevel3,
             "address-level2" => Self::AddressLevel2,
             "address-level1" => Self::AddressLevel1,
             "postal-code" => Self::PostalCode,
             "country" | "country-name" => Self::Country,
             "tel" | "tel-national" => Self::Tel,
+            "tel-country-code" => Self::TelCountryCode,
+            "tel-area-code" => Self::TelAreaCode,
+            // `tel-local` is the number without its area code, which a saved number does not tell apart either.
+            "tel-local" | "tel-local-prefix" => Self::TelLocalPrefix,
+            "tel-local-suffix" => Self::TelLocalSuffix,
+            "tel-extension" => Self::TelExtension,
             "email" => Self::Email,
             "cc-name" => Self::CcName,
+            "cc-given-name" => Self::CcGivenName,
+            "cc-additional-name" => Self::CcAdditionalName,
+            "cc-family-name" => Self::CcFamilyName,
             "cc-number" => Self::CcNumber,
             "cc-exp" => Self::CcExp,
             "cc-exp-month" => Self::CcExpMonth,
@@ -87,77 +111,13 @@ impl FieldKind {
         })
     }
 
-    /// Guesses the kind from a field's name, id, label and placeholder, as Firefox's `FormAutofillHeuristics` does
-    /// when there is no `autocomplete`.
-    pub fn guess(hints: &str) -> Option<Self> {
-        let hints = hints.to_ascii_lowercase();
-        let has = |words: &[&str]| words.iter().any(|w| hints.contains(w));
-        Some(
-            if has(&[
-                "cc-number",
-                "cardnumber",
-                "card-number",
-                "card_number",
-                "ccnum",
-                "credit card number",
-                "card no",
-            ]) {
-                Self::CcNumber
-            } else if has(&["cvc", "cvv", "csc", "security code", "cc-csc"]) {
-                Self::CcCsc
-            } else if has(&["cc-name", "cardholder", "card holder", "name on card", "nameoncard"]) {
-                Self::CcName
-            } else if has(&["exp-month", "expmonth", "exp_month", "expiry month", "expiration month"]) {
-                Self::CcExpMonth
-            } else if has(&["exp-year", "expyear", "exp_year", "expiry year", "expiration year"]) {
-                Self::CcExpYear
-            } else if has(&["cc-exp", "expiry", "expiration", "exp-date", "expdate", "mm/yy"]) {
-                Self::CcExp
-            } else if has(&["e-mail", "email"]) {
-                Self::Email
-            } else if has(&["phone", "tel", "mobile"]) {
-                Self::Tel
-            } else if has(&["postal", "zip", "postcode"]) {
-                Self::PostalCode
-            } else if has(&["country"]) {
-                Self::Country
-            } else if has(&["province", "state", "region", "county"]) {
-                Self::AddressLevel1
-            } else if has(&["city", "town", "locality", "suburb"]) {
-                Self::AddressLevel2
-            } else if has(&[
-                "address2",
-                "address-2",
-                "address_2",
-                "addr2",
-                "line2",
-                "apartment",
-                "suite",
-                "apt",
-            ]) {
-                Self::AddressLine2
-            } else if has(&["address", "street", "addr1", "line1"]) {
-                Self::AddressLine1
-            } else if has(&["company", "organization", "organisation", "business"]) {
-                Self::Organization
-            } else if has(&["first-name", "firstname", "first_name", "given", "fname", "forename"]) {
-                Self::GivenName
-            } else if has(&["last-name", "lastname", "last_name", "family", "surname", "lname"]) {
-                Self::FamilyName
-            } else if has(&["middle"]) {
-                Self::AdditionalName
-            } else if has(&["full-name", "fullname", "full_name", "your name", "name"]) {
-                Self::Name
-            } else {
-                return None;
-            },
-        )
-    }
-
     pub const fn is_card(self) -> bool {
         matches!(
             self,
             Self::CcName
+                | Self::CcGivenName
+                | Self::CcAdditionalName
+                | Self::CcFamilyName
                 | Self::CcNumber
                 | Self::CcExp
                 | Self::CcExpMonth
@@ -165,6 +125,29 @@ impl FieldKind {
                 | Self::CcType
                 | Self::CcCsc
         )
+    }
+
+    pub const fn is_phone(self) -> bool {
+        matches!(
+            self,
+            Self::Tel
+                | Self::TelCountryCode
+                | Self::TelAreaCode
+                | Self::TelLocalPrefix
+                | Self::TelLocalSuffix
+                | Self::TelExtension
+        )
+    }
+}
+
+/// The first word of a full name, the last, or the ones between.
+fn name_part(name: &str, kind: FieldKind) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    match (kind, words.as_slice()) {
+        (FieldKind::GivenName | FieldKind::CcGivenName, [first, ..]) => first.to_string(),
+        (FieldKind::FamilyName | FieldKind::CcFamilyName, [.., last]) => last.to_string(),
+        (FieldKind::AdditionalName | FieldKind::CcAdditionalName, [_, middle @ .., _]) => middle.join(" "),
+        _ => String::new(),
     }
 }
 
@@ -205,20 +188,10 @@ impl Address {
 
     /// The value for a field of `kind`, with names split and street lines picked.
     pub fn value_for(&self, kind: FieldKind) -> String {
-        let mut names = self.name.split_whitespace();
         let lines: Vec<&str> = self.street_address.lines().collect();
         match kind {
             FieldKind::Name => self.name.clone(),
-            FieldKind::GivenName => names.next().unwrap_or_default().to_string(),
-            FieldKind::FamilyName => self.name.split_whitespace().last().unwrap_or_default().to_string(),
-            FieldKind::AdditionalName => {
-                let parts: Vec<&str> = self.name.split_whitespace().collect();
-                if parts.len() > 2 {
-                    parts[1..parts.len() - 1].join(" ")
-                } else {
-                    String::new()
-                }
-            }
+            FieldKind::GivenName | FieldKind::FamilyName | FieldKind::AdditionalName => name_part(&self.name, kind),
             FieldKind::Organization => self.organization.clone(),
             FieldKind::StreetAddress => self.street_address.clone(),
             FieldKind::AddressLine1 => lines.first().copied().unwrap_or_default().to_string(),
@@ -253,8 +226,14 @@ impl Address {
         let street = if fields.contains_key(&FieldKind::StreetAddress) {
             get(FieldKind::StreetAddress)
         } else {
-            [
+            // "Hauptstraße" and "12" in fields of their own are one line.
+            let line1 = [
                 get(FieldKind::AddressLine1),
+                get(FieldKind::HouseNumber),
+                get(FieldKind::HouseSuffix),
+            ];
+            [
+                line1.join(" ").trim().to_string(),
                 get(FieldKind::AddressLine2),
                 get(FieldKind::AddressLine3),
             ]
@@ -361,9 +340,23 @@ impl CreditCard {
         format!("•••• {last}")
     }
 
+    /// A quarter of the number, for forms that split it over four fields; `part` counts from 1.
+    pub fn number_part(&self, part: u8) -> String {
+        let digits = self.number.chars().filter(char::is_ascii_digit);
+        let digits = digits.skip(usize::from(part.saturating_sub(1)) * 4);
+        if part < 4 {
+            digits.take(4).collect()
+        } else {
+            digits.collect()
+        }
+    }
+
     pub fn value_for(&self, kind: FieldKind) -> String {
         match kind {
             FieldKind::CcName => self.name.clone(),
+            FieldKind::CcGivenName | FieldKind::CcAdditionalName | FieldKind::CcFamilyName => {
+                name_part(&self.name, kind)
+            }
             FieldKind::CcNumber => self.number.clone(),
             FieldKind::CcExpMonth if self.exp_month > 0 => format!("{:02}", self.exp_month),
             FieldKind::CcExpYear if self.exp_year > 0 => self.exp_year.to_string(),
@@ -402,10 +395,17 @@ impl CreditCard {
             year = if y < 100 { 2000 + y } else { y };
         }
         Some(Self {
-            name: fields
-                .get(&FieldKind::CcName)
-                .map(|n| n.trim().to_string())
-                .unwrap_or_default(),
+            name: [
+                FieldKind::CcName,
+                FieldKind::CcGivenName,
+                FieldKind::CcAdditionalName,
+                FieldKind::CcFamilyName,
+            ]
+            .iter()
+            .filter_map(|kind| fields.get(kind))
+            .map(|name| name.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
             number,
             exp_month: if (1..=12).contains(&month) { month } else { 0 },
             exp_year: year,
@@ -801,20 +801,6 @@ mod tests {
 
     fn fields(pairs: &[(FieldKind, &str)]) -> BTreeMap<FieldKind, String> {
         pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
-    }
-
-    #[test]
-    fn field_kinds_come_from_autocomplete_or_names() {
-        assert_eq!(
-            FieldKind::from_autocomplete("shipping postal-code"),
-            Some(FieldKind::PostalCode)
-        );
-        assert_eq!(FieldKind::from_autocomplete("off"), None);
-        assert_eq!(FieldKind::guess("billing_zip Zip code"), Some(FieldKind::PostalCode));
-        assert_eq!(FieldKind::guess("cardnumber"), Some(FieldKind::CcNumber));
-        assert_eq!(FieldKind::guess("first_name"), Some(FieldKind::GivenName));
-        assert_eq!(FieldKind::guess("email address"), Some(FieldKind::Email));
-        assert_eq!(FieldKind::guess("q"), None);
     }
 
     #[test]

@@ -1293,9 +1293,20 @@ pub struct PageField {
     pub field_name: String,
     #[serde(default)]
     pub autocomplete: String,
-    /// The name, id, placeholder, aria-label and label text, for guessing its kind.
+    /// Its id, name and placeholder, for guessing its kind.
     #[serde(default)]
-    pub hints: String,
+    pub names: Vec<String>,
+    /// The texts of its labels and its aria-label, or the text before it when it has no label.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The `autocomplete` name a list's options speak for (`cc-exp-month` for the numbers 1 to 12), if any.
+    #[serde(default)]
+    pub select_kind: String,
+    /// Its `maxlength`, if set.
+    #[serde(default)]
+    pub max_length: Option<u32>,
+    #[serde(default)]
+    pub visible: bool,
     #[serde(default)]
     pub input_type: String,
     #[serde(default)]

@@ -924,6 +924,10 @@ Rules for building them, so they stay one system:
 > field; the generator with `passwordrules`; the manager in Library → Passwords (with CSV import and export, breach
 > alerts); addresses, cards and form history (`autofill.rs`, on by default with a switch in Settings → Passwords and
 > Autofill). Open: the HTTP login prompt, which needs the engine.
+> Which fields are an address or a card is decided as in Firefox 160 (2026-12-24, `autofill/fields.rs` and
+> `autofill/field_rules.rs`, both MPL-2.0): a guessed address needs three different kinds of fields in one form, so a
+> search box never lists addresses. Not ported: Fathom (a stricter rule for card numbers stands in for it), the ML model
+> and passports.
 
 **Must-have (user, 2026-12-06):** people need these every day, so they come first in the
 [suggested order](#suggested-order).
