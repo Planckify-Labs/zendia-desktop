@@ -480,7 +480,7 @@ impl Component for SiteDataPanelCard {
         let ext_grid_inner = rect()
             .width(Size::fill())
             .direction(Direction::Horizontal)
-            .content(Content::wrap())
+            .content(Content::wrap_spacing(EXT_TILE_GAP))
             .spacing(EXT_TILE_GAP)
             .children(ext_tiles)
             .child(SiteAddExtensionTile {
