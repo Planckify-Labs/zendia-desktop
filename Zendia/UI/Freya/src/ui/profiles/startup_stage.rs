@@ -45,7 +45,7 @@ const ROW_GAP: f32 = 4.0;
 const GAP: f32 = 16.0;
 
 /// The glass over the disc and all that is in it: Freya draws what is deeper inside later.
-const OVER_DISC: i16 = 32;
+pub(super) const OVER_DISC: i16 = 32;
 /// How far the pointer moves before it chooses, px. The window may open under a pointer that rests.
 const MOVED: f64 = 3.0;
 
@@ -271,6 +271,31 @@ impl Component for StartupStage {
     }
 }
 
+/// The logo's bowl in the middle of a box, its rim `rim` px under the top, in the colour `glass`.
+pub(super) fn bowl_picture(glass: Color, rim: f32, scale: f32, tinted: f32) -> Fill {
+    Fill::Callback(RenderCallback::new(move |ctx| {
+        let (width, height, scale_factor) = (ctx.size.width, ctx.size.height, ctx.scale_factor);
+        let RenderTarget::Background { canvas, .. } = &mut ctx.target else {
+            return;
+        };
+        let visual = Visual::of(canvas, width, height, scale_factor);
+        let count = visual.enter(canvas);
+        let bowl = Bowl {
+            x: width / 2.0,
+            y: rim,
+            scale,
+            axis: [0.0, 1.0],
+            rounded: 0.0,
+            life: 1.0,
+            tint: [glass.r(), glass.g(), glass.b()].map(f32::from),
+            tinted,
+            over_desktop: true,
+        };
+        bowl.paint(canvas, (width, height), scale_factor as f32);
+        canvas.restore_to_count(count);
+    }))
+}
+
 /// The chosen profile's disc over the bowl, or in it. Pressing either opens it.
 #[derive(Clone, PartialEq)]
 struct Logo {
@@ -293,27 +318,7 @@ impl Component for Logo {
             None => detail_color(&theme),
         });
         let sunk = self.sunk;
-        let bowl = RenderCallback::new(move |ctx| {
-            let (width, height, scale_factor) = (ctx.size.width, ctx.size.height, ctx.scale_factor);
-            let RenderTarget::Background { canvas, .. } = &mut ctx.target else {
-                return;
-            };
-            let visual = Visual::of(canvas, width, height, scale_factor);
-            let count = visual.enter(canvas);
-            let bowl = Bowl {
-                x: width / 2.0,
-                y: RIM,
-                scale: SCALE,
-                axis: [0.0, 1.0],
-                rounded: 0.0,
-                life: 1.0,
-                tint: [glass.r(), glass.g(), glass.b()].map(f32::from),
-                tinted: 0.34 + 0.12 * sunk,
-                over_desktop: true,
-            };
-            bowl.paint(canvas, (width, height), scale_factor as f32);
-            canvas.restore_to_count(count);
-        });
+        let bowl = bowl_picture(glass, RIM, SCALE, 0.34 + 0.12 * sunk);
 
         let face = match &self.profile {
             Some(profile) => ProfileMark::of(profile).size(DISC_SIZE).into_element(),
@@ -371,7 +376,7 @@ impl Component for Logo {
                     .height(Size::px(LOGO_HEIGHT + UNDER_LOGO))
                     .interactive(Interactive::No)
                     .layer(Layer::Relative(OVER_DISC))
-                    .background(Fill::Callback(bowl)),
+                    .background(bowl),
             )
             .child(
                 rect()

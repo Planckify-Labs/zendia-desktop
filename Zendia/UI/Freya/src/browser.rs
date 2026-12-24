@@ -2604,6 +2604,13 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     } else {
         // No tab is shown: it looks like an empty tab, whether or not the list has tabs waiting to be loaded.
         let glass = crate::ui::chrome::page_shows_window_glass("");
+        let (is_first, is_home) = {
+            let model = core.model().read();
+            (
+                crate::ui::profiles::shows_first_tab(&model, None),
+                crate::ui::profiles::shows_home_tab(&model, None),
+            )
+        };
         rect()
             .width(Size::fill())
             .height(Size::fill())
@@ -2612,10 +2619,8 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             } else {
                 theme.color(ThemeRole::Surface)
             })
-            .maybe_child(
-                crate::ui::profiles::shows_first_tab(&core.model().read(), None)
-                    .then_some(crate::ui::profiles::FirstTabSurface),
-            )
+            .maybe_child(is_first.then_some(crate::ui::profiles::FirstTabSurface))
+            .maybe_child((is_home && !is_first).then_some(crate::ui::profiles::HomeTabSurface { in_front: true }))
             .into_element()
     };
 

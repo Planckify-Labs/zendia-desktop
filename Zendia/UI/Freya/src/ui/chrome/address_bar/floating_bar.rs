@@ -8,7 +8,8 @@
 //! component and backed by `BrowserCore`'s result providers and command registry.
 
 use crate::ui::chrome::address_bar::state::{
-    AddressBarMode, compute_floating_bar_geometry, step_highlight, use_address_bar_state,
+    AddressBarMode, FLOATING_BAR_ROW, compute_floating_bar_geometry, floating_bar_over_field, step_highlight,
+    use_address_bar_state,
 };
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::{CoreView, use_core};
@@ -167,8 +168,17 @@ impl Component for FloatingAddressBarOverlay {
         let root_size = *Platform::get().current_window().root_size.read();
         let window_w = root_size.width.max(480.0);
         let window_h = root_size.height.max(360.0);
-        let (bar_width, base_top) = compute_floating_bar_geometry(window_w, window_h);
-        let left = ((window_w - bar_width) * 0.5).max(16.0);
+        let over_field = (*state.home_field.read()).map(floating_bar_over_field);
+        let place = over_field.unwrap_or_else(|| {
+            let (bar_width, base_top) = compute_floating_bar_geometry(window_w, window_h);
+            (bar_width, ((window_w - bar_width) * 0.5).max(16.0), base_top.max(24.0))
+        });
+        // It goes away where it was, along with the field it opened over while that is there.
+        let mut last_place = use_state(|| (place, over_field.is_some()));
+        if is_open || (last_place.peek().1 && over_field.is_some()) {
+            last_place.set_if_modified((place, over_field.is_some()));
+        }
+        let (bar_width, left, top) = last_place.peek().0;
 
         let _ = theme;
         let on_close = {
@@ -207,27 +217,36 @@ impl Component for FloatingAddressBarOverlay {
             && matches!(mode, AddressBarMode::Normal { new_tab: false })
             && !state.query.peek().trim().is_empty();
 
-        PopupPresence::anchored(is_open, (left, base_top.max(24.0)))
+        PopupPresence::anchored(is_open, (left, top))
             .open_seq(open_seq)
             .on_escape(move |_| on_close_esc())
             .on_backdrop_mouse_down(move |_| on_close_backdrop())
             .child(
-                FloatingAddressBarCard::new(state.query, state.highlighted, mode)
-                    .filter(state.filter)
-                    .width(bar_width)
-                    .input_a11y_id(state.input_a11y_id)
-                    .auto_focus(is_open)
-                    .fetch_suggestions(is_open)
-                    .select_all_on_open(select_all_on_open)
-                    .select_all_seq(open_seq)
-                    .on_enter_actions(move |_| {
-                        actions_core.invoke_or_log(Command::SearchSuggestionsClear);
-                        state.enter_actions_mode();
+                rect()
+                    .on_sized(move |e: Event<SizedEventData>| {
+                        if *state.open.peek() {
+                            let mut bar_height = state.bar_height;
+                            bar_height.set_if_modified(e.area.height());
+                        }
                     })
-                    .on_exit_actions(move |_| state.exit_actions_mode())
-                    .on_submit_close(move |_| on_submit_close())
-                    .on_close(move |_| on_close_card())
-                    .key(open_seq),
+                    .child(
+                        FloatingAddressBarCard::new(state.query, state.highlighted, mode)
+                            .filter(state.filter)
+                            .width(bar_width)
+                            .input_a11y_id(state.input_a11y_id)
+                            .auto_focus(is_open)
+                            .fetch_suggestions(is_open)
+                            .select_all_on_open(select_all_on_open)
+                            .select_all_seq(open_seq)
+                            .on_enter_actions(move |_| {
+                                actions_core.invoke_or_log(Command::SearchSuggestionsClear);
+                                state.enter_actions_mode();
+                            })
+                            .on_exit_actions(move |_| state.exit_actions_mode())
+                            .on_submit_close(move |_| on_submit_close())
+                            .on_close(move |_| on_close_card())
+                            .key(open_seq),
+                    ),
             )
     }
 }
@@ -803,7 +822,7 @@ impl Component for FloatingAddressBarCard {
 
         let input_row = rect()
             .width(Size::fill())
-            .height(Size::px(62.0))
+            .height(Size::px(FLOATING_BAR_ROW))
             .padding(Gaps::new(0.0, 16.0, 0.0, 16.0))
             .spacing(10.0)
             .direction(Direction::Horizontal)

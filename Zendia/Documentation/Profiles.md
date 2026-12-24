@@ -15,6 +15,7 @@ choice of a search engine comes along by itself.
 | Settings → General | Ask at startup, and which profile is the default, once there are two |
 | Before the first window | "Pick a profile", or "Open bakery.example in" for a link, if Zendia is to ask |
 | A new profile's first tab | Its mark and name, the address field, what can be copied, and the tour |
+| Every other empty tab | Its mark in the logo's bowl, a greeting and the address field, also with a single profile |
 
 - **One step to make one.** A name and Enter, or one press on a suggestion. The avatar and the colour come with the name
   (`profiles/look.rs`); the mark opens the choice of both. Without a name it is "Profile 2". A name that is taken opens
@@ -50,6 +51,30 @@ choice of a search engine comes along by itself.
   is behind "Show me around".
 - **Deleting** asks first, closes the profile's window and removes its folder. In a folder somebody chose with
   `--profile-path`, only what a browser put there is removed. A profile can't delete itself, and the last one stays.
+
+## The empty tab
+
+`ui/profiles/home_tab.rs`: the avatar in the bowl of Zendia's logo, "Good morning", and one search field. Nothing else is on
+it on purpose: open tabs, pinned sites and history are in the sidebar and in the address bar already, and people open a
+browser to browse. It never asks for anything, a name least of all.
+
+- **The bowl** is the logo's (`bowl_picture`, which the picker before the first window has too), in the profile's colour.
+  The avatar sinks into it when the tab opens, no deeper than its face stays clear of the glass.
+
+- **All of it is in the middle** of the page, up and down too. The results of the address bar count as part of it: as they
+  open, everything glides up until it is in the middle with them. When they get fewer it waits until they have stayed so
+  for a moment, or the bar would move under every letter. Where there's no room for all the results, the bar opens where it
+  always does; the field goes away for it all the same, and the rest stays as it is.
+- **The avatar looks at the pointer**, and down at the address bar while somebody types. It blinks when the tab opens and
+  when it is pressed, and otherwise holds still. One that sleeps or wears sunglasses, a symbol or a letter doesn't look
+  round, and nothing does with reduced motion.
+- **The field is a button**, of the same glass as the sidebar's address field. The address bar opens in its place
+  (`floating_bar_over_field`), whichever way it's opened, so there is one search with one set of results. Where they'd have
+  no room, or another pane of a split is in front, it opens where it always does.
+- **Pressing the avatar** lifts it out of the bowl and opens the choice of it and of the colour. Escape, or a press
+  beside it, closes that.
+- **It shows** without a tab and on `about:newtab`. Private windows and a new profile's first tab have their own, and
+  `about:blank` stays bare, as sites open those.
 
 ## Which profile a start opens
 
@@ -95,6 +120,6 @@ hides it, and "Keep my colour" changes the setting there (`ui/vim/colour_warning
 
 ## Trying it
 
-- `cargo run --bin zendia-gallery -- --section profiles`. Its profiles are real ones in a temporary folder.
+- `cargo run --bin zendia-gallery -- --section profiles`, with `--state home-tab` for the empty tab. Its profiles are real ones in a temporary folder.
 - `ZENDIA_PROFILES_CONFIG_DIR` and `ZENDIA_PROFILES_DATA_DIR` move the list and the profiles. Set both, or a throwaway
   `HOME` with `XDG_CONFIG_HOME` and `XDG_DATA_HOME`: installed copies of Zendia share the usual ones.

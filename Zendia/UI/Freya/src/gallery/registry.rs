@@ -2462,6 +2462,16 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
                 description: "The first tab with little room.",
             },
             GalleryStateSpec {
+                id: "home-tab",
+                label: "Empty Tab",
+                description: "The avatar, the greeting and the search field of an empty tab.",
+            },
+            GalleryStateSpec {
+                id: "home-tab-small",
+                label: "Empty Tab, Small",
+                description: "The empty tab with little room.",
+            },
+            GalleryStateSpec {
                 id: "profiles-marks",
                 label: "Marks",
                 description: "Every symbol on every colour, and the sizes a mark has.",

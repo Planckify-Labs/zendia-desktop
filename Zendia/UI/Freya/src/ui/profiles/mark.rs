@@ -59,9 +59,30 @@ fn avatar_pixel(width: f32) -> f32 {
         .unwrap_or(wanted)
 }
 
+/// How far the eyes go to look aside, in pixels of the avatar. Less than half of one, so they stay in the face.
+const EYES_REACH: f32 = 0.44;
+
+/// Where an avatar's eyes look and how far they are shut.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gaze {
+    /// Right and down, each from -1 to 1.
+    pub towards: (f32, f32),
+    pub shut: f32,
+}
+
 /// A pixel avatar in the middle of a disc `size` wide.
-fn avatar_picture(avatar: Avatar, colour: ProfileColour, size: f32) -> impl IntoElement {
-    let pixels = avatar.pixels();
+fn avatar_picture(avatar: Avatar, colour: ProfileColour, size: f32, gaze: Gaze) -> impl IntoElement {
+    let mut pixels = avatar.pixels();
+    let eyes = if gaze == Gaze::default() {
+        Vec::new()
+    } else {
+        avatar.open_eyes()
+    };
+    for eye in &eyes {
+        for row in &mut pixels[eye.y..eye.y + eye.height] {
+            row[eye.x] = Some(AvatarTone::Light);
+        }
+    }
     // Not all characters fill every row, and each is centred by what it shows.
     let rows = pixels.iter().filter(|row| row.iter().any(Option::is_some)).count();
     let first_row = pixels
@@ -109,6 +130,23 @@ fn avatar_picture(avatar: Avatar, colour: ProfileColour, size: f32) -> impl Into
                 canvas.draw_rect(square, &paint);
             }
         }
+        paint.set_color(MARK_INK);
+        // The screen's own pixels, as the rest of the face has them.
+        let aside = |towards: f32| (towards.clamp(-1.0, 1.0) * EYES_REACH * pixel).round();
+        for eye in &eyes {
+            let tall = eye.height as f32 * pixel;
+            let open = (tall * (1.0 - gaze.shut.clamp(0.0, 1.0)))
+                .round()
+                .max((pixel * 0.25).ceil());
+            let square = SkRect::from_xywh(
+                (left + eye.x as f32 * pixel + aside(gaze.towards.0)) / scale,
+                (top + (eye.y - first_row) as f32 * pixel + aside(gaze.towards.1) + ((tall - open) / 2.0).round())
+                    / scale,
+                pixel / scale,
+                open / scale,
+            );
+            canvas.draw_rect(square, &paint);
+        }
     });
     rect()
         .width(Size::px(size))
@@ -125,6 +163,7 @@ pub struct ProfileMark {
     size: f32,
     busy: bool,
     lands: bool,
+    gaze: Gaze,
     key: DiffKey,
 }
 
@@ -142,6 +181,7 @@ impl ProfileMark {
             size: 42.0,
             busy: false,
             lands: false,
+            gaze: Gaze::default(),
             key: DiffKey::None,
         }
     }
@@ -177,6 +217,12 @@ impl ProfileMark {
     /// It springs into its place when it first shows.
     pub fn lands(mut self) -> Self {
         self.lands = true;
+        self
+    }
+
+    /// Where its eyes look, if it has some.
+    pub fn gaze(mut self, gaze: Gaze) -> Self {
+        self.gaze = gaze;
         self
     }
 
@@ -234,7 +280,7 @@ impl Component for ProfileMark {
         let glyph: Element = match symbol {
             Some(ProfileSymbol::Avatar(avatar)) => {
                 let colour = self.look.unwrap_or_default().colour;
-                avatar_picture(avatar, colour, self.size).into_element()
+                avatar_picture(avatar, colour, self.size, self.gaze).into_element()
             }
             None => Icon::new("account").size(self.icon_size()).color(ink).into_element(),
             Some(symbol) => match symbol.icon() {

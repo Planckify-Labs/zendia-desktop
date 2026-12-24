@@ -774,7 +774,7 @@ impl Component for PageSurface {
             .unwrap_or((0.0, 0.0));
 
         // An empty tab draws nothing: the window's glass shows through it (`page_shows_window_glass`).
-        let (see_through, show_private_empty, show_first_tab) = match self.target {
+        let (see_through, show_private_empty, show_first_tab, home_tab) = match self.target {
             SurfaceTarget::Tab(tab_id) => {
                 let model = core.model().read();
                 let is_empty = model
@@ -785,9 +785,13 @@ impl Component for PageSurface {
                     && model
                         .tab(tab_id)
                         .is_some_and(|tab| crate::ui::chrome::is_empty_page(&tab.url));
-                (is_empty, is_empty && is_private, is_first)
+                let home_tab = (!is_first && crate::ui::profiles::shows_home_tab(&model, Some(tab_id)))
+                    .then_some(crate::ui::profiles::HomeTabSurface {
+                        in_front: model.active_tab == Some(tab_id),
+                    });
+                (is_empty, is_empty && is_private, is_first, home_tab)
             }
-            SurfaceTarget::View(_) => (false, false, false),
+            SurfaceTarget::View(_) => (false, false, false, None),
         };
         let background = if see_through {
             Color::TRANSPARENT
@@ -910,6 +914,7 @@ impl Component for PageSurface {
             .on_key_up(on_key_up)
             .maybe_child(show_private_empty.then_some(crate::ui::chrome::PrivateWindowEmptySurface))
             .maybe_child(show_first_tab.then_some(crate::ui::profiles::FirstTabSurface))
+            .maybe_child(home_tab)
             // Labels are kept under the tab's id (a panel's page: its view's id, as its dialogs are), never the view's:
             // a tab's view id is a different number once tabs come back from a session, and its labels would not show.
             .child(crate::ui::vim::page_hints::PageHintsOverlay::new(dialog_tab, viewport))

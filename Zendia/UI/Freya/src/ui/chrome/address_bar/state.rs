@@ -46,6 +46,10 @@ pub struct AddressBarViewState {
     pub highlighted: State<Option<usize>>,
     pub open_seq: State<u64>,
     pub input_a11y_id: AccessibilityId,
+    /// Where the search field of the empty tab in front is, while there is one with room for the bar. It opens there.
+    pub home_field: State<Option<AnchorRect>>,
+    /// How tall the open floating bar is with its results, for the empty tab to stay in the middle with it.
+    pub bar_height: State<f32>,
     /// Last unsubmitted query typed during a new-tab floating bar session, with close timestamp.
     pub last_new_tab_query: State<Option<(String, Instant)>>,
     pub site_panel_open: State<bool>,
@@ -221,6 +225,8 @@ impl AddressBarViewState {
         let mut filter_state = self.filter;
         filter_state.set_if_modified(AddressBarFilter::All);
         highlighted.set(None);
+        let mut bar_height = self.bar_height;
+        bar_height.set_if_modified(FLOATING_BAR_ROW);
         self.input_a11y_id.request_unfocus();
     }
 
@@ -234,6 +240,8 @@ impl AddressBarViewState {
         let mut highlighted = self.highlighted;
         open.set_if_modified(false);
         highlighted.set(None);
+        let mut bar_height = self.bar_height;
+        bar_height.set_if_modified(FLOATING_BAR_ROW);
         self.input_a11y_id.request_unfocus();
     }
 
@@ -349,6 +357,8 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
     let highlighted = use_state(|| None::<usize>);
     let open_seq = use_state(|| 0u64);
     let input_a11y_id = use_hook(AccessibilityId::new_unique);
+    let home_field = use_state(|| None::<AnchorRect>);
+    let bar_height = use_state(|| FLOATING_BAR_ROW);
     let last_new_tab_query = use_state(|| None::<(String, Instant)>);
     let site_panel_open = use_state(|| false);
     let bookmark_panel = use_state(|| None);
@@ -407,6 +417,8 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
         highlighted,
         open_seq,
         input_a11y_id,
+        home_field,
+        bar_height,
         last_new_tab_query,
         site_panel_open,
         site_panel_anchor,
@@ -462,9 +474,30 @@ pub fn compute_floating_bar_geometry(window_width: f32, window_height: f32) -> (
     (width, top)
 }
 
+/// The height of the floating bar's first row.
+pub const FLOATING_BAR_ROW: f32 = 62.0;
+/// The most the floating bar's results take under that row, with the line over them.
+pub const FLOATING_BAR_RESULTS: f32 = 341.0;
+
+/// How wide the floating bar is and where it starts when it opens in the place of the empty tab's search `field`.
+pub fn floating_bar_over_field(field: AnchorRect) -> (f32, f32, f32) {
+    (field.width, field.x, field.y + (field.height - FLOATING_BAR_ROW) / 2.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_opens_over_the_empty_tabs_field() {
+        let field = AnchorRect {
+            x: 300.0,
+            y: 420.0,
+            width: 580.0,
+            height: 56.0,
+        };
+        assert_eq!(floating_bar_over_field(field), (580.0, 300.0, 417.0));
+    }
 
     #[test]
     fn steps_highlight_with_wrap_around() {

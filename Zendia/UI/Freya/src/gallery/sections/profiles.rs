@@ -12,8 +12,8 @@ use crate::gallery::sections::{demo_card, glass_backdrop, state_caption};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
 use crate::ui::profiles::{
-    FirstTab, PANEL_WIDTH, ProfileMark, ProfilesPage, ProfilesPanel, StartupPickerView, ask_browser, page_subject,
-    panel_in_room,
+    FirstTab, HomeTab, PANEL_WIDTH, ProfileMark, ProfilesPage, ProfilesPanel, StartupPickerView, ask_browser,
+    page_subject, panel_in_room,
 };
 use freya::prelude::*;
 use std::sync::Arc;
@@ -186,6 +186,39 @@ impl Component for FirstTabSample {
     }
 }
 
+/// An empty tab `room` wide and tall.
+#[derive(Clone, PartialEq)]
+struct HomeTabSample {
+    profile: usize,
+    hour: i64,
+    room: (f32, f32),
+}
+
+impl Component for HomeTabSample {
+    fn render(&self) -> impl IntoElement {
+        let core = use_core();
+        let profile = core.model().read().profile_manager.profiles.get(self.profile).cloned();
+        rect()
+            // The backdrop has 16 px of its own on each side.
+            .width(Size::px(self.room.0 + 32.0))
+            .height(Size::px(self.room.1 + 32.0))
+            .child(glass_backdrop(
+                rect()
+                    .width(Size::px(self.room.0))
+                    .height(Size::px(self.room.1))
+                    .child(
+                        surface_glass(20.0).child(
+                            rect()
+                                .width(Size::px(self.room.0))
+                                .height(Size::px(self.room.1))
+                                .child(HomeTab::new(profile, self.room, ask_browser(&core), |_| {}).hour(self.hour)),
+                        ),
+                    )
+                    .into_element(),
+            ))
+    }
+}
+
 fn beside(samples: Vec<Element>) -> Element {
     rect()
         .width(Size::fill())
@@ -286,6 +319,33 @@ impl Component for ProfilesSection {
                 beside(vec![
                     FirstTabSample { room: 430.0 }.into_element(),
                     FirstTabSample { room: 300.0 }.into_element(),
+                ]),
+            ),
+            "home-tab" => demo_card(
+                "Empty tab",
+                "The avatar's eyes follow the pointer. Pressing it opens the choice of it and the colour.",
+                HomeTabSample {
+                    profile: 1,
+                    hour: 9,
+                    room: (980.0, 760.0),
+                },
+            ),
+            "home-tab-small" => demo_card(
+                "Empty tab, small",
+                "In a split, and with little height.",
+                beside(vec![
+                    HomeTabSample {
+                        profile: 0,
+                        hour: 20,
+                        room: (420.0, 620.0),
+                    }
+                    .into_element(),
+                    HomeTabSample {
+                        profile: 2,
+                        hour: 14,
+                        room: (480.0, 240.0),
+                    }
+                    .into_element(),
                 ]),
             ),
             "profiles-marks" => demo_card(

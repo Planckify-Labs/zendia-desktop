@@ -73,6 +73,14 @@ const FACES: [(&str, &str); 6] = [
     ("blushing", ", blushing"),
 ];
 
+/// An open eye of an avatar: its column, its upper row, and how many pixels it is tall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvatarEye {
+    pub x: usize,
+    pub y: usize,
+    pub height: usize,
+}
+
 /// A pixel avatar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Avatar {
@@ -152,6 +160,19 @@ impl Avatar {
         format!("{}{}", self.drawing().label, FACES[self.face as usize].1)
     }
 
+    /// The eyes that can look somewhere: none of one that sleeps or wears sunglasses.
+    pub fn open_eyes(self) -> Vec<AvatarEye> {
+        let (y, left) = self.drawing().eyes;
+        let right = AVATAR_SIDE - 1 - left;
+        let eye = |x, height| AvatarEye { x, y, height };
+        match FACES[self.face as usize].0 {
+            "cool" | "asleep" => Vec::new(),
+            "winking" => vec![eye(left, 2)],
+            "wide-eyed" => vec![eye(left, 2), eye(right, 2)],
+            _ => vec![eye(left, 1), eye(right, 1)],
+        }
+    }
+
     pub fn pixels(self) -> AvatarPixels {
         use AvatarTone::{Ink, Light, Shade};
         let drawing = self.drawing();
@@ -228,6 +249,20 @@ mod tests {
         for (index, avatar) in all().enumerate() {
             assert!(!drawn[..index].contains(&drawn[index]), "{}", avatar.name());
         }
+    }
+
+    #[test]
+    fn open_eyes_are_where_they_are_drawn() {
+        for avatar in all() {
+            let pixels = avatar.pixels();
+            for eye in avatar.open_eyes() {
+                for y in eye.y..eye.y + eye.height {
+                    assert_eq!(pixels[y][eye.x], Some(AvatarTone::Ink), "{}", avatar.name());
+                }
+            }
+        }
+        assert!(Avatar::parse("cat-asleep").unwrap().open_eyes().is_empty());
+        assert_eq!(Avatar::parse("cat-winking").unwrap().open_eyes().len(), 1);
     }
 
     #[test]

@@ -13,6 +13,7 @@
 mod arrival;
 mod edit;
 mod first_tab;
+mod home_tab;
 mod look_picker;
 mod mark;
 mod naming;
@@ -23,8 +24,9 @@ mod startup_stage;
 pub use arrival::ProfileArrival;
 pub use edit::EditCard;
 pub use first_tab::{FirstTab, FirstTabSurface, shows_first_tab};
+pub use home_tab::{HomeTab, HomeTabSurface, shows_home_tab};
 pub use look_picker::{LookPart, LookPicker};
-pub use mark::ProfileMark;
+pub use mark::{Gaze, ProfileMark};
 pub use naming::{MarkButton, NamingCard};
 pub use panel::{DefaultProfileTiles, PANEL_WIDTH, ProfilesPage, ProfilesPanel, panel_height};
 pub use startup::{StartupPicker, StartupPickerView, link_words, run_startup_profile_picker};
