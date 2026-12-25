@@ -224,12 +224,15 @@ def check_windows_package(bin_dir: Path, *, arch: str) -> None:
     )
 
 
-def _folder_patterns(folder: Path) -> list[re.Pattern[bytes]]:
+def _folder_patterns(folder: Path) -> list[bytes]:
     """Matches `folder` as programs hold it: in bytes or UTF-16, with either separator."""
     parts = folder.parts[1:]
     narrow = rb"".join(rb"[/\\]+" + re.escape(part.encode()) for part in parts)
     wide = rb"".join(rb"(?:[/\\]\x00)+" + re.escape(part.encode("utf-16-le")) for part in parts)
-    return [re.compile(narrow), re.compile(wide)]
+    return [narrow, wide]
+
+
+_BLANK_NON_SEP = re.compile(rb"[^/\\\x00]")
 
 
 def remove_build_paths(files: Iterable[Path], folders: Iterable[Path]) -> None:
@@ -242,16 +245,19 @@ def remove_build_paths(files: Iterable[Path], folders: Iterable[Path]) -> None:
     # NB: The longest first, as the source folder is usually inside the home folder.
     folders = sorted(folders, key=lambda folder: len(folder.parts), reverse=True)
     # NB: A folder as short as `/root` would also match web addresses and the like, and it names nobody.
-    patterns = [pattern for folder in folders if len(folder.parts) > 2 for pattern in _folder_patterns(folder)]
+    raw_patterns = [raw for folder in folders if len(folder.parts) > 2 for raw in _folder_patterns(folder)]
+    if not raw_patterns:
+        return
+    combined = re.compile(b"|".join(raw_patterns))
     left: list[str] = []
     for path in files:
         before = path.read_bytes()
-        after = before
-        for pattern in patterns:
-            after = pattern.sub(lambda found: re.sub(rb"[^/\\\x00]", b"_", found[0]), after)
+        if combined.search(before) is None:
+            continue
+        after = combined.sub(lambda found: _BLANK_NON_SEP.sub(b"_", found[0]), before)
         if after != before:
             path.write_bytes(after)
-        if any(pattern.search(path.read_bytes()) for pattern in patterns):
+        if combined.search(after) is not None:
             left.append(path.name)
     if left:
         raise NotPortable(f"{_names(left)} still name folders of the computer that built them.")

@@ -334,7 +334,15 @@ impl Component for SidebarFrame {
             explorer_targets_list,
             is_private_window,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(
+                SliceMask::TABS
+                    | SliceMask::SPACES
+                    | SliceMask::LAYOUT
+                    | SliceMask::SETTINGS
+                    | SliceMask::VIM
+                    | SliceMask::OVERLAYS,
+            );
             let active_space_id = model.active_space;
             let active_space = model.active_space().cloned();
             let essentials = model.essential_tabs().into_iter().cloned().collect::<Vec<_>>();
@@ -351,7 +359,11 @@ impl Component for SidebarFrame {
                 .then(|| model.focus.cursor.clone())
                 .flatten();
             let pinned_col = active_space_id.is_some_and(|sid| model.collapsed_pinned_spaces.contains(&sid));
-            let ex_targets = zendia_browser_core::focus::explorer_targets(&model);
+            let ex_targets = if model.vim_mode_enabled {
+                zendia_browser_core::focus::explorer_targets(&model)
+            } else {
+                Vec::new()
+            };
             (
                 model.layout.clone(),
                 model.settings.clone(),
@@ -1110,7 +1122,8 @@ impl Component for SidebarFrame {
             .then_some(swipe.target_space_id)
             .flatten()
             .and_then(|tid| {
-                let model = core.model().read();
+                let model =
+                    core.read_slices(crate::ui::core_view::SliceMask::TABS | crate::ui::core_view::SliceMask::SPACES);
                 let sp = model.space(tid)?.clone();
                 let p_tabs: Vec<_> = model.pinned_tabs_in_space(tid).into_iter().cloned().collect();
                 let n_tabs: Vec<_> = model.normal_tabs_in_space(tid).into_iter().cloned().collect();
@@ -1430,7 +1443,7 @@ impl Component for SidebarFrame {
         };
 
         // EXP-06 & EXP-15: Report measured visible row capacity and visible target slice to BrowserCore (O(N) lookup).
-        {
+        if !explorer_targets_list.is_empty() {
             let visible_rows = ((viewport_h / row_step).floor() as usize).max(1);
             let target_y_map: HashMap<&FocusTarget, f32> = scroll_target_ys.iter().map(|(t, y)| (t, *y)).collect();
             let mut first_vis = None;
@@ -2212,11 +2225,15 @@ impl Component for SidebarPinnedExtensionTile {
             ContributionSource::Extension { extension_id } => Some(extension_id.clone()),
             _ => None,
         };
-        let (ext_info, paused, tb_bg_override, tb_border, hint_badge) = {
-            let model = core.model().read();
+        let (ext_info, off_here, paused, tb_bg_override, tb_border, hint_badge) = {
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::EXTENSIONS | SliceMask::PANELS | SliceMask::VIM | SliceMask::TABS);
             let info = ext_id
                 .as_ref()
                 .and_then(|id| model.extension(&ExtensionId::new(id.clone())).cloned());
+            let off_here = info
+                .as_ref()
+                .and_then(|ext| crate::ui::extensions::sites::off_here(&model, ext));
             let is_paused = !matches!(
                 service_status_in(&model.services, ServiceId::ExtensionServer),
                 ServiceStatus::Running
@@ -2225,6 +2242,7 @@ impl Component for SidebarPinnedExtensionTile {
             let base_border = crate::ui::kit::focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new());
             (
                 info,
+                off_here,
                 is_paused,
                 crate::ui::vim::toolbar_focus::is_toolbar_cursor(&model, self.item.id.as_str()),
                 crate::ui::vim::toolbar_focus::apply_toolbar_cursor_border(
@@ -2313,9 +2331,6 @@ impl Component for SidebarPinnedExtensionTile {
             None
         };
 
-        let off_here = ext_info
-            .as_ref()
-            .and_then(|ext| crate::ui::extensions::sites::off_here(&core.model().read(), ext));
         let tooltip = off_here
             .as_ref()
             .map(|site| format!("{} is off on {site}", self.item.title))

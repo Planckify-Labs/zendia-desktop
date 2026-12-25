@@ -143,7 +143,10 @@ impl Component for OverflowMenuRow {
         let sidebar_state = try_use_sidebar_state();
         let feedback = use_interactive_feedback(true);
         let feedback_liquid = use_liquid_press(true);
-        let sidebar_side = core.model().read().layout.sidebar_side;
+        let sidebar_side = core
+            .read_slices(crate::ui::core_view::SliceMask::LAYOUT)
+            .layout
+            .sidebar_side;
         let icon = sided_icon(&self.item, sidebar_side);
         let item = self.item.clone();
         let mut menu_open = self.menu_open;
@@ -272,6 +275,15 @@ impl Component for ToolbarItemView {
                 .circular(self.floating_bar)
                 .into_element();
         }
+        if self.item.kind == ToolbarItemKind::UrlBar {
+            return LocationBar {
+                location: self.location,
+                location_a11y_id: self.location_a11y_id,
+                compact_sidebar: self.compact_urlbar,
+                floating: self.floating_bar,
+            }
+            .into_element();
+        }
         let core = use_core();
         let theme = use_theme();
         let palette = ChromePalette::for_theme(&theme);
@@ -318,18 +330,29 @@ impl Component for ToolbarItemView {
             0.0
         };
 
-        let profile = is_profile_mark(&self.item)
-            .then(|| core.model().read().profile_manager.active().cloned())
-            .flatten();
+        let is_profile_item = is_profile_mark(&self.item);
         let is_chat_button = self.item.id.as_str() == "zendia.chat";
         let is_agents_button = self.item.id.as_str() == "zendia.agents";
         let is_webchat_button = self.item.id.as_str() == "zendia.webchat";
+        let is_nav_command = matches!(
+            self.item.command.as_str(),
+            "navigation.back" | "navigation.forward" | "navigation.reload"
+        );
+        let is_compact_toggle = self.item.command == "layout.toggle_compact_mode";
+        let extension_source_id = match &self.item.source {
+            ContributionSource::Extension { extension_id } => Some(extension_id.clone()),
+            _ => None,
+        };
         let agent_open = dock_state.is_some_and(|ds| ds.is_agent_open());
         let agents_open = dock_state.is_some_and(|ds| ds.is_agents_open());
         let webchat_open = dock_state.is_some_and(|ds| ds.is_webchat_open());
         let static_snapshot = dock_state.is_some_and(|ds| *ds.freeze_motion.read());
 
+        let footer_target = FocusTarget::SidebarFooter(self.item.id.clone());
+        let toolbar_target = FocusTarget::ToolbarItem(self.item.id.clone());
+
         let (
+            profile,
             active_tab_id,
             can_back,
             can_forward,
@@ -339,15 +362,53 @@ impl Component for ToolbarItemView {
             webchat_status_dot,
             dynamic_tooltip,
             extension_paused,
+            ext_info,
+            off_here,
+            agents_badge,
+            focus_border,
+            explorer_footer_focused,
+            key_pointed,
+            toolbar_cursor_here,
+            footer_hint_badge,
         ) = {
-            let model = core.model().read();
-            let active = model.active_tab();
-            let is_extension_item = matches!(self.item.source, ContributionSource::Extension { .. });
-            let ext_paused = is_extension_item
+            use crate::ui::core_view::SliceMask;
+            let mut mask = SliceMask::VIM;
+            if is_profile_item {
+                mask |= SliceMask::PROFILES;
+            }
+            if is_chat_button || is_agents_button {
+                mask |= SliceMask::PANELS | SliceMask::TABS;
+            }
+            if is_webchat_button {
+                mask |= SliceMask::PANELS;
+            }
+            if is_nav_command {
+                mask |= SliceMask::TABS;
+            }
+            if is_compact_toggle {
+                mask |= SliceMask::LAYOUT;
+            }
+            if extension_source_id.is_some() {
+                mask |= SliceMask::EXTENSIONS | SliceMask::PANELS | SliceMask::TABS;
+            }
+            let model = core.read_slices(mask);
+            let profile = is_profile_item
+                .then(|| model.profile_manager.active().cloned())
+                .flatten();
+            let active = (is_nav_command || is_chat_button).then(|| model.active_tab()).flatten();
+            let ext_paused = extension_source_id.is_some()
                 && !matches!(
                     service_status_in(&model.services, ServiceId::ExtensionServer),
                     ServiceStatus::Running
                 );
+            let ext_info = extension_source_id.as_ref().and_then(|id| {
+                model
+                    .extension(&zendia_browser_core::modules::ExtensionId::new(id.clone()))
+                    .cloned()
+            });
+            let off_here = ext_info
+                .as_ref()
+                .and_then(|ext| crate::ui::extensions::sites::off_here(&model, ext));
 
             // TB-01: Scope Chat status dot strictly to the active tab's conversation while closed.
             let (chat_dot, chat_tip) = if is_chat_button {
@@ -386,9 +447,12 @@ impl Component for ToolbarItemView {
                 (None, None)
             };
 
-            // TB-02: Dynamic Agents tooltip.
+            // TB-02: Dynamic Agents tooltip & badge.
             let agents_tip =
                 is_agents_button.then(|| zendia_browser_core::agent::agents_button_tooltip(&model, agents_open));
+            let agents_badge = is_agents_button
+                .then(|| zendia_browser_core::agent::agents_button_badge_for_state(&model, agents_open))
+                .flatten();
 
             // TB-03: Site-colored Web chat status dot & dynamic tooltip while closed.
             let (wc_dot, wc_tip) = if is_webchat_button {
@@ -430,26 +494,60 @@ impl Component for ToolbarItemView {
             };
 
             let profile_tip = profile.as_ref().map(|profile| format!("Profile: {}", profile.name));
+            let base = if focus() == Focus::Keyboard {
+                Border::new()
+                    .width(1.5)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(theme.color(ThemeRole::FocusRing))
+            } else {
+                Border::new().width(0.0).fill(Color::TRANSPARENT)
+            };
+            let tb_border = apply_toolbar_cursor_border(base, &model, self.item.id.as_str(), &theme);
+            let is_ex_foot = is_explorer_active(&model) && model.focus.is_cursor(&footer_target);
+            let final_border = if is_ex_foot {
+                Border::new()
+                    .width(2.0)
+                    .alignment(BorderAlignment::Inner)
+                    .fill(theme.color(ThemeRole::ModeExplorer))
+            } else {
+                tb_border
+            };
+            let hint = hint_badge_for_corner(&model, &toolbar_target, &theme)
+                .or_else(|| hint_badge_for_corner(&model, &footer_target, &theme));
+            let tb_cursor = is_toolbar_cursor(&model, self.item.id.as_str());
+            let key_pointed = is_ex_foot || tb_cursor;
+            let sidebar_side = if is_compact_toggle {
+                model.layout.sidebar_side
+            } else {
+                SidebarSide::Left
+            };
 
             (
+                profile,
                 active.map(|tab| tab.id),
                 active.is_some_and(|tab| tab.can_navigate_back),
                 active.is_some_and(|tab| tab.can_navigate_forward),
                 active.is_some_and(|tab| tab.is_loading),
-                model.layout.sidebar_side,
+                sidebar_side,
                 chat_dot,
                 wc_dot,
                 chat_tip.or(agents_tip).or(wc_tip).or(profile_tip),
                 ext_paused,
+                ext_info,
+                off_here,
+                agents_badge,
+                final_border,
+                is_ex_foot,
+                key_pointed,
+                tb_cursor,
+                hint,
             )
         };
 
         // The agent is at work (the chat button's dot says so): the agent icon's activity loop plays.
         let agent_working = chat_status_dot.as_ref().is_some_and(|(_, running)| *running);
 
-        let effective_enabled = if self.item.kind == ToolbarItemKind::UrlBar {
-            false
-        } else if extension_paused {
+        let effective_enabled = if extension_paused {
             true
         } else if !self.item.enabled {
             false
@@ -464,16 +562,6 @@ impl Component for ToolbarItemView {
 
         let feedback = use_interactive_feedback(effective_enabled);
         let feedback_liquid = use_liquid_press(effective_enabled);
-
-        if self.item.kind == ToolbarItemKind::UrlBar {
-            return LocationBar {
-                location: self.location,
-                location_a11y_id: self.location_a11y_id,
-                compact_sidebar: self.compact_urlbar,
-                floating: self.floating_bar,
-            }
-            .into_element();
-        }
 
         let effective_icon = match self.item.command.as_str() {
             // Reload becomes stop while the page loads, and morphs between them (IconGuide.md, section 6).
@@ -518,43 +606,6 @@ impl Component for ToolbarItemView {
             }
         };
 
-        let footer_target = FocusTarget::SidebarFooter(self.item.id.clone());
-        let toolbar_target = FocusTarget::ToolbarItem(self.item.id.clone());
-        let (focus_border, explorer_footer_focused, key_pointed, footer_hint_badge) = {
-            let base = if focus() == Focus::Keyboard {
-                Border::new()
-                    .width(1.5)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::FocusRing))
-            } else {
-                Border::new().width(0.0).fill(Color::TRANSPARENT)
-            };
-            let model = core.model().read();
-            let tb_border = apply_toolbar_cursor_border(base, &model, self.item.id.as_str(), &theme);
-            let is_ex_foot = is_explorer_active(&model) && model.focus.is_cursor(&footer_target);
-            let final_border = if is_ex_foot {
-                Border::new()
-                    .width(2.0)
-                    .alignment(BorderAlignment::Inner)
-                    .fill(theme.color(ThemeRole::ModeExplorer))
-            } else {
-                tb_border
-            };
-            let hint = hint_badge_for_corner(&model, &toolbar_target, &theme)
-                .or_else(|| hint_badge_for_corner(&model, &footer_target, &theme));
-            let key_pointed = is_ex_foot || is_toolbar_cursor(&model, self.item.id.as_str());
-            (final_border, is_ex_foot, key_pointed, hint)
-        };
-
-        let off_here = match &self.item.source {
-            ContributionSource::Extension { extension_id } => {
-                let model = core.model().read();
-                model
-                    .extension(&zendia_browser_core::modules::ExtensionId::new(extension_id.clone()))
-                    .and_then(|ext| crate::ui::extensions::sites::off_here(&model, ext))
-            }
-            _ => None,
-        };
         let a11y_label = dynamic_tooltip
             .or_else(|| {
                 off_here
@@ -583,7 +634,11 @@ impl Component for ToolbarItemView {
                 (palette.surface_pill, palette.surface_pill_hover)
             };
             let base_bg = feedback.background(rest_bg, hover_bg, active_press_fill);
-            let bg = apply_toolbar_cursor_bg(base_bg, &core.model().read(), self.item.id.as_str(), &theme);
+            let bg = if toolbar_cursor_here {
+                theme.rgba(ThemeRole::ModeToolbar).with_alpha(0.30).to_color()
+            } else {
+                base_bg
+            };
             let pill_h = if self.tight {
                 24.0
             } else if self.floating_bar {
@@ -721,7 +776,11 @@ impl Component for ToolbarItemView {
                 (Color::TRANSPARENT, palette.surface_pill)
             };
             let base = feedback.background(rest, hover, active_press_fill);
-            apply_toolbar_cursor_bg(base, &core.model().read(), self.item.id.as_str(), &theme)
+            if toolbar_cursor_here {
+                theme.rgba(ThemeRole::ModeToolbar).with_alpha(0.30).to_color()
+            } else {
+                base
+            }
         };
 
         let icon_role = if extension_paused {
@@ -737,7 +796,7 @@ impl Component for ToolbarItemView {
         };
 
         let effective_badge = if is_agents_button {
-            zendia_browser_core::agent::agents_button_badge_for_state(&core.model().read(), agents_open)
+            agents_badge
         } else if extension_paused {
             Some(ToolbarBadge {
                 text: "II".to_string(),
@@ -747,14 +806,6 @@ impl Component for ToolbarItemView {
             self.item.badge.clone()
         };
 
-        let ext_info = match &self.item.source {
-            ContributionSource::Extension { extension_id } => core
-                .model()
-                .read()
-                .extension(&zendia_browser_core::modules::ExtensionId::new(extension_id.clone()))
-                .cloned(),
-            _ => None,
-        };
         let is_extension_item = ext_info.is_some();
 
         let badge: Option<Element> = effective_badge.map(|badge| {
@@ -1008,7 +1059,15 @@ impl Component for LocationBar {
             active_permission_prompt,
             active_sharing,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(
+                SliceMask::TABS
+                    | SliceMask::PAGE
+                    | SliceMask::VIM
+                    | SliceMask::OVERLAYS
+                    | SliceMask::MEDIA
+                    | SliceMask::SETTINGS,
+            );
             let active_tab_ref = model.active_tab();
             let url = active_tab_ref
                 .map(|tab| tab.url.clone())
@@ -1198,14 +1257,18 @@ impl Component for LocationBar {
         // The key of a page's password prompt (or the card of its address or card prompt): it opens the prompt
         // again after it was folded away, and the Picture-in-Picture toggle shown while a video plays on this tab.
         let passkey_prompt = {
-            let model = core.model().read();
+            let model =
+                core.read_slices(crate::ui::core_view::SliceMask::OVERLAYS | crate::ui::core_view::SliceMask::TABS);
             model
                 .active_tab
                 .and_then(|tab| model.passkey_prompts.get(&tab))
                 .map(|prompt| (prompt.open, prompt.is_message()))
         };
         let (password_prompt_open, autofill_prompt, show_pip_btn, pip_active, active_tab_id, tr_enabled, tab_tr) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(
+                SliceMask::TABS | SliceMask::OVERLAYS | SliceMask::MEDIA | SliceMask::SETTINGS | SliceMask::PAGE,
+            );
             let tab = model.active_tab;
             let active_in_pip = model
                 .pip
@@ -1915,7 +1978,7 @@ impl Component for WindowControls {
         let theme = use_theme();
         // The theme's warning, success and danger levels, as fills (`fill_roles`).
         let [minimize_level, maximize_level, close_level] = crate::ui::theme::fill_roles(
-            &core.model().read().theme,
+            &core.read_slices(crate::ui::core_view::SliceMask::THEME).theme,
             theme.scheme,
             [ThemeRole::Warning, ThemeRole::Success, ThemeRole::Danger],
         );
@@ -2001,7 +2064,7 @@ impl Component for WindowControlButton {
         let on_press = self.on_press.clone();
         let item_id = self.item_id;
         let (bg, focus_border, hint_badge) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             let target = FocusTarget::ToolbarItem(zendia_browser_core::contributions::ContributionId::new(item_id));
             (
                 apply_toolbar_cursor_bg(Color::TRANSPARENT, &model, item_id, &theme),
@@ -2088,7 +2151,7 @@ impl Component for TopToolbar {
         let core = use_core();
         let mut bar_width = use_state(|| 1200.0f32);
         let (layout, is_private_window) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::LAYOUT);
             (model.layout.clone(), model.is_private_window())
         };
         let show_controls = show_window_controls_in_top_bar(&layout);
@@ -2261,7 +2324,7 @@ impl Component for FloatingTopBar {
         let core = use_core();
         let mut bar_width = use_state(|| 1200.0f32);
         let (layout, is_private_window) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::LAYOUT);
             (model.layout.clone(), model.is_private_window())
         };
         let show_controls = show_window_controls_in_top_bar(&layout);

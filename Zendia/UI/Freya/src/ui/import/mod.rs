@@ -35,12 +35,26 @@ impl Component for ImportDialogOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let mut ever_opened = use_state(|| false);
         let (state, focused) = {
-            let model = core.model().read();
-            (model.import_dialog.clone(), model.focused_window())
+            use crate::ui::core_view::SliceMask;
+            let settings_model = core.read_slices(SliceMask::SETTINGS);
+            if !settings_model.import_dialog.open {
+                (settings_model.import_dialog.clone(), None)
+            } else {
+                drop(settings_model);
+                let model = core.read_slices(SliceMask::SETTINGS | SliceMask::LAYOUT);
+                (model.import_dialog.clone(), model.focused_window())
+            }
         };
         // App-level dialog: shown in the focused browser window only (every window mounts this overlay).
         let is_open = state.open && core.window_id().is_none_or(|window| focused == Some(window));
+        if is_open && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
         let scrim_bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(0, 0, 0, 0.36).to_color(),
@@ -52,6 +66,7 @@ impl Component for ImportDialogOverlay {
         let running = matches!(state.phase, ImportJobPhase::Running { .. });
 
         PopupPresence::centered(is_open)
+            .animate_on_mount(true)
             .backdrop_color(scrim_bg)
             .on_escape(move |_| {
                 if !running {
@@ -67,6 +82,7 @@ impl Component for ImportDialogOverlay {
                 state,
                 key: DiffKey::from(&"import-dialog-card"),
             })
+            .into_element()
     }
 }
 
@@ -79,12 +95,26 @@ impl Component for DefaultBrowserPromptOverlay {
         let core = use_core();
         let theme = use_theme();
         let dont_ask_again = use_state(|| false);
+        let mut ever_opened = use_state(|| false);
         let (state, focused) = {
-            let model = core.model().read();
-            (model.default_browser.clone(), model.focused_window())
+            use crate::ui::core_view::SliceMask;
+            let settings_model = core.read_slices(SliceMask::SETTINGS);
+            if !settings_model.default_browser.prompt_visible {
+                (settings_model.default_browser.clone(), None)
+            } else {
+                drop(settings_model);
+                let model = core.read_slices(SliceMask::SETTINGS | SliceMask::LAYOUT);
+                (model.default_browser.clone(), model.focused_window())
+            }
         };
         // App-level prompt: shown in the focused browser window only (every window mounts this overlay).
         let is_open = state.prompt_visible && core.window_id().is_none_or(|window| focused == Some(window));
+        if is_open && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
         let scrim_bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(0, 0, 0, 0.34).to_color(),
@@ -95,6 +125,7 @@ impl Component for DefaultBrowserPromptOverlay {
         let scrim_core = core.clone();
 
         PopupPresence::centered(is_open)
+            .animate_on_mount(true)
             .backdrop_color(scrim_bg)
             .on_escape(move |_| {
                 esc_core.invoke_or_log(Command::DefaultBrowserDismissPrompt {
@@ -111,6 +142,7 @@ impl Component for DefaultBrowserPromptOverlay {
                 dont_ask_again: Some(dont_ask_again),
                 key: DiffKey::from(&"default-browser-prompt-card"),
             })
+            .into_element()
     }
 }
 

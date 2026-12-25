@@ -92,12 +92,21 @@ impl Component for AboutDialogOverlay {
     fn render(&self) -> impl IntoElement {
         let menu_state = use_menu_state();
         let is_open = *menu_state.about_open.read();
+        let mut ever_opened = use_state(|| is_open);
+        if is_open && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
         PopupPresence::centered(is_open)
+            .animate_on_mount(true)
             .backdrop_color(Color::from_argb(110, 0, 0, 0))
             .on_escape(move |_| menu_state.close_about())
             .on_backdrop_mouse_down(move |_| menu_state.close_about())
             .child(AboutDialogCard::new().on_close(move |_| menu_state.close_about()))
+            .into_element()
     }
 }
 
@@ -182,7 +191,7 @@ impl Component for AboutDialogCard {
         let link_a11y_5 = use_a11y();
 
         let (update_status, current_version_override, manual_download_url) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::SETTINGS);
             let status = self
                 .update_status_override
                 .clone()

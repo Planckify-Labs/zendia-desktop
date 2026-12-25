@@ -109,14 +109,13 @@ impl Component for RegionPickerOverlay {
         let region_state = try_use_region_picker_state();
         let page_ctx = try_consume_context::<PageSurfaceContext>();
 
-        let zoom_level = core.model().read().zoom_level;
-
         let Some(state) = region_state else {
             return rect().into_element();
         };
         if !*state.active.read() {
             return rect().into_element();
         }
+        let zoom_level = core.read_slices(crate::ui::core_view::SliceMask::PAGE).zoom_level;
 
         let target_tab = *state.tab_id.read();
         let on_capture = {

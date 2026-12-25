@@ -66,19 +66,26 @@ impl Component for PageDialogLayer {
         let theme = use_theme();
         let reduce_motion = use_glass_appearance().reduce_motion;
         let (dialog, http_auth, web_share, favicon, active, zoom) = {
-            let model = core.model().read();
-            let dialog = model.page_dialogs.get(&self.tab_id).cloned();
-            let http_auth = model.http_auth_prompts.get(&self.tab_id).cloned();
-            let web_share = model.web_share_prompts.get(&self.tab_id).cloned();
-            let tab = model.tab(self.tab_id);
-            (
-                dialog,
-                http_auth,
-                web_share,
-                tab.map(|tab| (tab.favicon_image.clone(), tab.favicon.clone())),
-                model.effective_keyed_tab() == Some(self.tab_id) || model.active_tab == Some(self.tab_id),
-                model.zoom_for_tab(self.tab_id),
-            )
+            use crate::ui::core_view::SliceMask;
+            let overlay_model = core.read_slices(SliceMask::OVERLAYS);
+            let dialog = overlay_model.page_dialogs.get(&self.tab_id).cloned();
+            let http_auth = overlay_model.http_auth_prompts.get(&self.tab_id).cloned();
+            let web_share = overlay_model.web_share_prompts.get(&self.tab_id).cloned();
+            if dialog.is_none() && http_auth.is_none() && web_share.is_none() {
+                (None, None, None, None, false, 1.0)
+            } else {
+                drop(overlay_model);
+                let model = core.read_slices(SliceMask::OVERLAYS | SliceMask::TABS | SliceMask::PAGE | SliceMask::VIM);
+                let tab = model.tab(self.tab_id);
+                (
+                    dialog,
+                    http_auth,
+                    web_share,
+                    tab.map(|tab| (tab.favicon_image.clone(), tab.favicon.clone())),
+                    model.effective_keyed_tab() == Some(self.tab_id) || model.active_tab == Some(self.tab_id),
+                    model.zoom_for_tab(self.tab_id),
+                )
+            }
         };
         let modal = dialog.clone().filter(|dialog| dialog.kind.is_modal());
         let picker = dialog.filter(|dialog| !dialog.kind.is_modal());

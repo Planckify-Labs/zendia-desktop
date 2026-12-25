@@ -239,7 +239,8 @@ impl Component for PageLoadBar {
         let theme = use_theme();
         let reduce_motion = use_glass_appearance().reduce_motion;
         let (load, host, driven_accent) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::PAGE | SliceMask::TABS | SliceMask::PANELS);
             let load = model.page_loads.get(&self.tab_id).copied();
             let host = model.tab(self.tab_id).map(|tab| host_of(&tab.url)).unwrap_or_default();
             let driven = model.driving_tabs.contains_key(&self.tab_id);

@@ -168,7 +168,11 @@ impl Component for FloatingRename {
             return rect().position(Position::new_absolute()).into_element();
         };
 
-        let anchor = rename_anchor(state, &core.model().read(), target);
+        let anchor = rename_anchor(
+            state,
+            &core.read_slices(crate::ui::core_view::SliceMask::TABS | crate::ui::core_view::SliceMask::SPACES),
+            target,
+        );
         let window = *Platform::get().current_window().root_size.read();
         let (win_w, win_h) = (window.width.max(400.0), window.height.max(300.0));
         let right = anchor.x + anchor.width + BOX_GAP;

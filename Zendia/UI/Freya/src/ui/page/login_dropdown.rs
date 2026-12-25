@@ -169,11 +169,16 @@ impl Component for LoginDropdownLayer {
         let mut last_open_key = use_state(|| None::<(TabId, u64)>);
 
         let (current, zoom) = {
-            let model = core.model().read();
-            (
-                model.login_dropdown.clone().filter(|d| d.tab_id == self.tab_id),
-                model.zoom_for_tab(self.tab_id),
-            )
+            use crate::ui::core_view::SliceMask;
+            let overlay_model = core.read_slices(SliceMask::OVERLAYS);
+            let current = overlay_model.login_dropdown.clone().filter(|d| d.tab_id == self.tab_id);
+            if current.is_none() {
+                (None, 1.0)
+            } else {
+                drop(overlay_model);
+                let zoom = core.read_slices(SliceMask::PAGE).zoom_for_tab(self.tab_id);
+                (current, zoom)
+            }
         };
         let shown = crate::ui::kit::use_last_some(&current);
         let Some(dropdown) = shown else {

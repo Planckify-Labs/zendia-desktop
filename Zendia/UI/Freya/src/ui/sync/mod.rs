@@ -354,7 +354,8 @@ impl Component for AccountToolbarButton {
         let (sync_state, service_stopped) = core
             .as_ref()
             .map(|c| {
-                let m = c.model().read();
+                use crate::ui::core_view::SliceMask;
+                let m = c.read_slices(SliceMask::SETTINGS | SliceMask::PANELS);
                 let stopped = m
                     .services
                     .iter()
@@ -1811,10 +1812,15 @@ impl Component for SyncOverlayLayer {
         }
         let scrim_strength = dialog_scrim.value().clamp(0.0, 1.0);
 
+        if !popover_mounted && shown_dialog.is_none() && scrim_strength <= 0.01 {
+            return rect().into_element();
+        }
+
         let (sync_state, service_stopped, active_tab_url, active_tab_title) = core
             .as_ref()
             .map(|c| {
-                let m = c.model().read();
+                use crate::ui::core_view::SliceMask;
+                let m = c.read_slices(SliceMask::SETTINGS | SliceMask::PANELS | SliceMask::TABS);
                 let stopped = m
                     .services
                     .iter()
@@ -1829,10 +1835,6 @@ impl Component for SyncOverlayLayer {
                 (m.sync.clone(), stopped, url, title)
             })
             .unwrap_or_default();
-
-        if !popover_mounted && shown_dialog.is_none() && scrim_strength <= 0.01 {
-            return rect().into_element();
-        }
 
         let (vw, vh) = *viewport.read();
 

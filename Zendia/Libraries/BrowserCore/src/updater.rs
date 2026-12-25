@@ -241,7 +241,10 @@ pub fn windows_update_args(pid: u32, executable: &Path, args: &[String]) -> Vec<
 /// Removes what an earlier update downloaded into `dir`, 190 MB a file. Nothing reads it again: what is ready to
 /// install is only known until the browser ends, and a download starts from the beginning.
 pub fn remove_old_downloads(dir: &Path) {
-    let _ = fs::remove_dir_all(dir.join("updates"));
+    let updates = dir.join("updates");
+    if updates.exists() {
+        let _ = fs::remove_dir_all(updates);
+    }
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
         if name

@@ -282,7 +282,8 @@ impl Component for PageArea {
             sidebar_side,
             dom_fullscreen_tab,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::TABS | SliceMask::SPACES | SliceMask::LAYOUT);
             let dom_fullscreen_tab = model.fullscreen.dom_fullscreen_tab;
             if let Some(fs_tab) = dom_fullscreen_tab {
                 let (fs_url, fs_view_id) = model
@@ -805,7 +806,7 @@ impl Component for PageArea {
         // The carried pane follows the pointer as a dragged sidebar tab does, saying what releasing will do.
         let carried_pane = (*rearrange_over.read()).and_then(|((pointer_x, pointer_y), page_drop)| {
             let tab_id = (*rearrange_drag.read())?;
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
             let tab = model.tab(tab_id)?;
             Some(DragGhostOverlay {
                 drag: SidebarDragState {
@@ -865,7 +866,10 @@ impl Component for PageArea {
             .map(|h| *h.0.read())
             .unwrap_or(false);
         let media_button = {
-            let now = core.model().read().media_hover.clone();
+            let now = core
+                .read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+                .media_hover
+                .clone();
             if now.is_some() && *last_media.peek() != now {
                 last_media.set(now.clone());
             }
@@ -880,7 +884,7 @@ impl Component for PageArea {
                 let pane = panes.iter().find(|pane| pane.tab_id == h.tab_id)?;
                 let (x, y, w, ph) = pane_pixels(pane.rect, size, in_split);
                 let (lookup, feedback) = {
-                    let m = core.model().read();
+                    let m = core.read_slices(crate::ui::core_view::SliceMask::DOWNLOADS);
                     (m.media_lookup.clone(), m.media_feedback.clone())
                 };
                 Some(
@@ -904,7 +908,10 @@ impl Component for PageArea {
             })
         };
         let pip_toggle = {
-            let now = core.model().read().pip_hover_toggle.clone();
+            let now = core
+                .read_slices(crate::ui::core_view::SliceMask::MEDIA)
+                .pip_hover_toggle
+                .clone();
             if now.is_some() && *last_pip_hover.peek() != now {
                 last_pip_hover.set(now.clone());
             }
@@ -1201,7 +1208,8 @@ impl Component for SplitPaneView {
             pane_agent_driving,
             pane_agent_accent,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::TABS | SliceMask::PAGE | SliceMask::PANELS);
             let (title, url, favicon, favicon_image) = model
                 .tab(tab_id)
                 .map(|tab| {
@@ -1488,7 +1496,7 @@ impl Component for SplitPaneTopHandle {
         let mut hover_gen = use_state(|| 0u64);
 
         // `1.2 s` pane-chip flash after keyboard split mutations outside Window mode (`WIN-11`).
-        let model_flash = core.model().read().chip_flash;
+        let model_flash = core.read_slices(crate::ui::core_view::SliceMask::TABS).chip_flash;
         if let Some((flashed_tab, seq)) = model_flash
             && seq != *last_flash_seq.peek()
         {

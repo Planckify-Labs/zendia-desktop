@@ -32,10 +32,14 @@ impl Component for SharingPopoverOverlay {
         let state = use_address_bar_state();
         let mut open_seq = use_state(|| 0u64);
         let mut was_open = use_state(|| false);
+        let mut ever_opened = use_state(|| false);
+        let mut card_height = use_state(|| None::<f32>);
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         let is_open = *state.sharing_popover_open.read();
         let active_info: Option<(TabId, String, TabSharingState)> = if is_open {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::PAGE | SliceMask::TABS);
             model.active_tab.and_then(|tab_id| {
                 let sharing = model.tab_sharing.get(&tab_id)?.clone();
                 if !sharing.is_any_in_use() {
@@ -58,9 +62,15 @@ impl Component for SharingPopoverOverlay {
         if *was_open.peek() != visible {
             was_open.set(visible);
             if visible {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
             }
+        }
+        if !visible && !*ever_opened.peek() {
+            return rect().into_element();
         }
 
         let sharing_anchor = *state.sharing_anchor.read();
@@ -72,10 +82,8 @@ impl Component for SharingPopoverOverlay {
         };
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
-        let mut card_height = use_state(|| None::<f32>);
         let height = card_height.read().unwrap_or(210.0);
         let origin = compute_site_panel_origin(anchor, (POPOVER_WIDTH, height), window_size);
-        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         let close = move || {
             let mut open = state.sharing_popover_open;
@@ -103,6 +111,7 @@ impl Component for SharingPopoverOverlay {
             origin,
             (POPOVER_WIDTH, height),
         )
+        .animate_on_mount(true)
         .on_escape(move |_| close_escape())
         .on_dismiss(move |_| close())
         .content(
@@ -110,6 +119,7 @@ impl Component for SharingPopoverOverlay {
                 .animate_on_mount(true)
                 .maybe_child(card),
         )
+        .into_element()
     }
 }
 

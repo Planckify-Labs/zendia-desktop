@@ -37,10 +37,21 @@ impl Component for ToolbarCustomizerLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let (open, groups) = {
-            let model = core.model().read();
+        let mut ever_opened = use_state(|| false);
+        let open = core
+            .read_slices(crate::ui::core_view::SliceMask::LAYOUT)
+            .toolbar_customizer_open;
+        if open && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if !open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
+        let groups = {
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::LAYOUT | SliceMask::EXTENSIONS);
             let items = model.customized_toolbar_items();
-            let groups: Vec<(&'static str, Vec<ToolbarItem>)> = AREAS
+            AREAS
                 .iter()
                 .filter_map(|(area, name)| {
                     let mut in_area: Vec<ToolbarItem> = items
@@ -51,8 +62,7 @@ impl Component for ToolbarCustomizerLayer {
                     in_area.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
                     (!in_area.is_empty()).then_some((*name, in_area))
                 })
-                .collect();
-            (model.toolbar_customizer_open, groups)
+                .collect::<Vec<(&'static str, Vec<ToolbarItem>)>>()
         };
         let root_size = *Platform::get().current_window().root_size.read();
         let max_list_height = (root_size.height - 220.0).max(240.0);
@@ -140,6 +150,7 @@ impl Component for ToolbarCustomizerLayer {
 
         let (core_reset, core_done, core_escape) = (core.clone(), core.clone(), core.clone());
         PopupPresence::centered(open)
+            .animate_on_mount(true)
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .backdrop_color(Color::from_argb(70, 0, 0, 0))
             .on_backdrop_mouse_down({

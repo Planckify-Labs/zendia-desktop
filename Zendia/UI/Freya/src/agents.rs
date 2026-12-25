@@ -122,6 +122,12 @@ impl AgentAdapter {
         })
     }
 
+    /// Returns true when `zendia-agent-server` is already connected or shutting down.
+    pub fn is_started(&self) -> bool {
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.conn.is_some() || live.shutting_down
+    }
+
     /// Lazily starts `zendia-agent-server` on demand if it is not already running.
     pub fn ensure_started(&self) -> Result<(), String> {
         {

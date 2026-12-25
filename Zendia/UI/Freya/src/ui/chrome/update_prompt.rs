@@ -28,8 +28,16 @@ impl Component for UpdatePromptOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let (prompt, focused) = {
-            let model = core.model().read();
-            (model.updater.prompt.clone(), model.focused_window())
+            use crate::ui::core_view::SliceMask;
+            let settings_model = core.read_slices(SliceMask::SETTINGS);
+            let prompt = settings_model.updater.prompt.clone();
+            if prompt.is_none() {
+                (None, None)
+            } else {
+                drop(settings_model);
+                let model = core.read_slices(SliceMask::SETTINGS | SliceMask::LAYOUT);
+                (model.updater.prompt.clone(), model.focused_window())
+            }
         };
         let visible_prompt = if core.window_id().is_none_or(|w| focused == Some(w)) {
             prompt

@@ -28,7 +28,7 @@ pub const VIM_COLOUR_WARNING_HEIGHT: f32 = 2.0 * PADDING + DISC + GAP + BUTTON_H
 pub fn use_vim_colour_warning() -> Option<VimColourWarning> {
     let kept_here = try_use_space_editing_state().is_some_and(|spaces| *spaces.vim_colour_kept.read());
     let (vim, by_mode) = try_use_core().map(|core| {
-        let model = core.model().read();
+        let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
         (
             model.vim_mode_enabled,
             model.statusline.window_colour == VimWindowColour::Mode,

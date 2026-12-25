@@ -89,18 +89,35 @@ impl Component for ExtensionsMenuOverlay {
         let core = use_core();
         let menu_state = use_menu_state();
         let is_open = *menu_state.extensions_menu_open.read();
-        let anchor = *menu_state.extensions_menu_anchor.read();
         let mut open_seq = use_state(|| 0u64);
         let mut was_open = use_state(|| is_open);
+        let mut ever_opened = use_state(|| is_open);
+        let cached_count = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0usize)));
         if *was_open.peek() != is_open {
             was_open.set(is_open);
             if is_open {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
             }
         }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
-        let count = core.model().read().extensions.len();
+        let anchor = *menu_state.extensions_menu_anchor.read();
+        let count = if is_open {
+            let n = core
+                .read_slices(crate::ui::core_view::SliceMask::EXTENSIONS)
+                .extensions
+                .len();
+            cached_count.set(n);
+            n
+        } else {
+            cached_count.get()
+        };
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
         let max_h = max_popup_height(window_size.1, 12.0, MENU_MAX_HEIGHT);
@@ -119,6 +136,7 @@ impl Component for ExtensionsMenuOverlay {
         let seq = *open_seq.read();
 
         PopupPresence::anchored(is_open, origin)
+            .animate_on_mount(true)
             .open_seq(seq)
             .on_backdrop_mouse_down(move |_| menu_state.close_extensions_menu())
             .child(
@@ -129,6 +147,7 @@ impl Component for ExtensionsMenuOverlay {
                         .stagger_trigger(seq),
                 ),
             )
+            .into_element()
     }
 }
 

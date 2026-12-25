@@ -339,7 +339,14 @@ impl DefaultBrowserBackend for WindowsDefaultBrowserBackend {
 
         let handler = |scheme: &str| latest(scheme).or_else(|| asked(scheme));
 
-        if opens_with_zendia(handler("http").as_deref(), handler("https").as_deref()) {
+        // Short-circuit `https` lookup when `http` is already not Zendia, avoiding a second registry / AssocQueryStringW call.
+        let http = handler("http");
+        let https = if opens_with_zendia(http.as_deref(), http.as_deref()) {
+            handler("https")
+        } else {
+            None
+        };
+        if opens_with_zendia(http.as_deref(), https.as_deref()) {
             DefaultBrowserStatus::Default
         } else {
             DefaultBrowserStatus::NotDefault

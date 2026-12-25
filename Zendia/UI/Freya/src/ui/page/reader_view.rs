@@ -251,7 +251,8 @@ impl Component for ReaderView {
         let block_offsets: BlockOffsetsMap = use_hook(|| Rc::new(RefCell::new(HashMap::new())));
 
         let (session, settings, voices) = {
-            let model = core.model().read();
+            let model =
+                core.read_slices(crate::ui::core_view::SliceMask::PAGE | crate::ui::core_view::SliceMask::SETTINGS);
             (
                 model.reader_sessions.get(&tab_id).cloned(),
                 model.settings.reader.clone(),

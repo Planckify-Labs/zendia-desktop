@@ -188,7 +188,7 @@ impl Component for PageHintsOverlay {
         let mut scroll_flash_on = use_state(|| false);
         let mut scroll_active_on = use_state(|| false);
         let mut last_scroll_focus = use_state(|| None::<PageScrollFocus>);
-        let model = core.model().read();
+        let model = core.read_slices(crate::ui::core_view::SliceMask::VIM | crate::ui::core_view::SliceMask::PAGE);
 
         let active_scroll_focus = if model.vim_mode_enabled {
             model

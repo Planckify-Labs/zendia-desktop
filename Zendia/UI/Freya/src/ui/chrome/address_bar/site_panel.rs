@@ -70,22 +70,46 @@ impl Component for SiteDataPanelOverlay {
         let core = use_core();
         let state = use_address_bar_state();
         let is_open = *state.site_panel_open.read();
-        let anchor = *state.site_panel_anchor.read();
         let mut open_seq = use_state(|| 0u64);
         let mut was_open = use_state(|| is_open);
+        let mut ever_opened = use_state(|| is_open);
+        // The card's height as last laid out, so the morph lands on it.
+        let mut card_height = use_state(|| None::<f32>);
+        // While one of the card's menus or its dialog is open, Escape closes that, not the panel.
+        let mut menu_open = use_state(|| false);
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
+        let cached_panel =
+            use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<(SiteInfo, Vec<SiteExtension>)>)));
         if *was_open.peek() != is_open {
             was_open.set(is_open);
             if is_open {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
             }
         }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
-        let (site_info, extensions) = {
-            let model = core.model().read();
+        let anchor = *state.site_panel_anchor.read();
+        let (site_info, extensions) = if is_open {
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(
+                SliceMask::TABS | SliceMask::PAGE | SliceMask::EXTENSIONS | SliceMask::SETTINGS | SliceMask::OVERLAYS,
+            );
             let mut extensions = model.site_extensions.clone();
             extensions.retain(|item| item.extension_id().is_none_or(|id| model.extension_shows_here(&id)));
-            (model.active_site_info(), extensions)
+            let snapshot = (model.active_site_info(), extensions);
+            *cached_panel.borrow_mut() = Some(snapshot.clone());
+            snapshot
+        } else {
+            cached_panel
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| (SiteInfo::for_url(""), Vec::new()))
         };
 
         let root_size = *Platform::get().current_window().root_size.read();
@@ -93,14 +117,9 @@ impl Component for SiteDataPanelOverlay {
         let ext_rows = ((extensions.len() + 1) as f32 / 4.0).ceil().max(1.0);
         let ext_h = (ext_rows * (EXT_TILE_HEIGHT + EXT_TILE_GAP)).min(EXTENSIONS_MAX_HEIGHT);
         let est_height = 200.0 + ext_h + site_info.visible_permissions().len() as f32 * 42.0;
-        // The card's height as last laid out, so the morph lands on it.
-        let mut card_height = use_state(|| None::<f32>);
         let panel_height = card_height.read().unwrap_or(est_height);
         let origin = compute_site_panel_origin(anchor, (SITE_PANEL_WIDTH, panel_height), window_size);
         let seq = *open_seq.read();
-        // While one of the card's menus or its dialog is open, Escape closes that, not the panel.
-        let mut menu_open = use_state(|| false);
-        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         // It morphs out of its button and back, as the gallery's menu does (LiquidGlassMotion.md §6.5).
         MorphPopup::new(
@@ -110,6 +129,7 @@ impl Component for SiteDataPanelOverlay {
             (SITE_PANEL_WIDTH, panel_height),
         )
         .radius(16.0)
+        .animate_on_mount(true)
         .on_dismiss(move |_| state.close_site_panel())
         .on_escape(move |_| {
             if !*menu_open.peek() {
@@ -130,6 +150,7 @@ impl Component for SiteDataPanelOverlay {
                     .on_close(move |_| state.close_site_panel()),
             ),
         )
+        .into_element()
     }
 }
 

@@ -600,7 +600,15 @@ impl Component for VimStatusline {
             agent_working,
             agents_finished,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let vim_only = core.read_slices(SliceMask::VIM);
+            let show_statusline = self.input.is_some() || (vim_only.vim_mode_enabled && vim_only.statusline.enabled);
+            drop(vim_only);
+            let model = if show_statusline {
+                core.read_slices(SliceMask::VIM | SliceMask::LAYOUT | SliceMask::TABS | SliceMask::PANELS)
+            } else {
+                core.read_slices(SliceMask::VIM)
+            };
             let eff_mode = effective_statusline_mode_with_library(
                 model.input_mode,
                 model.focus.selection.is_empty(),

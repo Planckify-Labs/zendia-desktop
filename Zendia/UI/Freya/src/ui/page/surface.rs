@@ -211,7 +211,10 @@ impl Component for PageSurface {
         page_ctx.register_surface_a11y(a11y_id);
 
         let view_id = match self.target {
-            SurfaceTarget::Tab(tab_id) => core.model().read().tab(tab_id).and_then(|tab| tab.view_id),
+            SurfaceTarget::Tab(tab_id) => core
+                .read_slices(crate::ui::core_view::SliceMask::TABS)
+                .tab(tab_id)
+                .and_then(|tab| tab.view_id),
             SurfaceTarget::View(view_id) => Some(view_id),
         };
 
@@ -776,7 +779,8 @@ impl Component for PageSurface {
         // An empty tab draws nothing: the window's glass shows through it (`page_shows_window_glass`).
         let (see_through, show_private_empty, show_first_tab, home_tab) = match self.target {
             SurfaceTarget::Tab(tab_id) => {
-                let model = core.model().read();
+                use crate::ui::core_view::SliceMask;
+                let model = core.read_slices(SliceMask::TABS | SliceMask::SETTINGS | SliceMask::PROFILES);
                 let is_empty = model
                     .tab(tab_id)
                     .is_some_and(|tab| crate::ui::chrome::page_shows_window_glass(&tab.url));
@@ -885,7 +889,7 @@ impl Component for PageSurface {
         });
 
         let panel_resizing = dock_state.is_some_and(|ds| !ds.slide_resizing.read().is_empty());
-        let is_node_picking = node_picker_active_in(&core.model().read());
+        let is_node_picking = node_picker_active_in(&core.read_slices(crate::ui::core_view::SliceMask::DEVTOOLS));
         let cursor_override = if panel_resizing {
             Some(CursorIcon::ColResize)
         } else if is_node_picking {

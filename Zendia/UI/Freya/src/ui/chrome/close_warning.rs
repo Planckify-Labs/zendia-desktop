@@ -44,7 +44,7 @@ impl Component for CloseWarningOverlay {
         let reduce_motion = use_glass_appearance().reduce_motion;
 
         let prompt = core.as_ref().and_then(|c| {
-            let model = c.model().read();
+            let model = c.read_slices(crate::ui::core_view::SliceMask::OVERLAYS);
             let warning = model.close_warning.clone()?;
             let matches_window = match c.window_id() {
                 Some(wid) => warning.window_id == wid,

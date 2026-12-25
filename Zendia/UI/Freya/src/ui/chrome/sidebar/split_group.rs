@@ -107,7 +107,7 @@ impl Component for SplitGroupRow {
         };
         let focus_target = FocusTarget::SplitGroup(self.group.id);
         let (bg, border, hint_badge) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             let base_border = Border::new().width(0.0).fill(Color::TRANSPARENT);
             (
                 apply_explorer_background(base_bg, &model, &focus_target, &theme),

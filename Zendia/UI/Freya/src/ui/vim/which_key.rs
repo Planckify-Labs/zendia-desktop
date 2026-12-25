@@ -165,14 +165,21 @@ impl Component for WhichKeyPopup {
         let vim_state = try_use_vim_statusline_state();
 
         let (vim_enabled, mode, pending_keys, model_wk, sidebar_side) = {
-            let model = core.model().read();
-            (
-                model.vim_mode_enabled,
-                model.input_mode,
-                model.pending_keys.clone(),
-                model.which_key.clone(),
-                model.layout.sidebar_side,
-            )
+            use crate::ui::core_view::SliceMask;
+            let vim_model = core.read_slices(SliceMask::VIM);
+            if !vim_model.vim_mode_enabled {
+                (false, vim_model.input_mode, Vec::new(), None, SidebarSide::Left)
+            } else {
+                drop(vim_model);
+                let model = core.read_slices(SliceMask::VIM | SliceMask::LAYOUT);
+                (
+                    model.vim_mode_enabled,
+                    model.input_mode,
+                    model.pending_keys.clone(),
+                    model.which_key.clone(),
+                    model.layout.sidebar_side,
+                )
+            }
         };
 
         let all_open = vim_state.is_some_and(|s| *s.all_keymaps_open.read());

@@ -277,25 +277,29 @@ impl AppWindow {
             crate::backdrop::apply_window_backdrop(&window, window_config.backdrop, window_attributes.transparent);
         #[cfg(target_os = "windows")]
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            use std::io::Write;
-            let log_dir = std::path::PathBuf::from(local).join("Zendia");
-            let _ = std::fs::create_dir_all(&log_dir);
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_dir.join("graphics-info.log"))
-            {
-                let _ = writeln!(
-                    f,
-                    "title={:?} driver={} gpu={} transparent={} decorations={} backdrop={:?}",
-                    window.title(),
-                    driver.name(),
-                    driver.gpu_name().unwrap_or("unknown"),
-                    window_attributes.transparent,
-                    window_config.decorations,
-                    backdrop_outcome,
-                );
-            }
+            let line = format!(
+                "title={:?} driver={} gpu={} transparent={} decorations={} backdrop={:?}\n",
+                window.title(),
+                driver.name(),
+                driver.gpu_name().unwrap_or("unknown"),
+                window_attributes.transparent,
+                window_config.decorations,
+                backdrop_outcome,
+            );
+            let _ = std::thread::Builder::new()
+                .name("zendia-gfx-log".into())
+                .spawn(move || {
+                    use std::io::Write;
+                    let log_dir = std::path::PathBuf::from(local).join("Zendia");
+                    let _ = std::fs::create_dir_all(&log_dir);
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(log_dir.join("graphics-info.log"))
+                    {
+                        let _ = f.write_all(line.as_bytes());
+                    }
+                });
         }
         if let crate::backdrop::BackdropOutcome::Failed(reason) = backdrop_outcome {
             tracing::warn!("Could not apply native window backdrop: {reason}");
@@ -454,6 +458,8 @@ impl AppWindow {
 
         let initial_display = query_display_metadata(&window);
         let input_interval = input_coalesce_interval(&window);
+        // `tree.measure_layout(...)` already ran above; only re-measure on frame 1 if dirty.
+        let process_layout_on_next_render = !tree.layout.dirty.is_empty();
 
         AppWindow {
             runner,
@@ -485,7 +491,7 @@ impl AppWindow {
             page_a11y: crate::page_a11y::PageA11yRegistry::default(),
             page_cursors: rustc_hash::FxHashMap::default(),
 
-            process_layout_on_next_render: true,
+            process_layout_on_next_render,
             send_mouse_move_on_next_layout: false,
             event_buffer: EventBuffer::new(input_interval),
             immediate_events_pending: false,

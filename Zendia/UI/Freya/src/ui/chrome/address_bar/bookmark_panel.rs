@@ -53,9 +53,10 @@ impl Component for BookmarkPanelOverlay {
         let core = use_core();
         let state = use_address_bar_state();
         let current = *state.bookmark_panel.read();
-        let anchor = *state.site_panel_anchor.read();
         let mut open_seq = use_state(|| 0u64);
         let mut last = use_state(|| None::<(BookmarkId, bool)>);
+        let mut ever_opened = use_state(|| current.is_some());
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         // The fields, loaded from the bookmark each time the panel opens on one.
         let mut name = use_state(String::new);
@@ -67,6 +68,9 @@ impl Component for BookmarkPanelOverlay {
         if *last.peek() != current {
             last.set(current);
             if let Some((id, _)) = current {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let model = core.model().peek();
                 if let Some(bookmark) = model.bookmarks.iter().find(|b| b.id == id) {
                     name.set(bookmark.title.clone());
@@ -80,7 +84,11 @@ impl Component for BookmarkPanelOverlay {
                 open_seq.set(next);
             }
         }
+        if current.is_none() && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
+        let anchor = *state.site_panel_anchor.read();
         let height = 279.0
             + if *tree_open.read() {
                 TREE_HEIGHT + 4.0 + 35.0 + 12.0
@@ -92,7 +100,6 @@ impl Component for BookmarkPanelOverlay {
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
         let origin = compute_site_panel_origin(anchor, (PANEL_WIDTH, height), window_size);
         let seq = *open_seq.read();
-        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         // Closing without Cancel keeps the edits, as Firefox's `StarUI` does.
         let commit_core = core.clone();
@@ -156,6 +163,7 @@ impl Component for BookmarkPanelOverlay {
             origin,
             (PANEL_WIDTH, height),
         )
+        .animate_on_mount(true)
         .on_escape(move |_| {
             if *location_menu_open.peek() {
                 location_menu_open.set(false);
@@ -165,6 +173,7 @@ impl Component for BookmarkPanelOverlay {
         })
         .on_dismiss(move |_| commit_backdrop(true))
         .content(PopupContent::new(seq).animate_on_mount(true).maybe_child(card))
+        .into_element()
     }
 }
 

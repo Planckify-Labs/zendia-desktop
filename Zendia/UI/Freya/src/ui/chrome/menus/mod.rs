@@ -62,22 +62,40 @@ struct CreateNewOverlay;
 
 impl Component for CreateNewOverlay {
     fn render(&self) -> impl IntoElement {
+        let core = use_core();
         let menu_state = use_menu_state();
-        let key_table =
-            zendia_browser_core::shortcuts::standard_key_table(&use_core().model().read().shortcut_overrides);
         let is_open = *menu_state.create_new_open.read();
-        let anchor = *menu_state.create_new_anchor.read();
         let mut open_seq = use_state(|| 0u64);
         let mut was_open = use_state(|| is_open);
+        let mut ever_opened = use_state(|| is_open);
+        let cached_items = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(Vec::new())));
         if *was_open.peek() != is_open {
             was_open.set(is_open);
             if is_open {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
             }
         }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
-        let items = builtin_create_new_menu_items(Some(&key_table));
+        let anchor = *menu_state.create_new_anchor.read();
+        let items = if is_open {
+            let key_table = zendia_browser_core::shortcuts::standard_key_table(
+                &core
+                    .read_slices(crate::ui::core_view::SliceMask::SETTINGS)
+                    .shortcut_overrides,
+            );
+            let built = builtin_create_new_menu_items(Some(&key_table));
+            *cached_items.borrow_mut() = built.clone();
+            built
+        } else {
+            cached_items.borrow().clone()
+        };
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
         let popup_size = (224.0, 126.0);
@@ -85,6 +103,7 @@ impl Component for CreateNewOverlay {
         let seq = *open_seq.read();
 
         PopupPresence::anchored(is_open, origin)
+            .animate_on_mount(true)
             .open_seq(seq)
             .on_backdrop_mouse_down(move |_| menu_state.close_create_new())
             .on_escape(move |_| menu_state.close_create_new())
@@ -94,6 +113,7 @@ impl Component for CreateNewOverlay {
                     .capture_global_keys(is_open)
                     .on_close(move |_| menu_state.close_create_new()),
             )
+            .into_element()
     }
 }
 

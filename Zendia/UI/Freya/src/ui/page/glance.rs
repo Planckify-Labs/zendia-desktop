@@ -98,7 +98,7 @@ impl Component for GlanceLayer {
 
         let mut cached_meta = use_state(|| (String::new(), String::new()));
         let (title, url) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
             match model.tab(tab_id).map(|tab| (tab.display_title(), tab.url.clone())) {
                 Some((title, url)) => {
                     if !title.is_empty() && *cached_meta.peek() != (title.clone(), url.clone()) {
@@ -504,7 +504,11 @@ impl Component for GlanceButton {
         });
         let label_t = label_anim.get().value().clamp(0.0, 1.0);
 
-        let colors = ButtonColors::for_active_space(&core.model().read(), theme.scheme, theme.rgba(ThemeRole::Accent));
+        let colors = ButtonColors::for_active_space(
+            &core.read_slices(crate::ui::core_view::SliceMask::SPACES),
+            theme.scheme,
+            theme.rgba(ThemeRole::Accent),
+        );
         let (_background, foreground) = if confirming {
             (Color::from_rgb(220, 53, 69), Color::WHITE)
         } else if *hovered.read() {

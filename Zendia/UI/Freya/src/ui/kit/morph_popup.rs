@@ -43,6 +43,7 @@ pub struct MorphPopup {
     origin: (f32, f32),
     size: (f32, f32),
     radius: f32,
+    animate_on_mount: bool,
     content: Option<Element>,
     on_dismiss: Option<EventHandler<()>>,
     on_escape: Option<EventHandler<()>>,
@@ -64,6 +65,7 @@ impl MorphPopup {
             origin,
             size,
             radius: 16.0,
+            animate_on_mount: false,
             content: None,
             on_dismiss: None,
             on_escape: None,
@@ -74,6 +76,12 @@ impl MorphPopup {
     /// The panel's corner radius, as its glass has it.
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// Plays the growing morph immediately when first mounted open (used by lazily mounted overlays).
+    pub fn animate_on_mount(mut self, enabled: bool) -> Self {
+        self.animate_on_mount = enabled;
         self
     }
 
@@ -100,8 +108,9 @@ impl Component for MorphPopup {
     fn render(&self) -> impl IntoElement {
         let reduce_motion = use_glass_appearance().reduce_motion;
         let open = self.open;
-        let mut stage = use_state(|| if open { Stage::Settled } else { Stage::Closed });
-        let mut was_open = use_state(|| open);
+        let starts_open = open && !self.animate_on_mount;
+        let mut stage = use_state(|| if starts_open { Stage::Settled } else { Stage::Closed });
+        let mut was_open = use_state(|| starts_open || !open);
         let mut generation = use_state(|| 0u64);
         if *was_open.peek() != open {
             was_open.set(open);

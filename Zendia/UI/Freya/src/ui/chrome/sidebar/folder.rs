@@ -1196,7 +1196,7 @@ impl Component for FolderHeaderRow {
         };
 
         let (bg, border, hint_badge) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             let base_bg = if is_renaming {
                 palette.tab_selected_bg
             } else if (hovered() && !other_folder_dragging) || popup_open() {
@@ -1227,7 +1227,7 @@ impl Component for FolderHeaderRow {
 
         // The explorer cursor resting on the folder opens its tabs, as resting the pointer does.
         let key_pointed = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             is_explorer_cursor(&model, &FocusTarget::Folder(folder_id))
         } && (folder_collapsed || self.collapsed_sidebar)
             && tab_count > 0
@@ -1733,7 +1733,7 @@ impl Component for FolderTabsPopup {
 
         let query_text = self.query.read().trim().to_ascii_lowercase();
         let tabs: Vec<Tab> = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
             model.folder_tabs_deep(folder_id).into_iter().cloned().collect()
         };
         let filtered: Vec<&Tab> = tabs
@@ -1818,11 +1818,13 @@ impl Component for FolderTabsPopup {
                     .into_element(),
             ]
         } else {
-            let ring = theme.color(if core.model().read().vim_mode_enabled {
-                ThemeRole::ModeExplorer
-            } else {
-                ThemeRole::Accent
-            });
+            let ring = theme.color(
+                if core.read_slices(crate::ui::core_view::SliceMask::VIM).vim_mode_enabled {
+                    ThemeRole::ModeExplorer
+                } else {
+                    ThemeRole::Accent
+                },
+            );
             filtered
                 .into_iter()
                 .enumerate()
@@ -1942,7 +1944,7 @@ impl Component for FolderTabsPopup {
         } else {
             let typed = self.query.read().clone();
             let key_hint = {
-                let model = core.model().read();
+                let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
                 is_explorer_cursor(&model, &FocusTarget::Folder(folder_id))
             };
             rect()

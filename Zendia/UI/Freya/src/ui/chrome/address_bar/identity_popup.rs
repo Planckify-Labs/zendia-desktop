@@ -129,22 +129,41 @@ impl Component for IdentityPopupOverlay {
         let state = use_address_bar_state();
         let view = *state.identity_popup.read();
         let is_open = view.is_some();
-        let anchor = *state.site_panel_anchor.read();
         let mut open_seq = use_state(|| 0u64);
         let mut was_open = use_state(|| is_open);
+        let mut ever_opened = use_state(|| is_open);
         let usage = use_state(|| None::<SiteDataUsage>);
         let tls = use_state(|| None::<Arc<Result<TlsDetails, String>>>);
+        let cached_meta = use_hook(|| {
+            std::rc::Rc::new(std::cell::RefCell::new((
+                String::new(),
+                zendia_browser_core::site_info::SiteInfo::for_url("").security,
+            )))
+        });
 
-        let (url, security) = {
-            let model = core.model().read();
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
+
+        let anchor = *state.site_panel_anchor.read();
+        let (url, security) = if is_open {
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::TABS | SliceMask::PAGE);
             let url = model.active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
-            (url, model.active_site_info().security)
+            let sec = model.active_site_info().security;
+            *cached_meta.borrow_mut() = (url.clone(), sec);
+            (url, sec)
+        } else {
+            cached_meta.borrow().clone()
         };
 
         // On each opening, ask what the site stores and who verified its certificate, off the UI thread.
         if *was_open.peek() != is_open {
             was_open.set(is_open);
             if is_open {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
                 let mut usage_state = usage;
@@ -192,6 +211,7 @@ impl Component for IdentityPopupOverlay {
             .and_then(|answer| answer.as_ref().as_ref().ok().and_then(TlsDetails::verifier));
 
         PopupPresence::anchored(is_open, origin)
+            .animate_on_mount(true)
             .open_seq(seq)
             .on_escape(move |_| state.close_identity_popup())
             .on_backdrop_mouse_down(move |_| state.close_identity_popup())
@@ -202,6 +222,7 @@ impl Component for IdentityPopupOverlay {
                 has_data,
                 verifier,
             }))
+            .into_element()
     }
 }
 

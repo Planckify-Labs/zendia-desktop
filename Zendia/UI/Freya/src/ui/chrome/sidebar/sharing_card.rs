@@ -45,22 +45,29 @@ impl Component for SidebarSharingCard {
         let entries: Vec<SharingEntry> = if collapsed {
             Vec::new()
         } else {
-            let model = core.model().read();
-            model
-                .tab_sharing
-                .values()
-                .filter(|s| s.is_sharing_devices())
-                .filter_map(|sharing| {
-                    let tab = model.tab(sharing.tab_id)?;
-                    Some(SharingEntry {
-                        tab_id: tab.id,
-                        title: tab.display_title(),
-                        favicon: tab.favicon.clone(),
-                        favicon_image: tab.favicon_image.clone(),
-                        sharing: sharing.clone(),
+            use crate::ui::core_view::SliceMask;
+            let page_model = core.read_slices(SliceMask::PAGE);
+            if !page_model.tab_sharing.values().any(|s| s.is_sharing_devices()) {
+                Vec::new()
+            } else {
+                drop(page_model);
+                let model = core.read_slices(SliceMask::PAGE | SliceMask::TABS);
+                model
+                    .tab_sharing
+                    .values()
+                    .filter(|s| s.is_sharing_devices())
+                    .filter_map(|sharing| {
+                        let tab = model.tab(sharing.tab_id)?;
+                        Some(SharingEntry {
+                            tab_id: tab.id,
+                            title: tab.display_title(),
+                            favicon: tab.favicon.clone(),
+                            favicon_image: tab.favicon_image.clone(),
+                            sharing: sharing.clone(),
+                        })
                     })
-                })
-                .collect()
+                    .collect()
+            }
         };
 
         // A tab that stops sharing keeps its card while the glass dematerializes.

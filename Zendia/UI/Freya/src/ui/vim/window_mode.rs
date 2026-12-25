@@ -57,10 +57,16 @@ impl Component for WindowModeOverlay {
         let theme = use_theme();
         let (width, height) = self.area;
 
-        let model = core.model().read().clone();
-        if !model.vim_mode_enabled || model.input_mode != InputMode::Window || width <= 0.0 || height <= 0.0 {
+        let active = {
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
+            model.vim_mode_enabled && model.input_mode == InputMode::Window
+        };
+        if !active || width <= 0.0 || height <= 0.0 {
             return rect();
         }
+        let model = core
+            .read_slices(crate::ui::core_view::SliceMask::TABS | crate::ui::core_view::SliceMask::VIM)
+            .clone();
 
         let group = model.active_split_group().cloned();
         let in_split = group.is_some();

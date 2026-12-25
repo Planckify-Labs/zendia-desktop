@@ -191,7 +191,7 @@ impl Component for CollapsedEssentialsButton {
 
         let focus_target = FocusTarget::EssentialsButton;
         let (explorer_popover_open, is_explorer_cursor) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             let active = is_explorer_active(&model);
             (
                 active && model.focus.essentials_popover_open,
@@ -314,7 +314,7 @@ impl Component for CollapsedEssentialsButton {
         let active_press = theme.rgba(ThemeRole::Text).with_alpha(0.22).to_color();
         let base_tile_bg = feedback.background(rest_bg, hover_bg, active_press);
         let (tile_bg, trigger_border, hint_badge) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             let base_border = if focus() == Focus::Keyboard {
                 Border::new()
                     .width(1.5)
@@ -933,7 +933,10 @@ impl Component for EssentialTile {
             let (tile, radius) = if waits { (26.0, 8.0) } else { (18.0, 5.0) };
             TabFavicon::new(self.tab.favicon_image.clone(), self.tab.favicon.clone())
                 .tile(tile, 12.0, radius)
-                .faded(core.model().read().is_tab_discarded(tab_id))
+                .faded(
+                    core.read_slices(crate::ui::core_view::SliceMask::TABS)
+                        .is_tab_discarded(tab_id),
+                )
                 .into_element()
         };
 
@@ -941,8 +944,8 @@ impl Component for EssentialTile {
         let tile_height_px = if self.collapsed { 38.0 } else { ESSENTIAL_TILE_HEIGHT };
         let tile_height = Size::px(tile_height_px);
         let focus_target = FocusTarget::Essential(tab_id);
-        let (tile_bg, tile_border_style, hint_badge) = {
-            let model = core.model().read();
+        let (tile_bg, tile_border_style, hint_badge, key_pointed) = {
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             let base_border = Border::new()
                 .width(if is_drop_target || focus() == Focus::Keyboard {
                     1.5
@@ -955,6 +958,7 @@ impl Component for EssentialTile {
                 apply_explorer_background(tile_bg, &model, &focus_target, &theme),
                 apply_explorer_border(base_border, &model, &focus_target, &theme),
                 hint_badge_for_corner(&model, &focus_target, &theme),
+                is_explorer_cursor_on(&model, &focus_target),
             )
         };
 
@@ -1119,7 +1123,6 @@ impl Component for EssentialTile {
             tile
         };
 
-        let key_pointed = is_explorer_cursor_on(&core.model().read(), &focus_target);
         let wrapped = KitTooltip::new(self.tab.display_title())
             .enabled(!is_being_dragged)
             .pointed(key_pointed)

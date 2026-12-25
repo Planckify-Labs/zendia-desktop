@@ -59,8 +59,7 @@ impl Component for CrashOverlay {
         let overlay = if let Some(ov) = &self.overlay_override {
             Some(ov.clone())
         } else if let Some(tab_id) = self.tab_id {
-            core.model()
-                .read()
+            core.read_slices(crate::ui::core_view::SliceMask::PAGE)
                 .tab_crash_overlays
                 .get(&tab_id)
                 .filter(|o| o.active)

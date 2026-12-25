@@ -1044,6 +1044,9 @@ impl BrowserRuntime {
 
     /// Starts AgentServer on a thread of its own, if it isn't running yet.
     fn start_agent_server(&self) {
+        if self.agent_adapter.is_started() {
+            return;
+        }
         let agent = Arc::clone(&self.agent_adapter);
         let _ = std::thread::Builder::new()
             .name("zendia-agent-warm".to_string())

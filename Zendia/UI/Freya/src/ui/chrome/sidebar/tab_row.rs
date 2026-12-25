@@ -1559,7 +1559,11 @@ impl Component for DragGhostOverlay {
         // What releasing here will do, beside the dragged tab (to its right, or to its left where the window ends),
         // so a drop into a folder, a new group, or a split on the page never comes as a surprise. A solid chip in the
         // accent reads over any row.
-        let intent = drop_intent(&self.drag, &core.model().read(), group_with);
+        let intent = drop_intent(
+            &self.drag,
+            &core.read_slices(crate::ui::core_view::SliceMask::TABS | crate::ui::core_view::SliceMask::SPACES),
+            group_with,
+        );
         let window = *Platform::get().current_window().root_size.read();
         let window_w = if window.width > 1.0 { window.width } else { f32::MAX };
         let chip_w = *chip_width.read();
@@ -1843,7 +1847,8 @@ impl Component for NewTabRow {
         let focus = use_focus(a11y_id);
 
         let (active_space_id, normal_count) = {
-            let model = core.model().read();
+            let model =
+                core.read_slices(crate::ui::core_view::SliceMask::TABS | crate::ui::core_view::SliceMask::SPACES);
             let sid = model.active_space.unwrap_or(zendia_browser_core::model::SpaceId(1));
             let count = model.normal_tabs_in_space(sid).len();
             (sid, count)

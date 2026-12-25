@@ -65,7 +65,7 @@ python3 Zendia/Tests/Performance/perf.py run --prefix "$PREFIX" \
   size startup ui page memory idle
 rm -rf "$PREFIX"
 python3 Zendia/Tests/Performance/perf.py compare --all \
-  Zendia/Tests/Performance/Results/2026-12-25-round5.json \
+  Zendia/Tests/Performance/Results/2026-12-25-round6.json \
   Zendia/Tests/Performance/Results/YYYY-MM-DD-label.json
 ```
 

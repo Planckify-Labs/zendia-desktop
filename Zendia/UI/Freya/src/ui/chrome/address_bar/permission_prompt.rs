@@ -34,30 +34,46 @@ impl Component for PermissionPromptOverlay {
         let state = use_address_bar_state();
         let mut open_seq = use_state(|| 0u64);
         let mut last_key = use_state(|| None::<(u64, u64)>);
+        let mut ever_opened = use_state(|| false);
+        let mut card_height = use_state(|| None::<f32>);
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         let prompt: Option<PermissionPrompt> = {
-            let model = core.model().read();
-            let active_tab = model.active_tab;
-            model
-                .permission_prompts
-                .iter()
-                .find(|p| p.open && p.is_dictation)
-                .or_else(|| {
-                    model
-                        .permission_prompts
-                        .iter()
-                        .find(|p| p.open && p.tab_id == active_tab)
-                })
-                .cloned()
+            use crate::ui::core_view::SliceMask;
+            let ov = core.read_slices(SliceMask::OVERLAYS);
+            if ov.permission_prompts.is_empty() {
+                None
+            } else {
+                drop(ov);
+                let model = core.read_slices(SliceMask::OVERLAYS | SliceMask::TABS);
+                let active_tab = model.active_tab;
+                model
+                    .permission_prompts
+                    .iter()
+                    .find(|p| p.open && p.is_dictation)
+                    .or_else(|| {
+                        model
+                            .permission_prompts
+                            .iter()
+                            .find(|p| p.open && p.tab_id == active_tab)
+                    })
+                    .cloned()
+            }
         };
 
         let cur_key = prompt.as_ref().map(|p| (p.view_id, p.answer_id));
         if *last_key.peek() != cur_key {
             last_key.set(cur_key);
             if cur_key.is_some() {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
             }
+        }
+        if prompt.is_none() && !*ever_opened.peek() {
+            return rect().into_element();
         }
 
         let perm_anchor = *state.permission_anchor.read();
@@ -70,10 +86,8 @@ impl Component for PermissionPromptOverlay {
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
         let est_height = prompt.as_ref().map_or(200.0, estimated_prompt_height);
-        let mut card_height = use_state(|| None::<f32>);
         let height = card_height.read().unwrap_or(est_height);
         let origin = compute_site_panel_origin(anchor, (PROMPT_WIDTH, height), window_size);
-        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
 
         let dismiss_info = prompt.as_ref().map(|p| (p.view_id, p.answer_id, p.is_dictation));
         let fold_core = core.clone();
@@ -112,6 +126,7 @@ impl Component for PermissionPromptOverlay {
             origin,
             (PROMPT_WIDTH, height),
         )
+        .animate_on_mount(true)
         .on_escape(move |_| fold_escape())
         .on_dismiss(move |_| fold())
         .content(
@@ -119,6 +134,7 @@ impl Component for PermissionPromptOverlay {
                 .animate_on_mount(true)
                 .maybe_child(card),
         )
+        .into_element()
     }
 }
 

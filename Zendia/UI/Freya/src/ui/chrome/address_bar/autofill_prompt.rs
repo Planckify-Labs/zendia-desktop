@@ -28,23 +28,37 @@ impl Component for AutofillPromptOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let state = use_address_bar_state();
+        let mut ever_opened = use_state(|| false);
+        let mut card_height = use_state(|| None::<f32>);
+        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
         let prompt: Option<AutofillPrompt> = {
-            let model = core.model().read();
-            model
-                .active_tab
-                // NB: A password prompt from the same form comes first; this one waits for it.
-                .filter(|tab| !model.password_prompts.contains_key(tab))
-                .and_then(|tab| model.autofill_prompts.get(&tab))
-                .filter(|prompt| prompt.open)
-                .cloned()
+            use crate::ui::core_view::SliceMask;
+            let ov = core.read_slices(SliceMask::OVERLAYS);
+            if ov.autofill_prompts.is_empty() {
+                None
+            } else {
+                drop(ov);
+                let model = core.read_slices(SliceMask::OVERLAYS | SliceMask::TABS);
+                model
+                    .active_tab
+                    // NB: A password prompt from the same form comes first; this one waits for it.
+                    .filter(|tab| !model.password_prompts.contains_key(tab))
+                    .and_then(|tab| model.autofill_prompts.get(&tab))
+                    .filter(|prompt| prompt.open)
+                    .cloned()
+            }
         };
+        if prompt.is_some() && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if prompt.is_none() && !*ever_opened.peek() {
+            return rect().into_element();
+        }
         let anchor = *state.password_anchor.read();
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(320.0), root_size.height.max(240.0));
-        let mut card_height = use_state(|| None::<f32>);
         let height = card_height.read().unwrap_or(220.0);
         let origin = compute_site_panel_origin(anchor, (WIDTH, height), window_size);
-        let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
         let seq = prompt.as_ref().map_or(0, |p| p.seq);
         let tab_id = prompt.as_ref().map(|p| p.tab_id);
         let fold_core = core.clone();
@@ -68,9 +82,11 @@ impl Component for AutofillPromptOverlay {
             origin,
             (WIDTH, height),
         )
+        .animate_on_mount(true)
         .on_escape(move |_| fold_escape())
         .on_dismiss(move |_| fold())
         .content(PopupContent::new(seq).animate_on_mount(true).maybe_child(card))
+        .into_element()
     }
 }
 

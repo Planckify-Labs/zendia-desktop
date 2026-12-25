@@ -66,7 +66,7 @@ impl Component for SpaceHeader {
         let icon = self.space.as_ref().map(|s| s.icon.clone()).unwrap_or_default();
         let is_renaming = space_id.is_some() && sidebar_state.is_some_and(|s| *s.renaming_space.read() == space_id);
         let (pinned_collapsed, is_private_window) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
             (
                 space_id.is_some_and(|id| model.collapsed_pinned_spaces.contains(&id)),
                 model.is_private_window(),
@@ -344,7 +344,7 @@ impl Component for SpaceSwitcher {
         let count = self.spaces.len();
         // When the spaces don't all fit, the shown ones follow the explorer cursor, else the active space.
         let cursor_space = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             self.spaces
                 .iter()
                 .position(|space| is_explorer_cursor(&model, &FocusTarget::Space(space.id)))
@@ -834,7 +834,7 @@ impl Component for SpaceSwitcherButton {
 
         let focus_target = FocusTarget::Space(space_id);
         let (focus_border, key_pointed) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             (
                 apply_explorer_border(focus_border, &model, &focus_target, &theme),
                 is_explorer_cursor(&model, &focus_target),

@@ -31,13 +31,20 @@ impl Component for PrintDialogLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let (dialog, simplifiable) = {
-            let model = core.model().read();
-            let dialog = model.print_dialog.clone();
-            let simplifiable = dialog
-                .as_ref()
-                .and_then(|d| model.tab_reader.get(&d.tab_id))
-                .is_some_and(|(available, active)| *available || *active);
-            (dialog, simplifiable)
+            use crate::ui::core_view::SliceMask;
+            let overlay_model = core.read_slices(SliceMask::OVERLAYS);
+            let dialog = overlay_model.print_dialog.clone();
+            if dialog.is_none() {
+                (None, false)
+            } else {
+                drop(overlay_model);
+                let model = core.read_slices(SliceMask::OVERLAYS | SliceMask::PAGE);
+                let simplifiable = dialog
+                    .as_ref()
+                    .and_then(|d| model.tab_reader.get(&d.tab_id))
+                    .is_some_and(|(available, active)| *available || *active);
+                (dialog, simplifiable)
+            }
         };
         let is_open = dialog.is_some();
         let shown = use_last_some(&dialog);

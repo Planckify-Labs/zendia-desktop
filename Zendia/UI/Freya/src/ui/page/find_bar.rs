@@ -88,7 +88,10 @@ impl Component for FindBar {
         if !*state.open.read() {
             return rect().into_element();
         }
-        let find = core.model().read().page_find.clone();
+        let find = core
+            .read_slices(crate::ui::core_view::SliceMask::PAGE)
+            .page_find
+            .clone();
 
         let invoke = {
             let core = core.clone();

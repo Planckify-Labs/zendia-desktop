@@ -100,22 +100,35 @@ impl Component for AppMenuOverlay {
         let core = use_core();
         let menu_state = use_menu_state();
         let is_open = *menu_state.app_menu_open.read();
-        let anchor = *menu_state.app_menu_anchor.read();
         let mut open_seq = use_state(|| 0u64);
         let mut was_open = use_state(|| is_open);
+        let mut ever_opened = use_state(|| is_open);
+        let picks_look = use_state(|| false);
+        let cached_menu = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new((Vec::new(), 1.0_f32))));
         if *was_open.peek() != is_open {
             was_open.set(is_open);
             if is_open {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
             }
         }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
-        let (items, zoom_level) = {
+        let anchor = *menu_state.app_menu_anchor.read();
+        let (items, zoom_level) = if is_open {
             let model = core.model().read();
             let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
             let resolved = build_app_menu(&model, Some(&key_table));
-            (resolved, model.zoom_level)
+            let zoom = model.zoom_level;
+            *cached_menu.borrow_mut() = (resolved.clone(), zoom);
+            (resolved, zoom)
+        } else {
+            cached_menu.borrow().clone()
         };
 
         let root_size = *Platform::get().current_window().root_size.read();
@@ -124,12 +137,14 @@ impl Component for AppMenuOverlay {
         let est_height = estimate_app_menu_height(&items).min(max_h);
 
         // Naming a profile, or choosing one, happens where the rows were.
-        let picks_look = use_state(|| false);
         let mut page = menu_state.profiles_page;
         let mut in_menu = menu_state.profiles_in_menu;
-        let profiles = (*in_menu.read()).then(|| {
+        let profiles = (is_open && *in_menu.read()).then(|| {
             let shown = page.read().clone();
-            let state = core.model().read().profile_manager.clone();
+            let state = core
+                .read_slices(crate::ui::core_view::SliceMask::PROFILES)
+                .profile_manager
+                .clone();
             let panel = ProfilesPanel::new(state, page, picks_look, ask_browser(&core), move |_| {
                 menu_state.close_app_menu();
             })
@@ -140,6 +155,7 @@ impl Component for AppMenuOverlay {
         let seq = *open_seq.read();
 
         PopupPresence::anchored(is_open, origin)
+            .animate_on_mount(true)
             .open_seq(seq)
             .on_backdrop_mouse_down(move |e: Event<MouseEventData>| {
                 e.stop_propagation();
@@ -160,6 +176,7 @@ impl Component for AppMenuOverlay {
                     })
                     .on_close(move |_| menu_state.close_app_menu()),
             )
+            .into_element()
     }
 }
 

@@ -48,25 +48,32 @@ impl Component for TranslationPanelOverlay {
     fn render(&self) -> impl IntoElement {
         let state = use_address_bar_state();
         let current = *state.translation_panel.read();
-        let anchor = *state.translation_anchor.read();
         let reduce_motion = crate::ui::liquid_glass::use_glass_appearance().reduce_motion;
         let mut open_seq = use_state(|| 0u64);
         let mut last = use_state(|| None::<(TabId, bool)>);
         // The tab it was last opened for, so its card stays on the glass while the panel goes back into its button.
         let mut last_tab = use_state(|| None::<TabId>);
+        let mut ever_opened = use_state(|| current.is_some());
+        let mut card_height = use_state(|| None::<f32>);
 
         if *last.peek() != current {
             last.set(current);
             if let Some((tab_id, _)) = current {
+                if !*ever_opened.peek() {
+                    ever_opened.set(true);
+                }
                 let next = open_seq.peek().wrapping_add(1);
                 open_seq.set(next);
                 last_tab.set(Some(tab_id));
             }
         }
+        if current.is_none() && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
+        let anchor = *state.translation_anchor.read();
         let root_size = *Platform::get().current_window().root_size.read();
         let window_size = (root_size.width.max(360.0), root_size.height.max(300.0));
-        let mut card_height = use_state(|| None::<f32>);
         let panel_height = card_height.read().unwrap_or(320.0);
         let origin = compute_site_panel_origin(anchor, (PANEL_WIDTH, panel_height), window_size);
         let seq = *open_seq.read();
@@ -91,9 +98,11 @@ impl Component for TranslationPanelOverlay {
             (PANEL_WIDTH, panel_height),
         )
         .radius(14.0)
+        .animate_on_mount(true)
         .on_dismiss(move |_| state.close_translation_panel())
         .on_escape(move |_| state.close_translation_panel())
         .content(PopupContent::new(seq).animate_on_mount(true).maybe_child(card))
+        .into_element()
     }
 }
 

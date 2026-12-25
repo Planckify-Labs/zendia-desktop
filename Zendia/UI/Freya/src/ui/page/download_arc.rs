@@ -284,7 +284,10 @@ impl Component for FallbackBoxView {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let _theme = use_theme();
-        let sidebar_side = core.model().read().layout.sidebar_side;
+        let sidebar_side = core
+            .read_slices(crate::ui::core_view::SliceMask::LAYOUT)
+            .layout
+            .sidebar_side;
         let root_size = *Platform::get().current_window().root_size.read();
         let anim = use_animation(move |conf| {
             conf.on_creation(OnCreation::Run);
