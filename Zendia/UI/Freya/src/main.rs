@@ -942,45 +942,21 @@ fn main() {
     zendia::perf::mark("hub_stopped");
 
     if let Some(relaunch) = zendia::updater::take_pending_relaunch() {
+        // On Windows the new version's setup does the rest, once this process has ended.
         #[cfg(target_os = "windows")]
-        if let Some(setup_path) = relaunch.windows_setup.as_ref() {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            let pid = std::process::id();
-            let script_path = std::env::temp_dir().join(format!("zendia-apply-update-{pid}.ps1"));
-            let script = zendia_browser_core::updater::build_windows_update_script(
-                pid,
-                setup_path,
-                &relaunch.executable,
-                &relaunch.args,
-                &script_path,
-            );
-            if let Err(err) = std::fs::write(&script_path, script) {
-                eprintln!(
-                    "zendia: failed to write Windows updater script {}: {err}",
-                    script_path.display()
-                );
-                std::process::exit(1);
-            }
-            if let Err(err) = std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-File",
-                ])
-                .arg(&script_path)
-                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        if let Some(setup) = relaunch.windows_setup.as_ref() {
+            use zendia_browser_core::updater::windows_update_args;
+            let args = windows_update_args(std::process::id(), &relaunch.executable, &relaunch.args);
+            // NB: Not from Zendia's folder, which the setup replaces.
+            match std::process::Command::new(setup)
+                .args(args)
+                .current_dir(std::env::temp_dir())
                 .spawn()
             {
-                eprintln!("zendia: failed to start the Windows updater: {err}");
-                std::process::exit(1);
+                Ok(_) => std::process::exit(0),
+                // The click shouldn't just close the browser: it opens again, as it was.
+                Err(err) => eprintln!("zendia: failed to start the setup {}: {err}", setup.display()),
             }
-            std::process::exit(0);
         }
 
         let mut cmd = std::process::Command::new(&relaunch.executable);

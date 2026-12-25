@@ -263,10 +263,10 @@ def command_release_feed(args: argparse.Namespace) -> None:
         f"linux-{arch}-local": packages_dir / f"zendia-{version}-linux-{arch}.tar.gz",
         "macos-aarch64": packages_dir / f"zendia-{version}-macos-aarch64.tar.gz",
         "macos-x86_64": packages_dir / f"zendia-{version}-macos-x86_64.tar.gz",
-        # NB: Not `windows-x86_64`: Zendia 0.1 reads that one and takes only an `.msi`. Without it, it shows the download
-        #     page.
-        "windows-x86_64-setup": packages_dir / f"Zendia-{version}-windows-x86_64-setup.exe",
-        "windows-aarch64-setup": packages_dir / f"Zendia-{version}-windows-aarch64-setup.exe",
+        # NB: Not `windows-x86_64`, which Zendia 0.1 reads, nor `windows-x86_64-setup`, which 0.2.0 to 0.2.3 read and
+        #     then fail to start. Without them, those show the download page.
+        "windows-x86_64-installer": packages_dir / f"Zendia-{version}-windows-x86_64-setup.exe",
+        "windows-aarch64-installer": packages_dir / f"Zendia-{version}-windows-aarch64-setup.exe",
     }
     packages = {}
     for key, path in candidates.items():

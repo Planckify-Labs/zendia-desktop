@@ -16,6 +16,7 @@ use crate::model::{NotificationId, SidebarNotification, SidebarNotificationLink}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -112,9 +113,9 @@ impl InstallKind {
             Self::LinuxLocalInstall { .. } => vec![format!("linux-{arch}-local"), "linux-local".to_string()],
             Self::LinuxAppImage { .. } => vec![format!("linux-{arch}-appimage"), "linux-appimage".to_string()],
             Self::MacOsApp { .. } => vec![format!("macos-{arch}"), "macos".to_string()],
-            // NB: Zendia 0.1 looks for `windows-<arch>` and takes only an `.msi`. Without that key in the feed, it sends
-            //     people to the download page.
-            Self::WindowsInstall { .. } => vec![format!("windows-{arch}-setup")],
+            // NB: Zendia 0.1 looks for `windows-<arch>`, and 0.2.0 to 0.2.3 for `windows-<arch>-setup`, whose setup they
+            //     never manage to start. Without those keys in the feed, they send people to the download page.
+            Self::WindowsInstall { .. } => vec![format!("windows-{arch}-installer")],
             _ => Vec::new(),
         }
     }
@@ -223,54 +224,34 @@ pub struct RelaunchSpec {
     pub windows_setup: Option<PathBuf>,
 }
 
-/// Generates a PowerShell post-exit updater script for Windows self-updates.
+/// What the setup of a new version is started with: it installs once this browser (`pid`) has ended, then opens
+/// Zendia again, the new one or `executable` if nothing could be installed. `args` are Zendia's own.
 ///
-/// Waits for `wait_pid` to exit, runs the setup without a window (it ends with `0` once Zendia is installed), cleans up
-/// the staged setup and script, and relaunches `executable` with `args` and `ZENDIA_RESTORE_SESSION_ONCE=1`.
-pub fn build_windows_update_script(
-    wait_pid: u32,
-    setup_path: &Path,
-    executable: &Path,
-    args: &[String],
-    script_path: &Path,
-) -> String {
-    fn ps_quote(s: &str) -> String {
-        format!("'{}'", s.replace('\'', "''"))
+/// NB: The setup does all of this itself. 0.2.0 to 0.2.3 had a PowerShell script do it, started without a console,
+///     where PowerShell never gets as far as running a script: "Update and restart" only closed the browser.
+pub fn windows_update_args(pid: u32, executable: &Path, args: &[String]) -> Vec<OsString> {
+    let pid = pid.to_string();
+    let mut all: Vec<OsString> = ["--quiet", "--after", &pid, "--reopen"].map(OsString::from).to_vec();
+    all.push(executable.as_os_str().to_owned());
+    all.push("--".into());
+    all.extend(args.iter().map(OsString::from));
+    all
+}
+
+/// Removes what an earlier update downloaded into `dir`, 190 MB a file. Nothing reads it again: what is ready to
+/// install is only known until the browser ends, and a download starts from the beginning.
+pub fn remove_old_downloads(dir: &Path) {
+    let _ = fs::remove_dir_all(dir.join("updates"));
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with("Zendia-") && name.ends_with("-setup.exe"))
+        {
+            // One that is still running stays until the next start.
+            let _ = fs::remove_file(entry.path());
+        }
     }
-    let setup_q = ps_quote(&setup_path.to_string_lossy());
-    let exe_q = ps_quote(&executable.to_string_lossy());
-    let script_q = ps_quote(&script_path.to_string_lossy());
-    let args_array = if args.is_empty() {
-        "@()".to_string()
-    } else {
-        let items: Vec<String> = args.iter().map(|a| ps_quote(a)).collect();
-        format!("@({})", items.join(", "))
-    };
-    format!(
-        "$ErrorActionPreference = 'SilentlyContinue'\r\n\
-         $deadline = (Get-Date).AddSeconds(20)\r\n\
-         while ((Get-Process -Id {wait_pid} -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {{\r\n\
-             Start-Sleep -Milliseconds 150\r\n\
-         }}\r\n\
-         Start-Sleep -Milliseconds 250\r\n\
-         $setup = {setup_q}\r\n\
-         $p = Start-Process -FilePath $setup -ArgumentList '--quiet' -Wait -PassThru -WindowStyle Hidden\r\n\
-         $code = if ($p) {{ $p.ExitCode }} else {{ -1 }}\r\n\
-         if ($code -eq 0) {{\r\n\
-             Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue\r\n\
-         }}\r\n\
-         $env:ZENDIA_RESTORE_SESSION_ONCE = '1'\r\n\
-         $exe = {exe_q}\r\n\
-         $relaunchArgs = {args_array}\r\n\
-         if (Test-Path -LiteralPath $exe) {{\r\n\
-             if ($relaunchArgs.Count -gt 0) {{\r\n\
-                 Start-Process -FilePath $exe -ArgumentList $relaunchArgs\r\n\
-             }} else {{\r\n\
-                 Start-Process -FilePath $exe\r\n\
-             }}\r\n\
-         }}\r\n\
-         Remove-Item -LiteralPath {script_q} -Force -ErrorAction SilentlyContinue\r\n"
-    )
 }
 
 /// Non-fatal update operation error mapped onto Firefox/old-Zendia's `zen-about.ftl` messages.
@@ -1982,6 +1963,21 @@ mod tests {
     }
 
     #[test]
+    fn removes_old_downloads_and_nothing_else() {
+        let dir = temp_dir("old-downloads");
+        fs::create_dir_all(dir.join("updates")).unwrap();
+        let old = ["Zendia-0.2.1-setup.exe", "updates/zendia-0.2.0-linux-x86_64.tar.gz"];
+        let kept = ["settings.json", "update-state.json"];
+        for name in old.iter().chain(&kept) {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        remove_old_downloads(&dir);
+        assert!(old.iter().all(|name| !dir.join(name).exists()));
+        assert!(kept.iter().all(|name| dir.join(name).exists()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn macos_and_windows_updates_stage_and_swap_atomically() {
         if !has_tar() {
             return;
@@ -2082,19 +2078,25 @@ mod tests {
             Some(prepared_win.staged_path.as_path())
         );
 
-        let script = build_windows_update_script(
+        // The setup is told which process to wait for and what to open again, with Zendia's own arguments last.
+        let profile = r"C:\Users\Some One\Zendia".to_string();
+        let args = windows_update_args(
             4242,
-            &prepared_win.staged_path,
             &relaunch_win.executable,
-            &["--profile-path".to_string(), r"C:\Users\O'Brien\Zendia".to_string()],
-            &dir.join("apply.ps1"),
+            &["--profile-path".to_string(), profile.clone()],
         );
-        assert!(script.contains("Get-Process -Id 4242"));
-        assert!(script.contains("Zendia-0.2.0-setup.exe"));
-        assert!(script.contains("'--quiet'"));
-        assert!(!script.contains("msiexec"));
-        assert!(script.contains("O''Brien"));
-        assert!(script.contains("ZENDIA_RESTORE_SESSION_ONCE"));
+        let exe = relaunch_win.executable.to_string_lossy().into_owned();
+        let expected = [
+            "--quiet",
+            "--after",
+            "4242",
+            "--reopen",
+            &exe,
+            "--",
+            "--profile-path",
+            &profile,
+        ];
+        assert_eq!(args, expected.map(OsString::from));
 
         let _ = fs::remove_dir_all(&dir);
     }

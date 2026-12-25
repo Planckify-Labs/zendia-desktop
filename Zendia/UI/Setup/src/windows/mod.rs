@@ -6,6 +6,7 @@
 
 //! The setup on Windows. The launcher starts it with `--from <the file that was downloaded>`, and Windows' list of apps
 //! with `--remove`. With `--quiet` there is no window: `--folder <folder>` and `--no-desktop-icon` say the rest.
+//! Zendia's own "Update and restart" adds `--after <process> --reopen <program> -- <Zendia's arguments>`.
 
 mod package;
 mod pc;
@@ -50,6 +51,8 @@ const LIBRARIES: &str = "zendia-setup.files";
 const UNPACKING: f32 = 0.12;
 /// How long Zendia has to draw its window before the setup stops waiting.
 const TO_OPEN: Duration = Duration::from_secs(12);
+/// How long a Zendia that asked for an update has to end.
+const TO_END: Duration = Duration::from_secs(60);
 const NO_CONSOLE: u32 = 0x0800_0000;
 
 #[derive(Default)]
@@ -61,6 +64,12 @@ struct Wanted {
     quiet: bool,
     folder: Option<PathBuf>,
     no_desktop_icon: bool,
+    /// The browser that asked for this update, to wait for before anything is replaced.
+    after: Option<u32>,
+    /// That browser's program, when Zendia is to open again afterwards.
+    reopen: Option<PathBuf>,
+    /// What Zendia is opened with again: everything after `--`.
+    for_zendia: Vec<OsString>,
 }
 
 impl Wanted {
@@ -75,6 +84,9 @@ impl Wanted {
                 "--away" => wanted.away = true,
                 "--quiet" => wanted.quiet = true,
                 "--no-desktop-icon" => wanted.no_desktop_icon = true,
+                "--after" => wanted.after = arguments.next().and_then(|id| id.to_str()?.parse().ok()),
+                "--reopen" => wanted.reopen = arguments.next().map(PathBuf::from),
+                "--" => wanted.for_zendia = arguments.by_ref().cloned().collect(),
                 _ => {}
             }
         }
@@ -97,11 +109,41 @@ pub fn run(arguments: &[OsString]) -> i32 {
             Err(_) => work(&wanted),
         };
     }
+    if let Some(process) = wanted.after {
+        wait_for_end(process);
+    }
     let ended = work(&wanted);
+    if let Some(old) = &wanted.reopen {
+        open_again(old, ended, &wanted.for_zendia);
+    }
     if wanted.away {
         clear_up();
     }
     ended
+}
+
+/// Waits until the browser that asked for the update has written down what it had open and ended.
+fn wait_for_end(process: u32) {
+    // SAFETY: It takes numbers. The handle is closed with its owner.
+    if let Some(process) = unsafe { Handle::new(OpenProcess(PROCESS_SYNCHRONIZE, 0, process)) } {
+        // One that stays is closed by the install, as any running Zendia is.
+        pc::first_of(&[&process], TO_END);
+    }
+}
+
+/// Opens Zendia again after an update it asked for: the new one, or `old` if nothing was installed.
+fn open_again(old: &Path, ended: i32, arguments: &[OsString]) {
+    let new = pc::installed()
+        .map(|installed| installed.folder.join("bin").join("zendia.exe"))
+        .filter(|program| ended == status::DONE && program.is_file());
+    let program = new.as_deref().unwrap_or(old);
+    let mut command = Command::new(program);
+    command.args(arguments).env("ZENDIA_RESTORE_SESSION_ONCE", "1");
+    if let Some(folder) = program.parent() {
+        command.current_dir(folder);
+    }
+    // There is no window to tell it in, and nothing else to try.
+    let _ = command.spawn();
 }
 
 fn work(wanted: &Wanted) -> i32 {
@@ -748,6 +790,12 @@ mod tests {
         assert!(install.quiet && install.no_desktop_icon && !install.remove);
         let remove = read("--remove --away");
         assert!(remove.remove && remove.away && !remove.quiet);
+        let update = read(r"--quiet --after 42 --reopen C:\zendia.exe -- --profile-path D:\p --remove");
+        assert_eq!(update.after, Some(42));
+        assert_eq!(update.reopen, Some(PathBuf::from(r"C:\zendia.exe")));
+        // What is Zendia's is left alone.
+        assert_eq!(update.for_zendia, ["--profile-path", r"D:\p", "--remove"]);
+        assert!(!update.remove);
     }
 
     #[test]

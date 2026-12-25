@@ -13,7 +13,7 @@ use crate::events::Event;
 use crate::menus::AboutUpdateStatus;
 use crate::updater::{
     AvailableRelease, PreparedInstall, ProfileUpdateState, RelaunchSpec, UpdateBackend, UpdateError, UpdatePromptKind,
-    UpdaterState, evaluate_post_update_notification, format_transfer_total, is_newer_version,
+    UpdaterState, evaluate_post_update_notification, format_transfer_total, is_newer_version, remove_old_downloads,
     resolve_release_from_feed,
 };
 use std::path::Path;
@@ -89,6 +89,7 @@ impl StubBackend {
                 state.model.updater.current_version.clone(),
             )
         };
+        remove_old_downloads(profile_dir);
         if let Some(notification) = evaluate_post_update_notification(profile_dir, &version, show, simulated_previous) {
             self.show_notification(notification);
         }

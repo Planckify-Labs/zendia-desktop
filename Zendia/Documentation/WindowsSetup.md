@@ -4,7 +4,7 @@ What people download to install Zendia on Windows: one file, `Zendia-<version>-w
 
 It is the only thing we publish for Windows, and there is no `.msi` to download since 2026-12-23. Windows Installer still does the installing: the setup has a package for it inside, which is what brings the old version back when an update fails. The updater downloads the same setup and runs it with `--quiet`.
 
-The updater finds it in `update-feed.json` as `windows-<arch>-setup`. Zendia 0.1 looks for `windows-<arch>` and takes only an `.msi`, so the feed leaves that out, and those versions send people to the download page.
+The updater finds it in `update-feed.json` as `windows-<arch>-installer`. The feed leaves out `windows-<arch>`, which 0.1 reads (it takes only an `.msi`), and `windows-<arch>-setup`, which 0.2.0 to 0.2.3 read but never manage to start (see "Update and restart"). All of those send people to the download page.
 
 ## The parts
 
@@ -40,7 +40,17 @@ On Linux, the scripts in `Meta/windows-cross` build the engine for it, from a Vi
 
     Zendia-…-setup.exe --quiet [--folder <folder>] [--no-desktop-icon]
 
-It ends with 0 when Zendia is installed, 2 when nothing was changed, and 3 when it failed. It closes a Zendia that is running, and does not open one.
+It ends with 0 when Zendia is installed, 2 when nothing was changed, and 3 when it failed. It closes a Zendia that is running, and does not open one unless `--reopen` asks for it.
+
+## Update and restart
+
+Zendia starts the new version's setup itself, and ends:
+
+    Zendia-…-setup.exe --quiet --after <process> --reopen <zendia.exe> -- <Zendia's arguments>
+
+The setup waits for that process to end, installs, and opens the installed `zendia.exe` with those arguments and the same tabs. If nothing could be installed, it opens `--reopen`'s program instead, so the browser always comes back.
+
+0.2.0 to 0.2.3 had a PowerShell script do this. It was started with `DETACHED_PROCESS`, so PowerShell had no console and never ran the script: the button only closed the browser.
 
 ## What the package remembers
 
