@@ -809,7 +809,21 @@ impl ContextState {
                 );
                 self.scrollbar_paging_timer_is_armed = true;
             }
-            ContextTimer::ScrollbarFadeOut => self.request_display_ticks_if_needed(now),
+            ContextTimer::ScrollbarFadeOut => {
+                // Guard against sub-millisecond early timer wakeups: if the deadline hasn't passed yet, re-arm the
+                // single-shot timer instead of silently dropping the fade-out and leaving the scrollbar stuck visible.
+                if let Some(fade_out_time) = self.scrollbar_controller.next_fade_out_time()
+                    && fade_out_time > now
+                {
+                    self.host.set_timer(
+                        self.context_id,
+                        ContextTimer::ScrollbarFadeOut,
+                        (fade_out_time - now) + Duration::from_milliseconds(1),
+                    );
+                    return false;
+                }
+                self.request_display_ticks_if_needed(now);
+            }
             ContextTimer::RasterScaleOfZoomSettles => return self.scene.settle_raster_scale(),
             // The frame plans layers for the scrollers now in use.
             ContextTimer::PointerRest => return self.pointer_came_to_rest(),

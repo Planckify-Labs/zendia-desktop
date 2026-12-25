@@ -247,6 +247,67 @@ pub(crate) fn scrollbar_is_hidden(arena: &impl PaintRead, slot: NodeSlotId, dire
     arena.paintable_data(slot).has_flag(flag)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EffectiveScrollbarMetrics {
+    thin_thumb: CssPixels,
+    thin_padding: CssPixels,
+    expanded_thumb: CssPixels,
+    expanded_gutter: CssPixels,
+}
+
+fn compute_effective_scrollbar_metrics(
+    metrics: FfiChromeMetrics,
+    cross_size: CssPixels,
+    scrollbar_width: u8,
+) -> EffectiveScrollbarMetrics {
+    let px1 = metrics.scroll_thumb_padding_thin / 2;
+    let mut thin_thumb = metrics.scroll_thumb_thickness_thin;
+    let mut thin_padding = metrics.scroll_thumb_padding_thin;
+    let mut expanded_thumb = metrics.scroll_thumb_thickness;
+    let mut expanded_gutter = metrics.scroll_gutter_thickness;
+
+    if scrollbar_width == css_enums::scrollbar_width::THIN {
+        thin_thumb = metrics.scroll_thumb_thickness_thin.scaled(4.0 / 7.0);
+        thin_padding = px1;
+        expanded_thumb = metrics.scroll_thumb_thickness.scaled(6.0 / 11.0);
+        expanded_gutter = metrics.scroll_gutter_thickness.scaled(9.0 / 15.0);
+    }
+
+    // Overlay scrollbars do not reserve layout gutters. In short or narrow containers (such as single-line
+    // horizontally scrollable code blocks), a full 9-15px overlay bar covers half the content and intercepts
+    // pointer selection; scale it proportionally so it tucks cleanly along the edge instead.
+    let min_readable_cross = metrics.scroll_gutter_thickness.scaled(12.0 / 15.0);
+    let compact_threshold = metrics.scroll_gutter_thickness * 3;
+    if cross_size >= min_readable_cross && cross_size < compact_threshold {
+        let max_thin_track = (cross_size / 5).max(px1 * 4);
+        let max_expanded_gutter = (cross_size / 3).max(px1 * 7);
+        if thin_thumb + thin_padding > max_thin_track {
+            if cross_size < metrics.scroll_gutter_thickness * 2 {
+                // On very short boxes (< 30px, e.g. single-line code blocks), tuck the thin pill flush to the
+                // edge so it sits as far below the text baseline as possible.
+                thin_padding = CssPixels::from_raw(0);
+                thin_thumb = (cross_size / 6).max(px1 * 3).min(max_thin_track);
+            } else {
+                thin_padding = thin_padding.min(px1);
+                thin_thumb = (max_thin_track - thin_padding).max(px1 * 3);
+            }
+        }
+        if expanded_gutter > max_expanded_gutter {
+            expanded_gutter = max_expanded_gutter;
+            expanded_thumb = (expanded_gutter - px1 * 2)
+                .max(thin_thumb + px1 * 2)
+                .min(expanded_gutter);
+        }
+    }
+
+    EffectiveScrollbarMetrics {
+        thin_thumb,
+        thin_padding,
+        expanded_thumb,
+        expanded_gutter,
+    }
+}
+
 pub(crate) struct ChromeGeometry<'a, Arena: PaintRead> {
     pub(crate) arena: &'a Arena,
     pub(crate) metrics: FfiChromeMetrics,
@@ -308,6 +369,20 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
         rect.contains_point(point)
     }
 
+    fn effective_scrollbar_metrics(
+        &self,
+        slot: NodeSlotId,
+        direction: ScrollDirection,
+        scrollbar_width: u8,
+    ) -> EffectiveScrollbarMetrics {
+        let padding_box = paintable_geometry::absolute_padding_box_rect(self.arena, slot);
+        let cross_size = match direction {
+            ScrollDirection::Horizontal => padding_box.height,
+            ScrollDirection::Vertical => padding_box.width,
+        };
+        compute_effective_scrollbar_metrics(self.metrics, cross_size, scrollbar_width)
+    }
+
     fn available_scrollbar_length(&self, slot: NodeSlotId, direction: ScrollDirection) -> CssPixels {
         if !self.arena.paintable_row_is_populated(slot) {
             return CssPixels::from_raw(0);
@@ -324,7 +399,19 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
         if has_resizer(self.arena, slot) {
             length -= self.metrics.resize_gripper_size;
         } else if other_axis_scrolls {
-            length -= self.metrics.scroll_gutter_thickness;
+            let other_direction = match direction {
+                ScrollDirection::Horizontal => ScrollDirection::Vertical,
+                ScrollDirection::Vertical => ScrollDirection::Horizontal,
+            };
+            let scrollbar_width = self
+                .arena
+                .node_style_if_live(slot)
+                .map_or(css_enums::scrollbar_width::AUTO, |style| {
+                    style.misc_interaction().scrollbar_width
+                });
+            length -= self
+                .effective_scrollbar_metrics(slot, other_direction, scrollbar_width)
+                .expanded_gutter;
         }
         length
     }
@@ -343,26 +430,31 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
             return None;
         }
         let style = self.arena.node_style_if_live(slot)?;
-        if style.misc_interaction().scrollbar_width == css_enums::scrollbar_width::NONE {
+        let scrollbar_width = style.misc_interaction().scrollbar_width;
+        if scrollbar_width == css_enums::scrollbar_width::NONE {
             return None;
         }
 
         let metrics = self.metrics;
+        let effective = self.effective_scrollbar_metrics(slot, direction, scrollbar_width);
         let adjusting_for_resizer = has_resizer(self.arena, slot);
         let mirrored = is_chrome_mirrored(self.arena, slot);
         let rect_thickness = if with_gutter {
-            metrics.scroll_gutter_thickness
+            effective.expanded_gutter
         } else {
-            metrics.scroll_thumb_thickness_thin + metrics.scroll_thumb_padding_thin
+            effective.thin_thumb + effective.thin_padding
         };
         let zero = CssPixels::from_raw(0);
         let mut rect = paintable_geometry::absolute_padding_box_rect(self.arena, slot);
         match direction {
             ScrollDirection::Horizontal => {
                 if !adjusting_for_resizer && axes.vertical {
-                    rect.width = (rect.width - metrics.scroll_gutter_thickness).max(zero);
+                    let other_gutter = self
+                        .effective_scrollbar_metrics(slot, ScrollDirection::Vertical, scrollbar_width)
+                        .expanded_gutter;
+                    rect.width = (rect.width - other_gutter).max(zero);
                     if mirrored {
-                        rect.x += metrics.scroll_gutter_thickness;
+                        rect.x += other_gutter;
                     }
                 } else if adjusting_for_resizer {
                     rect.width = self.available_scrollbar_length(slot, direction);
@@ -419,15 +511,19 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
             return None;
         }
         let scrollbar_rect = self.absolute_scrollbar_rect(slot, direction, enlarged)?;
-        let (thumb_thickness, thumb_margin) = if enlarged {
-            (
-                metrics.scroll_thumb_thickness,
-                (metrics.scroll_gutter_thickness - metrics.scroll_thumb_thickness) / 2,
-            )
+        let effective = self.effective_scrollbar_metrics(slot, direction, style.misc_interaction().scrollbar_width);
+        let px1 = metrics.scroll_thumb_padding_thin / 2;
+        let (thumb_thickness, primary_margin, secondary_margin) = if enlarged {
+            let margin = (effective.expanded_gutter - effective.expanded_thumb) / 2;
+            (effective.expanded_thumb, margin, margin)
         } else {
-            (metrics.scroll_thumb_thickness_thin, metrics.scroll_thumb_padding_thin)
+            (
+                effective.thin_thumb,
+                effective.thin_padding.max(px1),
+                effective.thin_padding,
+            )
         };
-        let usable_length = (primary_size(scrollbar_rect, direction) - thumb_margin * 2).max(CssPixels::from_raw(0));
+        let usable_length = (primary_size(scrollbar_rect, direction) - primary_margin * 2).max(CssPixels::from_raw(0));
         let scrollport_size = primary_size(paintable_geometry::absolute_padding_box_rect(arena, slot), direction);
         let min_thumb_length = usable_length.min(metrics.scroll_thumb_min_length);
         let thumb_length = usable_length
@@ -443,9 +539,9 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
         *thumb.primary_size = thumb_length;
         *thumb.secondary_size = thumb_thickness;
         let minimum_offset = primary_offset(minimum_scroll_offset(arena, slot), direction);
-        *thumb.primary_offset += thumb_margin - minimum_offset.mul_by_fraction(ratio);
+        *thumb.primary_offset += primary_margin - minimum_offset.mul_by_fraction(ratio);
         if enlarged || (direction == ScrollDirection::Vertical && is_chrome_mirrored(arena, slot)) {
-            *thumb.secondary_offset += thumb_margin;
+            *thumb.secondary_offset += secondary_margin;
         }
         Some(ScrollbarData {
             gutter_rect: if enlarged {
@@ -534,7 +630,7 @@ pub(crate) fn scrollbar_colors_for_paint(
         let thumb = Color(colors.thumb_color);
         return ScrollbarColors {
             thumb,
-            thumb_outline: thumb.lightened(1.2),
+            thumb_outline: thumb.lightened(1.2).with_alpha(thumb.alpha() / 2),
             track: Color(colors.track_color),
         };
     }
@@ -556,5 +652,64 @@ pub(crate) fn scrollbar_colors_for_paint(
         thumb,
         thumb_outline: thumb_outline.with_alpha(64),
         track: thumb.with_alpha(25),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_metrics() -> FfiChromeMetrics {
+        FfiChromeMetrics {
+            scroll_thumb_min_length: CssPixels::from_integer(24),
+            scroll_thumb_padding_thin: CssPixels::from_integer(2),
+            scroll_thumb_thickness_thin: CssPixels::from_integer(7),
+            scroll_thumb_thickness: CssPixels::from_integer(11),
+            scroll_gutter_thickness: CssPixels::from_integer(15),
+            resize_gripper_size: CssPixels::from_integer(12),
+            resize_gripper_padding: CssPixels::from_integer(2),
+        }
+    }
+
+    #[test]
+    fn normal_containers_keep_standard_scrollbar_metrics() {
+        let m = default_metrics();
+        let eff = compute_effective_scrollbar_metrics(m, CssPixels::from_integer(80), css_enums::scrollbar_width::AUTO);
+        assert_eq!(eff.thin_thumb, CssPixels::from_integer(7));
+        assert_eq!(eff.thin_padding, CssPixels::from_integer(2));
+        assert_eq!(eff.expanded_thumb, CssPixels::from_integer(11));
+        assert_eq!(eff.expanded_gutter, CssPixels::from_integer(15));
+    }
+
+    #[test]
+    fn thin_scrollbar_width_reduces_metrics() {
+        let m = default_metrics();
+        let eff =
+            compute_effective_scrollbar_metrics(m, CssPixels::from_integer(100), css_enums::scrollbar_width::THIN);
+        assert_eq!(eff.thin_thumb, CssPixels::from_integer(4));
+        assert_eq!(eff.thin_padding, CssPixels::from_integer(1));
+        assert_eq!(eff.expanded_thumb, CssPixels::from_integer(6));
+        assert_eq!(eff.expanded_gutter, CssPixels::from_integer(9));
+    }
+
+    #[test]
+    fn short_single_line_container_scales_scrollbar_below_text() {
+        let m = default_metrics();
+        let eff = compute_effective_scrollbar_metrics(m, CssPixels::from_integer(22), css_enums::scrollbar_width::AUTO);
+        // Thin pill stays compact (~3-4px) flush to the bottom edge, while hovering clearly expands it (~5px in 7px
+        // rounded track) without swallowing the whole line.
+        assert!(eff.thin_thumb + eff.thin_padding <= CssPixels::nearest_value_for(4.5));
+        assert!(eff.expanded_gutter <= CssPixels::nearest_value_for(7.5));
+        assert!(eff.thin_thumb >= CssPixels::from_integer(3));
+        assert!(eff.expanded_thumb >= eff.thin_thumb + CssPixels::from_integer(1));
+        assert!(eff.expanded_thumb <= eff.expanded_gutter);
+    }
+
+    #[test]
+    fn degenerate_sub_12px_container_preserves_clamping_behavior() {
+        let m = default_metrics();
+        let eff = compute_effective_scrollbar_metrics(m, CssPixels::from_integer(3), css_enums::scrollbar_width::AUTO);
+        assert_eq!(eff.thin_thumb + eff.thin_padding, CssPixels::from_integer(9));
+        assert_eq!(eff.expanded_gutter, CssPixels::from_integer(15));
     }
 }

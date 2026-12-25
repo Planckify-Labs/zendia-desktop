@@ -71,11 +71,9 @@ struct Appearance {
     bool show_sidebar_button { true };
     bool show_home_button { false };
     bool show_menu_bar { false };
-#if defined(AK_OS_MACOS)
+    // Overlay scrollbars do not reserve layout space; auto-hide by default on all platforms so they do not cover
+    // content at rest (users can still opt in via `alwaysShowScrollbars`).
     bool always_show_scrollbars { false };
-#else
-    bool always_show_scrollbars { true };
-#endif
     ShowBookmarksBar show_bookmarks_bar { ShowBookmarksBar::Never };
     ThemePreference interface_theme { ThemePreference::System };
     ThemePreference website_color_scheme { ThemePreference::System };

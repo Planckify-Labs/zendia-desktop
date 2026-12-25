@@ -371,7 +371,7 @@ impl ContextState {
 
     // Each frame shows the scrollbars as of when it is painted. An elastic overscroll moves the presented scroll offsets
     // only, and shows the scrollbars of the stretched scroller as a scroll does.
-    fn update_scrollbar_visibility(&mut self, now: MonotonicTime) {
+    pub(super) fn update_scrollbar_visibility(&mut self, now: MonotonicTime) {
         let stretched_scroll_state_snapshot = self.scroll_state_snapshot_stretched_by_elastic_overscrolls();
         let presented_scroll_state_snapshot = stretched_scroll_state_snapshot
             .as_ref()
@@ -389,7 +389,11 @@ impl ContextState {
             self.host.cancel_timer(self.context_id, ContextTimer::ScrollbarFadeOut);
             return;
         };
-        let delay = max(Duration::zero(), fade_out_time - now);
+        let delay = if fade_out_time > now {
+            (fade_out_time - now) + Duration::from_milliseconds(1)
+        } else {
+            Duration::zero()
+        };
         self.host
             .set_timer(self.context_id, ContextTimer::ScrollbarFadeOut, delay);
     }

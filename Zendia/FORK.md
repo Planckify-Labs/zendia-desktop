@@ -1131,6 +1131,35 @@ rendering fidelity:
 - `Libraries/LibMediaClient/Rust/src/client.rs`
 - `Libraries/LibMediaClient/Rust/src/client/tests.rs`
 
+### Non-overlapping overlay scrollbars for tight scroll containers
+
+- **Auto-hiding overlay scrollbars by default**: `Libraries/LibWebView/Settings.h` defaults `always_show_scrollbars` to
+  `false` across all platforms (matching LibWeb's zero-gutter overlay scrollbar model so scrollbars fade out when idle
+  instead of permanently covering page content, while keeping `alwaysShowScrollbars` opt-in).
+- **Compact tight-container & `scrollbar-width: thin` geometry**: `Libraries/LibWeb/Rust/src/painting/chrome_geometry.rs`
+  implements `scrollbar-width: thin` sizing, scales overlay scrollbars proportionally along the cross axis in short or
+  narrow containers (such as single-line horizontally scrollable code blocks) so the thumb tucks cleanly along the
+  edge without overlapping text or intercepting text selection, and softens custom `scrollbar-color` outline alpha.
+- **Rounded scrollbar pill rendering**: `Libraries/LibCompositing/Rust/src/display_list/replay.rs` draws both the
+  scrollbar track/gutter and thumb as anti-aliased `RoundedRect` pills (`min(width, height) / 2.0`), and omits the 1 px
+  contrast stroke on compact `< 6 px` pills so small thumbs keep crisp semicircular end-caps without halo bleed.
+- **Smooth hover motion & reliable fade-out**: `Libraries/LibCompositing/Rust/src/scrolling/overlay_fade.rs` adds
+  custom-duration `EaseOutCubic` curves; `Services/Compositor/Rust/src/scrollbar_controller.rs` animates hover
+  fade-in (`160 ms`), thickness expand/shrink (`200 ms`, including immediate un-hover shrink and `always_show_scrollbars`
+  hover transitions), subtle edge glide-in/out (`<= 4 px`), and fade-out (`220 ms`); `replay.rs` adds a smooth hover
+  opacity/luminance lift; `Services/Compositor/Rust/src/context_state/keys_and_pointer.rs` starts hover animations at
+  the pointer event timestamp (zero 1-frame delay); and `Services/Compositor/Rust/src/context_state/{mod.rs,frames_and_viewport.rs}`
+  re-arm `ScrollbarFadeOut` if the timer wakes before `fade_out_time` so overlay scrollbars never stay stuck visible.
+
+- `Libraries/LibWeb/Rust/src/painting/chrome_geometry.rs`
+- `Libraries/LibCompositing/Rust/src/display_list/replay.rs`
+- `Libraries/LibCompositing/Rust/src/scrolling/overlay_fade.rs`
+- `Libraries/LibWebView/Settings.h`
+- `Services/Compositor/Rust/src/scrollbar_controller.rs`
+- `Services/Compositor/Rust/src/context_state/mod.rs`
+- `Services/Compositor/Rust/src/context_state/frames_and_viewport.rs`
+- `Services/Compositor/Rust/src/context_state/keys_and_pointer.rs`
+
 ### Coding agent rules and skills
 
 Project-level Antigravity coding-agent guardrails (`AGENTS.md`) and the Zendia build, cross-check, and `perf.py`

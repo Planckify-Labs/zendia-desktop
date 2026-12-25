@@ -19,9 +19,10 @@ use std::sync::{Arc, OnceLock};
 /// INSERT's green.
 const BRAND_GREEN: u32 = 0xffc3_e88d;
 
-/// The user style every page gets. Scrollbars of pages that don't color their own take the green: the brand green on
-/// dark pages, and a deeper green of the same family on light ones, where the light one would barely show.
-pub const PAGE_USER_STYLE: &str = ":root { scrollbar-color: light-dark(#9ece6a, #c3e88d) light-dark(rgb(158 206 106 / 0.14), rgb(195 232 141 / 0.12)); }";
+/// The user style every page gets. Scrollbars of pages that don't color their own take translucent Zendia green
+/// (matching overlay scrollbar readability over underlying page content): a deeper green on light pages and the
+/// brand green on dark ones.
+pub const PAGE_USER_STYLE: &str = ":root { scrollbar-color: light-dark(rgb(158 206 106 / 0.62), rgb(195 232 141 / 0.56)) light-dark(rgb(158 206 106 / 0.10), rgb(195 232 141 / 0.08)); }";
 
 /// The color roles of `Gfx::SystemTheme`, in the order of `ENUMERATE_COLOR_ROLES` in `Libraries/LibGfx/SystemTheme.h`,
 /// with `Base/res/themes/Default.ini`'s colors as ARGB, but for the selections. A role that file leaves out is black,

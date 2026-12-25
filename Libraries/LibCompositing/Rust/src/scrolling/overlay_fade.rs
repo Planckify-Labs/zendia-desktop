@@ -8,24 +8,52 @@
 
 use ak::time::{Duration, MonotonicTime};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum FadeEasing {
+    #[default]
+    Smoothstep,
+    EaseOutCubic,
+}
+
+#[derive(Clone, Copy)]
 pub struct OverlayFade {
     opacity: f32,
     initial_opacity: f32,
     target_opacity: f32,
     started_at: Option<MonotonicTime>,
+    duration: Duration,
+    easing: FadeEasing,
+}
+
+impl Default for OverlayFade {
+    fn default() -> Self {
+        Self {
+            opacity: 0.0,
+            initial_opacity: 0.0,
+            target_opacity: 0.0,
+            started_at: None,
+            duration: Self::DURATION,
+            easing: FadeEasing::Smoothstep,
+        }
+    }
 }
 
 impl OverlayFade {
     pub const DURATION: Duration = Duration::from_milliseconds(150);
 
     pub fn fade_to(&mut self, target_opacity: f32, now: MonotonicTime) {
+        self.fade_to_with(target_opacity, now, Self::DURATION, FadeEasing::Smoothstep);
+    }
+
+    pub fn fade_to_with(&mut self, target_opacity: f32, now: MonotonicTime, duration: Duration, easing: FadeEasing) {
         if target_opacity == self.target_opacity {
             return;
         }
         self.initial_opacity = self.opacity;
         self.target_opacity = target_opacity;
         self.started_at = Some(now);
+        self.duration = duration;
+        self.easing = easing;
     }
 
     /// Ends any fade, with the opacity at once where it would end.
@@ -50,6 +78,10 @@ impl OverlayFade {
         self.opacity
     }
 
+    pub fn target_opacity(&self) -> f32 {
+        self.target_opacity
+    }
+
     pub fn is_fading(&self) -> bool {
         self.opacity != self.target_opacity
     }
@@ -58,14 +90,25 @@ impl OverlayFade {
         let Some(started_at) = self.started_at else {
             return self.target_opacity;
         };
-        let mut progress = (frame_time - started_at).to_seconds_f64() / Self::DURATION.to_seconds_f64();
+        let duration_seconds = self.duration.to_seconds_f64();
+        if duration_seconds <= 0.0 {
+            return self.target_opacity;
+        }
+        let mut progress = (frame_time - started_at).to_seconds_f64() / duration_seconds;
         if progress >= 1.0 {
             return self.target_opacity;
         }
         progress = if progress < 0.0 { 0.0 } else { progress };
 
-        // Smoothstep, so that the fade starts and ends gently.
-        let eased_progress = (progress * progress * (3.0 - 2.0 * progress)) as f32;
+        let eased_progress = match self.easing {
+            // Smoothstep, so that the fade starts and ends gently.
+            FadeEasing::Smoothstep => (progress * progress * (3.0 - 2.0 * progress)) as f32,
+            // Ease-out cubic: immediate responsive start on frame 1 with a smooth decelerating settle.
+            FadeEasing::EaseOutCubic => {
+                let inv = 1.0 - progress;
+                (1.0 - inv * inv * inv) as f32
+            }
+        };
         self.initial_opacity + (self.target_opacity - self.initial_opacity) * eased_progress
     }
 }

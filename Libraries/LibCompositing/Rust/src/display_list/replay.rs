@@ -639,11 +639,23 @@ pub(crate) fn scrollbar_presented_by_frame(
     command: &PaintScrollBar,
 ) -> PresentedScrollbar {
     if let Some(scrollbar) = scrollbar_shown_by_frame(scrollbars, command) {
-        let track_alpha_faded_in_by_expansion = (f32::from(command.track_color.alpha()) * scrollbar.expansion).round();
+        let expansion = scrollbar.expansion.clamp(0.0, 1.0);
+        let track_alpha_faded_in_by_expansion = (f32::from(command.track_color.alpha()) * expansion).round();
+        // Smoothly enrich thumb opacity and subtle luminance as it expands on hover/drag for tactile motion feedback.
+        let base_thumb = command.thumb_color;
+        let lifted_alpha = (f32::from(base_thumb.alpha())
+            + f32::from(255u8.saturating_sub(base_thumb.alpha())) * 0.45 * expansion)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        let thumb_color = if expansion > 0.0 {
+            base_thumb.lightened(1.0 + 0.08 * expansion).with_alpha(lifted_alpha)
+        } else {
+            base_thumb
+        };
         return PresentedScrollbar {
             gutter_rect: scrollbar.gutter_rect,
             thumb_rect: scrollbar.thumb_rect,
-            thumb_color: command.thumb_color,
+            thumb_color,
             thumb_outline_color: command.thumb_outline_color,
             track_color: command.track_color.with_alpha(track_alpha_faded_in_by_expansion as u8),
             opacity: scrollbar.opacity,
@@ -684,23 +696,25 @@ fn paint_scrollbar<Painter: ReplayPainter + ?Sized>(painter: &mut Painter, scrol
     if opacity <= 0.0 {
         return;
     }
-    let lies_on_whole_pixels = |rect: FloatRect| {
-        [rect.x, rect.y, rect.right(), rect.bottom()]
-            .iter()
-            .all(|edge| *edge == edge.round())
-    };
-    if scrollbar.track_color.alpha() != 0 {
-        let paint = Paint {
-            anti_aliased: !lies_on_whole_pixels(scrollbar.gutter_rect),
-            ..color_paint(scrollbar.track_color, opacity, ShouldAntiAlias::Yes)
-        };
-        painter.fill(&Shape::Rect(scrollbar.gutter_rect), &paint);
+    let gutter = scrollbar.gutter_rect;
+    if scrollbar.track_color.alpha() != 0 && !gutter.is_empty() {
+        let gutter_radius = gutter.width.min(gutter.height) / 2.0;
+        let gutter_shape = Shape::RoundedRect(RoundedRect {
+            rect: gutter,
+            corner_radii: [FloatSize {
+                width: gutter_radius,
+                height: gutter_radius,
+            }; 4],
+        });
+        let paint = color_paint(scrollbar.track_color, opacity, ShouldAntiAlias::Yes);
+        painter.fill(&gutter_shape, &paint);
     }
     let thumb = scrollbar.thumb_rect;
     if thumb.is_empty() {
         return;
     }
-    let corner_radius = (thumb.right() - thumb.x) / 2.0;
+    let min_thumb_side = thumb.width.min(thumb.height);
+    let corner_radius = min_thumb_side / 2.0;
     let thumb_shape = Shape::RoundedRect(RoundedRect {
         rect: thumb,
         corner_radii: [FloatSize {
@@ -708,14 +722,15 @@ fn paint_scrollbar<Painter: ReplayPainter + ?Sized>(painter: &mut Painter, scrol
             height: corner_radius,
         }; 4],
     });
-    let paint = Paint {
-        // A thumb that is growing or shrinking has edges between pixels.
-        anti_aliased: !lies_on_whole_pixels(thumb),
-        ..color_paint(scrollbar.thumb_color, opacity, ShouldAntiAlias::Yes)
-    };
+    // Always anti-alias rounded scrollbar pills so small/stationary thumbs keep smooth semicircular ends.
+    let paint = color_paint(scrollbar.thumb_color, opacity, ShouldAntiAlias::Yes);
     painter.fill(&thumb_shape, &paint);
-    let paint = color_paint(scrollbar.thumb_outline_color, opacity, ShouldAntiAlias::Yes);
-    painter.stroke(&thumb_shape, &plain_stroke(1.0), &paint);
+    // Keep the 1px contrast stroke for standard/thick thumbs; on compact (< 6px) pills a 1px border bleeds outside
+    // the track and squares off the small rounded end-caps.
+    if scrollbar.thumb_outline_color.alpha() != 0 && min_thumb_side >= 6.0 {
+        let paint = color_paint(scrollbar.thumb_outline_color, opacity, ShouldAntiAlias::Yes);
+        painter.stroke(&thumb_shape, &plain_stroke(1.0), &paint);
+    }
 }
 
 /// The scrollbar with nothing to paint but `part`.

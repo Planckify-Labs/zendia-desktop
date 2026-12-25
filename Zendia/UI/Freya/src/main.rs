@@ -151,7 +151,10 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         camera_authorization,
         location_authorization,
         supports_selection_clipboard: false,
-        scrollbars_always_shown: !cfg!(target_os = "macos"),
+        // LibWeb paints overlay scrollbars without reserving layout gutters; auto-hide them when idle across all
+        // platforms (matching upstream Qt UI's platform_scrollbars_always_shown = false) so they never sit permanently
+        // over tight scroll containers like single-line code blocks.
+        scrollbars_always_shown: false,
         supports_system_menu_bar: false,
         supports_vertical_tabs: false,
         supports_private_browsing_windows: true,

@@ -554,6 +554,9 @@ impl ContextState {
                 let hovered_scrollbar_index = self.scrollbar_under_pointer(position);
                 let mut frame_to_present = None;
                 if self.scrollbar_controller.set_hovered_scrollbar(hovered_scrollbar_index) {
+                    // Start hover fade-in / expand / shrink immediately at the pointer event timestamp so the very
+                    // first presented VSync frame is already smoothly in motion.
+                    self.update_scrollbar_visibility(now);
                     frame_to_present = self.frame_repainting_scrollbars();
                 }
                 let Some(index) = hovered_scrollbar_index else {
@@ -616,10 +619,11 @@ impl ContextState {
                     result.frame_to_present = Some(frame);
                 }
                 let hovered = self.scrollbar_under_pointer(position);
-                if self.scrollbar_controller.set_hovered_scrollbar(hovered)
-                    && let Some(frame) = self.frame_repainting_scrollbars()
-                {
-                    result.frame_to_present = Some(frame);
+                if self.scrollbar_controller.set_hovered_scrollbar(hovered) {
+                    self.update_scrollbar_visibility(now);
+                    if let Some(frame) = self.frame_repainting_scrollbars() {
+                        result.frame_to_present = Some(frame);
+                    }
                 }
                 result
             }
@@ -627,6 +631,7 @@ impl ContextState {
                 let had_capture = self.scrollbar_controller.has_captured_scrollbar();
                 let mut frame_to_present = None;
                 if self.scrollbar_controller.set_hovered_scrollbar(None) {
+                    self.update_scrollbar_visibility(now);
                     frame_to_present = self.frame_repainting_scrollbars();
                 }
                 ContextUpdateResult {
@@ -657,6 +662,9 @@ impl ContextState {
                 self.stop_scrollbar_paging();
                 self.note_user_scroll_gesture_end_if_drag_ended(box_of_dragged_scrollbar);
                 let hovered_scrollbar_changed = self.scrollbar_controller.set_hovered_scrollbar(None);
+                if hovered_scrollbar_changed {
+                    self.update_scrollbar_visibility(now);
+                }
                 let mut result = ContextUpdateResult::default();
                 // As for a release, the main thread learns that the drag ended from the next update it takes.
                 result.should_request_rendering_update = was_dragging_scrollbar;

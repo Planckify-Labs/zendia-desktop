@@ -7,7 +7,7 @@
 use ak::time::{Duration, MonotonicTime};
 use libcompositing_rust::animation_timing::time_value::{max, min};
 use libcompositing_rust::display_list::replay::{ScrollbarShownByFrame, thumb_rect_kept_inside_track};
-use libcompositing_rust::scrolling::overlay_fade::OverlayFade;
+use libcompositing_rust::scrolling::overlay_fade::{FadeEasing, OverlayFade};
 use libcompositing_rust::scrolling::{
     AsyncScrollNodeStableID, AsyncScrollTree, AsyncScrollbar, ClipBehavior, CompositorContextId,
     OverlayScrollbarVisibility, ScrollStateSnapshot, ScrollbarDraggedByCompositor, SpatialNodeIndex,
@@ -141,6 +141,9 @@ impl ScrollbarController {
     // Overlay scrollbars are hidden until their scroller scrolls. A scrollbar stays shown for this long after its
     // scroller last scrolled or the pointer left it, and then fades out.
     pub const SHOWN_DURATION_AFTER_ACTIVITY: Duration = Duration::from_milliseconds(1000);
+    pub const FADE_IN_DURATION: Duration = Duration::from_milliseconds(160);
+    pub const FADE_OUT_DURATION: Duration = Duration::from_milliseconds(220);
+    pub const EXPANSION_DURATION: Duration = Duration::from_milliseconds(200);
 
     pub fn new(scrollbars_always_shown: bool) -> Self {
         Self {
@@ -213,9 +216,13 @@ impl ScrollbarController {
     pub fn captured_scrollbar_index(&self) -> Option<usize> {
         self.captured_scrollbar_index
     }
-    // Whether the scrollbar is shown, rather than hidden until its scroller next scrolls.
+    // Whether the scrollbar is shown (or actively fading in), rather than hidden until its scroller next scrolls.
     pub fn is_shown(&self, scrollbar_index: usize) -> bool {
         self.opacity(scrollbar_index) > 0.0
+            || self
+                .visibilities
+                .get(scrollbar_index)
+                .is_some_and(|visibility| visibility.fade.target_opacity() > 0.0)
     }
 
     // The main thread still takes the mouse events of a drag that holds a scrollbar of an element, but none of a drag that
@@ -336,7 +343,7 @@ impl ScrollbarController {
         let scrollbar_index =
             self.hit_test_scrollbar(async_scroll_tree, visual_context_tree, scroll_state_snapshot, position)?;
         // INTEROP: A scrollbar that has faded out takes no press, as in Chromium.
-        if self.opacity(scrollbar_index) <= 0.0 {
+        if !self.is_shown(scrollbar_index) {
             return None;
         }
 
@@ -542,7 +549,12 @@ impl ScrollbarController {
 
             if self.scrollbars_always_shown {
                 visibility.fade.jump_to(1.0);
-                visibility.expansion.jump_to(if expanded { 1.0 } else { 0.0 });
+                visibility.expansion.fade_to_with(
+                    if expanded { 1.0 } else { 0.0 },
+                    now,
+                    Self::EXPANSION_DURATION,
+                    FadeEasing::EaseOutCubic,
+                );
                 visibility.is_held_shown = expanded;
                 visibility.fade_out_time = None;
                 continue;
@@ -551,13 +563,26 @@ impl ScrollbarController {
             let was_held_shown = visibility.is_held_shown;
             visibility.is_held_shown = expanded;
             if visibility.is_held_shown {
-                visibility.fade.jump_to(1.0);
+                visibility
+                    .fade
+                    .fade_to_with(1.0, now, Self::FADE_IN_DURATION, FadeEasing::EaseOutCubic);
                 visibility.fade_out_time = None;
-                visibility.expansion.fade_to(1.0, now);
+                visibility
+                    .expansion
+                    .fade_to_with(1.0, now, Self::EXPANSION_DURATION, FadeEasing::EaseOutCubic);
                 continue;
             }
             if scrolled {
-                visibility.fade.jump_to(1.0);
+                visibility
+                    .fade
+                    .fade_to_with(1.0, now, Self::FADE_IN_DURATION, FadeEasing::EaseOutCubic);
+            }
+            if was_held_shown {
+                // Shrink smoothly back from expanded to thin as soon as the pointer leaves the scrollbar instead of
+                // holding the expanded track stuck for the full inactivity timeout.
+                visibility
+                    .expansion
+                    .fade_to_with(0.0, now, Self::EXPANSION_DURATION, FadeEasing::EaseOutCubic);
             }
             if scrolled || was_held_shown {
                 visibility.fade_out_time = Some(now + Self::SHOWN_DURATION_AFTER_ACTIVITY);
@@ -578,7 +603,7 @@ impl ScrollbarController {
     pub fn take_visibility_changes(&mut self) -> Vec<OverlayScrollbarVisibility> {
         let mut changes = Vec::new();
         for i in 0..self.scrollbars.len() {
-            let hidden = self.opacity(i) <= 0.0;
+            let hidden = !self.is_shown(i);
             let scrollbar = &self.scrollbars[i];
             let visibility = &mut self.visibilities[i];
             let Some(scroller_stable_node_id) = scrollbar.scroller_stable_node_id else {
@@ -612,7 +637,9 @@ impl ScrollbarController {
         for visibility in &mut self.visibilities {
             if visibility.fade_out_time.is_some_and(|time| time <= frame_time) {
                 visibility.fade_out_time = None;
-                visibility.fade.fade_to(0.0, frame_time);
+                visibility
+                    .fade
+                    .fade_to_with(0.0, frame_time, Self::FADE_OUT_DURATION, FadeEasing::EaseOutCubic);
             }
             let mut changed = visibility.fade.advance_to(frame_time);
             // A scrollbar that has faded out is thin again when it is next shown.
@@ -664,13 +691,32 @@ impl ScrollbarController {
                 expanded_thumb_rect = thin_thumb_rect;
             }
 
+            let opacity = self.opacity(i);
+            let mut gutter_rect = interpolated_rect(scrollbar.track_rect, scrollbar.expanded_gutter_rect, progress);
+            let mut thumb_rect = interpolated_rect(thin_thumb_rect, expanded_thumb_rect, progress);
+            // Gently glide the scrollbar in from (and back out to) its resting edge as it fades in/out.
+            let slide_factor = (1.0 - opacity).clamp(0.0, 1.0);
+            if slide_factor > 0.0 {
+                if scrollbar.vertical {
+                    let slide = (scrollbar.track_rect.width as f32 * 0.45).min(4.0) * slide_factor;
+                    let on_right_edge = scrollbar.expanded_gutter_rect.x < scrollbar.track_rect.x;
+                    let dx = if on_right_edge { slide } else { -slide };
+                    gutter_rect.x += dx;
+                    thumb_rect.x += dx;
+                } else {
+                    let slide = (scrollbar.track_rect.height as f32 * 0.45).min(4.0) * slide_factor;
+                    gutter_rect.y += slide;
+                    thumb_rect.y += slide;
+                }
+            }
+
             scrollbars_of_frame.push(ScrollbarShownByFrame {
                 scroll_node_index: scrollbar.scroll_node_index,
                 vertical: scrollbar.vertical,
-                gutter_rect: interpolated_rect(scrollbar.track_rect, scrollbar.expanded_gutter_rect, progress),
-                thumb_rect: interpolated_rect(thin_thumb_rect, expanded_thumb_rect, progress),
+                gutter_rect,
+                thumb_rect,
                 expansion: progress,
-                opacity: self.opacity(i),
+                opacity,
             });
         }
         scrollbars_of_frame
@@ -690,9 +736,6 @@ impl ScrollbarController {
     }
 
     fn expansion(&self, scrollbar_index: usize) -> f32 {
-        if self.scrollbars_always_shown {
-            return if self.is_expanded(scrollbar_index) { 1.0 } else { 0.0 };
-        }
         self.visibilities
             .get(scrollbar_index)
             .map_or(0.0, |visibility| visibility.expansion.opacity())
@@ -732,7 +775,7 @@ mod tests {
         controller.update_visibility(&snapshot, fade_start);
         controller.advance_fades(fade_start);
         assert!(controller.is_shown(0));
-        controller.advance_fades(fade_start + OverlayFade::DURATION);
+        controller.advance_fades(fade_start + ScrollbarController::FADE_OUT_DURATION);
         assert!(!controller.is_shown(0));
     }
 
@@ -755,14 +798,25 @@ mod tests {
         controller.update_visibility(&snapshot, now);
         assert!(controller.is_shown(0));
         assert_eq!(controller.next_fade_out_time(), None);
+        // Smooth ease-out fade-in and hover expansion progress cleanly across intermediate frames.
+        controller.advance_fades(now + Duration::from_milliseconds(40));
+        assert!(controller.opacity(0) > 0.0 && controller.opacity(0) < 1.0);
+        assert!(controller.expansion(0) > 0.0 && controller.expansion(0) < 1.0);
+        controller.advance_fades(now + ScrollbarController::EXPANSION_DURATION);
+        assert_eq!(controller.opacity(0), 1.0);
+        assert_eq!(controller.expansion(0), 1.0);
 
         let left = now + ScrollbarController::SHOWN_DURATION_AFTER_ACTIVITY;
         controller.set_hovered_scrollbar(None);
         controller.update_visibility(&snapshot, left);
         let fade_start = left + ScrollbarController::SHOWN_DURATION_AFTER_ACTIVITY;
         assert_eq!(controller.next_fade_out_time(), Some(fade_start));
+        // Leaving shrinks the expanded track back to thin immediately before the later fade-out.
+        controller.advance_fades(left + ScrollbarController::EXPANSION_DURATION);
+        assert_eq!(controller.expansion(0), 0.0);
+        assert!(controller.is_shown(0));
         controller.advance_fades(fade_start);
-        controller.advance_fades(fade_start + OverlayFade::DURATION);
+        controller.advance_fades(fade_start + ScrollbarController::FADE_OUT_DURATION);
         assert!(!controller.is_shown(0));
     }
 
