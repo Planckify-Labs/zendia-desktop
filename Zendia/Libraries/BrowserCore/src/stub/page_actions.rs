@@ -437,6 +437,9 @@ impl StubBackend {
             AutomationResponse::EditableFocus { editing } => {
                 self.apply_editable_focus(tab_id, editing);
             }
+            AutomationResponse::CanvasFocus { focused } => {
+                self.apply_canvas_focus(tab_id, focused);
+            }
             AutomationResponse::PageMoved { scrolled } => {
                 self.bus.publish(Event::PageMoved { tab_id, scrolled });
                 if self.effective_keyed_tab() == Some(tab_id) {

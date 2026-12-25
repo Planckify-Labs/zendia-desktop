@@ -48,6 +48,16 @@ fn insert_binding_requires_field(command: &str) -> bool {
     command.starts_with("edit.") || command.starts_with("yank.put_")
 }
 
+/// Insert-mode form-navigation bindings (`<C-j>`/`<C-k>`) that must not steal keys from a focused interactive `<canvas>`.
+fn insert_binding_requires_form_field(command: &str) -> bool {
+    matches!(command, "input.next" | "input.prev")
+}
+
+/// Browser-level keys still allowed during pointer-lock gameplay (Escape is handled earlier to unlock the pointer).
+fn key_escapes_pointer_lock(e: &KeyboardEventData) -> bool {
+    e.modifiers.is_empty() && matches!(e.code, Code::Escape | Code::F11 | Code::F12)
+}
+
 fn is_bare_escape(stroke: Option<KeyStroke>) -> bool {
     stroke
         == Some(KeyStroke::new(
@@ -177,7 +187,25 @@ impl KeymapController {
     pub fn will_consume_key_down(&self, e: &KeyboardEventData, model: &BrowserModel) -> bool {
         let stroke = input::key_stroke_from_event(&e.key, e.code, e.modifiers);
         let mut inner = self.inner.borrow_mut();
-        let consumed = if model.vim_mode_enabled {
+        let consumed = if model.is_pointer_lock_passthrough() {
+            // While pointer lock is active (3D FPS/WebGL gameplay), pass all game keys — including Vim bindings
+            // and crouch chords such as Ctrl+W/S/D/R — directly to the page. Only F11/F12/Escape stay browser-level.
+            if key_escapes_pointer_lock(e) {
+                match stroke {
+                    Some(stroke) => inner.resolver.will_consume(&inner.table, stroke),
+                    None => false,
+                }
+            } else {
+                false
+            }
+        } else if model.is_dom_fullscreen_vim_passthrough() {
+            // In DOM fullscreen with Vim enabled, bypass the hidden Vim engine so game/media keys reach the page,
+            // while keeping standard browser shortcuts available.
+            match stroke {
+                Some(stroke) => inner.resolver.will_consume(&inner.table, stroke),
+                None => false,
+            }
+        } else if model.vim_mode_enabled {
             let mode = model.input_mode;
             let slot = EngineSlot::for_model(mode, model.effective_keyed_tab());
             let mut preview = inner.vim.engine(slot).clone();
@@ -197,7 +225,9 @@ impl KeymapController {
             if mode == InputMode::Insert
                 && !model.page_editing
                 && matched.len() == 1
-                && insert_binding_requires_field(&matched[0].binding.invocation.command)
+                && (insert_binding_requires_field(&matched[0].binding.invocation.command)
+                    || (model.page_canvas_focused
+                        && insert_binding_requires_form_field(&matched[0].binding.invocation.command)))
             {
                 vim_used = false;
             }
@@ -306,17 +336,34 @@ impl KeymapController {
     /// used.
     pub fn handle_global_key_down(&self, e: &KeyboardEventData, core: &CoreView) -> bool {
         let stroke = input::key_stroke_from_event(&e.key, e.code, e.modifiers);
-        let (vim_enabled, mode, page_id, page_editing) = {
+        let (
+            pointer_lock_passthrough,
+            dom_fullscreen_vim_passthrough,
+            vim_enabled,
+            mode,
+            page_id,
+            page_editing,
+            page_canvas_focused,
+        ) = {
             let model = core.model().peek();
             (
+                model.is_pointer_lock_passthrough(),
+                model.is_dom_fullscreen_vim_passthrough(),
                 model.vim_mode_enabled,
                 model.input_mode,
                 model.effective_keyed_tab(),
                 model.page_editing,
+                model.page_canvas_focused,
             )
         };
+        if pointer_lock_passthrough {
+            return key_escapes_pointer_lock(e) && self.resolve_standard(stroke, core);
+        }
+        if dom_fullscreen_vim_passthrough {
+            return self.resolve_standard(stroke, core);
+        }
         if vim_enabled {
-            return self.feed_vim(stroke, mode, page_id, page_editing, core);
+            return self.feed_vim(stroke, mode, page_id, page_editing, page_canvas_focused, core);
         }
         self.resolve_standard(stroke, core)
     }
@@ -396,6 +443,7 @@ impl KeymapController {
         mode: InputMode,
         page_id: Option<TabId>,
         page_editing: bool,
+        page_canvas_focused: bool,
         core: &CoreView,
     ) -> bool {
         let slot = EngineSlot::for_model(mode, page_id);
@@ -411,7 +459,9 @@ impl KeymapController {
                 let preview_used = preview.feed(stroke, &mut |_, m| preview_matches.push(m));
                 if preview_used
                     && preview_matches.len() == 1
-                    && insert_binding_requires_field(&preview_matches[0].binding.invocation.command)
+                    && (insert_binding_requires_field(&preview_matches[0].binding.invocation.command)
+                        || (page_canvas_focused
+                            && insert_binding_requires_form_field(&preview_matches[0].binding.invocation.command)))
                 {
                     (false, was_idle, None)
                 } else {
@@ -734,6 +784,97 @@ mod tests {
         assert!(
             controller.will_consume_key_down(&q, &model),
             "visual mode keeps stray keys"
+        );
+    }
+
+    #[test]
+    fn pointer_lock_dom_fullscreen_and_canvas_focus_pass_3d_game_keys_through_vim() {
+        let controller = KeymapController::standard();
+        let tab = TabId(7);
+        let mut model = BrowserModel {
+            vim_mode_enabled: true,
+            active_tab: Some(tab),
+            input_mode: InputMode::Normal,
+            ..BrowserModel::default()
+        };
+
+        let key =
+            |ch: &str, code: Code, mods: Modifiers| KeyboardEventData::new(Key::Character(ch.to_string()), code, mods);
+        let space = key(" ", Code::Space, Modifiers::empty());
+        let key_w = key("w", Code::KeyW, Modifiers::empty());
+        let key_s = key("s", Code::KeyS, Modifiers::empty());
+        let key_j = key("j", Code::KeyJ, Modifiers::empty());
+        let key_r = key("r", Code::KeyR, Modifiers::empty());
+        let key_p = key("p", Code::KeyP, Modifiers::empty());
+        let key_1 = key("1", Code::Digit1, Modifiers::empty());
+        let ctrl_w = key("w", Code::KeyW, Modifiers::CONTROL);
+        let ctrl_s = key("s", Code::KeyS, Modifiers::CONTROL);
+        let ctrl_d = key("d", Code::KeyD, Modifiers::CONTROL);
+        let ctrl_r = key("r", Code::KeyR, Modifiers::CONTROL);
+        let ctrl_j = key("j", Code::KeyJ, Modifiers::CONTROL);
+        let f11 = KeyboardEventData::new(Key::Named(NamedKey::F11), Code::F11, Modifiers::empty());
+        let f12 = KeyboardEventData::new(Key::Named(NamedKey::F12), Code::F12, Modifiers::empty());
+        let esc = KeyboardEventData::new(Key::Named(NamedKey::Escape), Code::Escape, Modifiers::empty());
+
+        // Baseline: Vim Normal mode intercepts s (jump), r (reload), j (scroll), p (paste), Space (leader), 1 (count), Ctrl+W.
+        assert!(controller.will_consume_key_down(&key_s, &model));
+        assert!(controller.will_consume_key_down(&key_r, &model));
+        assert!(controller.will_consume_key_down(&key_j, &model));
+        assert!(controller.will_consume_key_down(&key_p, &model));
+        assert!(controller.will_consume_key_down(&space, &model));
+        assert!(controller.will_consume_key_down(&key_1, &model));
+        assert!(controller.will_consume_key_down(&ctrl_w, &model));
+
+        // 1. Pointer lock active (3D FPS): ALL game keys + Ctrl crouch chords pass straight through; F11/F12 stay browser-level.
+        model.fullscreen.enter_pointer_lock(tab, "https://hazmobfps.io/");
+        for ev in [
+            &key_w, &key_s, &key_r, &key_j, &key_p, &space, &key_1, &ctrl_w, &ctrl_s, &ctrl_d, &ctrl_r,
+        ] {
+            assert!(
+                !controller.will_consume_key_down(ev, &model),
+                "pointer lock must pass {:?} straight to the 3D game",
+                ev.code
+            );
+        }
+        assert!(
+            controller.will_consume_key_down(&f11, &model),
+            "F11 still toggles fullscreen"
+        );
+        assert!(
+            controller.will_consume_key_down(&f12, &model),
+            "F12 still toggles devtools"
+        );
+        model.fullscreen.exit_pointer_lock();
+
+        // 2. DOM fullscreen without pointer lock: plain Vim keys pass through while standard shortcuts remain active.
+        model
+            .fullscreen
+            .enter_dom_fullscreen(tab, Some(1), "https://hazmobfps.io/", false);
+        for ev in [&key_w, &key_s, &key_r, &key_j, &key_p, &space, &key_1] {
+            assert!(
+                !controller.will_consume_key_down(ev, &model),
+                "DOM fullscreen must bypass hidden Vim engine for {:?}",
+                ev.code
+            );
+        }
+        assert!(controller.will_consume_key_down(&f11, &model));
+        assert!(controller.will_consume_key_down(&ctrl_w, &model));
+        model.fullscreen.exit_dom_fullscreen();
+
+        // 3. Embedded interactive `<canvas>` focused (auto-Insert without text editing): WASD/Space/digits/Ctrl+J pass to game, Esc leaves to Normal.
+        model.input_mode = InputMode::Insert;
+        model.page_canvas_focused = true;
+        model.page_editing = false;
+        for ev in [&key_w, &key_s, &key_r, &key_j, &key_p, &space, &key_1, &ctrl_j] {
+            assert!(
+                !controller.will_consume_key_down(ev, &model),
+                "focused game canvas must receive {:?}",
+                ev.code
+            );
+        }
+        assert!(
+            controller.will_consume_key_down(&esc, &model),
+            "Esc leaves interactive canvas Insert mode back to Normal mode"
         );
     }
 }

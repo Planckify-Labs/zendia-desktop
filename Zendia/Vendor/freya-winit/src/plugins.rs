@@ -307,6 +307,29 @@ pub enum PluginEvent<'a> {
         window: &'a Window,
         modifiers: Modifiers,
     },
+
+    /// Relative mouse motion (`DeviceEvent::MouseMotion`) while this focused window holds pointer lock.
+    LockedPointerMotion {
+        window: &'a Window,
+        delta: (f64, f64),
+        scale_factor: f64,
+    },
+
+    /// Mouse button press/release routed directly to the pointer-locked page without chrome hit-testing.
+    LockedPointerMouseInput {
+        window: &'a Window,
+        button: freya_core::events::data::MouseButton,
+        is_pressed: bool,
+    },
+
+    /// Mouse wheel event routed directly to the pointer-locked page without chrome hit-testing.
+    LockedPointerWheel {
+        window: &'a Window,
+        delta: (f64, f64),
+        source: freya_core::events::data::WheelSource,
+        phase: freya_core::events::data::TouchPhase,
+        scale_factor: f64,
+    },
 }
 
 /// Skeleton for Freya plugins.

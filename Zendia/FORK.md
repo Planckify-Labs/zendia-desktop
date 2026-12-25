@@ -1118,6 +1118,19 @@ rendering fidelity:
 - `Services/WebContent/ConnectionFromClient.cpp`
 - `Services/WebContent/main.cpp`
 
+### WebAudio burst decoding and interactive game canvas focus
+
+- **Client-side `decodeAudioData` queuing**: `Libraries/LibMediaClient/Rust/src/client.rs` caps concurrent in-flight
+  `DecodeAudioData` IPC requests at `32` and queues excess requests in FIFO order, preventing Unity/WebGL scenes that
+  decode dozens or hundreds of audio clips at once from tripping `MediaServer`'s `64`-item `WorkLimit` and rejecting
+  with `EncodingError: Unable to decode.` (while also bounding simultaneous `AnonymousBuffer` descriptors).
+- **Interactive `<canvas>` focus reporting**: `Services/WebContent/PageClient.{h,cpp}` pushes a lightweight
+  `{"kind":"canvas_focus","focused":true/false}` embedder event when a focusable `<canvas>` gains or loses focus so
+  Zendia's Vim mode can automatically pass game keys through without enabling text-field IME composition.
+
+- `Libraries/LibMediaClient/Rust/src/client.rs`
+- `Libraries/LibMediaClient/Rust/src/client/tests.rs`
+
 ### Coding agent rules and skills
 
 Project-level Antigravity coding-agent guardrails (`AGENTS.md`) and the Zendia build, cross-check, and `perf.py`

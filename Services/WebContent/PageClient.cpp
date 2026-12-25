@@ -52,6 +52,7 @@
 #include <LibWeb/Geolocation/GeolocationCoordinates.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
+#include <LibWeb/HTML/HTMLCanvasElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
 #include <LibWeb/HTML/HTMLSelectElement.h>
 #include <LibWeb/HTML/HTMLTextAreaElement.h>
@@ -1156,11 +1157,13 @@ void PageClient::report_focused_area_change()
 {
     Optional<i64> focused_area_id;
     bool editable_focus = false;
+    bool canvas_focus = false;
     if (auto navigable = page().hosted_focused_navigable()) {
         if (auto document = navigable->active_document()) {
             if (auto focused_area = document->focused_area()) {
                 focused_area_id = static_cast<i64>(focused_area->unique_id().value());
                 editable_focus = is_zendia_editable_node(focused_area.ptr());
+                canvas_focus = !editable_focus && is<Web::HTML::HTMLCanvasElement>(*focused_area);
             } else if (document->is_editable_or_editing_host()) {
                 editable_focus = true;
             }
@@ -1174,6 +1177,15 @@ void PageClient::report_focused_area_change()
             true,
             editable_focus ? "{\"kind\":\"editable_focus\",\"editing\":true}"_string
                            : "{\"kind\":\"editable_focus\",\"editing\":false}"_string);
+    }
+    if (canvas_focus != m_reported_canvas_focus) {
+        m_reported_canvas_focus = canvas_focus;
+        client().async_did_reply_embedder_message(
+            m_id,
+            0,
+            true,
+            canvas_focus ? "{\"kind\":\"canvas_focus\",\"focused\":true}"_string
+                         : "{\"kind\":\"canvas_focus\",\"focused\":false}"_string);
     }
     if (focused_area_id == m_reported_focused_area_id)
         return;

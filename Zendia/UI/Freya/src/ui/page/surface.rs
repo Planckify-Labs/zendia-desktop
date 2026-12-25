@@ -522,9 +522,16 @@ impl Component for PageSurface {
                     tracker.borrow_mut().forget_held_press();
                 }
                 tracker.borrow_mut().send_mouse_move(view_id, pt, screen.clone());
-                // Under the pointer lock the pointer is put back where the lock began once it strays, so it never
-                // reaches the window's edge (only its motion counts).
-                let anchor = tracker.borrow().pointer_lock_anchor(view_id);
+                // Under the pointer lock fallback (environments without OS locked grab or raw DeviceEvent::MouseMotion),
+                // recenter the pointer once it strays so it never reaches the window's edge.
+                let anchor = {
+                    let guard = tracker.borrow();
+                    if guard.is_pointer_lock_using_raw_motion(view_id) {
+                        None
+                    } else {
+                        guard.pointer_lock_anchor(view_id)
+                    }
+                };
                 if let Some((ax, ay)) = anchor
                     && ((screen.x - ax).abs() > 120 || (screen.y - ay).abs() > 120)
                 {
@@ -701,11 +708,15 @@ impl Component for PageSurface {
                 }
                 // Never let Vim keymaps or chrome shortcuts steal keys while an IME preedit session is active.
                 if !model.ime.is_composing {
-                    if crate::ui::vim::surface_keeps_keys(&model) || model.mode_transition_pending {
+                    let game_passthrough =
+                        model.is_pointer_lock_passthrough() || model.is_dom_fullscreen_vim_passthrough();
+                    if crate::ui::vim::surface_keeps_keys(&model)
+                        || (!game_passthrough && model.mode_transition_pending)
+                    {
                         keymap.consume_key_up(e.code);
                         return;
                     }
-                    if crate::ui::extensions::popup_hints_will_consume(&e, &model) {
+                    if !game_passthrough && crate::ui::extensions::popup_hints_will_consume(&e, &model) {
                         keymap.consume_key_up(e.code);
                         return;
                     }

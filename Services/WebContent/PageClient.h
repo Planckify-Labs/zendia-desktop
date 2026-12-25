@@ -550,6 +550,7 @@ private:
     Optional<i64> m_pending_accessibility_focus;
     Optional<i64> m_reported_focused_area_id;
     Optional<bool> m_reported_editable_focus;
+    Optional<bool> m_reported_canvas_focus;
 
     bool m_has_devtools_client { false };
     NonnullRefPtr<Web::Fetch::Engine::NetworkActivityObservers> m_network_activity_observers;

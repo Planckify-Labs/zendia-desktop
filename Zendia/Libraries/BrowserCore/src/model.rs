@@ -1720,6 +1720,8 @@ pub struct BrowserModel {
     pub keyed_page: Option<TabId>,
     /// Whether an editable field has focus on the effective keyed page.
     pub page_editing: bool,
+    /// Whether an interactive focusable `<canvas>` (e.g. a WebGL/3D game canvas) has focus on the effective keyed page.
+    pub page_canvas_focused: bool,
     /// Whether explicit `I` insert mode is active on the effective keyed page.
     pub explicit_insert: bool,
     /// Whether an async mode-changing page action is in flight on the effective keyed page (`RT-04`).
@@ -1933,6 +1935,21 @@ impl BrowserModel {
         self.keyed_page
             .or_else(|| self.glance.as_ref().map(|g| g.tab_id))
             .or(self.active_tab)
+    }
+
+    /// True while the effective keyed page holds OS pointer lock (e.g. an active 3D FPS/WebGL game).
+    /// All game keys — including Vim keys and crouch chords like Ctrl+W/S/D/R — pass straight through
+    /// to the page until Escape releases pointer lock.
+    pub fn is_pointer_lock_passthrough(&self) -> bool {
+        self.fullscreen.pointer_lock_tab.is_some() && self.fullscreen.pointer_lock_tab == self.effective_keyed_tab()
+    }
+
+    /// True while Vim mode is on and the effective keyed page is in DOM fullscreen (`requestFullscreen()`),
+    /// where the Vim statusline and browser chrome are hidden so plain game/media keys should pass through.
+    pub fn is_dom_fullscreen_vim_passthrough(&self) -> bool {
+        self.vim_mode_enabled
+            && self.fullscreen.dom_fullscreen_tab.is_some()
+            && self.fullscreen.dom_fullscreen_tab == self.effective_keyed_tab()
     }
 
     /// Returns the zoom factor of `tab_id` (`JMP-01`, `SL-03`).
@@ -3621,11 +3638,13 @@ impl BrowserModel {
             Event::VimPageStateChanged {
                 keyed_page,
                 page_editing,
+                page_canvas_focused,
                 explicit_insert,
                 mode_transition_pending,
             } => {
                 if self.keyed_page == *keyed_page
                     && self.page_editing == *page_editing
+                    && self.page_canvas_focused == *page_canvas_focused
                     && self.explicit_insert == *explicit_insert
                     && self.mode_transition_pending == *mode_transition_pending
                 {
@@ -3633,6 +3652,7 @@ impl BrowserModel {
                 }
                 self.keyed_page = *keyed_page;
                 self.page_editing = *page_editing;
+                self.page_canvas_focused = *page_canvas_focused;
                 self.explicit_insert = *explicit_insert;
                 self.mode_transition_pending = *mode_transition_pending;
                 true

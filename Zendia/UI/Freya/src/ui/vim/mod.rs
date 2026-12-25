@@ -144,6 +144,9 @@ pub fn focus_mode_captures_keys(model: &BrowserModel) -> bool {
 /// key (except while a staying CAPTCHA jump yields to an answer field, `CAP-08`), and the explorer, the toolbar and
 /// the library are the browser's own.
 pub fn surface_keeps_keys(model: &BrowserModel) -> bool {
+    if model.is_pointer_lock_passthrough() || model.is_dom_fullscreen_vim_passthrough() {
+        return false;
+    }
     let hints_keep_keys = model
         .page_hints
         .as_ref()
@@ -168,6 +171,9 @@ pub fn handle_focus_key_down(e: &KeyboardEventData, core: &CoreView) -> bool {
 
     let (vim_enabled, has_page_hints, has_focus_hints) = {
         let model = core.model().peek();
+        if model.is_pointer_lock_passthrough() || model.is_dom_fullscreen_vim_passthrough() {
+            return false;
+        }
         let active_page_hints = model
             .page_hints
             .as_ref()

@@ -818,6 +818,10 @@ pub enum AutomationResponse {
     EditableFocus {
         editing: bool,
     },
+    /// Unsolicited report of whether an interactive focusable `<canvas>` (e.g. a WebGL/3D game canvas) holds focus.
+    CanvasFocus {
+        focused: bool,
+    },
     /// Unsolicited report that the page or one of its scrollers scrolled or resized.
     PageMoved {
         #[serde(default)]

@@ -32,7 +32,7 @@ use libmedia_rust::playback_states::available_data::AvailableData;
 use libmedia_rust::playback_states::playback_state::PlaybackState;
 use libmedia_rust::track_type::TrackType;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::mem::ManuallyDrop;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -45,6 +45,10 @@ pub fn media_server_gone_error() -> DecoderError {
 
 const IDLE_EXIT_DELAY_MS: i64 = 30_000;
 const DEMUX_VIDEO_FRAMES_TIMEOUT: Duration = Duration::from_seconds(10);
+// Keeps in-flight audio decodes well below MediaServer's per-client thread-pool work limit (64),
+// preventing burst calls (e.g. Unity WebGL scene audio loading) from being rejected with EncodingError
+// while keeping MediaServer's worker threads saturated and bounding simultaneous AnonymousBuffer FDs.
+const MAX_IN_FLIGHT_AUDIO_DATA_DECODES: usize = 32;
 
 // A connection serves the thread that made it, so each agent has one of its own. The client of a thread is not
 // destroyed as the thread exits, when what its connection needs may be gone.
@@ -88,6 +92,12 @@ impl DecodedAudioData {
 }
 
 pub type DecodeAudioDataCallback = Box<dyn FnOnce(DecoderErrorOr<DecodedAudioData>)>;
+
+struct QueuedAudioDataDecode {
+    data: Vec<u8>,
+    output_sample_rate: u32,
+    callback: DecodeAudioDataCallback,
+}
 
 pub struct DemuxedVideoFrame {
     pub is_keyframe: bool,
@@ -152,6 +162,7 @@ pub struct Client {
     next_id: Cell<u64>,
 
     pending_audio_data_decodes: RefCell<HashMap<u64, DecodeAudioDataCallback>>,
+    queued_audio_data_decodes: RefCell<VecDeque<QueuedAudioDataDecode>>,
     pending_file_media_support_requests: RefCell<HashMap<u64, Rc<FileMediaSupportPromise>>>,
     pending_decoder_capabilities_requests: RefCell<HashMap<u64, Rc<DecoderCapabilitiesPromise>>>,
     media_streams: RefCell<HashMap<u64, Weak<RemoteMediaStream>>>,
@@ -221,6 +232,7 @@ impl Client {
                 generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                 next_id: Cell::new(1),
                 pending_audio_data_decodes: RefCell::new(HashMap::new()),
+                queued_audio_data_decodes: RefCell::new(VecDeque::new()),
                 pending_file_media_support_requests: RefCell::new(HashMap::new()),
                 pending_decoder_capabilities_requests: RefCell::new(HashMap::new()),
                 media_streams: RefCell::new(HashMap::new()),
@@ -342,6 +354,10 @@ impl Client {
         let pending_audio_data_decodes = std::mem::take(&mut *self.pending_audio_data_decodes.borrow_mut());
         for (_, callback) in pending_audio_data_decodes {
             callback(Err(media_server_gone_error()));
+        }
+        let queued_audio_data_decodes = std::mem::take(&mut *self.queued_audio_data_decodes.borrow_mut());
+        for queued in queued_audio_data_decodes {
+            (queued.callback)(Err(media_server_gone_error()));
         }
         let pending_file_media_support_requests =
             std::mem::take(&mut *self.pending_file_media_support_requests.borrow_mut());
@@ -523,27 +539,60 @@ impl Client {
 
     // The callback runs on this event loop once the server answers, or at once with an error if it cannot be asked.
     pub fn decode_audio_data(&self, data: &[u8], output_sample_rate: u32, callback: DecodeAudioDataCallback) {
-        let shared_data_or_error = AnonymousBuffer::create(data.len());
-        let shared_data = match shared_data_or_error {
-            Ok(shared_data) if self.is_open() => shared_data,
-            _ => {
+        if !self.is_open() {
+            callback(Err(DecoderError::with_description(
+                DecoderErrorCategory::Memory,
+                "Unable to hand the audio data to the media server",
+            )));
+            return;
+        }
+        if self.pending_audio_data_decodes.borrow().len() >= MAX_IN_FLIGHT_AUDIO_DATA_DECODES
+            || !self.queued_audio_data_decodes.borrow().is_empty()
+        {
+            let mut owned = Vec::new();
+            if owned.try_reserve_exact(data.len()).is_err() {
                 callback(Err(DecoderError::with_description(
                     DecoderErrorCategory::Memory,
-                    "Unable to hand the audio data to the media server",
+                    "Unable to queue the audio data for decoding",
                 )));
                 return;
             }
+            owned.extend_from_slice(data);
+            self.queued_audio_data_decodes
+                .borrow_mut()
+                .push_back(QueuedAudioDataDecode {
+                    data: owned,
+                    output_sample_rate,
+                    callback,
+                });
+            self.update_idle_timer();
+            return;
+        }
+        if let Some(failed_callback) = self.try_send_audio_data_decode(data, output_sample_rate, callback) {
+            failed_callback(Err(DecoderError::with_description(
+                DecoderErrorCategory::Memory,
+                "Unable to hand the audio data to the media server",
+            )));
+        }
+    }
+
+    fn try_send_audio_data_decode(
+        &self,
+        data: &[u8],
+        output_sample_rate: u32,
+        callback: DecodeAudioDataCallback,
+    ) -> Option<DecodeAudioDataCallback> {
+        let shared_data_or_error = AnonymousBuffer::create(data.len());
+        let shared_data = match shared_data_or_error {
+            Ok(shared_data) if self.is_open() => shared_data,
+            _ => return Some(callback),
         };
         let copied = shared_data
             .map_read_write()
             .ok()
             .is_some_and(|mapping| mapping.copy_from(0, data).is_ok());
         if !copied {
-            callback(Err(DecoderError::with_description(
-                DecoderErrorCategory::Memory,
-                "Unable to hand the audio data to the media server",
-            )));
-            return;
+            return Some(callback);
         }
 
         let request_id = self.allocate_id();
@@ -556,6 +605,27 @@ impl Client {
             data: shared_data,
             output_sample_rate,
         });
+        None
+    }
+
+    fn dispatch_queued_audio_data_decodes(&self) {
+        let mut failed_callbacks = Vec::new();
+        while self.is_open() && self.pending_audio_data_decodes.borrow().len() < MAX_IN_FLIGHT_AUDIO_DATA_DECODES {
+            let Some(queued) = self.queued_audio_data_decodes.borrow_mut().pop_front() else {
+                break;
+            };
+            if let Some(failed_callback) =
+                self.try_send_audio_data_decode(&queued.data, queued.output_sample_rate, queued.callback)
+            {
+                failed_callbacks.push(failed_callback);
+            }
+        }
+        for callback in failed_callbacks {
+            callback(Err(DecoderError::with_description(
+                DecoderErrorCategory::Memory,
+                "Unable to hand the audio data to the media server",
+            )));
+        }
     }
 
     fn audio_data_decoded(
@@ -570,6 +640,7 @@ impl Client {
         let Some(callback) = callback else {
             return;
         };
+        self.dispatch_queued_audio_data_decodes();
         self.update_idle_timer();
         let byte_count = frame_count
             .checked_mul(u64::from(channel_count))
@@ -605,6 +676,7 @@ impl Client {
         let Some(callback) = callback else {
             return;
         };
+        self.dispatch_queued_audio_data_decodes();
         self.update_idle_timer();
         callback(Err(error));
     }
@@ -692,7 +764,9 @@ impl Client {
             {
                 return false;
             }
-            if !self.pending_audio_data_decodes.borrow().is_empty() {
+            if !self.pending_audio_data_decodes.borrow().is_empty()
+                || !self.queued_audio_data_decodes.borrow().is_empty()
+            {
                 return false;
             }
             self.pending_file_media_support_requests.borrow().is_empty()

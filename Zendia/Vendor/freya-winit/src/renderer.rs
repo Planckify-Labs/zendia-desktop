@@ -318,6 +318,10 @@ pub enum NativePlatformErasedEventAction {
         host_a11y_id: AccessibilityId,
         cursor: Option<freya_core::prelude::CursorIcon>,
     },
+    SetPointerLock {
+        window_id: WindowId,
+        locked: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -840,6 +844,11 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                 if changed {
                                     app.update_cursor_icon();
                                 }
+                            }
+                        }
+                        NativePlatformErasedEventAction::SetPointerLock { window_id, locked } => {
+                            if let Some(app) = self.windows.get_mut(&window_id) {
+                                app.set_pointer_locked(locked);
                             }
                         }
                     }
@@ -1370,6 +1379,38 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
         }
     }
 
+    fn device_event(
+        &mut self,
+        _event_loop: &winit::event_loop::ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+            if delta.0 == 0.0 && delta.1 == 0.0 {
+                return;
+            }
+            let locked_window_id = self
+                .windows
+                .iter()
+                .find(|(_, app)| app.pointer_locked && *app.platform.is_app_focused.peek())
+                .map(|(&id, _)| id);
+            if let Some(window_id) = locked_window_id
+                && let Some(app) = self.windows.get_mut(&window_id)
+            {
+                app.pointer_lock_saw_raw_motion = true;
+                let scale_factor = app.effective_scale_factor().max(0.1);
+                self.plugins.send(
+                    PluginEvent::LockedPointerMotion {
+                        window: &app.window,
+                        delta,
+                        scale_factor,
+                    },
+                    PluginHandle::new(&self.proxy),
+                );
+            }
+        }
+    }
+
     fn window_event(
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
@@ -1482,6 +1523,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             PluginHandle::new(&self.proxy),
                         );
                     } else {
+                        // Release OS cursor grab immediately on focus loss so the cursor is never trapped.
+                        if app.pointer_locked {
+                            app.set_pointer_locked(false);
+                        }
                         // Window switches (e.g. Alt+Tab, Super+workspace) swallow key, modifier, and mouse
                         // releases, so reset them unconditionally on focus loss.
                         app.driver.purge_unlocked_resources(true);
@@ -1699,6 +1744,18 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     app.mouse_state = state;
                     app.platform.navigation_mode.set(NavigationMode::NotKeyboard);
 
+                    if app.pointer_locked {
+                        self.plugins.send(
+                            PluginEvent::LockedPointerMouseInput {
+                                window: &app.window,
+                                button: map_winit_mouse_button(button),
+                                is_pressed: state == ElementState::Pressed,
+                            },
+                            PluginHandle::new(&self.proxy),
+                        );
+                        return;
+                    }
+
                     #[cfg(target_os = "linux")]
                     if state == ElementState::Released
                         && button == winit::event::MouseButton::Left
@@ -1824,16 +1881,35 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         ),
                     };
 
+                    let phase = map_winit_touch_phase(phase);
+                    if app.pointer_locked {
+                        let scale_factor = app.effective_scale_factor().max(0.1);
+                        self.plugins.send(
+                            PluginEvent::LockedPointerWheel {
+                                window: &app.window,
+                                delta: (delta_x, delta_y),
+                                source,
+                                phase,
+                                scale_factor,
+                            },
+                            PluginHandle::new(&self.proxy),
+                        );
+                        return;
+                    }
+
                     app.queue_platform_events(vec![PlatformEvent::Wheel {
                         name: WheelEventName::Wheel,
                         scroll: (delta_x, delta_y).into(),
                         cursor: app.position,
                         source,
-                        phase: map_winit_touch_phase(phase),
+                        phase,
                     }]);
                 }
 
                 WindowEvent::CursorLeft { .. } => {
+                    if app.pointer_locked {
+                        return;
+                    }
                     if std::mem::replace(&mut app.mouse_state, ElementState::Released) == ElementState::Released {
                         app.cursor_in_window = false;
                         app.queue_platform_events(vec![PlatformEvent::PointerExit { cursor: app.position }]);
@@ -1842,6 +1918,24 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 WindowEvent::CursorMoved { position, .. } => {
                     app.position = CursorPoint::from((position.x, position.y));
                     app.cursor_in_window = true;
+
+                    if app.pointer_locked {
+                        if !app.pointer_lock_uses_locked_grab {
+                            let inner = app.window.inner_size();
+                            let cx = inner.width as f64 * 0.5;
+                            let cy = inner.height as f64 * 0.5;
+                            if (position.x - cx).abs() > 120.0 || (position.y - cy).abs() > 120.0 {
+                                let _ = app
+                                    .window
+                                    .set_cursor_position(winit::dpi::PhysicalPosition::new(cx, cy));
+                            }
+                        }
+                        // When OS locked grab or raw relative mouse motion is active, suppress Freya hover/move
+                        // events so chrome never highlights or double-counts motion.
+                        if app.pointer_lock_uses_locked_grab || app.pointer_lock_saw_raw_motion {
+                            return;
+                        }
+                    }
 
                     #[cfg(target_os = "linux")]
                     if self.active_outgoing_drag_window == Some(window_id)

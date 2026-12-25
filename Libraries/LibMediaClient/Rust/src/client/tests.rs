@@ -235,6 +235,93 @@ fn decoded_audio_outside_the_limits_is_refused() {
 }
 
 #[test]
+fn burst_audio_data_decodes_queue_below_server_limit_and_drain_in_fifo_order() {
+    let client = Client::acquire().unwrap();
+    let total = MAX_IN_FLIGHT_AUDIO_DATA_DECODES + 10;
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    for index in 0..total {
+        let completed_of_callback = Rc::clone(&completed);
+        let marker = [index as u8; 4];
+        client.decode_audio_data(
+            &marker,
+            44100,
+            Box::new(move |result| {
+                completed_of_callback.borrow_mut().push((index, result.is_ok()));
+            }),
+        );
+    }
+
+    let initial_requests = take_posted::<media_server::messages::DecodeAudioData>();
+    assert_eq!(initial_requests.len(), MAX_IN_FLIGHT_AUDIO_DATA_DECODES);
+
+    let mut in_flight: VecDeque<_> = initial_requests.into();
+    let mut completed_count = 0;
+    while let Some(request) = in_flight.pop_front() {
+        dispatch_from_server(
+            &client,
+            media_client::messages::AudioDataDecoded {
+                request_id: request.request_id,
+                sample_rate: 44100,
+                channel_count: 1,
+                frame_count: 2,
+                planar_samples: AnonymousBuffer::create(8).unwrap(),
+            },
+        );
+        completed_count += 1;
+        let next_requests = take_posted::<media_server::messages::DecodeAudioData>();
+        if completed_count <= 10 {
+            assert_eq!(next_requests.len(), 1);
+            let mapping = next_requests[0].data.map_read_only().unwrap();
+            let mut bytes = [0u8; 4];
+            mapping.copy_to(0, &mut bytes).unwrap();
+            assert_eq!(
+                bytes,
+                [(MAX_IN_FLIGHT_AUDIO_DATA_DECODES + completed_count - 1) as u8; 4]
+            );
+        } else {
+            assert!(next_requests.is_empty());
+        }
+        in_flight.extend(next_requests);
+    }
+
+    let expected: Vec<(usize, bool)> = (0..total).map(|index| (index, true)).collect();
+    assert_eq!(*completed.borrow(), expected);
+}
+
+#[test]
+fn shutdown_fails_queued_audio_data_decodes() {
+    let client = Client::acquire().unwrap();
+    let total = MAX_IN_FLIGHT_AUDIO_DATA_DECODES + 4;
+    let errors = Rc::new(RefCell::new(Vec::new()));
+    for _ in 0..total {
+        let errors_of_callback = Rc::clone(&errors);
+        client.decode_audio_data(
+            &[1, 2, 3, 4],
+            48000,
+            Box::new(move |result| {
+                errors_of_callback
+                    .borrow_mut()
+                    .push(result.err().map(|error| error.description().to_string()));
+            }),
+        );
+    }
+    assert_eq!(
+        take_posted::<media_server::messages::DecodeAudioData>().len(),
+        MAX_IN_FLIGHT_AUDIO_DATA_DECODES
+    );
+
+    client.shutdown();
+
+    assert_eq!(errors.borrow().len(), total);
+    assert!(
+        errors
+            .borrow()
+            .iter()
+            .all(|error| error.as_deref() == Some("The media server is gone"))
+    );
+}
+
+#[test]
 fn messages_reach_the_playback_manager_of_their_session() {
     let client = Client::acquire().unwrap();
     let playback_manager = RemotePlaybackManager::create(PlaybackGroupId::new(3), PlaybackMode::Default);

@@ -511,6 +511,7 @@ pub enum Event {
     VimPageStateChanged {
         keyed_page: Option<TabId>,
         page_editing: bool,
+        page_canvas_focused: bool,
         explicit_insert: bool,
         mode_transition_pending: bool,
     },

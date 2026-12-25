@@ -177,6 +177,10 @@ pub trait WinitPlatformExt {
         host_a11y_id: freya_core::integration::AccessibilityId,
         cursor: Option<freya_core::prelude::CursorIcon>,
     );
+
+    /// Engage or release OS-level pointer lock (cursor hiding, grab mode, and raw relative motion routing)
+    /// for `window_id`.
+    fn set_pointer_lock(&self, window_id: WindowId, locked: bool);
 }
 
 /// Winit APIs for the selected window, not necessarily the focused window.
@@ -392,6 +396,12 @@ impl WinitPlatformExt for Platform {
                 host_a11y_id,
                 cursor,
             },
+        ))));
+    }
+
+    fn set_pointer_lock(&self, window_id: WindowId, locked: bool) {
+        self.send(GlobalUserEvent::Erased(SingleThreadErasedEvent(Box::new(
+            NativePlatformErasedEventAction::SetPointerLock { window_id, locked },
         ))));
     }
 }

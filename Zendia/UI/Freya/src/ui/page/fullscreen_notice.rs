@@ -207,7 +207,7 @@ impl Component for FullscreenNoticeLayer {
 
         let display_notice = active_notice.or_else(|| (presence > 0.01).then(|| last_notice.read().clone()).flatten());
 
-        let notice_card = display_notice.filter(|_| presence > 0.01).map(|notice| {
+        let notice_card = display_notice.as_ref().filter(|_| presence > 0.01).map(|notice| {
             let slide_y = if reduce_motion { 0.0 } else { -10.0 * (1.0 - presence) };
             let scale = if reduce_motion { 1.0 } else { 0.9 + 0.1 * grow };
             let icon_name = match &notice.kind {
@@ -220,6 +220,7 @@ impl Component for FullscreenNoticeLayer {
                 FullscreenNoticeKind::PointerLock { .. } => "info",
             };
             let exit_label = notice.exit_button_label();
+            let card_interactive = is_shown && exit_label.is_some();
             let domain = notice.domain().map(str::to_string);
             let suffix = notice.message_suffix();
             let text_color = theme.color(ThemeRole::Text);
@@ -236,13 +237,22 @@ impl Component for FullscreenNoticeLayer {
                 .direction(Direction::Horizontal)
                 .main_align(Alignment::center())
                 .padding(Gaps::new(NOTICE_TOP_OFFSET_PX, 16.0, 0.0, 16.0))
-                // Freya makes a subtree inert with its root, so this strip may only be inert while the notice is hidden.
-                .interactive(if is_shown { Interactive::Yes } else { Interactive::No })
+                // Only fullscreen notices have an interactive Exit button; pointer-lock notices stay inert so clicks
+                // and hover always pass straight through to the game canvas underneath.
+                .interactive(if card_interactive {
+                    Interactive::Yes
+                } else {
+                    Interactive::No
+                })
                 .child(
                     rect()
                         .offset_y(slide_y)
                         .scale(scale)
-                        .interactive(if is_shown { Interactive::Yes } else { Interactive::No })
+                        .interactive(if card_interactive {
+                            Interactive::Yes
+                        } else {
+                            Interactive::No
+                        })
                         .on_sized(move |e: Event<SizedEventData>| {
                             let next = (e.area.min_x(), e.area.min_y(), e.area.width(), e.area.height());
                             if *notice_rect.peek() != next {
@@ -300,14 +310,16 @@ impl Component for FullscreenNoticeLayer {
                 )
         });
 
-        // Freya makes a whole subtree inert with its root: interactive while the notice shows, so its Exit button works.
-        let notice_shown = notice_card.is_some();
+        // Only fullscreen notices carry an Exit button; pointer-lock notices stay non-interactive so they never
+        // intercept clicks or hover over the locked page.
+        let notice_has_exit_button = display_notice.as_ref().is_some_and(|n| n.exit_button_label().is_some());
+        let notice_interactive = notice_card.is_some() && is_shown && notice_has_exit_button;
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_absolute().left(0.0).top(0.0))
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
-            .interactive(if notice_shown {
+            .interactive(if notice_interactive {
                 Interactive::Yes
             } else {
                 Interactive::No

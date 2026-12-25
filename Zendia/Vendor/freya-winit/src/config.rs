@@ -800,6 +800,123 @@ impl LaunchConfig {
         self.with_plugin(ModifiersPlugin(handler))
     }
 
+    /// Register a callback notified of raw relative mouse motion (`DeviceEvent::MouseMotion`)
+    /// while a focused window holds OS pointer lock.
+    pub fn with_locked_pointer_motion_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(WindowId, (f64, f64), f64) + 'static,
+    {
+        struct LockedPointerMotionPlugin<F>(F);
+
+        impl<F> FreyaPlugin for LockedPointerMotionPlugin<F>
+        where
+            F: FnMut(WindowId, (f64, f64), f64) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.locked_pointer_motion_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::LockedPointerMotion {
+                    window,
+                    delta,
+                    scale_factor,
+                } = *event
+                {
+                    (self.0)(window.id(), delta, scale_factor);
+                }
+            }
+        }
+
+        self.with_plugin(LockedPointerMotionPlugin(handler))
+    }
+
+    /// Register a callback notified of mouse button press/release events while a window holds OS pointer lock.
+    pub fn with_locked_pointer_mouse_input_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(WindowId, freya_core::events::data::MouseButton, bool) + 'static,
+    {
+        struct LockedPointerMouseInputPlugin<F>(F);
+
+        impl<F> FreyaPlugin for LockedPointerMouseInputPlugin<F>
+        where
+            F: FnMut(WindowId, freya_core::events::data::MouseButton, bool) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.locked_pointer_mouse_input_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::LockedPointerMouseInput {
+                    window,
+                    button,
+                    is_pressed,
+                } = *event
+                {
+                    (self.0)(window.id(), button, is_pressed);
+                }
+            }
+        }
+
+        self.with_plugin(LockedPointerMouseInputPlugin(handler))
+    }
+
+    /// Register a callback notified of mouse wheel events while a window holds OS pointer lock.
+    pub fn with_locked_pointer_wheel_handler<F>(self, handler: F) -> Self
+    where
+        F: FnMut(
+                WindowId,
+                (f64, f64),
+                freya_core::events::data::WheelSource,
+                freya_core::events::data::TouchPhase,
+                f64,
+            ) + 'static,
+    {
+        struct LockedPointerWheelPlugin<F>(F);
+
+        impl<F> FreyaPlugin for LockedPointerWheelPlugin<F>
+        where
+            F: FnMut(
+                    WindowId,
+                    (f64, f64),
+                    freya_core::events::data::WheelSource,
+                    freya_core::events::data::TouchPhase,
+                    f64,
+                ) + 'static,
+        {
+            fn plugin_id(&self) -> &'static str {
+                "freya_winit.locked_pointer_wheel_handler"
+            }
+
+            fn on_event(
+                &mut self,
+                event: &mut crate::plugins::PluginEvent,
+                _handle: crate::plugins::PluginHandle,
+            ) {
+                if let crate::plugins::PluginEvent::LockedPointerWheel {
+                    window,
+                    delta,
+                    source,
+                    phase,
+                    scale_factor,
+                } = *event
+                {
+                    (self.0)(window.id(), delta, source, phase, scale_factor);
+                }
+            }
+        }
+
+        self.with_plugin(LockedPointerWheelPlugin(handler))
+    }
+
     /// Embed a font.
     pub fn with_font(
         mut self,

@@ -917,6 +917,21 @@ fn main() {
             .with_modifiers_handler(|window_id, modifiers| {
                 zendia::ui::page::surface_store::update_os_window_modifiers(window_id, modifiers);
             })
+            .with_locked_pointer_motion_handler(|window_id, delta, scale_factor| {
+                zendia::ui::page::surface_store::dispatch_locked_pointer_motion(window_id, delta, scale_factor);
+            })
+            .with_locked_pointer_mouse_input_handler(|window_id, button, is_pressed| {
+                zendia::ui::page::surface_store::dispatch_locked_pointer_mouse_input(window_id, button, is_pressed);
+            })
+            .with_locked_pointer_wheel_handler(|window_id, delta, source, phase, scale_factor| {
+                zendia::ui::page::surface_store::dispatch_locked_pointer_wheel(
+                    window_id,
+                    delta,
+                    source,
+                    phase,
+                    scale_factor,
+                );
+            })
             .with_panic_handler(report_crash)
             .with_window(browser::primary_window_config()),
     );

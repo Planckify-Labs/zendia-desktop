@@ -277,6 +277,7 @@ impl StubBackend {
             (state.model.fullscreen.clone(), !was_window_fs)
         };
 
+        self.clear_vim_overlays_for_gameplay(tab_id);
         self.sync_media_and_wake_lock_for_fullscreen(tab_id, true);
         self.publish_fullscreen_change(next_state, Some(window), need_os_fullscreen.then_some(true));
 
@@ -370,6 +371,7 @@ impl StubBackend {
             }
             state.model.fullscreen.clone()
         };
+        self.clear_vim_overlays_for_gameplay(tab_id);
         self.bus.publish(Event::FullscreenChanged { state: next_state });
     }
 
@@ -919,5 +921,28 @@ mod tests {
         assert_eq!(exit_pl.name(), "pointer_lock.exit");
 
         let _: Result<Command, CommandError> = Command::from_name_and_args("fullscreen.exit", &[]);
+    }
+
+    #[test]
+    fn pointer_lock_and_dom_fullscreen_clear_vim_overlays_and_enable_game_passthrough() {
+        let core = StubBackend::new();
+        core.invoke(Command::VimSetEnabled { enabled: true }).unwrap();
+        let tab = core.model().active_tab.unwrap();
+
+        // Enter Explorer chrome mode and put pending keys in Vim state.
+        core.set_chrome_mode(crate::model::InputMode::Explorer);
+        assert_eq!(core.model().input_mode, crate::model::InputMode::Explorer);
+        assert!(!core.model().is_pointer_lock_passthrough());
+
+        // Acquiring pointer lock clears Explorer chrome mode and enables full game passthrough.
+        core.feed_pointer_lock_entered(tab, "https://hazmobfps.io/");
+        assert!(core.model().is_pointer_lock_passthrough());
+        assert_eq!(core.model().input_mode, crate::model::InputMode::Normal);
+        assert!(core.model().pending_keys.is_empty());
+
+        // Exiting pointer lock ends passthrough and restores normal Vim interaction.
+        core.exit_pointer_lock();
+        assert!(!core.model().is_pointer_lock_passthrough());
+        assert_eq!(core.model().input_mode, crate::model::InputMode::Normal);
     }
 }

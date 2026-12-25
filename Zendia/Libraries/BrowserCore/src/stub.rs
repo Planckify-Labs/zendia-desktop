@@ -9424,6 +9424,7 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         vim_mode_enabled: false,
         keyed_page: None,
         page_editing: false,
+        page_canvas_focused: false,
         explicit_insert: false,
         mode_transition_pending: false,
         shield_enabled: true,

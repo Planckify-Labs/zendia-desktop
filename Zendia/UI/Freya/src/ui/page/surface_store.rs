@@ -397,28 +397,54 @@ struct PointerLockState {
     view_id: u64,
     anchor: Web_DevicePixelPoint,
     anchor_screen: (i32, i32),
-    virtual_screen: (i32, i32),
+    virtual_screen: (f64, f64),
     last_real_screen: (i32, i32),
+    /// True once OS raw relative motion (`DeviceEvent::MouseMotion`) has been delivered for this lock;
+    /// prevents fallback `CursorMoved` deltas from double-counting motion.
+    using_raw_motion: bool,
 }
 
 impl PageSurfaceTracker {
     /// The view's page took the pointer lock, where the pointer last was over it.
     pub fn lock_pointer(&mut self, view_id: u64) {
+        self.held_press = None;
         let (anchor, screen) = match &self.last_move {
             Some((view, position, screen)) if *view == view_id => (position.clone(), (screen.x, screen.y)),
-            _ => (Web_DevicePixelPoint { x: 0, y: 0 }, (0, 0)),
+            _ => match self.rects.get(&view_id) {
+                Some(rect) => {
+                    let dpr = if rect.device_pixel_ratio > 0.0 {
+                        rect.device_pixel_ratio
+                    } else {
+                        1.0
+                    };
+                    let cx = (rect.width as f64 * 0.5 * dpr).round() as i32;
+                    let cy = (rect.height as f64 * 0.5 * dpr).round() as i32;
+                    let sx = ((rect.x as f64 + rect.width as f64 * 0.5) * dpr).round() as i32;
+                    let sy = ((rect.y as f64 + rect.height as f64 * 0.5) * dpr).round() as i32;
+                    (Web_DevicePixelPoint { x: cx, y: cy }, (sx, sy))
+                }
+                None => (Web_DevicePixelPoint { x: 0, y: 0 }, (0, 0)),
+            },
         };
         self.pointer_lock = Some(PointerLockState {
             view_id,
             anchor,
             anchor_screen: screen,
-            virtual_screen: screen,
+            virtual_screen: (f64::from(screen.0), f64::from(screen.1)),
             last_real_screen: screen,
+            using_raw_motion: false,
         });
     }
 
     pub fn unlock_pointer(&mut self) {
         self.pointer_lock = None;
+    }
+
+    /// Whether `view_id` currently holds pointer lock and is receiving OS raw relative mouse motion.
+    pub fn is_pointer_lock_using_raw_motion(&self, view_id: u64) -> bool {
+        self.pointer_lock
+            .as_ref()
+            .is_some_and(|lock| lock.view_id == view_id && lock.using_raw_motion)
     }
 
     /// The pointer's window position (device pixels) to warp it back to, while `view_id` holds the lock.
@@ -436,6 +462,97 @@ impl PageSurfaceTracker {
         }
     }
 
+    /// Delivers raw OS relative mouse motion (`DeviceEvent::MouseMotion`) to the pointer-locked page.
+    ///
+    /// `delta` is in logical/raw pointer units (matching Wayland `zwp_relative_pointer_v1`, Windows `WM_INPUT`,
+    /// and X11 `XI_RawMotion`); scaling by `dpr` produces device-pixel `locked_pointer_movement` so `EventLoop.cpp`
+    /// divides back by `device_pixels_per_css_pixel` and reports exact `movementX`/`movementY` to JS.
+    pub fn send_locked_raw_motion(&mut self, delta: (f64, f64), dpr: f64) {
+        let Some(lock) = self.pointer_lock.as_mut() else {
+            return;
+        };
+        if !delta.0.is_finite() || !delta.1.is_finite() || (delta.0 == 0.0 && delta.1 == 0.0) {
+            return;
+        }
+        lock.using_raw_motion = true;
+        let view_id = lock.view_id;
+        let eff_dpr = self
+            .rects
+            .get(&view_id)
+            .map(|rect| rect.device_pixel_ratio)
+            .filter(|&r| r > 0.0)
+            .unwrap_or(dpr)
+            .max(0.1);
+        let dx_dev = delta.0 * eff_dpr;
+        let dy_dev = delta.1 * eff_dpr;
+        lock.virtual_screen.0 += dx_dev;
+        lock.virtual_screen.1 += dy_dev;
+        let position = lock.anchor.clone();
+        let screen_position = Web_DevicePixelPoint {
+            x: lock.virtual_screen.0.round() as i32,
+            y: lock.virtual_screen.1.round() as i32,
+        };
+        let movement = Gfx_FloatPoint {
+            x: dx_dev as f32,
+            y: dy_dev as f32,
+        };
+        let mut event = self.mouse_for(view_id).moved(position, screen_position);
+        event.locked_pointer_movement = Some(movement);
+        self.sink.enqueue_mouse_event(view_id, 0, event);
+    }
+
+    /// Delivers a mouse button press/release directly to the pointer-locked page at its lock anchor.
+    pub fn send_locked_mouse_input(&mut self, button: WebMouseButton, is_pressed: bool) {
+        let Some(lock) = self.pointer_lock.as_ref() else {
+            return;
+        };
+        let view_id = lock.view_id;
+        let position = lock.anchor.clone();
+        let screen_position = Web_DevicePixelPoint {
+            x: lock.virtual_screen.0.round() as i32,
+            y: lock.virtual_screen.1.round() as i32,
+        };
+        self.held_press = None;
+        let mut event = if is_pressed {
+            self.mouse_for(view_id).down(position, screen_position, button)
+        } else {
+            self.mouse_for(view_id).up(position, screen_position, button)
+        };
+        event.locked_pointer_movement = Some(Gfx_FloatPoint { x: 0.0, y: 0.0 });
+        self.sink.enqueue_mouse_event(view_id, 0, event);
+    }
+
+    /// Delivers a mouse wheel event directly to the pointer-locked page at its lock anchor.
+    pub fn send_locked_wheel(
+        &mut self,
+        delta: (f64, f64),
+        source: WheelSource,
+        phase: Web_ScrollGesturePhase,
+        dpr: f64,
+    ) {
+        let Some(lock) = self.pointer_lock.as_ref() else {
+            return;
+        };
+        let view_id = lock.view_id;
+        let position = lock.anchor.clone();
+        let screen_position = Web_DevicePixelPoint {
+            x: lock.virtual_screen.0.round() as i32,
+            y: lock.virtual_screen.1.round() as i32,
+        };
+        let eff_dpr = self
+            .rects
+            .get(&view_id)
+            .map(|rect| rect.device_pixel_ratio)
+            .filter(|&r| r > 0.0)
+            .unwrap_or(dpr)
+            .max(0.1);
+        let mut event =
+            self.mouse_for(view_id)
+                .wheel(position, screen_position, delta.0, delta.1, source, phase, eff_dpr);
+        event.locked_pointer_movement = Some(Gfx_FloatPoint { x: 0.0, y: 0.0 });
+        self.sink.enqueue_mouse_event(view_id, 0, event);
+    }
+
     /// The position and window position to send while `view_id` holds the lock, after a real move to `screen`.
     fn locked_positions(
         &mut self,
@@ -443,15 +560,20 @@ impl PageSurfaceTracker {
         screen: &Web_DevicePixelPoint,
     ) -> Option<(Web_DevicePixelPoint, Web_DevicePixelPoint, Gfx_FloatPoint)> {
         let lock = self.pointer_lock.as_mut().filter(|lock| lock.view_id == view_id)?;
-        let movement = (screen.x - lock.last_real_screen.0, screen.y - lock.last_real_screen.1);
-        lock.virtual_screen.0 += movement.0;
-        lock.virtual_screen.1 += movement.1;
-        lock.last_real_screen = (screen.x, screen.y);
+        let movement = if lock.using_raw_motion {
+            (0, 0)
+        } else {
+            let delta = (screen.x - lock.last_real_screen.0, screen.y - lock.last_real_screen.1);
+            lock.virtual_screen.0 += f64::from(delta.0);
+            lock.virtual_screen.1 += f64::from(delta.1);
+            lock.last_real_screen = (screen.x, screen.y);
+            delta
+        };
         Some((
             lock.anchor.clone(),
             Web_DevicePixelPoint {
-                x: lock.virtual_screen.0,
-                y: lock.virtual_screen.1,
+                x: lock.virtual_screen.0.round() as i32,
+                y: lock.virtual_screen.1.round() as i32,
             },
             // The engine gives the page this as movementX/movementY (`MouseEvent::locked_pointer_movement`).
             Gfx_FloatPoint {
@@ -824,6 +946,9 @@ impl PageSurfaceTracker {
         position: Web_DevicePixelPoint,
         screen_position: Web_DevicePixelPoint,
     ) {
+        if self.is_pointer_lock_using_raw_motion(view_id) {
+            return;
+        }
         self.pass_on_dragged_press(view_id, &position);
         self.last_move = Some((view_id, position.clone(), screen_position.clone()));
         let (position, screen_position, locked_pointer_movement) =
@@ -1286,6 +1411,63 @@ pub fn update_os_window_modifiers(os_window_id: freya::winit::window::WindowId, 
                 map.remove(&os_window_id);
             }
         }
+    });
+}
+
+fn with_os_window_tracker(os_window_id: freya::winit::window::WindowId, f: impl FnOnce(&mut PageSurfaceTracker)) {
+    let tracker = OS_WINDOW_TRACKERS.with(|map| {
+        let mut map = map.borrow_mut();
+        match map.get(&os_window_id) {
+            Some(weak) => match weak.upgrade() {
+                Some(tracker) => Some(tracker),
+                None => {
+                    map.remove(&os_window_id);
+                    None
+                }
+            },
+            None => None,
+        }
+    });
+    if let Some(tracker) = tracker {
+        f(&mut tracker.borrow_mut());
+    }
+}
+
+/// Forwards raw relative mouse motion (`DeviceEvent::MouseMotion`) from `freya-winit` directly to the pointer-locked
+/// view of `os_window_id`.
+pub fn dispatch_locked_pointer_motion(
+    os_window_id: freya::winit::window::WindowId,
+    delta: (f64, f64),
+    scale_factor: f64,
+) {
+    with_os_window_tracker(os_window_id, |tracker| {
+        tracker.send_locked_raw_motion(delta, scale_factor);
+    });
+}
+
+/// Forwards a mouse button press/release from `freya-winit` directly to the pointer-locked view of `os_window_id`.
+pub fn dispatch_locked_pointer_mouse_input(
+    os_window_id: freya::winit::window::WindowId,
+    button: MouseButton,
+    is_pressed: bool,
+) {
+    let mapped = crate::input::mouse_button(button);
+    with_os_window_tracker(os_window_id, |tracker| {
+        tracker.send_locked_mouse_input(mapped, is_pressed);
+    });
+}
+
+/// Forwards a mouse wheel event from `freya-winit` directly to the pointer-locked view of `os_window_id`.
+pub fn dispatch_locked_pointer_wheel(
+    os_window_id: freya::winit::window::WindowId,
+    delta: (f64, f64),
+    source: WheelSource,
+    phase: TouchPhase,
+    scale_factor: f64,
+) {
+    let scroll_phase = crate::input::scroll_gesture_phase(source, phase);
+    with_os_window_tracker(os_window_id, |tracker| {
+        tracker.send_locked_wheel(delta, source, scroll_phase, scale_factor);
     });
 }
 
@@ -2110,5 +2292,79 @@ mod tests {
 
         unregister_os_window_modifiers(wid);
         assert!(!has_os_window_modifiers(wid));
+    }
+
+    #[test]
+    fn locked_pointer_raw_motion_scales_by_dpr_and_suppresses_cursor_moved_duplicates() {
+        #[derive(Default)]
+        struct CaptureMouseSink {
+            events: RefCell<Vec<Web_MouseEvent>>,
+        }
+        impl PageHubSink for CaptureMouseSink {
+            fn set_viewport(&self, _: u64, _: (i32, i32), _: f64) {}
+            fn set_visible(&self, _: u64, _: bool) {}
+            fn set_focused(&self, _: u64, _: bool) {}
+            fn set_active_view(&self, _: Option<u64>) {}
+            fn enqueue_mouse_event(&self, _: u64, _: u64, event: Web_MouseEvent) {
+                self.events.borrow_mut().push(event);
+            }
+            fn enqueue_key_event(&self, _: u64, _: Web_KeyEvent) {}
+        }
+
+        let sink = Rc::new(CaptureMouseSink::default());
+        let tracker = Rc::new(RefCell::new(PageSurfaceTracker::new(
+            Rc::clone(&sink) as Rc<dyn PageHubSink>
+        )));
+        let wid = freya::winit::window::WindowId::dummy();
+        OS_WINDOW_TRACKERS.with(|map| {
+            map.borrow_mut().insert(wid, Rc::downgrade(&tracker));
+        });
+
+        tracker.borrow_mut().set_surface_rect(
+            42,
+            SurfaceRect {
+                x: 10.0,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+                device_pixel_ratio: 2.0,
+            },
+        );
+        tracker.borrow_mut().send_mouse_move(
+            42,
+            Web_DevicePixelPoint { x: 400, y: 300 },
+            Web_DevicePixelPoint { x: 420, y: 340 },
+        );
+        sink.events.borrow_mut().clear();
+
+        tracker.borrow_mut().lock_pointer(42);
+        dispatch_locked_pointer_motion(wid, (12.5, -6.0), 2.0);
+        // Once raw motion has arrived, fallback CursorMoved must not emit duplicate motion.
+        tracker.borrow_mut().send_mouse_move(
+            42,
+            Web_DevicePixelPoint { x: 450, y: 310 },
+            Web_DevicePixelPoint { x: 470, y: 350 },
+        );
+        dispatch_locked_pointer_mouse_input(wid, MouseButton::Left, true);
+        dispatch_locked_pointer_mouse_input(wid, MouseButton::Left, false);
+        dispatch_locked_pointer_wheel(wid, (0.0, 53.0), WheelSource::Line, TouchPhase::Moved, 2.0);
+
+        let events = sink.events.borrow();
+        assert_eq!(events.len(), 4);
+        // First event: raw motion scaled by DPR=2.0 -> (25.0, -12.0) device px; anchor stays at (400, 300).
+        assert_eq!(events[0].r#type, hub_protocol::Web_MouseEvent_Type::MouseMove);
+        assert_eq!(events[0].position, Web_DevicePixelPoint { x: 400, y: 300 });
+        assert_eq!(events[0].screen_position, Web_DevicePixelPoint { x: 445, y: 328 });
+        let mv = events[0].locked_pointer_movement.as_ref().expect("locked movement");
+        assert!((mv.x - 25.0).abs() < 1e-3 && (mv.y + 12.0).abs() < 1e-3);
+        // Button press/release and wheel stay anchored and carry zero locked movement.
+        assert_eq!(events[1].r#type, hub_protocol::Web_MouseEvent_Type::MouseDown);
+        assert_eq!(events[1].position, Web_DevicePixelPoint { x: 400, y: 300 });
+        assert!(events[1].locked_pointer_movement.is_some());
+        assert_eq!(events[2].r#type, hub_protocol::Web_MouseEvent_Type::MouseUp);
+        assert_eq!(events[3].r#type, hub_protocol::Web_MouseEvent_Type::MouseWheel);
+        assert!(events[3].locked_pointer_movement.is_some());
+
+        unregister_os_window_modifiers(wid);
     }
 }

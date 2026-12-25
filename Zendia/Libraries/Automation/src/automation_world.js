@@ -5869,14 +5869,17 @@
     return focusFieldEntry(list[((index % list.length) + list.length) % list.length]);
   }
 
-  // `<Esc>` in insert mode: the field gives up the focus, in child frames too (`FRM-01`).
+  // `<Esc>` in insert mode: the field or interactive canvas gives up the focus, in child frames too (`FRM-01`).
   async function blurField() {
     const editFrame = await focusedEditableFrame();
     if (editFrame) {
       await evalInFrame(editFrame, { op: "blur_field" });
     }
     const active = deepActiveElement();
-    if (isEditable(active)) active.blur();
+    if (active && active !== editFrame && (active.localName === "iframe" || active.localName === "frame")) {
+      await evalInFrame(active, { op: "blur_field" });
+    }
+    if (active && (isEditable(active) || active.localName === "canvas")) active.blur();
     return { kind: "ok" };
   }
 

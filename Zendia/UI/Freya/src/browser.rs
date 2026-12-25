@@ -315,6 +315,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         let stub_core = Arc::clone(&stub_core);
         let page_ctx = page_ctx.clone();
         let page_gestures = page_gestures.clone();
+        let keymap = keymap.clone();
         let drag_ctx = drag_ctx.clone();
         let core_slot = std::rc::Rc::clone(&core_slot);
         let os_wid = Platform::window_id();
@@ -524,24 +525,21 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                             }
                         }
                         WindowInboxMsg::PointerLockChanged { view_id, locked } => {
-                            // The pointer is hidden and held in the window while the page has it, and its motion
-                            // goes to the page (`PageSurfaceTracker::lock_pointer`); Escape releases it.
+                            // The pointer is hidden and held in the window while the page has it, and its raw motion,
+                            // clicks, and wheel events go directly to the page; Escape releases it.
                             if locked {
+                                if find_bar.is_open() {
+                                    find_bar.close();
+                                }
+                                menu_state.close_all();
+                                address_bar_state.close();
+                                page_gestures.cancel_active_swipe();
+                                keymap.reset_vim();
                                 page_ctx.tracker().borrow_mut().lock_pointer(view_id);
                             } else {
                                 page_ctx.tracker().borrow_mut().unlock_pointer();
                             }
-                            Platform::get().with_window(Platform::window_id(), move |window| {
-                                use freya::winit::window::CursorGrabMode;
-                                window.set_cursor_visible(!locked);
-                                if locked {
-                                    if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
-                                        let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-                                    }
-                                } else {
-                                    let _ = window.set_cursor_grab(CursorGrabMode::None);
-                                }
-                            });
+                            Platform::get().set_pointer_lock(Platform::window_id(), locked);
                             // The engine grants the page its lock once the window holds the pointer.
                             if locked {
                                 rt.hub_adapter.did_capture_pointer(view_id);
@@ -774,6 +772,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         let keymap = keymap.clone();
         let core_slot = std::rc::Rc::clone(&core_slot);
         let last_click_pos = std::rc::Rc::clone(&last_click_pos);
+        let prev_pointer_locked = std::rc::Rc::new(std::cell::Cell::new(false));
         let last_arc: Arc<Mutex<Option<std::time::Instant>>> = Arc::new(Mutex::new(None));
         move |event| match event {
             CoreEvent::TabClosed { tab_id } => {
@@ -860,14 +859,24 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             }
             CoreEvent::FullscreenChanged { state } => {
                 let state = state.for_window(window_id);
-                vim_statusline_state.set_fullscreen(state.is_dom_fullscreen());
-                if state.is_dom_fullscreen() {
+                let is_pointer_locked = state.is_pointer_locked();
+                let was_pointer_locked = prev_pointer_locked.replace(is_pointer_locked);
+                vim_statusline_state.set_fullscreen(state.is_dom_fullscreen() || is_pointer_locked);
+                if state.is_dom_fullscreen() || is_pointer_locked {
                     if find_bar.is_open() {
                         find_bar.close();
                     }
                     menu_state.close_all();
                     address_bar_state.close();
                     page_gestures.cancel_active_swipe();
+                    keymap.reset_vim();
+                }
+                if was_pointer_locked && !is_pointer_locked {
+                    page_ctx.tracker().borrow_mut().unlock_pointer();
+                    Platform::get().set_pointer_lock(Platform::window_id(), false);
+                    if !state.is_dom_fullscreen() && stub_core.model().vim_mode_enabled {
+                        vim_statusline_state.wake();
+                    }
                 }
                 if !state.keyboard_locked {
                     kb_lock_esc_held.set_if_modified(false);
@@ -2193,9 +2202,11 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         page_gestures.cancel_active_swipe();
         {
             let mut tracker = page_ctx.tracker().borrow_mut();
+            tracker.unlock_pointer();
             tracker.set_modifiers(hub_protocol::Web_UIEvents_KeyModifier::Mod_None);
             tracker.release_all_pressed_buttons();
         }
+        Platform::get().set_pointer_lock(Platform::window_id(), false);
         stub_core.on_window_blur_for_fullscreen();
         crate::ui::liquid_glass::purge_caches();
         crate::ui::chrome::sidebar::favicon::purge_dead_entries();
@@ -2305,6 +2316,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                                 .await;
                                 if *kb_lock_esc_held.peek() && *kb_lock_esc_gen.peek() == next_gen {
                                     kb_lock_esc_held.set_if_modified(false);
+                                    if exit_core.model().peek().fullscreen.is_pointer_locked() {
+                                        exit_core.invoke_or_log(Command::PointerLockExit);
+                                    }
                                     exit_core.invoke_or_log(Command::FullscreenExitDom);
                                 }
                             });
@@ -2313,6 +2327,9 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                         e.stop_propagation();
                         e.prevent_default();
                         keymap.consume_key_up(e.code);
+                        if fs_state.is_pointer_locked() {
+                            core.invoke_or_log(Command::PointerLockExit);
+                        }
                         core.invoke_or_log(Command::FullscreenExitDom);
                         return;
                     }
@@ -2402,12 +2419,20 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             if core.model().peek().ime.is_composing {
                 return;
             }
-            let (vim_enabled, mode_transition_pending) = {
+            let (vim_enabled, mode_transition_pending, game_passthrough) = {
                 let model = core.model().peek();
-                (model.vim_mode_enabled, model.mode_transition_pending)
+                (
+                    model.vim_mode_enabled,
+                    model.mode_transition_pending,
+                    model.is_pointer_lock_passthrough() || model.is_dom_fullscreen_vim_passthrough(),
+                )
             };
             let try_extension_shortcut = |e: &Event<KeyboardEventData>| -> bool {
-                if text_focus.is_any_focused() || address_bar_state.is_open() || menu_state.has_open_overlay() {
+                if game_passthrough
+                    || text_focus.is_any_focused()
+                    || address_bar_state.is_open()
+                    || menu_state.has_open_overlay()
+                {
                     return false;
                 }
                 let matched_ext_cmd = {
@@ -2453,7 +2478,11 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             {
                 return;
             }
-            if mode_transition_pending && !address_bar_state.is_open() && !menu_state.has_open_overlay() {
+            if mode_transition_pending
+                && !game_passthrough
+                && !address_bar_state.is_open()
+                && !menu_state.has_open_overlay()
+            {
                 keymap.hold_key_down(e.data().clone());
                 return;
             }
@@ -2497,7 +2526,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 crate::ui::vim::leave_window_mode_on_unused_key(&e, &core, &keymap);
                 // Reader View keyboard shortcuts (Firefox `AboutReader.sys.mjs` / `NarrateControls`):
                 // `n` toggles Read Aloud, `ArrowLeft`/`ArrowRight` skip paragraphs while Narrate is active.
-                if !library_state.is_open() && e.modifiers.is_empty() {
+                if !game_passthrough && !library_state.is_open() && e.modifiers.is_empty() {
                     let reader_nav = {
                         let model = core.model().peek();
                         model.active_tab.and_then(|tid| {

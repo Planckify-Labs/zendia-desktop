@@ -55,6 +55,9 @@ pub struct AppWindow {
     pub(crate) modifiers_state: ModifiersState,
     pub(crate) cursor_icon: CursorIcon,
     pub(crate) cursor_visible: bool,
+    pub(crate) pointer_locked: bool,
+    pub(crate) pointer_lock_uses_locked_grab: bool,
+    pub(crate) pointer_lock_saw_raw_motion: bool,
     pub(crate) pressed_keys: Vec<(Key, Code)>,
 
     pub(crate) events_receiver: futures_channel::mpsc::UnboundedReceiver<EventsChunk>,
@@ -474,6 +477,9 @@ impl AppWindow {
             modifiers_state: ModifiersState::default(),
             cursor_icon: CursorIcon::default(),
             cursor_visible: true,
+            pointer_locked: false,
+            pointer_lock_uses_locked_grab: false,
+            pointer_lock_saw_raw_motion: false,
             pressed_keys: Vec::new(),
 
             events_receiver,
@@ -562,7 +568,7 @@ impl AppWindow {
 
     /// Resolve the cursor icon from the hovered nodes and update the window cursor if it changed.
     pub(crate) fn update_cursor_icon(&mut self) {
-        if !self.cursor_in_window {
+        if self.pointer_locked || !self.cursor_in_window {
             return;
         }
         let cursor_icon = self.resolve_cursor_icon();
@@ -574,6 +580,35 @@ impl AppWindow {
         if cursor_visible != self.cursor_visible {
             self.cursor_visible = cursor_visible;
             self.window.set_cursor_visible(cursor_visible);
+        }
+    }
+
+    /// Engages or releases OS-level pointer lock (hidden cursor + locked/confined grab) for this window.
+    pub(crate) fn set_pointer_locked(&mut self, locked: bool) {
+        use winit::window::CursorGrabMode;
+
+        self.pointer_locked = locked;
+        self.pointer_lock_saw_raw_motion = false;
+        if locked {
+            self.cursor_visible = false;
+            self.window.set_cursor_visible(false);
+            if self.window.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                self.pointer_lock_uses_locked_grab = true;
+            } else {
+                let _ = self.window.set_cursor_grab(CursorGrabMode::Confined);
+                self.pointer_lock_uses_locked_grab = false;
+            }
+        } else {
+            self.pointer_lock_uses_locked_grab = false;
+            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+            let visible = self.tree.cursor_visible(&self.nodes_state);
+            self.cursor_visible = visible;
+            self.window.set_cursor_visible(visible);
+            if self.cursor_in_window {
+                let cursor_icon = self.resolve_cursor_icon();
+                self.cursor_icon = cursor_icon;
+                self.window.set_cursor(cursor_icon);
+            }
         }
     }
 

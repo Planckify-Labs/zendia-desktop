@@ -29,6 +29,8 @@ pub(super) struct PageVimState {
     pub(super) explicit_insert: bool,
     /// Whether an editable field of this page has focus (`INS-01`).
     pub(super) editing: bool,
+    /// Whether an interactive focusable `<canvas>` (e.g. a WebGL/3D game) has focus on this page.
+    pub(super) canvas_focused: bool,
     pub(super) pending_keys: Vec<String>,
     pub(super) pending_count: Option<u32>,
     pub(super) page_hints: Option<PageHintSession>,
@@ -45,6 +47,7 @@ impl Default for PageVimState {
             mode: InputMode::Normal,
             explicit_insert: false,
             editing: false,
+            canvas_focused: false,
             pending_keys: Vec::new(),
             pending_count: None,
             page_hints: None,
@@ -125,6 +128,7 @@ impl StubBackend {
                             && page.page_hints.as_ref().is_some_and(|h| h.staying);
                         page.explicit_insert = false;
                         page.editing = false;
+                        page.canvas_focused = false;
                         page.mode = InputMode::Normal;
                         if !yields_back_to_staying
                             && let Some(mut old_hints) = page.page_hints.take()
@@ -222,14 +226,16 @@ impl StubBackend {
                 Ok(())
             }
             VimCommand::SyncPageMode => {
-                // Preserves per-page Visual and explicit `I` Insert modes while aligning Normal/Insert with `editing`.
+                // Preserves per-page Visual and explicit `I` Insert modes while aligning Normal/Insert with
+                // `editing` or interactive `<canvas>` focus.
                 {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     if let Some(tab_id) = state.model.effective_keyed_tab() {
                         let page = state.vim.pages.entry(tab_id).or_default();
-                        if page.mode == InputMode::Normal && page.editing {
+                        let wants_insert = page.editing || page.canvas_focused;
+                        if page.mode == InputMode::Normal && wants_insert {
                             page.mode = InputMode::Insert;
-                        } else if page.mode == InputMode::Insert && !page.editing && !page.explicit_insert {
+                        } else if page.mode == InputMode::Insert && !wants_insert && !page.explicit_insert {
                             page.mode = InputMode::Normal;
                         }
                     }
@@ -238,14 +244,16 @@ impl StubBackend {
                 Ok(())
             }
             VimCommand::LeaveField => {
-                // A vim key moved to another tab: if that destination page kept a field focused (without explicit `I`),
-                // blur the field and enter normal mode there (`gi` returns to it), while preserving Visual and `I` (`MD-01`).
+                // A vim key moved to another tab: if that destination page kept a field or interactive canvas focused
+                // (without explicit `I`), blur it and enter normal mode there (`gi` returns to a field), while
+                // preserving Visual and `I` (`MD-01`).
                 let blur_tab = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     if let Some(tab_id) = state.model.effective_keyed_tab() {
                         let page = state.vim.pages.entry(tab_id).or_default();
-                        if page.editing && !page.explicit_insert {
+                        if (page.editing || page.canvas_focused) && !page.explicit_insert {
                             page.editing = false;
+                            page.canvas_focused = false;
                             page.mode = InputMode::Normal;
                             Some(tab_id)
                         } else {
@@ -316,12 +324,67 @@ impl StubBackend {
                         page.page_hints = None;
                         page.mode = InputMode::Insert;
                     }
-                    (false, InputMode::Insert) if !page.explicit_insert => {
+                    (false, InputMode::Insert) if !page.explicit_insert && !page.canvas_focused => {
                         page.mode = InputMode::Normal;
                     }
                     _ => {}
                 }
             }
+        }
+        self.sync_published_vim_state();
+    }
+
+    /// Applies a focusable `<canvas>` (e.g. WebGL/3D game canvas) focus transition on `tab_id`.
+    ///
+    /// Automatically switches Vim to Insert passthrough while the canvas holds focus without setting `editing`
+    /// (keeping OS IME off and avoiding text-editing chords), and restores Normal mode on blur unless an editable
+    /// field or explicit `I` insert mode is active.
+    pub(super) fn apply_canvas_focus(&self, tab_id: TabId, focused: bool) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let vim_enabled = state.model.vim_mode_enabled;
+            let page = state.vim.pages.entry(tab_id).or_default();
+            page.canvas_focused = focused;
+            page.mode_transition_pending = false;
+            if vim_enabled {
+                match (focused, page.mode) {
+                    (true, InputMode::Normal) => {
+                        page.mode = InputMode::Insert;
+                        if !page.page_hints.as_ref().is_some_and(|h| h.staying) {
+                            page.page_hints = None;
+                        }
+                    }
+                    (true, InputMode::Visual) => {
+                        page.visual_caret = None;
+                        page.page_hints = None;
+                        page.mode = InputMode::Insert;
+                    }
+                    (false, InputMode::Insert) if !page.explicit_insert && !page.editing => {
+                        page.mode = InputMode::Normal;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.sync_published_vim_state();
+    }
+
+    /// Clears active Vim chrome modes, pending key sequences, hints, and visual carets when a page enters
+    /// gameplay-focused modes (pointer lock or DOM fullscreen) so Vim overlays never hijack game input.
+    pub(super) fn clear_vim_overlays_for_gameplay(&self, tab_id: TabId) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.vim.chrome_mode = None;
+            state.vim.chrome_pending_keys.clear();
+            state.vim.chrome_pending_count = None;
+            state.model.focus.surface = None;
+            state.model.focus.hints = None;
+            let page = state.vim.pages.entry(tab_id).or_default();
+            page.pending_keys.clear();
+            page.pending_count = None;
+            page.page_hints = None;
+            page.visual_caret = None;
+            page.mode_transition_pending = false;
         }
         self.sync_published_vim_state();
     }
@@ -514,6 +577,7 @@ impl StubBackend {
             page.mode = InputMode::Normal;
             page.explicit_insert = false;
             page.editing = false;
+            page.canvas_focused = false;
             page.pending_keys.clear();
             page.pending_count = None;
             page.page_hints = None;
@@ -575,6 +639,7 @@ impl StubBackend {
             state.vim.chrome_pending_count = None;
             for page in state.vim.pages.values_mut() {
                 page.explicit_insert = false;
+                page.canvas_focused = false;
                 page.mode = InputMode::Normal;
                 page.pending_keys.clear();
                 page.pending_count = None;
@@ -634,21 +699,25 @@ impl StubBackend {
             let page_snapshot = eff.and_then(|id| state.vim.pages.get(&id).cloned()).unwrap_or_default();
             let desired_keyed = state.vim.keyed_page;
             let desired_editing = page_snapshot.editing;
+            let desired_canvas = page_snapshot.canvas_focused;
             let desired_explicit = page_snapshot.explicit_insert;
             let desired_transition = state.model.vim_mode_enabled && page_snapshot.mode_transition_pending;
 
             if state.model.keyed_page != desired_keyed
                 || state.model.page_editing != desired_editing
+                || state.model.page_canvas_focused != desired_canvas
                 || state.model.explicit_insert != desired_explicit
                 || state.model.mode_transition_pending != desired_transition
             {
                 state.model.keyed_page = desired_keyed;
                 state.model.page_editing = desired_editing;
+                state.model.page_canvas_focused = desired_canvas;
                 state.model.explicit_insert = desired_explicit;
                 state.model.mode_transition_pending = desired_transition;
                 events.push(Event::VimPageStateChanged {
                     keyed_page: desired_keyed,
                     page_editing: desired_editing,
+                    page_canvas_focused: desired_canvas,
                     explicit_insert: desired_explicit,
                     mode_transition_pending: desired_transition,
                 });
@@ -938,5 +1007,39 @@ mod tests {
         core.invoke(Command::Vim(VimCommand::KeyedPageChanged { tab_id: None }))
             .unwrap();
         assert_eq!(core.model().input_mode, InputMode::Normal);
+    }
+
+    #[test]
+    fn interactive_canvas_focus_enters_insert_without_text_editing_and_restores_normal() {
+        let core = vim_core();
+        let tab = core.model().active_tab.unwrap();
+        assert_eq!(core.model().input_mode, InputMode::Normal);
+        assert!(!core.model().page_canvas_focused);
+
+        // Clicking a focusable WebGL/3D game `<canvas tabindex="0">` auto-enters Insert without enabling text editing.
+        core.feed_automation_response(tab, AutomationResponse::CanvasFocus { focused: true });
+        assert_eq!(core.model().input_mode, InputMode::Insert);
+        assert!(core.model().page_canvas_focused);
+        assert!(!core.model().page_editing);
+        assert!(!core.model().explicit_insert);
+
+        // Blurring the canvas returns cleanly to Normal mode.
+        core.feed_automation_response(tab, AutomationResponse::CanvasFocus { focused: false });
+        assert_eq!(core.model().input_mode, InputMode::Normal);
+        assert!(!core.model().page_canvas_focused);
+
+        // Explicit `I` Insert mode survives canvas focus/blur cycles until `<Esc>`.
+        core.invoke(Command::Vim(VimCommand::ModeInsert)).unwrap();
+        core.feed_automation_response(tab, AutomationResponse::CanvasFocus { focused: true });
+        core.feed_automation_response(tab, AutomationResponse::CanvasFocus { focused: false });
+        assert_eq!(core.model().input_mode, InputMode::Insert);
+        assert!(core.model().explicit_insert);
+
+        // `<Esc>` leaves Insert mode and clears canvas focus.
+        core.feed_automation_response(tab, AutomationResponse::CanvasFocus { focused: true });
+        core.invoke(Command::Vim(VimCommand::ModeNormal)).unwrap();
+        assert_eq!(core.model().input_mode, InputMode::Normal);
+        assert!(!core.model().page_canvas_focused);
+        assert!(!core.model().explicit_insert);
     }
 }
