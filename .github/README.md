@@ -4,9 +4,10 @@
 
 # Zendia
 
-**A browser made of glass, on [Ladybird](https://github.com/LadybirdBrowser/ladybird)'s independent engine.**
+**Browse with your mouse, your vim keys, or an AI agent beside you.**
 
-For Linux and Windows, with a window of its own written in Rust.
+A Liquid Glass browser for Linux and Windows, on
+[Ladybird](https://github.com/LadybirdBrowser/ladybird)'s independent engine.
 
 [![Latest release](https://img.shields.io/github/v/release/Planckify-Labs/zendia-desktop?style=flat-square&color=b99bff&label=release)](https://github.com/Planckify-Labs/zendia-desktop/releases/latest)
 [![Linux and Windows](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows-ff9ad5?style=flat-square)](#get-zendia)
