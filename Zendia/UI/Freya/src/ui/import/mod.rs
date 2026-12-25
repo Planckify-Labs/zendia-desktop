@@ -78,6 +78,7 @@ impl Component for DefaultBrowserPromptOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let dont_ask_again = use_state(|| false);
         let (state, focused) = {
             let model = core.model().read();
             (model.default_browser.clone(), model.focused_window())
@@ -96,13 +97,18 @@ impl Component for DefaultBrowserPromptOverlay {
         PopupPresence::centered(is_open)
             .backdrop_color(scrim_bg)
             .on_escape(move |_| {
-                esc_core.invoke_or_log(Command::DefaultBrowserDismissPrompt { dont_ask_again: false });
+                esc_core.invoke_or_log(Command::DefaultBrowserDismissPrompt {
+                    dont_ask_again: *dont_ask_again.peek(),
+                });
             })
             .on_backdrop_mouse_down(move |_| {
-                scrim_core.invoke_or_log(Command::DefaultBrowserDismissPrompt { dont_ask_again: false });
+                scrim_core.invoke_or_log(Command::DefaultBrowserDismissPrompt {
+                    dont_ask_again: *dont_ask_again.peek(),
+                });
             })
             .child(DefaultBrowserPromptCard {
                 state,
+                dont_ask_again: Some(dont_ask_again),
                 key: DiffKey::from(&"default-browser-prompt-card"),
             })
     }
@@ -738,6 +744,8 @@ fn render_summary_body(
 #[derive(Clone, PartialEq)]
 pub struct DefaultBrowserPromptCard {
     pub state: DefaultBrowserState,
+    /// The "Don't ask again" tick, held by whoever can also close the prompt. `None` keeps it in the card.
+    pub dont_ask_again: Option<State<bool>>,
     pub key: DiffKey,
 }
 
@@ -751,6 +759,7 @@ impl DefaultBrowserPromptCard {
     pub fn new(state: DefaultBrowserState) -> Self {
         Self {
             state,
+            dont_ask_again: None,
             key: DiffKey::None,
         }
     }
@@ -760,7 +769,8 @@ impl Component for DefaultBrowserPromptCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let mut dont_ask_again = use_state(|| false);
+        let own_tick = use_state(|| false);
+        let mut dont_ask_again = self.dont_ask_again.unwrap_or(own_tick);
         let is_dark = theme.scheme == ResolvedScheme::Dark;
         let title_fg = theme.color(ThemeRole::Text);
         let muted_fg = theme.color(ThemeRole::TextMuted);
@@ -864,6 +874,13 @@ impl Component for DefaultBrowserPromptCard {
                                 primary: true,
                                 enabled: !busy,
                                 on_press: EventHandler::new(move |_| {
+                                    // NB: Windows only opens its own settings from here, so "Don't ask again" has to
+                                    //     be kept whichever button is pressed.
+                                    if *dont_ask_again.peek() {
+                                        set_core.invoke_or_log(Command::DefaultBrowserDismissPrompt {
+                                            dont_ask_again: true,
+                                        });
+                                    }
                                     set_core.invoke_in_background(Command::DefaultBrowserSet);
                                 }),
                                 key: DiffKey::from(&"db-make-default"),

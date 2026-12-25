@@ -169,6 +169,14 @@ pub fn platform_default_browser_backend() -> Arc<dyn DefaultBrowserBackend> {
     }
 }
 
+/// Whether the Windows program ids that open `http` and `https` links are both Zendia's (`ZendiaURL`).
+#[cfg(any(target_os = "windows", test))]
+fn opens_with_zendia(http: Option<&str>, https: Option<&str>) -> bool {
+    [http, https]
+        .iter()
+        .all(|id| id.is_some_and(|id| id.to_ascii_lowercase().starts_with("zendia")))
+}
+
 #[cfg(target_os = "windows")]
 pub struct WindowsDefaultBrowserBackend;
 
@@ -282,38 +290,56 @@ pub fn ensure_windows_browser_registered() {
 impl DefaultBrowserBackend for WindowsDefaultBrowserBackend {
     fn check_status(&self) -> DefaultBrowserStatus {
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+        use windows_sys::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW};
 
-        let read_prog_id = |scheme: &str| -> Option<String> {
-            let subkey: Vec<u16> =
-                format!("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice")
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
-            let value_name: Vec<u16> = "ProgId".encode_utf16().chain(std::iter::once(0)).collect();
-            let mut buf = [0u16; 256];
-            let mut byte_len = (buf.len() * 2) as u32;
-            // SAFETY: Valid NUL-terminated UTF-16 subkey/value and stack buffer with matching byte length.
-            let rc = unsafe {
+        // NB: Newer Windows 11 keeps the choice in `UserChoiceLatest` and leaves the old `UserChoice` naming the browser
+        //     from before, so reading that one says "not default" for good. Where there is no newer key, Windows is
+        //     asked which program opens the scheme.
+        let latest = |scheme: &str| -> Option<String> {
+            let subkey: Vec<u16> = format!(
+                "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoiceLatest\\ProgId"
+            )
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+            let name: Vec<u16> = "ProgId".encode_utf16().chain(std::iter::once(0)).collect();
+            let mut buffer = [0u16; 256];
+            let mut bytes = (buffer.len() * 2) as u32;
+            // SAFETY: NUL-terminated key and value names, and a buffer whose size in bytes is given.
+            let result = unsafe {
                 RegGetValueW(
                     HKEY_CURRENT_USER,
                     subkey.as_ptr(),
-                    value_name.as_ptr(),
+                    name.as_ptr(),
                     RRF_RT_REG_SZ,
                     std::ptr::null_mut(),
-                    buf.as_mut_ptr().cast(),
-                    &mut byte_len,
+                    buffer.as_mut_ptr().cast(),
+                    &mut bytes,
                 )
             };
-            if rc != 0 {
-                return None;
-            }
-            let units = (byte_len as usize / 2).saturating_sub(1);
-            Some(String::from_utf16_lossy(&buf[..units]))
+            (result == 0).then(|| String::from_utf16_lossy(&buffer[..(bytes as usize / 2).saturating_sub(1)]))
+        };
+        let asked = |scheme: &str| -> Option<String> {
+            let scheme: Vec<u16> = scheme.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut buffer = [0u16; 256];
+            let mut units = buffer.len() as u32;
+            // SAFETY: A NUL-terminated scheme, and a buffer whose size in characters is given.
+            let result = unsafe {
+                AssocQueryStringW(
+                    ASSOCF_IS_PROTOCOL,
+                    ASSOCSTR_PROGID,
+                    scheme.as_ptr(),
+                    std::ptr::null(),
+                    buffer.as_mut_ptr(),
+                    &mut units,
+                )
+            };
+            (result == 0).then(|| String::from_utf16_lossy(&buffer[..(units as usize).saturating_sub(1)]))
         };
 
-        let http_is_zendia = read_prog_id("http").is_some_and(|p| p.to_ascii_lowercase().starts_with("zendia"));
-        let https_is_zendia = read_prog_id("https").is_some_and(|p| p.to_ascii_lowercase().starts_with("zendia"));
-        if http_is_zendia && https_is_zendia {
+        let handler = |scheme: &str| latest(scheme).or_else(|| asked(scheme));
+
+        if opens_with_zendia(handler("http").as_deref(), handler("https").as_deref()) {
             DefaultBrowserStatus::Default
         } else {
             DefaultBrowserStatus::NotDefault
@@ -659,6 +685,13 @@ pub fn default_browser_command_descriptors() -> Vec<CommandDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_counts_as_default_only_when_both_schemes_open_zendia() {
+        assert!(opens_with_zendia(Some("ZendiaURL"), Some("ZendiaURL")));
+        assert!(!opens_with_zendia(Some("ZendiaURL"), Some("MSEdgeHTM")));
+        assert!(!opens_with_zendia(Some("ZendiaURL"), None));
+    }
 
     #[test]
     fn startup_prompt_rules_match_firefox_default_browser_check() {
