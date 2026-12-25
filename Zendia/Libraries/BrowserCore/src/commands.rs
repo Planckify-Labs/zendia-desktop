@@ -1763,6 +1763,12 @@ pub enum Command {
     DownloadVideoOpen {
         url: String,
     },
+    /// Open the video panel from a video/audio element (skipping picture-gallery fallback, with optional page/referer).
+    DownloadVideoOpenMedia {
+        url: String,
+        page_url: Option<String>,
+        referer: Option<String>,
+    },
     /// Pick a quality in the video panel.
     DownloadVideoPick {
         pick: String,
@@ -3072,6 +3078,7 @@ impl Command {
             Self::DownloadVideoButtonHide => "download.video.button_hide",
             Self::DownloadVideoButtonPick { .. } => "download.video.button_pick",
             Self::DownloadVideoOpen { .. } => "download.video.open",
+            Self::DownloadVideoOpenMedia { .. } => "download.video.open_media",
             Self::DownloadVideoPick { .. } => "download.video.pick",
             Self::DownloadVideoFormat { .. } => "download.video.format",
             Self::DownloadVideoToggleEntry { .. } => "download.video.toggle_entry",
@@ -5476,6 +5483,11 @@ impl Command {
             }),
             "download.video.open" => Ok(Self::DownloadVideoOpen {
                 url: parse_required_string_arg(name, args, "url")?,
+            }),
+            "download.video.open_media" => Ok(Self::DownloadVideoOpenMedia {
+                url: parse_required_string_arg(name, args, "url")?,
+                page_url: find_arg(args, "page_url").map(str::to_string).filter(|s| !s.is_empty()),
+                referer: find_arg(args, "referer").map(str::to_string).filter(|s| !s.is_empty()),
             }),
             "download.video.pick" => Ok(Self::DownloadVideoPick {
                 pick: parse_required_string_arg(name, args, "pick")?,
@@ -9495,6 +9507,17 @@ pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 true,
                 "Address of the video or playlist",
             )],
+        },
+        CommandDescriptor {
+            name: "download.video.open_media".to_string(),
+            title: "Download Page Video".to_string(),
+            description: "Open the video panel for a video element on the page (without picture-gallery fallback)"
+                .to_string(),
+            arguments: vec![
+                ArgumentSchema::new("url", ArgumentType::String, true, "Address of the post or stream"),
+                ArgumentSchema::new("page_url", ArgumentType::String, false, "Enclosing page address"),
+                ArgumentSchema::new("referer", ArgumentType::String, false, "Referer header for stream fallback"),
+            ],
         },
         CommandDescriptor {
             name: "download.video.pick".to_string(),

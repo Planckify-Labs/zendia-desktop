@@ -228,9 +228,9 @@ struct StubState {
     /// Video panels that already looked for a newer yt-dlp after a failure, and the one waiting for it.
     update_retried: std::collections::HashSet<u64>,
     retry_after_update: Option<u64>,
-    /// The button's look-ups: request to page, pages already looked up, and a press waiting for its look-up
-    /// (page, and the pick: none for the best).
-    button_requests: std::collections::HashMap<u64, String>,
+    /// The button's look-ups: request metadata, targets already looked up, and a press waiting for its look-up
+    /// (target URL, and the pick: none for the best).
+    button_requests: std::collections::HashMap<u64, video_button::ButtonRequest>,
     button_cache: std::collections::HashMap<String, crate::downloads::video::ButtonLookup>,
     button_pending: Option<(String, Option<String>)>,
     /// Why a page's last look-up failed (kept for the agents' tools, which ask again later).
@@ -7169,6 +7169,7 @@ impl BrowserCore for StubBackend {
             | Command::DownloadVideoButtonHide
             | Command::DownloadVideoButtonPick { .. }
             | Command::DownloadVideoOpen { .. }
+            | Command::DownloadVideoOpenMedia { .. }
             | Command::DownloadVideoPick { .. }
             | Command::DownloadVideoFormat { .. }
             | Command::DownloadVideoToggleEntry { .. }

@@ -12952,6 +12952,249 @@
     return /^https?:/i.test(src) ? src.split("#")[0] : "";
   }
 
+  function mediaParentOf(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    try {
+      const root = node.getRootNode && node.getRootNode();
+      if (root && root.host && root.host !== node) return root.host;
+    } catch (_) {}
+    return null;
+  }
+
+  function mediaNormalizeItemUrl(raw) {
+    if (!raw) return "";
+    let u;
+    try {
+      u = new URL(raw, document.baseURI);
+    } catch (_) {
+      return "";
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    u.hash = "";
+    // On X/Twitter, skip engagement/analytics subpaths and normalize `/photo/N` to the post permalink.
+    if (/(^|\.)(x|twitter)\.com$/i.test(u.hostname)) {
+      const m = /^(\/[^/]+\/status\/\d+)(?:\/(video\/\d+|photo\/\d+|analytics|quotes|likes|retweets|history|hidden))?\/?$/i.exec(u.pathname);
+      if (m) {
+        if (m[2] && !/^video\/\d+$/i.test(m[2])) {
+          if (/^(analytics|quotes|likes|retweets|history|hidden)$/i.test(m[2])) return "";
+          u.pathname = m[1];
+        }
+        u.search = "";
+        return u.href;
+      }
+    }
+    return u.href;
+  }
+
+  const MEDIA_PERMALINK_RE = /\/(?:status|statuses)\/\d+(?:\/video\/\d+)?(?:\/|$)|\/watch\?(?:.*&)?v=|\/shorts\/[^/?#]+|\/reels?\/[^/?#]+|\/p\/[^/?#]+|\/videos?\/[^/?#]+|\/post\/[^/?#]+|\/comments\/[^/?#]+|\/clip\/[^/?#]+/i;
+  const MEDIA_ITEM_CONTAINER_SELECTOR = [
+    "article",
+    '[role="article"]',
+    "shreddit-post",
+    '[data-testid="tweet"]',
+    '[data-testid^="feedItem"]',
+    '[data-testid^="postThreadItem"]',
+    "ytd-rich-item-renderer",
+    "ytd-video-renderer",
+    "ytd-grid-video-renderer",
+    "ytd-reel-video-renderer",
+    "ytd-compact-video-renderer",
+    '[data-e2e="recommend-list-item-container"]',
+    '[data-pressable-container="true"]',
+  ].join(",");
+
+  function mediaContains(ancestor, node) {
+    if (!ancestor || !node) return false;
+    try {
+      if (ancestor.contains(node)) return true;
+    } catch (_) {}
+    let cur = node;
+    for (let i = 0; cur && i < 40; i++) {
+      if (cur === ancestor) return true;
+      cur = mediaParentOf(cur);
+    }
+    return false;
+  }
+
+  function mediaLinkInForeignSubcard(link, container, el) {
+    let cur = mediaParentOf(link);
+    while (cur && cur !== container) {
+      try {
+        if (
+          cur.matches &&
+          cur.matches('article, [role="article"], shreddit-post, [data-testid="tweet"], [role="link"]') &&
+          !mediaContains(cur, el)
+        ) {
+          return true;
+        }
+      } catch (_) {}
+      cur = mediaParentOf(cur);
+    }
+    return false;
+  }
+
+  function mediaPermalinkIn(container, el) {
+    if (!container) return "";
+    // Reddit's `<shreddit-post permalink="/r/.../comments/...">`.
+    try {
+      const permalink = container.getAttribute && (container.getAttribute("permalink") || container.getAttribute("content-href"));
+      if (permalink) {
+        const abs = mediaNormalizeItemUrl(permalink);
+        if (abs && MEDIA_PERMALINK_RE.test(abs)) return abs;
+      }
+    } catch (_) {}
+
+    const origin = location.origin;
+    const isSameSite = href => {
+      try {
+        const u = new URL(href);
+        if (u.origin === origin) return true;
+        // Allow twitter.com <-> x.com and m./www. variants of the same site.
+        const strip = h => h.replace(/^(www|m|mobile)\./i, "").toLowerCase();
+        const a = strip(u.hostname);
+        const b = strip(location.hostname);
+        return a === b || ((a === "x.com" || a === "twitter.com") && (b === "x.com" || b === "twitter.com"));
+      } catch (_) {
+        return false;
+      }
+    };
+
+    let anchors = [];
+    try {
+      anchors = Array.from(container.querySelectorAll("a[href]"));
+    } catch (_) {
+      return "";
+    }
+
+    // 1. A timestamp or bookmark link inside the post (X, Mastodon, Bluesky, Threads, Instagram, etc.).
+    let fallbackTimeUrl = "";
+    for (const a of anchors) {
+      if (mediaLinkInForeignSubcard(a, container, el)) continue;
+      const isTimeOrBookmark = !!(
+        a.querySelector("time") ||
+        /\bbookmark\b/i.test(a.getAttribute("rel") || "") ||
+        a.getAttribute("itemprop") === "url"
+      );
+      if (!isTimeOrBookmark) continue;
+      const href = mediaNormalizeItemUrl(a.getAttribute("href"));
+      if (!href || !isSameSite(href)) continue;
+      if (MEDIA_PERMALINK_RE.test(href)) return href;
+      if (!fallbackTimeUrl) fallbackTimeUrl = href;
+    }
+
+    // 2. Same-site links matching known post/video permalink patterns (e.g. X `/status/<id>`, YouTube `/watch?v=`,
+    //    Reddit `/comments/`, Bluesky `/post/`, TikTok `/video/`, Instagram `/reel/`).
+    for (const a of anchors) {
+      if (mediaLinkInForeignSubcard(a, container, el)) continue;
+      const href = mediaNormalizeItemUrl(a.getAttribute("href"));
+      if (!href || !isSameSite(href)) continue;
+      if (MEDIA_PERMALINK_RE.test(href)) return href;
+    }
+
+    return fallbackTimeUrl;
+  }
+
+  // The post or card permalink enclosing `el` on feed pages (X Home/Profile/Search, replies, quoted posts, Reddit,
+  // Bluesky, YouTube feeds, etc.). Empty on standalone watch pages so the tab's own address is used.
+  function mediaItemUrl(el) {
+    if (!el) return "";
+    // Direct link wrapping the video preview itself (e.g. YouTube home hover previews or linked video cards).
+    let cur = el;
+    for (let depth = 0; cur && depth < 40; depth++) {
+      if (cur.localName === "a" && cur.getAttribute("href")) {
+        const href = mediaNormalizeItemUrl(cur.getAttribute("href"));
+        if (href && MEDIA_PERMALINK_RE.test(href)) return href;
+      }
+      // Quoted card wrapper inside a post (e.g. X's quoted tweet `[role="link"]`): check innermost card first.
+      try {
+        if (
+          cur !== el &&
+          cur.matches &&
+          cur.matches('[role="link"], [data-testid="card.wrapper"], [data-testid="quoteTweet"]')
+        ) {
+          const found = mediaPermalinkIn(cur, el);
+          if (found) return found;
+        }
+      } catch (_) {}
+      // Semantic post / feed-item container: resolve within it and stop climbing past the post boundary.
+      try {
+        if (cur !== el && cur.matches && cur.matches(MEDIA_ITEM_CONTAINER_SELECTOR)) {
+          const found = mediaPermalinkIn(cur, el);
+          if (found) return found;
+          // Keep climbing only if this is a nested wrapper inside a parent article/post without its own link.
+          if (cur.matches('article, [role="article"], shreddit-post, [data-testid="tweet"]')) {
+            return "";
+          }
+        }
+      } catch (_) {}
+      cur = mediaParentOf(cur);
+      if (
+        !cur ||
+        cur === document.body ||
+        cur === document.documentElement ||
+        cur.localName === "main" ||
+        (cur.getAttribute && cur.getAttribute("role") === "main")
+      ) {
+        break;
+      }
+    }
+    return "";
+  }
+
+  // HLS/DASH playlist URLs the page's players have fetched (newest first, poster-matched IDs first), as a fallback
+  // when yt-dlp has no extractor for the page URL itself.
+  function mediaStreamUrls(el) {
+    let entries;
+    try {
+      entries = performance.getEntriesByType("resource");
+    } catch (_) {
+      return [];
+    }
+    if (!entries || !entries.length) return [];
+
+    const ids = new Set();
+    const collectIds = url => {
+      if (!url) return;
+      for (const m of String(url).matchAll(/(?:^|[\/_=-])(\d{8,})(?=[\/.?&#_-]|$)/g)) {
+        ids.add(m[1]);
+      }
+    };
+    try {
+      collectIds(el.poster || el.getAttribute("poster"));
+      const parent = el.parentElement;
+      if (parent) {
+        const img = parent.querySelector("img[src]");
+        if (img) collectIds(img.currentSrc || img.getAttribute("src"));
+      }
+    } catch (_) {}
+
+    const seen = new Set();
+    const candidates = [];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const name = String((entries[i] && entries[i].name) || "");
+      if (!/^https?:/i.test(name)) continue;
+      if (!/\.(m3u8|mpd)(\?|#|$)/i.test(name)) continue;
+      const clean = name.split("#")[0];
+      if (seen.has(clean)) continue;
+      seen.add(clean);
+      let score = 0;
+      for (const id of ids) {
+        if (clean.includes(id)) {
+          score += 100;
+          break;
+        }
+      }
+      // Prefer master manifests over single-track audio/video variant sub-playlists.
+      if (!/\/(?:mp4a|avc1|vp09|av01)\/|[_/-]audio[_/.]|audio[_-]?only/i.test(clean)) {
+        score += 20;
+      }
+      candidates.push({ url: clean, score, order: candidates.length });
+    }
+    candidates.sort((a, b) => b.score - a.score || a.order - b.order);
+    return candidates.slice(0, 6).map(c => c.url);
+  }
+
   // The corner of the video the button takes: the top right unless the page has its own buttons there (a player's
   // full screen or settings button), then the next free one. Kept per video, so the button stays put while the
   // player shows and hides its controls.
@@ -13568,7 +13811,9 @@
     const width = window.innerWidth || document.documentElement.clientWidth || 1;
     const height = window.innerHeight || document.documentElement.clientHeight || 1;
     const box = [r.left / width, r.top / height, r.width / width, r.height / height].map(v => Math.round(v * 10000) / 10000);
-    const key = box.join(",") + "|" + mediaSource(el);
+    const src = mediaSource(el);
+    const itemUrl = src ? "" : mediaItemUrl(el);
+    const key = box.join(",") + "|" + src + "|" + itemUrl;
     pipHoverReport(found);
     if (mediaHovered && el === mediaHovered.el && key === mediaLastRect) return;
     mediaHovered = found;
@@ -13579,7 +13824,9 @@
       y: box[1],
       width: box[2],
       height: box[3],
-      src: mediaSource(el),
+      src,
+      item_url: itemUrl,
+      stream_urls: src ? [] : mediaStreamUrls(el),
       // A player whose picture is hidden plays sound (album art shows instead): the button offers sound.
       is_video: el.localName === "video" && !found.hidden,
       video_height: el.localName === "video" && !found.hidden && el.videoHeight ? el.videoHeight : null,

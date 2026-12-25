@@ -803,6 +803,8 @@ mod tests {
         );
         let lookup = ButtonLookup::Ready {
             page: "https://example.com".into(),
+            resolved_url: None,
+            referer: None,
             title: None,
             picks: Vec::new(),
             best: Some("4K".into()),

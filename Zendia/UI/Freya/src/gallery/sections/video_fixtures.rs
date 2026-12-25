@@ -103,6 +103,7 @@ fn playlist() -> VideoInfo {
         url: Some(format!("https://vimeo.com/{}", 900_000 + n)),
         title: Some(title.into()),
         duration: Some(secs),
+        ..Entry::default()
     };
     VideoInfo {
         id: Some("showcase-11".into()),
@@ -141,6 +142,12 @@ pub fn sample_panel(which: &str) -> VideoPanel {
         whole_playlist: false,
         playlist_request: None,
         folder_chosen: false,
+        from_video: false,
+        page_url: None,
+        referer: None,
+        stream_urls: Vec::new(),
+        original_url: None,
+        stream_fallback_tried: false,
     };
     match which {
         "ready" => {
@@ -287,6 +294,8 @@ pub fn sample_media_hover(
         width: 0.62,
         height: 0.60,
         src: None,
+        item_url: None,
+        stream_urls: Vec::new(),
         is_video: true,
         video_height: Some(1080),
         protected,
@@ -304,6 +313,8 @@ pub fn sample_button_lookup(page: &str) -> zendia_browser_core::downloads::video
     zendia_browser_core::downloads::video::ButtonLookup::Ready {
         best,
         page: page.to_string(),
+        resolved_url: None,
+        referer: None,
         title: info.title.clone(),
         picks: zendia_download_protocol::video::choices::picks(&info)
             .into_iter()

@@ -848,6 +848,12 @@ pub enum AutomationResponse {
         height: f32,
         #[serde(default)]
         src: String,
+        /// The enclosing post or card permalink on feed pages (empty on standalone watch pages).
+        #[serde(default)]
+        item_url: String,
+        /// HLS/DASH playlist URLs the page fetched, ordered by likelihood for this player.
+        #[serde(default)]
+        stream_urls: Vec<String>,
         #[serde(default)]
         is_video: bool,
         #[serde(default)]

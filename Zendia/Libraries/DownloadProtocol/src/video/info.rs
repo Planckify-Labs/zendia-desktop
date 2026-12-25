@@ -120,6 +120,10 @@ pub struct Format {
     pub vcodec: Option<String>,
     #[serde(deserialize_with = "lenient::opt_string")]
     pub acodec: Option<String>,
+    #[serde(deserialize_with = "lenient::opt_string")]
+    pub video_ext: Option<String>,
+    #[serde(deserialize_with = "lenient::opt_string")]
+    pub audio_ext: Option<String>,
     #[serde(deserialize_with = "lenient::opt_u32")]
     pub width: Option<u32>,
     #[serde(deserialize_with = "lenient::opt_u32")]
@@ -177,11 +181,14 @@ fn real_codec(c: &Option<String>) -> bool {
 
 impl Format {
     pub fn has_video(&self) -> bool {
-        real_codec(&self.vcodec) || (self.vcodec.is_none() && self.height.is_some())
+        real_codec(&self.vcodec) || (self.vcodec.is_none() && (self.height.is_some() || real_codec(&self.video_ext)))
     }
 
     pub fn has_audio(&self) -> bool {
         real_codec(&self.acodec)
+            || (self.acodec.is_none()
+                && (real_codec(&self.audio_ext)
+                    || (self.vcodec.as_deref() == Some("none") && self.abr.is_some_and(|a| a > 0.0))))
     }
 
     /// The size: stated, approximate, or from the bit rate and the length.
@@ -244,6 +251,8 @@ pub struct Entry {
     pub id: Option<String>,
     #[serde(deserialize_with = "lenient::opt_string")]
     pub url: Option<String>,
+    #[serde(deserialize_with = "lenient::opt_string")]
+    pub webpage_url: Option<String>,
     #[serde(deserialize_with = "lenient::opt_string")]
     pub title: Option<String>,
     #[serde(deserialize_with = "lenient::opt_f64")]
@@ -443,6 +452,28 @@ mod tests {
         .unwrap();
         assert!(list.is_playlist());
         assert_eq!(list.entries.len(), 2);
+    }
+
+    #[test]
+    fn audio_only_formats_without_acodec_are_recognized() {
+        // X/Twitter HLS audio tracks report `vcodec: "none"`, `acodec: null`, `audio_ext: "mp4"`.
+        let info = VideoInfo::parse(
+            r#"{"id":"1","title":"Clip","duration":20.0,
+                "formats":[
+                    {"format_id":"hls-audio-128000-Audio","ext":"mp4","vcodec":"none","acodec":null,"audio_ext":"mp4","video_ext":"none","abr":128,"tbr":128,"protocol":"m3u8_native"},
+                    {"format_id":"hls-1148","ext":"mp4","vcodec":"avc1.640032","acodec":"none","audio_ext":"none","video_ext":"mp4","height":1080,"tbr":1148,"protocol":"m3u8_native"},
+                    {"format_id":"sb0","ext":"mhtml","vcodec":"none","acodec":"none","audio_ext":"none","video_ext":"none"}
+                ]}"#,
+        )
+        .unwrap();
+        assert!(info.formats[0].has_audio() && !info.formats[0].has_video());
+        assert!(info.formats[1].has_video() && !info.formats[1].has_audio());
+        assert!(!info.formats[2].has_audio() && !info.formats[2].has_video());
+        assert!(!info.is_music());
+        let p = crate::video::choices::picks(&info);
+        assert!(p.iter().find(|x| x.id == "audio").unwrap().available);
+        assert!(p.iter().find(|x| x.id == "mp3").unwrap().available);
+        assert!(p.iter().find(|x| x.id == "1080p").unwrap().available);
     }
 }
 

@@ -17,6 +17,43 @@ use zendia_download_protocol::video::choices::{Pick, picks};
 use zendia_download_protocol::video::info::VideoInfo;
 use zendia_download_protocol::video::job::VideoJob;
 
+/// In-flight background look-up triggered by hovering a video (or by an agent tool).
+#[derive(Clone, Debug)]
+pub(super) struct ButtonRequest {
+    /// Lookup key: enclosing post permalink on feed pages, else the tab URL.
+    pub target: String,
+    /// Enclosing tab URL (used as `Referer` when falling back to a raw HLS/DASH stream).
+    pub page: String,
+    /// Enclosing tab title, used as a readable fallback when a raw stream playlist has a generic title.
+    pub page_title: Option<String>,
+    /// URL actually sent to yt-dlp for this request (`target`, or a detected stream playlist URL).
+    pub resolving_url: String,
+    /// Remaining HLS/DASH stream URLs to try if `resolving_url` fails with `no_video_here`.
+    pub remaining_streams: Vec<String>,
+    /// Whether `resolving_url` is a raw stream fallback (requires `Referer: page`).
+    pub is_stream_fallback: bool,
+}
+
+fn stream_fallback_title(info_title: Option<&str>, page_title: Option<&str>) -> Option<String> {
+    let generic = info_title.is_none_or(|t| {
+        let low = t.trim().to_ascii_lowercase();
+        low.is_empty()
+            || matches!(
+                low.as_str(),
+                "master" | "playlist" | "index" | "manifest" | "stream" | "video"
+            )
+    });
+    if generic {
+        page_title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| info_title.map(str::to_string))
+    } else {
+        info_title.map(str::to_string)
+    }
+}
+
 impl StubBackend {
     fn publish_button(&self) {
         let (lookup, feedback) = {
@@ -38,18 +75,18 @@ impl StubBackend {
         self.publish_button();
     }
 
-    fn page_of(&self, tab: crate::model::TabId) -> String {
+    fn page_of(&self, tab: crate::model::TabId) -> (String, Option<String>) {
         self.lock_state()
             .model
             .tab(tab)
-            .map(|t| t.url.clone())
+            .map(|t| (t.url.clone(), (!t.title.trim().is_empty()).then(|| t.title.clone())))
             .unwrap_or_default()
     }
 
-    /// The pointer reached a video (or left it): look its page up once, so the button can name the best quality.
+    /// The pointer reached a video (or left it): look its post/page up once, so the button can name the best quality.
     pub(super) fn button_follows_hover(&self, hover: Option<&crate::downloads::video::MediaHover>) {
         let Some(h) = hover else {
-            // Gone from the video: what the last press said goes too; the look-up stays for the page.
+            // Gone from the video: what the last press said goes too; the look-up stays for the target.
             let lookup = self.lock_state().model.media_lookup.clone();
             self.set_button(lookup, None);
             return;
@@ -57,18 +94,19 @@ impl StubBackend {
         if h.src.is_some() || h.protected {
             return;
         }
-        let page = self.page_of(h.tab_id);
-        if !(page.starts_with("https://") || page.starts_with("http://")) {
+        let (page, page_title) = self.page_of(h.tab_id);
+        let target = h.target_url(&page).to_string();
+        if !(target.starts_with("https://") || target.starts_with("http://")) {
             return;
         }
         let (current, cached) = {
             let s = self.lock_state();
-            (s.model.media_lookup.clone(), s.button_cache.get(&page).cloned())
+            (s.model.media_lookup.clone(), s.button_cache.get(&target).cloned())
         };
         // Looking or found already; a failed look-up is tried again (a helper may have come in since).
         if current
             .as_ref()
-            .is_some_and(|l| l.page() == page && !matches!(l, ButtonLookup::Failed { .. }))
+            .is_some_and(|l| l.page() == target && !matches!(l, ButtonLookup::Failed { .. }))
         {
             return;
         }
@@ -79,17 +117,35 @@ impl StubBackend {
         let Some(src) = self.current_download_source() else {
             return;
         };
+        // Keep background stream fallback to the single top-scored playlist so hovering stays snappy.
+        let remaining_streams: Vec<String> = h
+            .stream_urls
+            .iter()
+            .filter(|u| (u.starts_with("https://") || u.starts_with("http://")) && u.as_str() != target)
+            .take(1)
+            .cloned()
+            .collect();
         let (request_id, prefs) = {
             let mut s = self.lock_state();
             s.next_add_request_id += 1;
             let id = s.next_add_request_id;
-            s.button_requests.insert(id, page.clone());
+            s.button_requests.insert(
+                id,
+                ButtonRequest {
+                    target: target.clone(),
+                    page: page.clone(),
+                    page_title,
+                    resolving_url: target.clone(),
+                    remaining_streams,
+                    is_stream_fallback: false,
+                },
+            );
             (id, s.model.download_prefs.video.clone())
         };
-        self.set_button(Some(ButtonLookup::Looking { page: page.clone() }), None);
+        self.set_button(Some(ButtonLookup::Looking { page: target.clone() }), None);
         if let Err(e) = src.resolve_video(
             request_id,
-            &page,
+            &target,
             crate::downloads::video::one_video(prefs.defaults.clone()),
             prefs.browser_cookies,
         ) {
@@ -99,53 +155,94 @@ impl StubBackend {
 
     /// yt-dlp answered a button's look-up; whether the answer was the button's.
     pub(super) fn button_resolved(&self, request_id: u64, info: &VideoInfo) -> bool {
-        let Some(page) = self.lock_state().button_requests.remove(&request_id) else {
+        let Some(req) = self.lock_state().button_requests.remove(&request_id) else {
             return false;
         };
         let found: Vec<Pick> = picks(info).into_iter().filter(|p| p.available).collect();
+        let title = if req.is_stream_fallback {
+            stream_fallback_title(info.title.as_deref(), req.page_title.as_deref())
+        } else {
+            info.title.clone()
+        };
         let lookup = if info.is_playlist() || found.is_empty() {
             // A playlist (or nothing to pick): the panel shows it.
             ButtonLookup::Failed {
-                page: page.clone(),
+                page: req.target.clone(),
                 message: "a playlist".into(),
             }
         } else {
             ButtonLookup::Ready {
-                page: page.clone(),
-                title: info.title.clone(),
+                page: req.target.clone(),
+                resolved_url: req.is_stream_fallback.then(|| req.resolving_url.clone()),
+                referer: req.is_stream_fallback.then(|| req.page.clone()),
+                title,
                 picks: found,
                 best: info.max_height().map(ButtonLookup::quality_name),
             }
         };
-        self.lock_state().button_cache.insert(page.clone(), lookup.clone());
-        self.after_button_lookup(&page, lookup);
+        self.lock_state()
+            .button_cache
+            .insert(req.target.clone(), lookup.clone());
+        self.after_button_lookup(&req.target, lookup);
         true
     }
 
     /// The look-up failed; whether it was the button's.
     pub(super) fn button_resolve_failed(&self, request_id: u64, message: String) -> bool {
-        let Some(page) = self.lock_state().button_requests.remove(&request_id) else {
+        let Some(mut req) = self.lock_state().button_requests.remove(&request_id) else {
             return false;
         };
-        // Not kept as a result: a helper may be installed, or the site may answer, the next time.
-        self.lock_state().button_failed.insert(page.clone(), message.clone());
+        // If yt-dlp has no extractor for this page URL, automatically try the top detected HLS/DASH stream with
+        // the enclosing page as Referer before giving up.
+        if super::video::no_video_here(&message)
+            && !req.remaining_streams.is_empty()
+            && let Some(src) = self.current_download_source()
+        {
+            let stream_url = req.remaining_streams.remove(0);
+            let referer = req.page.clone();
+            let (new_id, prefs) = {
+                let mut s = self.lock_state();
+                s.next_add_request_id += 1;
+                let id = s.next_add_request_id;
+                s.button_requests.insert(
+                    id,
+                    ButtonRequest {
+                        resolving_url: stream_url.clone(),
+                        is_stream_fallback: true,
+                        ..req
+                    },
+                );
+                (id, s.model.download_prefs.video.clone())
+            };
+            let options = super::video::with_referer(
+                crate::downloads::video::one_video(prefs.defaults.clone()),
+                Some(&referer),
+            );
+            if let Err(e) = src.resolve_video(new_id, &stream_url, options, prefs.browser_cookies) {
+                self.button_resolve_failed(new_id, e.to_string());
+            }
+            return true;
+        }
+        // Not kept in `button_cache`: a helper may be installed, or the site may answer, the next time.
+        let target = req.target;
+        self.lock_state().button_failed.insert(target.clone(), message.clone());
         self.after_button_lookup(
-            &page,
+            &target,
             ButtonLookup::Failed {
-                page: page.clone(),
+                page: target.clone(),
                 message,
             },
         );
         true
     }
 
-    fn after_button_lookup(&self, page: &str, lookup: ButtonLookup) {
+    fn after_button_lookup(&self, target: &str, lookup: ButtonLookup) {
         let shown = self
             .lock_state()
             .model
             .media_lookup
             .as_ref()
-            .is_some_and(|l| l.page() == page);
+            .is_some_and(|l| l.page() == target);
         if shown {
             let feedback = self.lock_state().model.media_feedback.clone();
             self.set_button(Some(lookup.clone()), feedback);
@@ -153,7 +250,7 @@ impl StubBackend {
         let pending = {
             let mut s = self.lock_state();
             match &s.button_pending {
-                Some((p, _)) if p == page => s.button_pending.take(),
+                Some((p, _)) if p == target => s.button_pending.take(),
                 _ => None,
             }
         };
@@ -162,30 +259,72 @@ impl StubBackend {
         }
     }
 
+    fn can_show_failed_immediately(message: &str) -> bool {
+        message != "a playlist" && !message.contains("not installed") && !super::video::looks_outdated(message)
+    }
+
     /// A press on the button (`pick`: none for the best, `"all"` for the panel).
-    pub(super) fn button_press_stream(&self, page: &str, pick: Option<String>) -> CommandResult {
+    pub(super) fn button_press_stream(
+        &self,
+        target: &str,
+        page: &str,
+        stream_urls: Vec<String>,
+        pick: Option<String>,
+    ) -> CommandResult {
         let lookup = self
             .lock_state()
             .model
             .media_lookup
             .clone()
-            .filter(|l| l.page() == page);
+            .filter(|l| l.page() == target);
         match lookup {
             Some(ButtonLookup::Looking { .. }) if pick.as_deref() != Some("all") => {
-                self.lock_state().button_pending = Some((page.to_string(), pick));
+                self.lock_state().button_pending = Some((target.to_string(), pick));
                 let l = self.lock_state().model.media_lookup.clone();
                 self.set_button(l, Some("Getting the best quality…".into()));
                 Ok(())
             }
             Some(l @ ButtonLookup::Ready { .. }) if pick.as_deref() != Some("all") => self.button_start(&l, pick),
-            _ => self.open_video_panel(page),
+            Some(ButtonLookup::Ready {
+                resolved_url, referer, ..
+            }) => {
+                let open_url = resolved_url.as_deref().unwrap_or(target);
+                self.open_video_panel_with(open_url, true, Some(page.to_string()), referer, stream_urls, true)
+            }
+            Some(ButtonLookup::Failed { message, .. }) if Self::can_show_failed_immediately(&message) => {
+                self.open_video_panel_failed(target, message, true, Some(page.to_string()), stream_urls)
+            }
+            _ => self.open_video_panel_with(target, true, Some(page.to_string()), None, stream_urls, false),
         }
     }
 
     /// Downloads a quality the look-up found, as one video row, and says so on the button.
     fn button_start(&self, lookup: &ButtonLookup, pick: Option<String>) -> CommandResult {
-        let ButtonLookup::Ready { page, title, picks, .. } = lookup else {
-            return self.open_video_panel(lookup.page());
+        let ButtonLookup::Ready {
+            page,
+            resolved_url,
+            referer,
+            title,
+            picks,
+            ..
+        } = lookup
+        else {
+            let (tab_url, stream_urls) = {
+                let s = self.lock_state();
+                let hover = s.model.media_hover.clone().or_else(|| s.last_media_hover.clone());
+                let url = hover
+                    .as_ref()
+                    .and_then(|h| s.model.tab(h.tab_id).map(|t| t.url.clone()))
+                    .unwrap_or_else(|| lookup.page().to_string());
+                let streams = hover.map(|h| h.stream_urls).unwrap_or_default();
+                (url, streams)
+            };
+            if let ButtonLookup::Failed { message, .. } = lookup
+                && Self::can_show_failed_immediately(message)
+            {
+                return self.open_video_panel_failed(lookup.page(), message.clone(), true, Some(tab_url), stream_urls);
+            }
+            return self.open_video_panel_with(lookup.page(), true, Some(tab_url), None, stream_urls, false);
         };
         // A player that shows no picture (a music player with album art) plays sound: its press takes the best audio.
         let sound = {
@@ -213,11 +352,13 @@ impl StubBackend {
                 s.model.settings.downloads_default_connections,
             )
         };
+        let download_url = resolved_url.as_deref().unwrap_or(page);
+        let options = super::video::with_referer(prefs.defaults.clone(), referer.as_deref());
         let job = VideoJob {
-            url: page.clone(),
+            url: download_url.to_string(),
             selector: chosen.selector.clone(),
             extract_audio: chosen.extract_audio.clone(),
-            options: prefs.defaults.clone(),
+            options,
             folder: folder.clone(),
             cookies: Vec::new(),
             use_engine: prefs.use_engine,
@@ -226,7 +367,7 @@ impl StubBackend {
         let json = serde_json::to_string(&job).map_err(|e| CommandError::Failed(e.to_string()))?;
         let estimate = chosen.estimate;
         self.add_managed_with(
-            page,
+            download_url,
             Some(title.clone().unwrap_or_else(|| page.clone())),
             Some(folder),
             Some(if sound { "music" } else { "video" }.into()),
@@ -255,7 +396,7 @@ impl StubBackend {
         }
         {
             let mut s = self.lock_state();
-            if s.button_cache.contains_key(&page) || s.button_requests.values().any(|p| *p == page) {
+            if s.button_cache.contains_key(&page) || s.button_requests.values().any(|r| r.target == page) {
                 return Ok(());
             }
             s.button_failed.remove(&page);
@@ -267,7 +408,17 @@ impl StubBackend {
             let mut s = self.lock_state();
             s.next_add_request_id += 1;
             let id = s.next_add_request_id;
-            s.button_requests.insert(id, page.clone());
+            s.button_requests.insert(
+                id,
+                ButtonRequest {
+                    target: page.clone(),
+                    page: page.clone(),
+                    page_title: None,
+                    resolving_url: page.clone(),
+                    remaining_streams: Vec::new(),
+                    is_stream_fallback: false,
+                },
+            );
             (id, s.model.download_prefs.video.clone())
         };
         src.resolve_video(

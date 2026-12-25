@@ -102,6 +102,25 @@ pub struct VideoPanel {
     /// The person chose the folder: it no longer follows the choice (Video for a video, Music for sound).
     #[serde(default)]
     pub folder_chosen: bool,
+    /// Opened from a video/audio element (overlay button or media context menu): never hijacked into a picture
+    /// gallery when yt-dlp finds no video at the address.
+    #[serde(default)]
+    pub from_video: bool,
+    /// Enclosing tab address (used as `Referer` for stream fallbacks and for feed hints).
+    #[serde(default)]
+    pub page_url: Option<String>,
+    /// Referer header to pass when downloading `url` (set for raw HLS/DASH stream fallbacks).
+    #[serde(default)]
+    pub referer: Option<String>,
+    /// HLS/DASH playlist URLs detected on the page for automatic or manual fallback.
+    #[serde(default)]
+    pub stream_urls: Vec<String>,
+    /// Original URL requested before an automatic stream fallback replaced `url`.
+    #[serde(default)]
+    pub original_url: Option<String>,
+    /// Whether an automatic fallback to `stream_urls[0]` has already been tried for this panel.
+    #[serde(default)]
+    pub stream_fallback_tried: bool,
 }
 
 /// A folder name from a title (a playlist's): no path separators or control characters, not too long.
@@ -238,6 +257,12 @@ pub struct MediaHover {
     pub height: f32,
     /// The file it plays, when it plays one (a stream shows none).
     pub src: Option<String>,
+    /// Enclosing post or card permalink on feed pages (e.g. an X `/status/<id>` post inside `x.com/home`).
+    #[serde(default)]
+    pub item_url: Option<String>,
+    /// HLS/DASH playlist URLs the page fetched, ordered by likelihood for this player.
+    #[serde(default)]
+    pub stream_urls: Vec<String>,
     pub is_video: bool,
     pub video_height: Option<u32>,
     /// DRM: nothing may save it.
@@ -250,6 +275,15 @@ pub struct MediaHover {
 }
 
 impl MediaHover {
+    /// The address yt-dlp should look up for this player: the enclosing post's permalink on a feed, else the tab's
+    /// own address.
+    pub fn target_url<'a>(&'a self, page: &'a str) -> &'a str {
+        self.item_url
+            .as_deref()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .unwrap_or(page)
+    }
+
     /// What the button says.
     pub fn label(&self) -> String {
         if self.protected {
@@ -276,6 +310,12 @@ pub enum ButtonLookup {
     },
     Ready {
         page: String,
+        /// The address yt-dlp actually resolved (`None` when it is `page` itself; a playlist URL on stream fallback).
+        #[serde(default)]
+        resolved_url: Option<String>,
+        /// Referer header required when fetching `resolved_url` (set for stream fallbacks).
+        #[serde(default)]
+        referer: Option<String>,
         title: Option<String>,
         picks: Vec<Pick>,
         /// The video's best quality, as players name it ("1080p", "4K").
@@ -347,6 +387,12 @@ mod tests {
             whole_playlist: false,
             playlist_request: None,
             folder_chosen: false,
+            from_video: false,
+            page_url: None,
+            referer: None,
+            stream_urls: Vec::new(),
+            original_url: None,
+            stream_fallback_tried: false,
         };
         panel.resolved(VideoInfo {
             formats: vec![Format {

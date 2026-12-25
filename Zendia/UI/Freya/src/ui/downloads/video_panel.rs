@@ -51,6 +51,7 @@ pub(super) fn duration_text(seconds: f64) -> String {
 pub(super) struct Drafts {
     pub folder: State<String>,
     pub limit: State<String>,
+    pub url: State<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -66,9 +67,11 @@ impl Component for VideoPanelLayer {
         let mut drafts = Drafts {
             folder: use_state(String::new),
             limit: use_state(String::new),
+            url: use_state(String::new),
         };
         let mut for_request = use_state(|| 0u64);
         let mut seen_folder = use_state(String::new);
+        let mut seen_url = use_state(String::new);
         let Some(panel) = shown else {
             return rect().into_element();
         };
@@ -77,6 +80,8 @@ impl Component for VideoPanelLayer {
             drafts.folder.set(panel.folder.clone());
             seen_folder.set(panel.folder.clone());
             drafts.limit.set(String::new());
+            drafts.url.set(panel.url.clone());
+            seen_url.set(panel.url.clone());
         }
         // The folder field follows the panel's folder (it moves to Music when sound is picked) until it is edited.
         if *seen_folder.peek() != panel.folder {
@@ -84,6 +89,12 @@ impl Component for VideoPanelLayer {
                 drafts.folder.set(panel.folder.clone());
             }
             seen_folder.set(panel.folder.clone());
+        }
+        if *seen_url.peek() != panel.url {
+            if *drafts.url.peek() == *seen_url.peek() {
+                drafts.url.set(panel.url.clone());
+            }
+            seen_url.set(panel.url.clone());
         }
         let window = *Platform::get().current_window().root_size.read();
         let request = panel.request_id;
@@ -169,8 +180,9 @@ impl Component for VideoTiles {
             VideoPhase::Failed { message } => (
                 2,
                 Failure {
+                    panel: p.clone(),
                     message: message.clone(),
-                    url: p.url.clone(),
+                    drafts: self.drafts,
                 }
                 .into_element(),
             ),
@@ -527,15 +539,28 @@ impl Component for Waiting {
 /// Why nothing can be downloaded, and what may help.
 #[derive(Clone, PartialEq)]
 struct Failure {
+    panel: VideoPanel,
     message: String,
-    url: String,
+    drafts: Drafts,
+}
+
+fn stream_button_label(index: usize, url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    let kind = if path.ends_with(".mpd") { "DASH" } else { "HLS" };
+    format!("Stream {} ({kind})", index + 1)
 }
 
 impl Component for Failure {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let p = &self.panel;
         let message = &self.message;
+        let lower = message.to_ascii_lowercase();
+        let is_unsupported_from_video = p.from_video
+            && (lower.contains("unsupported url")
+                || lower.contains("no video formats found")
+                || lower.contains("no media found"));
         let helper = if message.contains("install gallery-dl") {
             "gallery-dl"
         } else {
@@ -545,6 +570,33 @@ impl Component for Failure {
             || message.contains("install gallery-dl")
             || message.contains("could not be installed");
         let installing = core.model().read().helpers.installing.get(helper).copied();
+
+        let typed_now = self.drafts.url.read().trim().to_string();
+        let url_changed = !typed_now.is_empty() && typed_now != p.url;
+        let can_submit_url = typed_now.starts_with("http://") || typed_now.starts_with("https://");
+
+        let submit_url = {
+            let core = core.clone();
+            let panel_url = p.url.clone();
+            let from_video = p.from_video;
+            let page_url = p.page_url.clone();
+            move |raw: String| {
+                let target = raw.trim().to_string();
+                if !(target.starts_with("http://") || target.starts_with("https://")) {
+                    return;
+                }
+                if target != panel_url || !from_video {
+                    core.invoke_or_log(Command::DownloadVideoOpen { url: target });
+                } else {
+                    core.invoke_or_log(Command::DownloadVideoOpenMedia {
+                        url: target,
+                        page_url: page_url.clone(),
+                        referer: None,
+                    });
+                }
+            }
+        };
+
         let action: Element = if let Some((done, total)) = installing {
             rect()
                 .direction(Direction::Horizontal)
@@ -573,14 +625,74 @@ impl Component for Failure {
             .primary(true)
             .into_element()
         } else {
-            let (core, url) = (core.clone(), self.url.clone());
-            CapsuleButton::new("Try again", move |()| {
-                core.invoke_or_log(Command::DownloadVideoOpen { url: url.clone() });
+            let drafts_url = self.drafts.url;
+            let on_click = submit_url.clone();
+            let btn_label = if url_changed { "Look up" } else { "Try again" };
+            CapsuleButton::new(btn_label, move |()| {
+                on_click(drafts_url.peek().clone());
             })
-            .icon("retry")
+            .icon(if url_changed { "downloads" } else { "retry" })
             .primary(true)
+            .disabled(!can_submit_url)
             .into_element()
         };
+
+        let url_editor: Option<Element> = (!missing && installing.is_none()).then(|| {
+            let on_submit = submit_url.clone();
+            rect()
+                .width(Size::fill())
+                .padding(Gaps::new(4.0, 0.0, 2.0, 0.0))
+                .direction(Direction::Horizontal)
+                .content(Content::Flex)
+                .cross_align(Alignment::center())
+                .spacing(8.0)
+                .child(
+                    WellField::new(self.drafts.url, "Paste a video or post link")
+                        .width(Size::flex(1.0))
+                        .on_submit(move |typed: String| on_submit(typed)),
+                )
+                .child(action.clone())
+                .into_element()
+        });
+
+        let stream_buttons: Vec<Element> = (!missing && installing.is_none())
+            .then(|| {
+                let referer = p.page_url.clone().or_else(|| Some(p.url.clone()));
+                p.stream_urls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| (s.starts_with("http://") || s.starts_with("https://")) && s.as_str() != p.url)
+                    .take(3)
+                    .map(|(i, stream_url)| {
+                        let core = core.clone();
+                        let url = stream_url.clone();
+                        let page_url = p.page_url.clone();
+                        let referer = referer.clone();
+                        CapsuleButton::new(stream_button_label(i, stream_url), move |()| {
+                            core.invoke_or_log(Command::DownloadVideoOpenMedia {
+                                url: url.clone(),
+                                page_url: page_url.clone(),
+                                referer: referer.clone(),
+                            });
+                        })
+                        .icon("video")
+                        .into_element()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let heading_text = if missing {
+            format!("{helper} is needed for this")
+        } else if is_unsupported_from_video {
+            "No video found at this address".to_string()
+        } else {
+            format!("Nothing to download from {}", display_host(&p.url))
+        };
+
+        let hint_text =
+            is_unsupported_from_video.then(|| "Open the individual post first, or paste its link below.".to_string());
+
         Tile::new().padding(Gaps::new(16.0, 14.0, 16.0, 16.0)).child(
             rect()
                 .width(Size::fill())
@@ -594,25 +706,55 @@ impl Component for Failure {
                         .spacing(6.0)
                         .child(
                             label()
-                                .text(if missing {
-                                    format!("{helper} is needed for this")
-                                } else {
-                                    format!("Nothing to download from {}", display_host(&self.url))
-                                })
+                                .text(heading_text)
                                 .font_size(16.0)
                                 .font_weight(FontWeight::BOLD)
                                 .color(theme.color(ThemeRole::Text)),
                         )
+                        .maybe_child(hint_text.map(|hint| {
+                            label()
+                                .width(Size::fill())
+                                .text(hint)
+                                .font_size(13.0)
+                                .color(theme.color(ThemeRole::Text))
+                                .into_element()
+                        }))
                         .child(
                             label()
                                 .width(Size::fill())
                                 .text(message.clone())
-                                .font_size(13.0)
-                                .max_lines(8)
+                                .font_size(12.5)
+                                .max_lines(6)
                                 .text_overflow(TextOverflow::Ellipsis)
                                 .color(theme.color(ThemeRole::TextMuted)),
                         )
-                        .child(rect().padding(Gaps::new(6.0, 0.0, 0.0, 0.0)).child(action)),
+                        .maybe_child(url_editor)
+                        .maybe_child((missing || installing.is_some()).then(|| {
+                            rect()
+                                .padding(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                                .child(action)
+                                .into_element()
+                        }))
+                        .maybe_child((!stream_buttons.is_empty()).then(|| {
+                            rect()
+                                .width(Size::fill())
+                                .padding(Gaps::new(6.0, 0.0, 0.0, 0.0))
+                                .spacing(6.0)
+                                .child(
+                                    label()
+                                        .text("Or try a stream loaded on this page:")
+                                        .font_size(12.0)
+                                        .color(theme.color(ThemeRole::TextMuted)),
+                                )
+                                .child(
+                                    rect()
+                                        .width(Size::fill())
+                                        .direction(Direction::Horizontal)
+                                        .spacing(6.0)
+                                        .children(stream_buttons),
+                                )
+                                .into_element()
+                        })),
                 )
                 .child(CloseButton),
         )

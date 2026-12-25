@@ -3123,6 +3123,8 @@ pub struct PageContextMenuRequest {
     pub image_mime_type: Option<String>,
     pub password_context: Option<PasswordContextMenuInfo>,
     pub media: Option<MediaMenuContext>,
+    /// Enclosing post/card permalink for the hovered media element on feed pages (e.g. X `/status/<id>`).
+    pub media_item_url: Option<String>,
     pub can_navigate_back: bool,
     pub can_navigate_forward: bool,
     pub can_view_source: bool,
@@ -4405,30 +4407,48 @@ fn add_zendia_download_group(items: &mut Vec<ResolvedMenuItem>, request: &PageCo
     if has_selection {
         group.push(grab("ctx.zdl.selection", "Download Links in Selection", "selection"));
     }
-    // A media element with a real address is a plain file for the add dialog. Otherwise the page's address goes to
-    // yt-dlp, which knows thousands of sites and finds media embedded in others; it says so when there is none.
-    let video_page = request
-        .page_url
-        .as_deref()
-        .filter(|u| {
-            request.link_url.is_none()
-                && (u.starts_with("https://") || u.starts_with("http://"))
-                && (request.kind == PageContextMenuKind::Page || request.kind == PageContextMenuKind::Media)
+    // A media element with a real address is a plain file for the add dialog. Otherwise, for a media element on a
+    // feed (like X), use the enclosing post's permalink when known, falling back to the page's address; yt-dlp reads
+    // it (and for a media click, skips gallery-dl's picture-gallery fallback).
+    let is_media_with_file = request.kind == PageContextMenuKind::Media
+        && request
+            .media
+            .as_ref()
+            .and_then(|m| m.media_url.as_deref())
+            .is_some_and(is_engine_downloadable_url);
+    let media_video_target =
+        (request.kind == PageContextMenuKind::Media && request.link_url.is_none() && !is_media_with_file)
+            .then(|| {
+                request
+                    .media_item_url
+                    .as_deref()
+                    .or(request.page_url.as_deref())
+                    .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            })
+            .flatten();
+    let page_video_target = (request.kind == PageContextMenuKind::Page && request.link_url.is_none())
+        .then(|| {
+            request
+                .page_url
+                .as_deref()
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
         })
-        .filter(|_| {
-            // A media element with its own address is offered as a file first.
-            request.kind != PageContextMenuKind::Media
-                || !request
-                    .media
-                    .as_ref()
-                    .and_then(|m| m.media_url.as_deref())
-                    .is_some_and(is_engine_downloadable_url)
-        });
-    let media_src = (request.kind == PageContextMenuKind::Media)
+        .flatten();
+    let media_src = is_media_with_file
         .then(|| request.media.as_ref().and_then(|m| m.media_url.as_deref()))
-        .flatten()
-        .filter(|u| is_engine_downloadable_url(u));
-    if let Some(url) = video_page {
+        .flatten();
+    if let Some(url) = media_video_target {
+        let mut item = ResolvedMenuItem::action("ctx.zdl.video", "Download Video…", "download.video.open_media")
+            .with_arg("url", url);
+        if let Some(page) = request
+            .page_url
+            .as_deref()
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        {
+            item = item.with_arg("page_url", page);
+        }
+        group.push(item);
+    } else if let Some(url) = page_video_target {
         group.push(
             ResolvedMenuItem::action("ctx.zdl.video", "Download Video…", "download.video.open").with_arg("url", url),
         );
@@ -5263,6 +5283,33 @@ mod tests {
         let mut items = Vec::new();
         add_zendia_download_group(&mut items, &local);
         assert!(!items.iter().any(|i| i.id.as_str() == "ctx.zdl.video"));
+
+        // Right-clicking a stream video on a feed uses the enclosing post permalink via `download.video.open_media`.
+        let feed_media = PageContextMenuRequest {
+            kind: PageContextMenuKind::Media,
+            page_url: Some("https://x.com/home".into()),
+            media_item_url: Some("https://x.com/alice/status/999".into()),
+            media: Some(MediaMenuContext {
+                is_video: true,
+                media_url: Some("blob:https://x.com/abc".into()),
+                ..MediaMenuContext::default()
+            }),
+            ..PageContextMenuRequest::default()
+        };
+        let mut items = Vec::new();
+        add_zendia_download_group(&mut items, &feed_media);
+        let item = items.iter().find(|i| i.id.as_str() == "ctx.zdl.video").unwrap();
+        assert_eq!(item.command, "download.video.open_media");
+        assert!(
+            item.command_args
+                .iter()
+                .any(|(k, v)| k == "url" && v == "https://x.com/alice/status/999")
+        );
+        assert!(
+            item.command_args
+                .iter()
+                .any(|(k, v)| k == "page_url" && v == "https://x.com/home")
+        );
         assert!(
             looks_like_file("https://example.org/files/a.zip") && !looks_like_file("https://example.org/watch?v=1")
         );

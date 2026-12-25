@@ -16,7 +16,7 @@ use zendia_download_protocol::video::info::VideoInfo;
 use zendia_download_protocol::video::job::{HelperState, VideoJob};
 
 /// Failures that usually mean yt-dlp is out of date for the site (MDM's list).
-fn looks_outdated(message: &str) -> bool {
+pub(super) fn looks_outdated(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     [
         "unable to extract",
@@ -31,9 +31,78 @@ fn looks_outdated(message: &str) -> bool {
 }
 
 /// Whether yt-dlp's failure means the page simply has no video (rather than a video it could not get).
-fn no_video_here(message: &str) -> bool {
+pub(super) fn no_video_here(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     m.contains("unsupported url") || m.contains("no video formats found") || m.contains("no media found")
+}
+
+/// Attaches a `Referer` header if `referer` is an HTTP(S) URL and no `Referer` header is already set.
+pub(super) fn with_referer(
+    mut options: zendia_download_protocol::video::options::VideoOptions,
+    referer: Option<&str>,
+) -> zendia_download_protocol::video::options::VideoOptions {
+    if let Some(r) = referer.filter(|r| r.starts_with("http://") || r.starts_with("https://"))
+        && !options
+            .workarounds
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("referer"))
+    {
+        options.workarounds.headers.push(("Referer".into(), r.to_string()));
+    }
+    options
+}
+
+/// Download address for one entry of a resolved playlist or multi-video post.
+fn playlist_entry_url(
+    e: &zendia_download_protocol::video::info::Entry,
+    info: &VideoInfo,
+    panel_url: &str,
+    index: usize,
+) -> Option<String> {
+    if let Some(url) = e.url.clone().filter(|u| u.starts_with("http")) {
+        return Some(url);
+    }
+    // Multi-video X/Twitter posts return entries with `url: null` and shared `webpage_url`; `/video/<1-based>` selects
+    // each video cleanly in yt-dlp's Twitter extractor.
+    if info
+        .extractor_key
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("Twitter"))
+    {
+        let base_raw = e
+            .webpage_url
+            .as_deref()
+            .or(info.webpage_url.as_deref())
+            .unwrap_or(panel_url);
+        let without_q = base_raw
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(base_raw)
+            .trim_end_matches('/');
+        let base = if let Some((head, tail)) = without_q.rsplit_once("/video/")
+            && tail.chars().all(|c| c.is_ascii_digit())
+            && !tail.is_empty()
+        {
+            head
+        } else if let Some((head, tail)) = without_q.rsplit_once("/photo/")
+            && tail.chars().all(|c| c.is_ascii_digit())
+            && !tail.is_empty()
+        {
+            head
+        } else {
+            without_q
+        };
+        if base.starts_with("http") {
+            return Some(format!("{base}/video/{}", index + 1));
+        }
+    }
+    if info.extractor_key.as_deref().is_some_and(|k| k.starts_with("Youtube"))
+        && let Some(id) = &e.id
+    {
+        return Some(format!("https://www.youtube.com/watch?v={id}"));
+    }
+    e.webpage_url.clone().filter(|u| u.starts_with("http"))
 }
 
 impl StubBackend {
@@ -88,7 +157,7 @@ impl StubBackend {
             let mut state = self.lock_state();
             let hidden = hover.as_ref().is_some_and(|h| {
                 let page = state.model.tab(h.tab_id).map(|t| t.url.clone()).unwrap_or_default();
-                let key = h.src.clone().unwrap_or(page);
+                let key = h.src.clone().unwrap_or_else(|| h.target_url(&page).to_string());
                 state
                     .video_button_hidden
                     .iter()
@@ -109,7 +178,8 @@ impl StubBackend {
     }
 
     /// The button over a video: a file it plays goes to the add dialog as it is (no look-up needed, as MDM does);
-    /// a stream (or a player that shows no address) goes to yt-dlp by the page's address.
+    /// a stream (or a player that shows no address) goes to yt-dlp by the post's permalink (on feeds) or the page's
+    /// address.
     fn video_button_pressed(&self) -> CommandResult {
         let (hover, page) = {
             let state = self.lock_state();
@@ -129,6 +199,7 @@ impl StubBackend {
                 "This video is copy-protected (DRM); no tool may save it".into(),
             ));
         }
+        let target = hover.target_url(&page).to_string();
         match hover.src {
             Some(src) => crate::BrowserCore::invoke(
                 self,
@@ -137,12 +208,87 @@ impl StubBackend {
                     mode: Some("single".into()),
                 },
             ),
-            None => self.button_press_stream(&page, None),
+            None => self.button_press_stream(&target, &page, hover.stream_urls, None),
         }
     }
 
     /// Opens the panel for `url` and asks the server to resolve it.
     pub(super) fn open_video_panel(&self, url: &str) -> CommandResult {
+        self.open_video_panel_with(url, false, None, None, Vec::new(), false)
+    }
+
+    /// Opens the panel with full context (whether invoked from a video element, enclosing page URL, stream referer,
+    /// and detected HLS/DASH playlist fallbacks).
+    pub(super) fn open_video_panel_with(
+        &self,
+        url: &str,
+        from_video: bool,
+        page_url: Option<String>,
+        referer: Option<String>,
+        stream_urls: Vec<String>,
+        stream_fallback_tried: bool,
+    ) -> CommandResult {
+        let url = url.trim().to_string();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(CommandError::Failed(
+                "A video address starts with http:// or https://".into(),
+            ));
+        }
+        let (request_id, prefs) = {
+            let mut state = self.lock_state();
+            state.next_add_request_id += 1;
+            (state.next_add_request_id, state.model.download_prefs.video.clone())
+        };
+        let folder = self.sorted_folder("video");
+        let options = with_referer(prefs.defaults.clone(), referer.as_deref());
+        self.lock_state().model.video_panel = Some(VideoPanel {
+            request_id,
+            url: url.clone(),
+            phase: VideoPhase::Resolving,
+            info: None,
+            picks: Vec::new(),
+            pick: prefs.pick.clone(),
+            format: None,
+            options: options.clone(),
+            folder,
+            ticked: Vec::new(),
+            gallery_limit: None,
+            single: None,
+            playlist: None,
+            whole_playlist: false,
+            playlist_request: None,
+            folder_chosen: false,
+            from_video,
+            page_url,
+            referer,
+            stream_urls,
+            original_url: None,
+            stream_fallback_tried,
+        });
+        self.publish_video_panel();
+        // The video the address names comes first; a playlist it also names is offered once listed (below).
+        match self.current_download_source() {
+            Some(src) => {
+                let one = crate::downloads::video::one_video(options);
+                if let Err(e) = src.resolve_video(request_id, &url, one, prefs.browser_cookies) {
+                    self.feed_video_resolve_failed(request_id, e.to_string());
+                }
+            }
+            None => self.feed_video_resolve_failed(request_id, "The download server is not running".into()),
+        }
+        Ok(())
+    }
+
+    /// Opens the panel directly in its failed state when the background hover look-up already failed for `url`,
+    /// avoiding a redundant second yt-dlp wait.
+    pub(super) fn open_video_panel_failed(
+        &self,
+        url: &str,
+        message: String,
+        from_video: bool,
+        page_url: Option<String>,
+        stream_urls: Vec<String>,
+    ) -> CommandResult {
         let url = url.trim().to_string();
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err(CommandError::Failed(
@@ -157,13 +303,13 @@ impl StubBackend {
         let folder = self.sorted_folder("video");
         self.lock_state().model.video_panel = Some(VideoPanel {
             request_id,
-            url: url.clone(),
-            phase: VideoPhase::Resolving,
+            url,
+            phase: VideoPhase::Failed { message },
             info: None,
             picks: Vec::new(),
-            pick: prefs.pick.clone(),
+            pick: prefs.pick,
             format: None,
-            options: prefs.defaults.clone(),
+            options: prefs.defaults,
             folder,
             ticked: Vec::new(),
             gallery_limit: None,
@@ -172,18 +318,14 @@ impl StubBackend {
             whole_playlist: false,
             playlist_request: None,
             folder_chosen: false,
+            from_video,
+            page_url,
+            referer: None,
+            stream_urls,
+            original_url: None,
+            stream_fallback_tried: true,
         });
         self.publish_video_panel();
-        // The video the address names comes first; a playlist it also names is offered once listed (below).
-        match self.current_download_source() {
-            Some(src) => {
-                let options = crate::downloads::video::one_video(prefs.defaults);
-                if let Err(e) = src.resolve_video(request_id, &url, options, prefs.browser_cookies) {
-                    self.feed_video_resolve_failed(request_id, e.to_string());
-                }
-            }
-            None => self.feed_video_resolve_failed(request_id, "The download server is not running".into()),
-        }
         Ok(())
     }
 
@@ -283,7 +425,80 @@ impl StubBackend {
                 let _ = src.check_helper_updates();
             }
         }
+        if is_ours && no_video_here(&message) {
+            // When opened from a video element on a page yt-dlp does not recognize, try the top detected HLS/DASH
+            // stream once with the enclosing page as Referer before failing.
+            let stream_retry = {
+                let state = self.lock_state();
+                state.model.video_panel.as_ref().and_then(|p| {
+                    if p.stream_fallback_tried {
+                        return None;
+                    }
+                    let next = p
+                        .stream_urls
+                        .iter()
+                        .find(|u| (u.starts_with("http://") || u.starts_with("https://")) && u.as_str() != p.url)?
+                        .clone();
+                    Some((next, p.page_url.clone().unwrap_or_else(|| p.url.clone())))
+                })
+            };
+            if let Some((stream_url, referer)) = stream_retry
+                && let Some(src) = self.current_download_source()
+            {
+                let (new_id, options, cookies) = {
+                    let mut state = self.lock_state();
+                    state.next_add_request_id += 1;
+                    let new_id = state.next_add_request_id;
+                    let cookies = state.model.download_prefs.video.browser_cookies;
+                    let opts = if let Some(p) = state.model.video_panel.as_mut() {
+                        p.original_url.get_or_insert_with(|| p.url.clone());
+                        p.request_id = new_id;
+                        p.url = stream_url.clone();
+                        p.referer = Some(referer.clone());
+                        p.stream_fallback_tried = true;
+                        p.options = with_referer(p.options.clone(), Some(&referer));
+                        p.options.clone()
+                    } else {
+                        with_referer(state.model.download_prefs.video.defaults.clone(), Some(&referer))
+                    };
+                    (new_id, opts, cookies)
+                };
+                self.publish_video_panel();
+                let one = crate::downloads::video::one_video(options);
+                if let Err(e) = src.resolve_video(new_id, &stream_url, one, cookies) {
+                    self.feed_video_resolve_failed(new_id, e.to_string());
+                }
+                return;
+            }
+        }
+        // If an automatic stream fallback failed too, restore the original address so the user sees what failed.
+        if is_ours {
+            let mut restored = false;
+            {
+                let mut state = self.lock_state();
+                if let Some(p) = state.model.video_panel.as_mut()
+                    && p.request_id == request_id
+                    && let Some(orig) = p.original_url.take()
+                {
+                    p.url = orig;
+                    p.referer = None;
+                    restored = true;
+                }
+            }
+            if restored {
+                self.publish_video_panel();
+            }
+        }
+        // yt-dlp found no video: gallery-dl may read the address as a gallery of pictures — but never when the user
+        // explicitly clicked a <video>/<audio> element (e.g. a video on x.com/home).
+        let from_video = self
+            .lock_state()
+            .model
+            .video_panel
+            .as_ref()
+            .is_some_and(|p| p.request_id == request_id && p.from_video);
         if is_ours
+            && !from_video
             && no_video_here(&message)
             && let Some(src) = self.current_download_source()
         {
@@ -443,12 +658,7 @@ impl StubBackend {
         if info.is_playlist() {
             for i in &panel.ticked {
                 let Some(e) = info.entries.get(*i) else { continue };
-                let Some(url) = e.url.clone().filter(|u| u.starts_with("http")).or_else(|| {
-                    // Flat entries of some sites carry only an id; the extractor's page works as the address.
-                    e.id.as_ref()
-                        .map(|id| format!("https://www.youtube.com/watch?v={id}"))
-                        .filter(|_| info.extractor_key.as_deref().is_some_and(|k| k.starts_with("Youtube")))
-                }) else {
+                let Some(url) = playlist_entry_url(e, &info, &panel.url, *i) else {
                     continue;
                 };
                 let title = e.title.clone().unwrap_or_else(|| format!("Entry {}", i + 1));
@@ -652,23 +862,33 @@ impl StubBackend {
             }
         });
         self.refresh_helpers();
-        // A panel that stopped for want of yt-dlp asks again.
+        // A panel that stopped for want of yt-dlp asks again, keeping its media context.
         let waiting = self
             .lock_state()
             .model
             .video_panel
             .as_ref()
             .and_then(|p| match &p.phase {
-                VideoPhase::Failed { message } if name == "yt-dlp" && message.contains("not installed") => {
-                    Some(p.url.clone())
-                }
+                VideoPhase::Failed { message } if name == "yt-dlp" && message.contains("not installed") => Some((
+                    p.url.clone(),
+                    p.from_video,
+                    p.page_url.clone(),
+                    p.referer.clone(),
+                    p.stream_urls.clone(),
+                )),
                 VideoPhase::Failed { message } if name == "gallery-dl" && message.contains("install gallery-dl") => {
-                    Some(p.url.clone())
+                    Some((
+                        p.url.clone(),
+                        p.from_video,
+                        p.page_url.clone(),
+                        p.referer.clone(),
+                        p.stream_urls.clone(),
+                    ))
                 }
                 _ => None,
             });
-        if let Some(url) = waiting {
-            let _ = self.open_video_panel(&url);
+        if let Some((url, from_video, page_url, referer, stream_urls)) = waiting {
+            let _ = self.open_video_panel_with(&url, from_video, page_url, referer, stream_urls, false);
         }
         // A panel waiting for this helper goes on: yt-dlp resolves, gallery-dl is asked about the gallery; a page
         // that failed as if yt-dlp were out of date is looked up again with the new one.
@@ -683,18 +903,32 @@ impl StubBackend {
             .video_panel
             .as_ref()
             .and_then(|p| match &p.phase {
-                VideoPhase::Preparing { helper } if *helper == name => Some((p.request_id, p.url.clone())),
-                VideoPhase::Failed { .. } if retry == Some(p.request_id) => Some((p.request_id, p.url.clone())),
+                VideoPhase::Preparing { helper } if *helper == name => Some((
+                    p.request_id,
+                    p.url.clone(),
+                    p.from_video,
+                    p.page_url.clone(),
+                    p.referer.clone(),
+                    p.stream_urls.clone(),
+                )),
+                VideoPhase::Failed { .. } if retry == Some(p.request_id) => Some((
+                    p.request_id,
+                    p.url.clone(),
+                    p.from_video,
+                    p.page_url.clone(),
+                    p.referer.clone(),
+                    p.stream_urls.clone(),
+                )),
                 _ => None,
             });
-        if let Some((request_id, url)) = preparing {
+        if let Some((request_id, url, from_video, page_url, referer, stream_urls)) = preparing {
             if name == "gallery-dl" {
                 self.change_video_panel(|p| p.phase = VideoPhase::CheckingGallery);
                 if let Some(src) = self.current_download_source() {
                     let _ = src.check_gallery(request_id, &url);
                 }
             } else {
-                let _ = self.open_video_panel(&url);
+                let _ = self.open_video_panel_with(&url, from_video, page_url, referer, stream_urls, false);
             }
         }
     }
@@ -754,6 +988,31 @@ impl StubBackend {
         };
         match command {
             Command::DownloadVideoOpen { url } => self.open_video_panel(&url),
+            Command::DownloadVideoOpenMedia { url, page_url, referer } => {
+                let (streams, tried) = {
+                    let s = self.lock_state();
+                    if referer.is_some() {
+                        // Explicit stream pick from the failure UI: keep the existing stream list, don't auto-jump.
+                        let existing = s
+                            .model
+                            .video_panel
+                            .as_ref()
+                            .map(|p| p.stream_urls.clone())
+                            .unwrap_or_default();
+                        (existing, true)
+                    } else {
+                        let streams = s
+                            .model
+                            .media_hover
+                            .as_ref()
+                            .or(s.last_media_hover.as_ref())
+                            .map(|h| h.stream_urls.clone())
+                            .unwrap_or_default();
+                        (streams, false)
+                    }
+                };
+                self.open_video_panel_with(&url, true, page_url, referer, streams, tried)
+            }
             Command::DownloadVideoPick { pick } => {
                 self.change_video_panel(|p| {
                     p.pick = pick;
@@ -832,7 +1091,8 @@ impl StubBackend {
                     .tab(h.tab_id)
                     .map(|t| t.url.clone())
                     .unwrap_or_default();
-                self.button_press_stream(&page, Some(pick))
+                let target = h.target_url(&page).to_string();
+                self.button_press_stream(&target, &page, h.stream_urls, Some(pick))
             }
             Command::DownloadVideoGalleryLimit { limit } => {
                 let limit = limit.map(|n| n.min(u32::MAX as u64) as u32).filter(|n| *n > 0);
@@ -855,9 +1115,8 @@ impl StubBackend {
                         .tab(h.tab_id)
                         .map(|t| t.url.clone())
                         .unwrap_or_default();
-                    self.lock_state()
-                        .video_button_hidden
-                        .push((h.tab_id, h.src.clone().unwrap_or(page)));
+                    let key = h.src.clone().unwrap_or_else(|| h.target_url(&page).to_string());
+                    self.lock_state().video_button_hidden.push((h.tab_id, key));
                     self.feed_media_hover(None);
                 }
                 Ok(())
@@ -914,6 +1173,8 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         resolves: Mutex<Vec<(u64, String, bool)>>,
+        /// Full options sent with each look-up (for checking Referer headers on stream fallbacks).
+        resolve_options: Mutex<Vec<VideoOptions>>,
         /// Whether each look-up asked for the one video only.
         one_video: Mutex<Vec<bool>>,
         started: Mutex<Vec<Download>>,
@@ -946,6 +1207,7 @@ mod tests {
         }
         fn resolve_video(&self, request_id: u64, url: &str, options: VideoOptions, cookies: bool) -> CommandResult {
             self.one_video.lock().unwrap().push(options.general.no_playlist);
+            self.resolve_options.lock().unwrap().push(options);
             self.resolves.lock().unwrap().push((request_id, url.into(), cookies));
             Ok(())
         }
@@ -1015,6 +1277,7 @@ mod tests {
                 url: Some(format!("https://www.youtube.com/watch?v=v{i}")),
                 title: Some(format!("Song {i}")),
                 duration: Some(200.0),
+                ..Entry::default()
             })
             .collect();
         core.feed_video_resolved(
@@ -1110,6 +1373,7 @@ mod tests {
             url: Some(format!("https://vimeo.com/{n}")),
             title: Some(format!("Part {n}")),
             duration: None,
+            ..Entry::default()
         };
         core.feed_video_resolved(
             req,
@@ -1194,6 +1458,7 @@ mod tests {
                 url: Some(format!("https://example.org/v/{n}")),
                 title: Some(format!("Part {n}")),
                 duration: None,
+                ..Entry::default()
             })
             .collect();
         core.feed_video_resolved(
@@ -1268,6 +1533,7 @@ mod tests {
                     url: Some("https://example.org/v/1".into()),
                     title: Some("One".into()),
                     duration: None,
+                    ..Entry::default()
                 }],
                 ..VideoInfo::default()
             },
@@ -1347,6 +1613,8 @@ mod tests {
             width: 0.5,
             height: 0.4,
             src: None,
+            item_url: None,
+            stream_urls: Vec::new(),
             is_video: true,
             video_height: None,
             protected: false,
@@ -1440,6 +1708,200 @@ mod tests {
         );
         core.invoke(Command::DownloadVideoButton).unwrap();
         assert!(core.model().video_panel.is_some());
+    }
+
+    #[test]
+    fn feed_video_uses_enclosing_post_permalink_independently_per_post() {
+        let (core, fake) = core();
+        let tab = core.model().active_tab.unwrap();
+        core.invoke(Command::NavigationLoadUrl {
+            tab_id: Some(tab),
+            input: "https://x.com/home".into(),
+        })
+        .unwrap();
+
+        let mut h1 = stream_hover(&core);
+        h1.item_url = Some("https://x.com/alice/status/111".into());
+        core.feed_media_hover(Some(h1.clone()));
+        let (req1, url1, _) = fake.resolves.lock().unwrap()[0].clone();
+        assert_eq!(
+            url1, "https://x.com/alice/status/111",
+            "resolves post permalink, not x.com/home"
+        );
+        core.feed_video_resolved(req1, video());
+        core.invoke(Command::DownloadVideoButton).unwrap();
+        let dl1 = core
+            .model()
+            .downloads
+            .into_iter()
+            .find(|d| d.kind == DownloadKind::Video)
+            .unwrap();
+        assert_eq!(dl1.url, "https://x.com/alice/status/111");
+
+        // Hiding post 1's button does not hide post 2 on the same feed.
+        core.invoke(Command::DownloadVideoButtonHide).unwrap();
+        assert!(core.model().media_hover.is_none());
+        core.feed_media_hover(Some(h1));
+        assert!(core.model().media_hover.is_none());
+
+        let mut h2 = stream_hover(&core);
+        h2.item_url = Some("https://x.com/bob/status/222".into());
+        core.feed_media_hover(Some(h2));
+        assert!(core.model().media_hover.is_some());
+        let (_, url2, _) = fake.resolves.lock().unwrap()[1].clone();
+        assert_eq!(url2, "https://x.com/bob/status/222");
+    }
+
+    #[test]
+    fn video_button_failure_skips_gallery_dl_and_opens_failed_panel_immediately() {
+        let (core, fake) = core();
+        let tab = core.model().active_tab.unwrap();
+        core.invoke(Command::NavigationLoadUrl {
+            tab_id: Some(tab),
+            input: "https://x.com/home".into(),
+        })
+        .unwrap();
+        core.feed_media_hover(Some(stream_hover(&core)));
+        let (req, url, _) = fake.resolves.lock().unwrap()[0].clone();
+        assert_eq!(url, "https://x.com/home");
+        core.feed_video_resolve_failed(req, "Unsupported URL: https://x.com/home".into());
+
+        // Clicking the button after a known failure should show Failed immediately (no second wait, no gallery-dl).
+        core.invoke(Command::DownloadVideoButton).unwrap();
+        assert_eq!(
+            fake.resolves.lock().unwrap().len(),
+            1,
+            "must not re-run yt-dlp on the same failing URL"
+        );
+        assert!(
+            fake.gallery_checks.lock().unwrap().is_empty(),
+            "must never hijack a video click into gallery-dl"
+        );
+        let panel = core.model().video_panel.unwrap();
+        assert!(panel.from_video);
+        assert_eq!(panel.url, "https://x.com/home");
+        assert!(matches!(panel.phase, VideoPhase::Failed { .. }));
+    }
+
+    #[test]
+    fn button_and_panel_fall_back_to_detected_hls_stream_with_referer() {
+        let (core, fake) = core();
+        let tab = core.model().active_tab.unwrap();
+        core.invoke(Command::NavigationLoadUrl {
+            tab_id: Some(tab),
+            input: "https://custom.example.org/feed".into(),
+        })
+        .unwrap();
+        let mut h = stream_hover(&core);
+        h.stream_urls = vec![
+            "https://cdn.example.org/video/master.m3u8".into(),
+            "https://cdn.example.org/video/alt.m3u8".into(),
+        ];
+        core.feed_media_hover(Some(h));
+        let (req1, url1, _) = fake.resolves.lock().unwrap()[0].clone();
+        assert_eq!(url1, "https://custom.example.org/feed");
+
+        // Primary page URL unsupported -> hover lookup automatically tries top detected .m3u8 with Referer.
+        core.feed_video_resolve_failed(req1, "Unsupported URL: https://custom.example.org/feed".into());
+        assert_eq!(fake.resolves.lock().unwrap().len(), 2);
+        let (req2, url2, _) = fake.resolves.lock().unwrap()[1].clone();
+        assert_eq!(url2, "https://cdn.example.org/video/master.m3u8");
+        assert!(
+            fake.resolve_options.lock().unwrap()[1]
+                .workarounds
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("referer") && v == "https://custom.example.org/feed")
+        );
+
+        core.feed_video_resolved(req2, video());
+        assert_eq!(
+            core.model().media_lookup.as_ref().unwrap().best_label().as_deref(),
+            Some("1080p")
+        );
+        core.invoke(Command::DownloadVideoButton).unwrap();
+        let row = core
+            .model()
+            .downloads
+            .into_iter()
+            .find(|d| d.kind == DownloadKind::Video)
+            .unwrap();
+        assert_eq!(row.url, "https://cdn.example.org/video/master.m3u8");
+        let job: VideoJob = serde_json::from_str(row.video_job.as_deref().unwrap()).unwrap();
+        assert!(
+            job.options
+                .workarounds
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("referer") && v == "https://custom.example.org/feed")
+        );
+
+        // Panel media open: if auto stream fallback also fails, restores original URL and never invokes gallery-dl.
+        core.invoke(Command::DownloadVideoOpenMedia {
+            url: "https://custom.example.org/feed".into(),
+            page_url: Some("https://custom.example.org/feed".into()),
+            referer: None,
+        })
+        .unwrap();
+        let p_req1 = core.model().video_panel.as_ref().unwrap().request_id;
+        core.feed_video_resolve_failed(p_req1, "Unsupported URL: https://custom.example.org/feed".into());
+        let p_mid = core.model().video_panel.as_ref().unwrap().clone();
+        assert_eq!(p_mid.url, "https://cdn.example.org/video/master.m3u8");
+        assert_ne!(p_mid.request_id, p_req1);
+        core.feed_video_resolve_failed(p_mid.request_id, "HTTP Error 403".into());
+        let p_end = core.model().video_panel.unwrap();
+        assert_eq!(
+            p_end.url, "https://custom.example.org/feed",
+            "restores original URL after fallback fails"
+        );
+        assert!(matches!(p_end.phase, VideoPhase::Failed { .. }));
+        assert!(fake.gallery_checks.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn multi_video_twitter_post_starts_each_video_with_index_path() {
+        let (core, fake) = core();
+        core.invoke(Command::DownloadVideoOpen {
+            url: "https://x.com/alice/status/123456".into(),
+        })
+        .unwrap();
+        let req = fake.resolves.lock().unwrap()[0].0;
+        core.feed_video_resolved(
+            req,
+            VideoInfo {
+                kind: Some("playlist".into()),
+                extractor_key: Some("Twitter".into()),
+                webpage_url: Some("https://x.com/alice/status/123456".into()),
+                title: Some("Two clips".into()),
+                entries: vec![
+                    Entry {
+                        id: Some("9001".into()),
+                        url: None,
+                        webpage_url: Some("https://x.com/alice/status/123456".into()),
+                        title: Some("Two clips #1".into()),
+                        duration: Some(12.0),
+                    },
+                    Entry {
+                        id: Some("9002".into()),
+                        url: None,
+                        webpage_url: Some("https://x.com/alice/status/123456".into()),
+                        title: Some("Two clips #2".into()),
+                        duration: Some(18.0),
+                    },
+                ],
+                ..VideoInfo::default()
+            },
+        );
+        core.invoke(Command::DownloadVideoStart { later: true }).unwrap();
+        let urls: Vec<String> = core
+            .model()
+            .downloads
+            .into_iter()
+            .filter(|d| d.kind == DownloadKind::Video)
+            .map(|d| d.url)
+            .collect();
+        assert!(urls.contains(&"https://x.com/alice/status/123456/video/1".to_string()));
+        assert!(urls.contains(&"https://x.com/alice/status/123456/video/2".to_string()));
     }
 
     #[test]
@@ -1654,6 +2116,8 @@ mod button_tests {
             width: 0.5,
             height: 0.4,
             src: src.map(str::to_string),
+            item_url: None,
+            stream_urls: Vec::new(),
             is_video: true,
             video_height: Some(720),
             protected: false,
@@ -1728,6 +2192,7 @@ mod qa_tests {
                 url: Some(format!("https://example.org/v/{i}")),
                 title: Some(format!("Entry {i}")),
                 duration: Some(60.0),
+                ..Entry::default()
             })
             .collect();
         let started = std::time::Instant::now();

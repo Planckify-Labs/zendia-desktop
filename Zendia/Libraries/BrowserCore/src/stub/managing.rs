@@ -1510,6 +1510,7 @@ impl StubBackend {
             | Command::DownloadVideoButtonHide
             | Command::DownloadVideoButtonPick { .. }
             | Command::DownloadVideoOpen { .. }
+            | Command::DownloadVideoOpenMedia { .. }
             | Command::DownloadVideoPick { .. }
             | Command::DownloadVideoFormat { .. }
             | Command::DownloadVideoToggleEntry { .. }

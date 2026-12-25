@@ -257,6 +257,16 @@ pub fn open_hub_context_menu(
             .map(|m| m.as_str().unwrap_or_default().to_string()),
         password_context,
         media,
+        media_item_url: (kind == PageContextMenuKind::Media)
+            .then(|| {
+                let tid = tab_id?;
+                model
+                    .media_hover
+                    .as_ref()
+                    .filter(|h| h.tab_id == tid)
+                    .and_then(|h| h.item_url.clone())
+            })
+            .flatten(),
         can_navigate_back: tab.is_some_and(|t| t.can_navigate_back),
         can_navigate_forward: tab.is_some_and(|t| t.can_navigate_forward),
         can_view_source,
