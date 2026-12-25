@@ -9304,15 +9304,11 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         },
         ServiceState {
             service: ServiceId::ExtensionServer,
-            status: ServiceStatus::Stopped {
-                reason: Some("stub mode".to_string()),
-            },
+            status: ServiceStatus::not_started(),
         },
         ServiceState {
             service: ServiceId::SyncServer,
-            status: ServiceStatus::Stopped {
-                reason: Some("stub mode".to_string()),
-            },
+            status: ServiceStatus::not_started(),
         },
     ];
 

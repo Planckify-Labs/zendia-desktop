@@ -181,8 +181,8 @@ impl Component for SyncGroup {
             (model.sync.clone(), svc, chrome_exts)
         };
 
-        let service_stopped = matches!(service_status, ServiceStatus::Stopped { .. });
-        let show_service_banner = !matches!(service_status, ServiceStatus::Running);
+        let service_stopped = service_status.is_down();
+        let show_service_banner = !matches!(service_status, ServiceStatus::Running) && !service_status.is_not_started();
         let signed_in = sync.status == SyncAccountStatus::SignedIn;
         let waiting = use_vivid().busy.to_color();
 

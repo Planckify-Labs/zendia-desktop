@@ -634,6 +634,7 @@ impl Component for ServiceRow {
         let tone = match self.status {
             ServiceStatus::Running => UiTone::Success,
             ServiceStatus::Starting | ServiceStatus::Restarting => UiTone::Warning,
+            ref status if status.is_not_started() => UiTone::Neutral,
             ServiceStatus::Stopped { .. } => UiTone::Danger,
         };
         let detail = match &self.status {

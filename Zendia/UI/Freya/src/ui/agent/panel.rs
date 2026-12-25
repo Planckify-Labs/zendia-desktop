@@ -2787,7 +2787,8 @@ impl Component for StepGroupView {
             self.steps
                 .last()
                 .map(|s| match &s.kind {
-                    StepKind::ToolCall { .. } => format!("Used {}", s.summary),
+                    // Zendia's own tools tell what they did ("Read the page"); the agent's others give only their name.
+                    StepKind::ToolCall { tool } if *tool == s.summary => format!("Used {tool}"),
                     _ => s.summary.clone(),
                 })
                 .unwrap_or_else(|| format!("{} steps", self.steps.len()))

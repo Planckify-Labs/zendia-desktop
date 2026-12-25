@@ -1225,6 +1225,26 @@ pub enum ServiceStatus {
     Stopped { reason: Option<String> },
 }
 
+impl ServiceStatus {
+    const NOT_STARTED: &str = "Starts when it is first used";
+
+    /// A service that nothing has needed yet. Its first command starts it.
+    pub fn not_started() -> Self {
+        Self::Stopped {
+            reason: Some(Self::NOT_STARTED.to_string()),
+        }
+    }
+
+    pub fn is_not_started(&self) -> bool {
+        matches!(self, Self::Stopped { reason: Some(reason) } if reason == Self::NOT_STARTED)
+    }
+
+    /// Whether the service stopped although it was needed. One that hasn't been needed yet still takes commands.
+    pub fn is_down(&self) -> bool {
+        matches!(self, Self::Stopped { .. }) && !self.is_not_started()
+    }
+}
+
 /// Current status of a child service, shown by service-backed surfaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceState {

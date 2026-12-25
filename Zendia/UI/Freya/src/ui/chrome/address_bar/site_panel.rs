@@ -407,7 +407,7 @@ impl Component for SiteDataPanelCard {
         let close_manage_ext = self.on_close.clone();
         let extensions_paused = match &ext_service_status {
             ServiceStatus::Running => false,
-            ServiceStatus::Stopped { reason } if reason.as_deref() == Some("stub mode") => false,
+            status if status.is_not_started() => false,
             _ => true,
         };
 

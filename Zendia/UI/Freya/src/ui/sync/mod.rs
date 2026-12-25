@@ -28,7 +28,7 @@ use freya::engine::prelude::{Image as SkImage, SkData};
 use freya::prelude::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::model::{ServiceId, ServiceStatus};
+use zendia_browser_core::model::ServiceId;
 use zendia_browser_core::settings::SettingsGroupId;
 use zendia_browser_core::sync::{PendingRemoteSpaceDelete, SyncAccountStatus, SyncMergeWarning, SyncState};
 
@@ -359,7 +359,7 @@ impl Component for AccountToolbarButton {
                     .services
                     .iter()
                     .find(|s| s.service == ServiceId::SyncServer)
-                    .is_some_and(|s| matches!(s.status, ServiceStatus::Stopped { .. }));
+                    .is_some_and(|s| s.status.is_down());
                 (m.sync.clone(), stopped)
             })
             .unwrap_or_default();
@@ -1819,7 +1819,7 @@ impl Component for SyncOverlayLayer {
                     .services
                     .iter()
                     .find(|s| s.service == ServiceId::SyncServer)
-                    .is_some_and(|s| matches!(s.status, ServiceStatus::Stopped { .. }));
+                    .is_some_and(|s| s.status.is_down());
                 let active_tab = m.active_tab.and_then(|id| m.tab(id));
                 let is_priv = active_tab.is_some_and(|t| m.private_tabs.contains(&t.id)) || m.is_private_window();
                 let (url, title) = match active_tab {

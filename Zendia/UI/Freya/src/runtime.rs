@@ -1042,6 +1042,18 @@ impl BrowserRuntime {
         }
     }
 
+    /// Starts AgentServer on a thread of its own, if it isn't running yet.
+    fn start_agent_server(&self) {
+        let agent = Arc::clone(&self.agent_adapter);
+        let _ = std::thread::Builder::new()
+            .name("zendia-agent-warm".to_string())
+            .spawn(move || {
+                if let Err(err) = agent.ensure_started() {
+                    eprintln!("zendia: AgentServer failed to start: {err}");
+                }
+            });
+    }
+
     /// Focuses the OS window associated with `window_id`.
     fn focus_os_window(&self, window_id: WindowId) {
         if let Some(os_wid) = self.os_window(window_id) {
@@ -1965,14 +1977,7 @@ impl BrowserRuntime {
                     if *group == Some(zendia_browser_core::settings::SettingsGroupId::Privacy) {
                         let _ = self.core.invoke(Command::PrivacyRefreshEngineSettings);
                     } else if *group == Some(zendia_browser_core::settings::SettingsGroupId::Agents) {
-                        let agent = Arc::clone(&self.agent_adapter);
-                        let _ = std::thread::Builder::new()
-                            .name("zendia-agent-warm".to_string())
-                            .spawn(move || {
-                                if let Err(err) = agent.ensure_started() {
-                                    eprintln!("zendia: AgentServer failed to start: {err}");
-                                }
-                            });
+                        self.start_agent_server();
                     }
                     self.settings_host
                         .open_os_window(Arc::clone(&self.core) as Arc<dyn BrowserCore>, *group);
@@ -2051,18 +2056,17 @@ impl BrowserRuntime {
                         self.close_os_window(wid);
                     }
                 }
+                // NB: The shortcut and the sidebar's button toggle the panel, which may be what opens it.
+                ViewRequest::PanelToggle { panel_id }
+                    if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID =>
+                {
+                    self.start_agent_server();
+                }
                 ViewRequest::PanelOpen { panel_id, .. } => {
                     if panel_id.as_str() == zendia_browser_core::webchat::WEBCHAT_PANEL_ID {
                         self.webchat_controller.on_panel_visibility(true);
                     } else if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID {
-                        let agent = Arc::clone(&self.agent_adapter);
-                        let _ = std::thread::Builder::new()
-                            .name("zendia-agent-warm".to_string())
-                            .spawn(move || {
-                                if let Err(err) = agent.ensure_started() {
-                                    eprintln!("zendia: AgentServer failed to start: {err}");
-                                }
-                            });
+                        self.start_agent_server();
                         let model = self.core.model();
                         let tab_id = window
                             .and_then(|wid| model.window(wid).and_then(|w| w.active_tab))

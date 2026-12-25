@@ -284,6 +284,7 @@ pub fn service_status_label(status: &ServiceStatus) -> &'static str {
         ServiceStatus::Running => "Running",
         ServiceStatus::Starting => "Starting",
         ServiceStatus::Restarting => "Restarting",
+        status if status.is_not_started() => "Not started",
         ServiceStatus::Stopped { .. } => "Stopped",
     }
 }
@@ -511,6 +512,29 @@ pub fn service_status_in(services: &[ServiceState], service: ServiceId) -> Servi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_nobody_needed_yet_is_not_down() {
+        let waiting = ServiceStatus::not_started();
+        assert!(waiting.is_not_started() && !waiting.is_down());
+        assert_eq!(service_status_label(&waiting), "Not started");
+
+        for reason in [None, Some("SyncServer paused (process exited)".to_string())] {
+            let stopped = ServiceStatus::Stopped { reason };
+            assert!(stopped.is_down() && !stopped.is_not_started());
+            assert_eq!(service_status_label(&stopped), "Stopped");
+        }
+        assert!(!ServiceStatus::Running.is_down() && !ServiceStatus::Starting.is_down());
+
+        // Signing in to sync has to be possible in a browser that was never signed in.
+        let model = crate::BrowserCore::model(&crate::stub::StubBackend::new());
+        let sync = model
+            .services
+            .iter()
+            .find(|s| s.service == ServiceId::SyncServer)
+            .unwrap();
+        assert!(!sync.status.is_down());
+    }
 
     #[test]
     fn service_id_parsing_and_status_cycling_work() {
