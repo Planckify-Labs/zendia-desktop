@@ -13,7 +13,8 @@ A Liquid Glass browser for Linux and Windows, on
 [![Linux and Windows](https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20Windows-ff9ad5?style=flat-square)](#get-zendia)
 [![BSD 2-Clause](https://img.shields.io/badge/license-BSD%202--Clause-82aaff?style=flat-square)](#license)
 
-**[Download](#get-zendia)** &nbsp;·&nbsp; [Profiles](#profiles-each-a-browser-of-its-own) &nbsp;·&nbsp;
+**[Download](#get-zendia)** &nbsp;·&nbsp; [Memory](#all-that-glass-light-on-memory) &nbsp;·&nbsp;
+[Profiles](#profiles-each-a-browser-of-its-own) &nbsp;·&nbsp;
 [Vim mode](#zendia-vim-mode) &nbsp;·&nbsp; [Agents](#agents-that-work-beside-you) &nbsp;·&nbsp;
 [Web chat](#no-ai-subscription-use-web-chat) &nbsp;·&nbsp;
 [Downloads](#downloads-that-dont-need-another-app) &nbsp;·&nbsp; [Privacy](#privacy-and-extensions) &nbsp;·&nbsp;
@@ -32,6 +33,22 @@ A Liquid Glass browser for Linux and Windows, on
 > [!NOTE]
 > Zendia is young, and so is its engine ([where it stands](#where-it-stands)). Some websites don't work yet, and it
 > can crash. When that happens, Zendia can fill in a report for you, which you read before you post it.
+
+## All that glass, light on memory
+
+<table>
+<tr>
+<td align="center" width="33%"><h3>129.5 MB</h3><b>Zendia</b></td>
+<td align="center" width="33%"><h3>1,012 MB</h3>Dia</td>
+<td align="center" width="33%"><h3>1,201 MB</h3>Zen</td>
+</tr>
+<tr>
+<td colspan="3"><img src="../Zendia/Documentation/Images/memory-youtube.webp" alt="YouTube open in Zendia on Windows, with Task Manager in front of it: zendia, 21 processes, 129.5 MB of memory and 0.2% of the processor"></td>
+</tr>
+</table>
+
+<sub>From Windows Task Manager. Zendia with YouTube open, on 25 December 2026; Dia and Zen on 16 December, with other
+tabs open. Your numbers will vary.</sub>
 
 ## Get Zendia
 
@@ -88,20 +105,6 @@ Every space has its own colours: put up to three on the wheel, then set their st
 less glass, there are settings for transparency, contrast and motion.
 
 <img src="../Zendia/Documentation/Images/colours.webp" alt="The colour wheel of a space, with two colours on it, presets, textures and a strength slider">
-
-## Light when nothing is open
-
-With no page open, Zendia needs 3 to 4 times less memory than these browsers:
-
-<table>
-<tr><td><b>Zendia</b> 0.2.2</td><td><b>145 MB</b></td></tr>
-<tr><td>Chrome 156</td><td>475 MB</td></tr>
-<tr><td>Helium</td><td>515 MB</td></tr>
-<tr><td>Zen 1.23</td><td>585 MB</td></tr>
-</table>
-
-<sub>All on one Linux laptop in December 2026, each with a new profile, counting every process. Graphics memory isn't
-included. With many tabs open the difference is gone: see [where it stands](#where-it-stands).</sub>
 
 ## Profiles, each a browser of its own
 
@@ -244,7 +247,7 @@ choose [which sites each extension may run on](../Zendia/Documentation/Extension
 ## Where it stands
 
 Zendia 0.2.2 is an early version. We opened these with it on 25 December 2026: Wikipedia, GitHub, Reddit, Google Maps,
-MDN, BBC, and the home pages of Discord and Figma. ChatGPT works in the web chat panel.
+MDN, BBC, and the home pages of YouTube, Discord and Figma. ChatGPT works in the web chat panel.
 
 What to expect for now:
 
