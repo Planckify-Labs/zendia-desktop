@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .brand import ICON_ICO, ICON_PNG, INSTALLER_BANNER, INSTALLER_DIALOG
 from .linux import LEGACY_HELPER_NAMES, PackagePaths
-from .portability import check_windows_package
+from .portability import check_windows_package, remove_build_paths
 from .windows_setup import LAUNCHER_PROGRAM, LIBRARY_LIST, SETUP_PROGRAM, add_vc_runtime, libraries_for, write_setup
 
 DEFAULT_UPDATE_FEED_URL = "https://github.com/Planckify-Labs/zendia-desktop/releases/latest/download/update-feed.json"
@@ -779,6 +779,8 @@ class WindowsPackager:
                 file=sys.stderr,
             )
         check_windows_package(bin_dir, arch=self.paths.arch)
+        build_folders = [self.paths.source_root, Path.home()]
+        remove_build_paths((path for path in stage_dir.rglob("*") if path.is_file()), build_folders)
         setup_program = bin_dir / SETUP_PROGRAM
         setup_libraries = libraries_for(setup_program, bin_dir) if setup_program.is_file() else []
         if setup_program.is_file():
@@ -877,15 +879,20 @@ class WindowsPackager:
             if sign_cert and msi_path.is_file():
                 _sign(msi_path, sign_cert, timestamp_url)
             if build_setup:
+                # NB: The launcher is the start of the setup, so it loses its build folders like the staged programs.
+                clean_launcher = output_dir / LAUNCHER_PROGRAM
+                shutil.copy2(launcher, clean_launcher)
+                remove_build_paths([clean_launcher], build_folders)
                 setup_path = write_setup(
                     msi_path.with_name(f"{msi_path.stem}-setup.exe"),
-                    launcher=launcher,
+                    launcher=clean_launcher,
                     program=setup_program,
                     libraries=setup_libraries,
                     package=msi_path,
                     version=self.paths.version,
                     installed_bytes=_stage_size(stage_dir),
                 )
+                clean_launcher.unlink()
                 if sign_cert:
                     _sign(setup_path, sign_cert, timestamp_url)
                 setup_sha = _write_sha256(setup_path)

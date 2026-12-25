@@ -167,7 +167,7 @@ kill $GP; kill $XP
 
 Kill only the PIDs you started. Never `pkill -f` a pattern that appears in your own command line (it kills your shell).
 There is no xdotool and no window manager. Input goes through XTEST with python-xlib; a venv with it may exist at
-`~/.cache/eas-build-tmp/claude-1000/-home-cstralpt-cgx-translation-research-ladybird/f732de7b-8005-455d-835a-b86872c3be83/scratchpad/venv/bin/python`.
+`~/.cache/eas-build-tmp/claude-1000/<session>/scratchpad/venv/bin/python`.
 If it is gone, make one with `python -m venv` and `pip install python-xlib`. Set X input focus on the toplevel
 window yourself, since there is no window manager to do it. Keys are keysym names: `.` is `period`, `/` is `slash`,
 `:` is `colon` with Shift; a raw punctuation character gives keycode 0 and an X error.

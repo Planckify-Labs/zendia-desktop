@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: BSD-2-Clause
 
-"""Stops a package that would not start on every computer we support.
+"""Stops a package that would not start on every computer we support, or that names the folders it was built in.
 
 Zendia 0.1.0 worked on the computer that built it and on few others: its programs asked for a newer Linux, and its
 engine held instructions that only the newest processors have. Neither shows on the computer that builds, so this looks
@@ -222,3 +222,36 @@ def check_windows_package(bin_dir: Path, *, arch: str) -> None:
             _new_processor_problem(systems) if arch == "x86_64" else None,
         ]
     )
+
+
+def _folder_patterns(folder: Path) -> list[re.Pattern[bytes]]:
+    """Matches `folder` as programs hold it: in bytes or UTF-16, with either separator."""
+    parts = folder.parts[1:]
+    narrow = rb"".join(rb"[/\\]+" + re.escape(part.encode()) for part in parts)
+    wide = rb"".join(rb"(?:[/\\]\x00)+" + re.escape(part.encode("utf-16-le")) for part in parts)
+    return [re.compile(narrow), re.compile(wide)]
+
+
+def remove_build_paths(files: Iterable[Path], folders: Iterable[Path]) -> None:
+    """Blanks out `folders`, which name this computer and its user, wherever a file holds them.
+
+    Compilers put the path of a source file into the programs they build, for panic and crash messages: ours, the
+    engine's and every library's. Those paths mean nothing on another computer, so the names become underscores, and
+    each file keeps its size. Raises `NotPortable` if one can still be found.
+    """
+    # NB: The longest first, as the source folder is usually inside the home folder.
+    folders = sorted(folders, key=lambda folder: len(folder.parts), reverse=True)
+    # NB: A folder as short as `/root` would also match web addresses and the like, and it names nobody.
+    patterns = [pattern for folder in folders if len(folder.parts) > 2 for pattern in _folder_patterns(folder)]
+    left: list[str] = []
+    for path in files:
+        before = path.read_bytes()
+        after = before
+        for pattern in patterns:
+            after = pattern.sub(lambda found: re.sub(rb"[^/\\\x00]", b"_", found[0]), after)
+        if after != before:
+            path.write_bytes(after)
+        if any(pattern.search(path.read_bytes()) for pattern in patterns):
+            left.append(path.name)
+    if left:
+        raise NotPortable(f"{_names(left)} still name folders of the computer that built them.")

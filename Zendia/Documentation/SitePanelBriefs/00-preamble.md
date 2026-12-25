@@ -3,7 +3,7 @@
 Paste this first, then the brief.
 
 You are working on Zendia, a Ladybird fork with a Rust/Freya UI, in
-`/home/cstralpt/cgx-translation-research/ladybird` (or the git worktree you were started in; then use the same paths
+`<repository>` (or the git worktree you were started in; then use the same paths
 inside it). You are finishing one part of the site panel port: the popover that opens from the sliders button at the
 end of the address bar.
 
@@ -27,7 +27,7 @@ layout; read them off the fork.
 ## The fork
 
 Everything about the old fork is inside the repo, in the git-excluded `.sppanel/ref/` at the root of the main checkout
-(`/home/cstralpt/cgx-translation-research/ladybird/.sppanel/ref/`; a worktree run uses that absolute path):
+(`<repository>/.sppanel/ref/`; a worktree run uses that absolute path):
 
 - `fork/`: the old Zendia build itself (release 0.2.0b). Its Firefox UI sources are in `fork/browser/omni.ja` and
   `fork/omni.ja` (zips; unzip them into your own scratch folder and read `chrome/browser/content/browser/`,
@@ -38,7 +38,7 @@ Everything about the old fork is inside the repo, in the git-excluded `.sppanel/
   Read `tools/README.md`. Use it whenever a shot or the source does not settle a question, and for the side-by-side
   check. Use your own `FORK_DISPLAY`, `FORK_MARIONETTE_PORT` and control port if another run might use the defaults.
 
-The Zen and Zendia sources of the fork are in `/home/cstralpt/zendia/src/`. The site panel is
+The Zen and Zendia sources of the fork are in `<old fork>/src/`. The site panel is
 `src/zen/urlbar/ZenSiteDataPanel.sys.mjs`; the parity doc's "Evidence" table lists every other file.
 
 ## Rules for this work

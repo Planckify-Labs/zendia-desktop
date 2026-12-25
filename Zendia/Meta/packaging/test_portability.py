@@ -17,7 +17,12 @@ from unittest import mock
 
 from . import portability
 from .linux import SYSTEM_LIB_PREFIXES, _discover_ldd_libs
-from .portability import NotPortable, check_linux_package, check_windows_package, is_too_new, linux_needs
+from .portability import NotPortable
+from .portability import check_linux_package
+from .portability import check_windows_package
+from .portability import is_too_new
+from .portability import linux_needs
+from .portability import remove_build_paths
 
 _SUM = "float sum(const float* a, int n) { float s = 0; for (int i = 0; i < n; i++) s += a[i] * 1.5f; return s; }\n"
 
@@ -117,6 +122,25 @@ class PortabilityTests(unittest.TestCase):
         (folder / "new.dll").write_bytes(_windows_program(10, 1))
         with self.assertRaisesRegex(NotPortable, r"new\.dll \(10\.1\) need a newer Windows than 10"):
             check_windows_package(folder, arch="aarch64")
+
+    def test_removes_the_folders_it_was_built_in(self) -> None:
+        home = Path("/home/somebody")
+        source = home / "work" / "zendia"
+        program = self.root / "zendia.exe"
+        built = [
+            b"MZ\0/home/somebody/.cargo/registry/lib.rs\0",
+            b"/home/somebody/work/zendia\\AK\\Format.cpp\0",
+            "\\home\\somebody\\vcpkg".encode("utf-16-le"),
+        ]
+        program.write_bytes(b"".join(built))
+        remove_build_paths([program], [home, source])
+        after = program.read_bytes()
+        self.assertEqual(len(after), len(b"".join(built)))
+        self.assertNotIn(b"somebody", after)
+        self.assertNotIn("somebody".encode("utf-16-le"), after)
+        self.assertNotIn(b"work", after)
+        self.assertIn(b"/.cargo/registry/lib.rs\0", after)
+        self.assertIn(b"\\AK\\Format.cpp\0", after)
 
 
 if __name__ == "__main__":

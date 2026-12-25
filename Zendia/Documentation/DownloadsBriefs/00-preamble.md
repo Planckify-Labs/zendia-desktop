@@ -3,7 +3,7 @@
 Paste this first, then the phase brief.
 
 You are working on Zendia, a Ladybird fork with a Rust/Freya UI, in
-`/home/cstralpt/cgx-translation-research/ladybird` (or the git worktree you were started in; then use the same paths
+`<repository>` (or the git worktree you were started in; then use the same paths
 inside it). You are building one phase of the download manager port.
 
 ## Read first, fully
@@ -19,9 +19,9 @@ inside it). You are building one phase of the download manager port.
 
 ## References
 
-- MDM's user documentation is in `/home/cstralpt/cgx-translation-research/ladybird/.dlport/ref/mdm/` (`docs/*.md`,
+- MDM's user documentation is in `<repository>/.dlport/ref/mdm/` (`docs/*.md`,
   `docs/ARCHITECTURE.md`, `README.md`, `ROADMAP.md`, `CHANGELOG.md`): what MDM does and how it is designed.
-- yt-dlp's full tree is in `/home/cstralpt/cgx-translation-research/ladybird/.dlport/ref/yt-dlp/`.
+- yt-dlp's full tree is in `<repository>/.dlport/ref/yt-dlp/`.
 
 ## Rules for this work
 
