@@ -586,11 +586,20 @@ impl StubBackend {
 
     /// Rebuilds the active vim [`zendia_keymap::Profile`] from current `vim_leader` and `user_keymap_json` (`CFG-04`, `CFG-05`).
     pub fn refresh_active_vim_profile(&self) {
-        let (leader, user_json) = {
+        let (vim_enabled, leader, user_json) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            (state.model.settings.vim_leader.clone(), state.user_keymap_json.clone())
+            (
+                state.model.vim_mode_enabled,
+                state.model.settings.vim_leader.clone(),
+                state.user_keymap_json.clone(),
+            )
         };
-        let _ = crate::input_state::rebuild_active_vim_profile(Some(&leader), user_json.as_deref());
+        if vim_enabled {
+            let _ = crate::input_state::rebuild_active_vim_profile(Some(&leader), user_json.as_deref());
+        } else {
+            // Defer parsing 63 KB `vim.toml` until Vim mode is actually enabled or queried.
+            crate::input_state::configure_active_vim_profile_lazy(Some(&leader), user_json.as_deref());
+        }
     }
 
     /// Applies persisted vim/statusline/leader/timeoutlen/dictation settings on startup (`CFG-01`, `CFG-02`, `CFG-05`, `AGK-03`).

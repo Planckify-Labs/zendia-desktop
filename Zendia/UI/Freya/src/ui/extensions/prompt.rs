@@ -32,7 +32,10 @@ impl Component for ExtensionPromptOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let pending = core.model().read().pending_extension_prompt.clone();
+        let pending = core
+            .read_slices(crate::ui::core_view::SliceMask::OVERLAYS)
+            .pending_extension_prompt
+            .clone();
         let is_open = pending.is_some();
         // The answered prompt stays drawn while it fades out.
         let shown = use_last_some(&pending);

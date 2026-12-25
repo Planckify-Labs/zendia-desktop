@@ -144,36 +144,46 @@ impl Component for DownloadDetailsLayer {
         let details_state = try_use_download_details_state();
         let mut measured_height = use_state(|| 500.0f32);
         let mut now_tick = use_state(current_unix_seconds);
+        let mut tick_gen = use_state(|| 0u64);
         let mut opened_at = use_state(|| (0u64, None::<AnchorRect>));
-
-        // Live 1-second clock while open so `WaitingToRetry` countdowns tick smoothly in real time.
-        use_hook({
-            move || {
-                spawn_in_window(async move {
-                    loop {
-                        timer(Duration::from_secs(1)).await;
-                        if let Some(ds) = details_state
-                            && ds.is_open()
-                        {
-                            now_tick.set(current_unix_seconds());
-                        }
-                    }
-                });
-            }
-        });
 
         let open_id = details_state.and_then(|s| *s.open_id.read());
         let open_seq = details_state.map(|s| *s.open_seq.read()).unwrap_or(0);
-        let current_download =
-            open_id.and_then(|id| core.model().read().downloads.iter().find(|d| d.id == id).cloned());
-        use_takes_keys(current_download.is_some());
+        let current_download = open_id.and_then(|id| {
+            core.read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+                .downloads
+                .iter()
+                .find(|d| d.id == id)
+                .cloned()
+        });
+        let is_open = current_download.is_some();
+        use_takes_keys(is_open);
+
+        // Run the 1-second countdown clock ONLY while the popover is actually open (0 idle wakeups while closed).
+        use_side_effect_with_deps(&is_open, move |&open| {
+            let next_gen = tick_gen.peek().wrapping_add(1);
+            tick_gen.set(next_gen);
+            if !open {
+                return;
+            }
+            now_tick.set(current_unix_seconds());
+            spawn(async move {
+                loop {
+                    timer(Duration::from_secs(1)).await;
+                    if *tick_gen.peek() != next_gen || !details_state.is_some_and(|ds| ds.is_open()) {
+                        break;
+                    }
+                    now_tick.set(current_unix_seconds());
+                }
+            });
+        });
+
         let cached_download = use_last_some(&current_download);
 
         let Some(download) = cached_download else {
             return rect().into_element();
         };
 
-        let is_open = current_download.is_some();
         // It stays where it opened: what is done in it can move its row to the top of the list.
         let row_now = details_state.and_then(|s| s.row_anchors.read().get(&download.id).copied());
         if opened_at.peek().0 != open_seq || opened_at.peek().1.is_none() {

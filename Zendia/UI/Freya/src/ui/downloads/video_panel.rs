@@ -60,7 +60,10 @@ pub struct VideoPanelLayer;
 impl Component for VideoPanelLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let panel = core.model().read().video_panel.clone();
+        let panel = core
+            .read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+            .video_panel
+            .clone();
         let is_open = panel.is_some();
         use_takes_keys(is_open);
         let shown = use_last_some(&panel);
@@ -108,6 +111,7 @@ impl Component for VideoPanelLayer {
                 VideoPhase::Ready => 4,
             };
         PopupPresence::centered(is_open)
+            .animate_on_mount(true)
             .open_seq(request)
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .backdrop_color(Color::from_argb(90, 0, 0, 0))
@@ -502,13 +506,18 @@ impl Component for Waiting {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let progress =
-            self.helper.as_ref().and_then(
-                |helper| match core.model().read().helpers.installing.get(helper).copied() {
-                    Some((done, Some(total))) if total > 0 => Some(done * 100 / total),
-                    _ => None,
-                },
-            );
+        let progress = self.helper.as_ref().and_then(|helper| {
+            match core
+                .read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+                .helpers
+                .installing
+                .get(helper)
+                .copied()
+            {
+                Some((done, Some(total))) if total > 0 => Some(done * 100 / total),
+                _ => None,
+            }
+        });
         let picture = rect()
             .width(Size::px(PICTURE_WIDTH))
             .height(Size::px(PICTURE_HEIGHT))
@@ -569,7 +578,12 @@ impl Component for Failure {
         let missing = message.contains("not installed")
             || message.contains("install gallery-dl")
             || message.contains("could not be installed");
-        let installing = core.model().read().helpers.installing.get(helper).copied();
+        let installing = core
+            .read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+            .helpers
+            .installing
+            .get(helper)
+            .copied();
 
         let typed_now = self.drafts.url.read().trim().to_string();
         let url_changed = !typed_now.is_empty() && typed_now != p.url;

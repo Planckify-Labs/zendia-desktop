@@ -12890,12 +12890,15 @@
   let lightMediaObserverAttached = false;
   let allMediaCache = null;
   let allMediaCacheAt = 0;
+  let mediaCacheEpoch = 0;
+  const mediaItemUrlCache = new WeakMap();
   const ALL_MEDIA_CACHE_TTL_MS = 2000;
 
   function invalidateMediaCaches() {
     lightMediaCache = null;
     allMediaCache = null;
     allMediaCacheAt = 0;
+    mediaCacheEpoch++;
   }
 
   function getLightMediaElements() {
@@ -12964,6 +12967,9 @@
 
   function mediaNormalizeItemUrl(raw) {
     if (!raw) return "";
+    const first = raw.charCodeAt(0);
+    // Fast-skip `#...`, `javascript:`, `mailto:`, `data:`, `blob:` before invoking the URL parser.
+    if (first === 35 || /^(?:javascript|mailto|data|blob|tel):/i.test(raw)) return "";
     let u;
     try {
       u = new URL(raw, document.baseURI);
@@ -13046,65 +13052,81 @@
     } catch (_) {}
 
     const origin = location.origin;
+    const stripHost = h => h.replace(/^(www|m|mobile)\./i, "").toLowerCase();
+    const pageHost = stripHost(location.hostname);
+    const pageIsX = pageHost === "x.com" || pageHost === "twitter.com";
     const isSameSite = href => {
+      if (href.startsWith(origin)) {
+        const next = href.charCodeAt(origin.length);
+        if (next === 47 || next === 63 || Number.isNaN(next)) return true;
+      }
       try {
         const u = new URL(href);
         if (u.origin === origin) return true;
         // Allow twitter.com <-> x.com and m./www. variants of the same site.
-        const strip = h => h.replace(/^(www|m|mobile)\./i, "").toLowerCase();
-        const a = strip(u.hostname);
-        const b = strip(location.hostname);
-        return a === b || ((a === "x.com" || a === "twitter.com") && (b === "x.com" || b === "twitter.com"));
+        const a = stripHost(u.hostname);
+        return a === pageHost || (pageIsX && (a === "x.com" || a === "twitter.com"));
       } catch (_) {
         return false;
       }
     };
 
-    let anchors = [];
+    let anchors = null;
     try {
-      anchors = Array.from(container.querySelectorAll("a[href]"));
+      anchors = container.querySelectorAll("a[href]");
     } catch (_) {
       return "";
     }
+    if (!anchors || !anchors.length) return "";
 
-    // 1. A timestamp or bookmark link inside the post (X, Mastodon, Bluesky, Threads, Instagram, etc.).
+    // Single pass over anchors: prefer a timestamp/bookmark permalink immediately; remember the first
+    // non-timestamp same-site permalink and fallback timestamp URL without walking the DOM twice.
+    let firstPermalink = "";
     let fallbackTimeUrl = "";
-    for (const a of anchors) {
-      if (mediaLinkInForeignSubcard(a, container, el)) continue;
+    for (let i = 0; i < anchors.length; i++) {
+      const a = anchors[i];
+      const rawHref = a.getAttribute("href");
+      if (!rawHref) continue;
+      const href = mediaNormalizeItemUrl(rawHref);
+      if (!href || !isSameSite(href)) continue;
+      const matchesPermalink = MEDIA_PERMALINK_RE.test(href);
       const isTimeOrBookmark = !!(
         a.querySelector("time") ||
         /\bbookmark\b/i.test(a.getAttribute("rel") || "") ||
         a.getAttribute("itemprop") === "url"
       );
-      if (!isTimeOrBookmark) continue;
-      const href = mediaNormalizeItemUrl(a.getAttribute("href"));
-      if (!href || !isSameSite(href)) continue;
-      if (MEDIA_PERMALINK_RE.test(href)) return href;
-      if (!fallbackTimeUrl) fallbackTimeUrl = href;
-    }
-
-    // 2. Same-site links matching known post/video permalink patterns (e.g. X `/status/<id>`, YouTube `/watch?v=`,
-    //    Reddit `/comments/`, Bluesky `/post/`, TikTok `/video/`, Instagram `/reel/`).
-    for (const a of anchors) {
+      if (!matchesPermalink && !isTimeOrBookmark) continue;
       if (mediaLinkInForeignSubcard(a, container, el)) continue;
-      const href = mediaNormalizeItemUrl(a.getAttribute("href"));
-      if (!href || !isSameSite(href)) continue;
-      if (MEDIA_PERMALINK_RE.test(href)) return href;
+      if (isTimeOrBookmark) {
+        if (matchesPermalink) return href;
+        if (!fallbackTimeUrl) fallbackTimeUrl = href;
+      } else if (!firstPermalink) {
+        firstPermalink = href;
+      }
     }
 
-    return fallbackTimeUrl;
+    return firstPermalink || fallbackTimeUrl;
   }
 
   // The post or card permalink enclosing `el` on feed pages (X Home/Profile/Search, replies, quoted posts, Reddit,
   // Bluesky, YouTube feeds, etc.). Empty on standalone watch pages so the tab's own address is used.
   function mediaItemUrl(el) {
     if (!el) return "";
+    const pageHref = location.href;
+    const cached = mediaItemUrlCache.get(el);
+    if (cached && cached.epoch === mediaCacheEpoch && cached.href === pageHref) {
+      return cached.url;
+    }
+    let resolved = "";
     // Direct link wrapping the video preview itself (e.g. YouTube home hover previews or linked video cards).
     let cur = el;
     for (let depth = 0; cur && depth < 40; depth++) {
       if (cur.localName === "a" && cur.getAttribute("href")) {
         const href = mediaNormalizeItemUrl(cur.getAttribute("href"));
-        if (href && MEDIA_PERMALINK_RE.test(href)) return href;
+        if (href && MEDIA_PERMALINK_RE.test(href)) {
+          resolved = href;
+          break;
+        }
       }
       // Quoted card wrapper inside a post (e.g. X's quoted tweet `[role="link"]`): check innermost card first.
       try {
@@ -13114,17 +13136,23 @@
           cur.matches('[role="link"], [data-testid="card.wrapper"], [data-testid="quoteTweet"]')
         ) {
           const found = mediaPermalinkIn(cur, el);
-          if (found) return found;
+          if (found) {
+            resolved = found;
+            break;
+          }
         }
       } catch (_) {}
       // Semantic post / feed-item container: resolve within it and stop climbing past the post boundary.
       try {
         if (cur !== el && cur.matches && cur.matches(MEDIA_ITEM_CONTAINER_SELECTOR)) {
           const found = mediaPermalinkIn(cur, el);
-          if (found) return found;
+          if (found) {
+            resolved = found;
+            break;
+          }
           // Keep climbing only if this is a nested wrapper inside a parent article/post without its own link.
           if (cur.matches('article, [role="article"], shreddit-post, [data-testid="tweet"]')) {
-            return "";
+            break;
           }
         }
       } catch (_) {}
@@ -13139,19 +13167,58 @@
         break;
       }
     }
-    return "";
+    mediaItemUrlCache.set(el, { epoch: mediaCacheEpoch, href: pageHref, url: resolved });
+    return resolved;
+  }
+
+  let streamResourceCursor = 0;
+  let streamResourceUrls = [];
+  let streamResourceSet = new Set();
+
+  function refreshStreamResourceCache() {
+    let entries;
+    try {
+      entries = performance.getEntriesByType("resource");
+    } catch (_) {
+      return streamResourceUrls;
+    }
+    if (!entries || !entries.length) {
+      streamResourceCursor = 0;
+      streamResourceUrls = [];
+      streamResourceSet.clear();
+      return streamResourceUrls;
+    }
+    if (entries.length < streamResourceCursor) {
+      streamResourceCursor = 0;
+      streamResourceUrls = [];
+      streamResourceSet.clear();
+    }
+    for (let i = streamResourceCursor; i < entries.length; i++) {
+      const name = String((entries[i] && entries[i].name) || "");
+      if (!/^https?:/i.test(name)) continue;
+      if (!/\.(m3u8|mpd)(\?|#|$)/i.test(name)) continue;
+      const clean = name.split("#")[0];
+      if (streamResourceSet.has(clean)) {
+        const idx = streamResourceUrls.indexOf(clean);
+        if (idx >= 0) streamResourceUrls.splice(idx, 1);
+      } else {
+        streamResourceSet.add(clean);
+      }
+      streamResourceUrls.push(clean);
+      if (streamResourceUrls.length > 64) {
+        const evicted = streamResourceUrls.shift();
+        if (evicted) streamResourceSet.delete(evicted);
+      }
+    }
+    streamResourceCursor = entries.length;
+    return streamResourceUrls;
   }
 
   // HLS/DASH playlist URLs the page's players have fetched (newest first, poster-matched IDs first), as a fallback
   // when yt-dlp has no extractor for the page URL itself.
   function mediaStreamUrls(el) {
-    let entries;
-    try {
-      entries = performance.getEntriesByType("resource");
-    } catch (_) {
-      return [];
-    }
-    if (!entries || !entries.length) return [];
+    const streams = refreshStreamResourceCache();
+    if (!streams.length) return [];
 
     const ids = new Set();
     const collectIds = url => {
@@ -13169,15 +13236,9 @@
       }
     } catch (_) {}
 
-    const seen = new Set();
     const candidates = [];
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const name = String((entries[i] && entries[i].name) || "");
-      if (!/^https?:/i.test(name)) continue;
-      if (!/\.(m3u8|mpd)(\?|#|$)/i.test(name)) continue;
-      const clean = name.split("#")[0];
-      if (seen.has(clean)) continue;
-      seen.add(clean);
+    for (let i = streams.length - 1; i >= 0; i--) {
+      const clean = streams[i];
       let score = 0;
       for (const id of ids) {
         if (clean.includes(id)) {
@@ -13908,8 +13969,8 @@
 
   function mediaCheck() {
     mediaFrame = 0;
-    if (!mediaPointer || document.fullscreenElement) {
-      if (document.fullscreenElement) mediaLeave();
+    if (!mediaPointer || document.fullscreenElement || document.pointerLockElement) {
+      if (document.fullscreenElement || document.pointerLockElement) mediaLeave();
       return;
     }
     const found = mediaUnder(mediaPointer.x, mediaPointer.y);
@@ -15446,6 +15507,7 @@
       }
     };
     const onMove = event => {
+      if (document.pointerLockElement || document.fullscreenElement) return;
       mediaPointer = { x: event.clientX, y: event.clientY };
       if (!mediaFrame) {
         mediaFrame = setTimeout(() => scheduleMediaFrame(mediaCheck), 80);
@@ -15481,6 +15543,7 @@
       }, 700);
     });
     document.addEventListener("fullscreenchange", () => document.fullscreenElement && mediaLeave());
+    document.addEventListener("pointerlockchange", () => document.pointerLockElement && mediaLeave());
     window.addEventListener("pagehide", mediaLeave);
   }
 })();

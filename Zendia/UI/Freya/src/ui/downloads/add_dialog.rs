@@ -140,7 +140,10 @@ pub struct AddDownloadLayer;
 impl Component for AddDownloadLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let current = core.model().read().download_add.clone();
+        let current = core
+            .read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+            .download_add
+            .clone();
         let is_open = current.is_some();
         let opening = use_openings(is_open);
         let shown = use_last_some(&current);

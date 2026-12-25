@@ -573,6 +573,8 @@ impl Client {
                 DecoderErrorCategory::Memory,
                 "Unable to hand the audio data to the media server",
             )));
+        } else {
+            self.update_idle_timer();
         }
     }
 
@@ -599,7 +601,6 @@ impl Client {
         self.pending_audio_data_decodes
             .borrow_mut()
             .insert(request_id, callback);
-        self.update_idle_timer();
         self.post(media_server::messages::DecodeAudioData {
             request_id,
             data: shared_data,
@@ -618,6 +619,12 @@ impl Client {
                 self.try_send_audio_data_decode(&queued.data, queued.output_sample_rate, queued.callback)
             {
                 failed_callbacks.push(failed_callback);
+            }
+        }
+        {
+            let mut queued = self.queued_audio_data_decodes.borrow_mut();
+            if queued.is_empty() && queued.capacity() > MAX_IN_FLIGHT_AUDIO_DATA_DECODES {
+                queued.shrink_to_fit();
             }
         }
         for callback in failed_callbacks {

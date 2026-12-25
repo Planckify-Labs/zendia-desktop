@@ -222,7 +222,7 @@ impl Component for GradientGeneratorOverlay {
         let (appearance, resolved_space_id) = if for_draft {
             (editing.draft_appearance.read().clone(), None)
         } else {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::SPACES);
             let sid = target_space_id
                 .or(model.active_space)
                 .or_else(|| model.spaces.first().map(|s| s.id));

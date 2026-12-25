@@ -23,7 +23,12 @@ pub struct ClickNLoadLayer;
 impl Component for ClickNLoadLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let offer = core.model().read().grabber.offers.first().cloned();
+        let offer = core
+            .read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+            .grabber
+            .offers
+            .first()
+            .cloned();
         let is_open = offer.is_some();
         let opening = use_openings(is_open);
         let shown = use_last_some(&offer);

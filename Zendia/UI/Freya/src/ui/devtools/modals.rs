@@ -592,7 +592,9 @@ impl Component for CrashReportsCard {
         let reports = if let Some(list) = &self.reports_override {
             list.clone()
         } else {
-            core.model().read().pending_crash_reports.clone()
+            core.read_slices(crate::ui::core_view::SliceMask::DEVTOOLS)
+                .pending_crash_reports
+                .clone()
         };
 
         let cur_idx = (*selected_idx.read()).min(reports.len().saturating_sub(1));
@@ -779,7 +781,10 @@ impl Component for WebCompatReportCard {
         let draft = if let Some(d) = &self.draft_override {
             d.clone()
         } else {
-            core.model().read().webcompat_draft.clone().unwrap_or_default()
+            core.read_slices(crate::ui::core_view::SliceMask::DEVTOOLS)
+                .webcompat_draft
+                .clone()
+                .unwrap_or_default()
         };
 
         let mut synced_url = use_state(|| draft.url.clone());
@@ -1061,7 +1066,7 @@ fn shortcut_category(command: &str) -> &'static str {
 impl Component for ShortcutsCard {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let key_table = use_hook(KeyTable::standard);
+        let key_table = KeyTable::standard_shared();
         let divider = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb(28, 255, 255, 255),
             ResolvedScheme::Light => Color::from_argb(22, 0, 0, 0),
@@ -1201,21 +1206,41 @@ impl Component for DevToolsModalLayer {
         let crash_open = *modals.crash_reports_open.read();
         let webcompat_open = *modals.webcompat_open.read();
         let shortcuts_open = *modals.shortcuts_open.read();
+        let mut ever_crash = use_state(|| crash_open);
+        let mut ever_webcompat = use_state(|| webcompat_open);
+        let mut ever_shortcuts = use_state(|| shortcuts_open);
+        if crash_open && !*ever_crash.peek() {
+            ever_crash.set(true);
+        }
+        if webcompat_open && !*ever_webcompat.peek() {
+            ever_webcompat.set(true);
+        }
+        if shortcuts_open && !*ever_shortcuts.peek() {
+            ever_shortcuts.set(true);
+        }
+        let show_crash = crash_open || *ever_crash.peek();
+        let show_webcompat = webcompat_open || *ever_webcompat.peek();
+        let show_shortcuts = shortcuts_open || *ever_shortcuts.peek();
+        if !show_crash && !show_webcompat && !show_shortcuts {
+            return rect().into_element();
+        }
 
         let scrim = Color::from_argb(110, 0, 0, 0);
         let close_wc_core = core.clone();
         let close_wc_esc_core = core.clone();
 
         rect()
-            .child(
+            .maybe_child(show_crash.then(|| {
                 PopupPresence::centered(crash_open)
+                    .animate_on_mount(true)
                     .backdrop_color(scrim)
                     .on_backdrop_mouse_down(move |_| modals.close_crash_reports())
                     .on_escape(move |_| modals.close_crash_reports())
-                    .child(CrashReportsCard::new().on_close(move |_| modals.close_crash_reports())),
-            )
-            .child(
+                    .child(CrashReportsCard::new().on_close(move |_| modals.close_crash_reports()))
+            }))
+            .maybe_child(show_webcompat.then(|| {
                 PopupPresence::centered(webcompat_open)
+                    .animate_on_mount(true)
                     .backdrop_color(scrim)
                     .on_backdrop_mouse_down(move |_| {
                         modals.close_webcompat();
@@ -1225,15 +1250,16 @@ impl Component for DevToolsModalLayer {
                         modals.close_webcompat();
                         close_wc_esc_core.invoke_or_log(Command::PageReportIssueClose);
                     })
-                    .child(WebCompatReportCard::new().on_close(move |_| modals.close_webcompat())),
-            )
-            .child(
+                    .child(WebCompatReportCard::new().on_close(move |_| modals.close_webcompat()))
+            }))
+            .maybe_child(show_shortcuts.then(|| {
                 PopupPresence::centered(shortcuts_open)
+                    .animate_on_mount(true)
                     .backdrop_color(scrim)
                     .on_backdrop_mouse_down(move |_| modals.close_shortcuts())
                     .on_escape(move |_| modals.close_shortcuts())
-                    .child(ShortcutsCard::new().on_close(move |_| modals.close_shortcuts())),
-            )
+                    .child(ShortcutsCard::new().on_close(move |_| modals.close_shortcuts()))
+            }))
             .into_element()
     }
 }

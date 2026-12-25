@@ -58,6 +58,7 @@ pub struct AppWindow {
     pub(crate) pointer_locked: bool,
     pub(crate) pointer_lock_uses_locked_grab: bool,
     pub(crate) pointer_lock_saw_raw_motion: bool,
+    pub(crate) pending_locked_motion: (f64, f64),
     pub(crate) pressed_keys: Vec<(Key, Code)>,
 
     pub(crate) events_receiver: futures_channel::mpsc::UnboundedReceiver<EventsChunk>,
@@ -480,6 +481,7 @@ impl AppWindow {
             pointer_locked: false,
             pointer_lock_uses_locked_grab: false,
             pointer_lock_saw_raw_motion: false,
+            pending_locked_motion: (0.0, 0.0),
             pressed_keys: Vec::new(),
 
             events_receiver,
@@ -589,6 +591,7 @@ impl AppWindow {
 
         self.pointer_locked = locked;
         self.pointer_lock_saw_raw_motion = false;
+        self.pending_locked_motion = (0.0, 0.0);
         if locked {
             self.cursor_visible = false;
             self.window.set_cursor_visible(false);

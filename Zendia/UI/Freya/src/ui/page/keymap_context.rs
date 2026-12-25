@@ -15,12 +15,13 @@ use crate::input;
 use crate::ui::core_view::CoreView;
 use crate::ui::page::surface_store::PageSurfaceContext;
 use freya::prelude::*;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use zendia_browser_core::commands::Command;
-use zendia_browser_core::input_state::{active_vim_profile, mode_code};
+use zendia_browser_core::input_state::{active_vim_mode_tables, mode_code};
 use zendia_browser_core::model::{BrowserModel, InputMode, TabId};
 use zendia_browser_core::vim_keys::{VimCommand, commands_for_key};
 use zendia_keymap::{CommandInvocation, KeyEngine, KeyMatch, KeyResolver, KeyStroke, KeyTable, ModeTables, Resolution};
@@ -76,13 +77,16 @@ struct VimEngines {
 }
 
 impl VimEngines {
-    fn new() -> Self {
-        let profile = active_vim_profile();
-        let tables = Arc::new(ModeTables::from_profile(&profile));
+    fn new(timeoutlen: std::time::Duration) -> Self {
+        let tables = active_vim_mode_tables();
         // NB: which-key is always on, so a prefix that is no mapping itself waits for the next key with no timeout.
         Self {
-            fallback_page: KeyEngine::new(Arc::clone(&tables)).with_wait_for_prefix(true),
-            chrome: KeyEngine::for_chrome(Arc::clone(&tables)).with_wait_for_prefix(true),
+            fallback_page: KeyEngine::new(Arc::clone(&tables))
+                .with_wait_for_prefix(true)
+                .with_timeoutlen(timeoutlen),
+            chrome: KeyEngine::for_chrome(Arc::clone(&tables))
+                .with_wait_for_prefix(true)
+                .with_timeoutlen(timeoutlen),
             tables,
             pages: HashMap::new(),
             scheduled: HashMap::new(),
@@ -138,11 +142,20 @@ impl EngineOutcome {
 }
 
 struct KeymapInner {
-    table: KeyTable,
+    table: Cow<'static, KeyTable>,
     resolver: KeyResolver,
     consumed_key_codes: HashSet<Code>,
-    vim: VimEngines,
+    /// Lazily initialized on first Vim-mode interaction so non-Vim startup and `Ctrl+N` never compile `vim.toml`.
+    vim: Option<VimEngines>,
+    vim_timeoutlen: std::time::Duration,
     held_keys: VecDeque<KeyboardEventData>,
+}
+
+impl KeymapInner {
+    fn ensure_vim(&mut self) -> &mut VimEngines {
+        let timeoutlen = self.vim_timeoutlen;
+        self.vim.get_or_insert_with(|| VimEngines::new(timeoutlen))
+    }
 }
 
 /// Shared keymap state installed in Freya context so both global key handlers and [`PageSurface`]s share one table
@@ -160,25 +173,30 @@ impl PartialEq for KeymapController {
 
 impl KeymapController {
     pub fn new(table: KeyTable) -> Self {
+        Self::from_cow(Cow::Owned(table))
+    }
+
+    fn from_cow(table: Cow<'static, KeyTable>) -> Self {
         Self {
             inner: Rc::new(RefCell::new(KeymapInner {
                 table,
                 resolver: KeyResolver::new(),
                 consumed_key_codes: HashSet::new(),
-                vim: VimEngines::new(),
+                vim: None,
+                vim_timeoutlen: std::time::Duration::from_millis(1000),
                 held_keys: VecDeque::new(),
             })),
         }
     }
 
     pub fn standard() -> Self {
-        Self::new(KeyTable::standard())
+        Self::from_cow(Cow::Borrowed(KeyTable::standard_shared()))
     }
 
     /// Rebuilds the standard key table with the user's shortcut overrides (Settings → Keyboard Shortcuts).
     pub fn reload_standard(&self, overrides: &zendia_browser_core::shortcuts::ShortcutOverrides) {
         let mut inner = self.inner.borrow_mut();
-        inner.table = zendia_browser_core::shortcuts::standard_key_table(overrides);
+        inner.table = zendia_browser_core::shortcuts::standard_key_table_shared(overrides);
         inner.resolver.reset();
     }
 
@@ -208,7 +226,7 @@ impl KeymapController {
         } else if model.vim_mode_enabled {
             let mode = model.input_mode;
             let slot = EngineSlot::for_model(mode, model.effective_keyed_tab());
-            let mut preview = inner.vim.engine(slot).clone();
+            let mut preview = inner.ensure_vim().engine(slot).clone();
             let _ = preview.set_mode(mode_code(mode));
             let pending_before = preview.pending();
             let was_idle = pending_before.tokens.is_empty() && pending_before.count.is_none();
@@ -236,7 +254,7 @@ impl KeymapController {
             } else if was_idle && mode == InputMode::Window && stroke.is_some() {
                 // `WIN-21`: an unused key in Window mode closes Window mode and re-runs in Normal mode.
                 let page_slot = EngineSlot::Page(model.effective_keyed_tab());
-                let mut normal_preview = inner.vim.engine(page_slot).clone();
+                let mut normal_preview = inner.ensure_vim().engine(page_slot).clone();
                 let _ = normal_preview.set_mode(mode_code(InputMode::Normal));
                 if normal_preview.feed(stroke, &mut |_, _| {}) {
                     true
@@ -374,8 +392,8 @@ impl KeymapController {
         };
         let resolution = {
             let mut inner = self.inner.borrow_mut();
-            let table = inner.table.clone();
-            inner.resolver.resolve(&table, stroke)
+            let KeymapInner { table, resolver, .. } = &mut *inner;
+            resolver.resolve(table, stroke)
         };
         if let Resolution::Matched(ref invocation) = resolution {
             dispatch_invocation(invocation, None, core);
@@ -386,55 +404,64 @@ impl KeymapController {
     /// Drops whatever the vim engines have half typed, as when vim mode is turned off.
     pub fn reset_vim(&self) {
         let mut inner = self.inner.borrow_mut();
-        for engine in inner.vim.pages.values_mut() {
-            engine.reset();
-            engine.take_state_changed();
+        if let Some(vim) = &mut inner.vim {
+            for engine in vim.pages.values_mut() {
+                engine.reset();
+                engine.take_state_changed();
+            }
+            vim.fallback_page.reset();
+            vim.chrome.reset();
+            vim.fallback_page.take_state_changed();
+            vim.chrome.take_state_changed();
+            vim.scheduled.clear();
         }
-        inner.vim.fallback_page.reset();
-        inner.vim.chrome.reset();
-        inner.vim.fallback_page.take_state_changed();
-        inner.vim.chrome.take_state_changed();
-        inner.vim.scheduled.clear();
         inner.held_keys.clear();
     }
 
-    /// Rebuilds the compiled mode tables from [`active_vim_profile`] and applies `timeoutlen_ms` across all engines
+    /// Rebuilds the compiled mode tables from [`active_vim_mode_tables`] and applies `timeoutlen_ms` across all engines
     /// (`CFG-02`, `CFG-04`, `CFG-05`).
     pub fn reload_vim_profile(&self, timeoutlen_ms: u64) {
-        let profile = active_vim_profile();
-        let tables = Arc::new(ModeTables::from_profile(&profile));
         let timeoutlen = std::time::Duration::from_millis(timeoutlen_ms.clamp(10, 10_000));
         let mut inner = self.inner.borrow_mut();
-        inner.vim.tables = Arc::clone(&tables);
-        inner.vim.fallback_page.set_tables(Arc::clone(&tables));
-        inner.vim.fallback_page.set_timeoutlen(timeoutlen);
-        inner.vim.fallback_page.take_state_changed();
-        inner.vim.chrome.set_tables(Arc::clone(&tables));
-        inner.vim.chrome.set_timeoutlen(timeoutlen);
-        inner.vim.chrome.take_state_changed();
-        for engine in inner.vim.pages.values_mut() {
+        inner.vim_timeoutlen = timeoutlen;
+        let Some(vim) = &mut inner.vim else {
+            return;
+        };
+        let tables = active_vim_mode_tables();
+        vim.tables = Arc::clone(&tables);
+        vim.fallback_page.set_tables(Arc::clone(&tables));
+        vim.fallback_page.set_timeoutlen(timeoutlen);
+        vim.fallback_page.take_state_changed();
+        vim.chrome.set_tables(Arc::clone(&tables));
+        vim.chrome.set_timeoutlen(timeoutlen);
+        vim.chrome.take_state_changed();
+        for engine in vim.pages.values_mut() {
             engine.set_tables(Arc::clone(&tables));
             engine.set_timeoutlen(timeoutlen);
             engine.take_state_changed();
         }
-        inner.vim.scheduled.clear();
+        vim.scheduled.clear();
     }
 
     /// Removes the per-page engine for a closed tab or auxiliary view.
     pub fn remove_page(&self, tab_id: TabId) {
         let mut inner = self.inner.borrow_mut();
-        inner.vim.pages.remove(&tab_id);
-        inner.vim.scheduled.remove(&EngineSlot::Page(Some(tab_id)));
+        if let Some(vim) = &mut inner.vim {
+            vim.pages.remove(&tab_id);
+            vim.scheduled.remove(&EngineSlot::Page(Some(tab_id)));
+        }
     }
 
     /// Resets pending keys on `tab_id`'s engine (e.g. when the page navigates to a new document, `MD-02`).
     pub fn reset_page(&self, tab_id: TabId) {
         let mut inner = self.inner.borrow_mut();
-        if let Some(engine) = inner.vim.pages.get_mut(&tab_id) {
-            engine.reset();
-            engine.take_state_changed();
+        if let Some(vim) = &mut inner.vim {
+            if let Some(engine) = vim.pages.get_mut(&tab_id) {
+                engine.reset();
+                engine.take_state_changed();
+            }
+            vim.scheduled.remove(&EngineSlot::Page(Some(tab_id)));
         }
-        inner.vim.scheduled.remove(&EngineSlot::Page(Some(tab_id)));
     }
 
     fn feed_vim(
@@ -449,7 +476,7 @@ impl KeymapController {
         let slot = EngineSlot::for_model(mode, page_id);
         let (vim_consumed, was_idle, outcome) = {
             let mut inner = self.inner.borrow_mut();
-            let engine = inner.vim.engine_in_mode(slot, mode);
+            let engine = inner.ensure_vim().engine_in_mode(slot, mode);
             let pending_before = engine.pending();
             let was_idle = pending_before.tokens.is_empty() && pending_before.count.is_none();
 
@@ -498,10 +525,13 @@ impl KeymapController {
     fn fire_timer(&self, slot: EngineSlot, generation: u64, core: &CoreView) {
         let outcome = {
             let mut inner = self.inner.borrow_mut();
-            if inner.vim.scheduled.get(&slot) == Some(&generation) {
-                inner.vim.scheduled.remove(&slot);
+            let Some(vim) = &mut inner.vim else {
+                return;
+            };
+            if vim.scheduled.get(&slot) == Some(&generation) {
+                vim.scheduled.remove(&slot);
             }
-            let engine = inner.vim.engine(slot);
+            let engine = vim.engine(slot);
             let mut matches = Vec::new();
             engine.fire_timer(generation, &mut |_, matched| matches.push(matched));
             EngineOutcome::collect(slot, engine, matches)
@@ -545,7 +575,7 @@ impl KeymapController {
         if let Some((generation, timeoutlen)) = outcome.timer {
             let needs_task = {
                 let mut inner = self.inner.borrow_mut();
-                let prev = inner.vim.scheduled.insert(outcome.slot, generation);
+                let prev = inner.ensure_vim().scheduled.insert(outcome.slot, generation);
                 prev != Some(generation)
             };
             if needs_task {
@@ -564,7 +594,7 @@ impl KeymapController {
     #[allow(dead_code)]
     pub fn set_table(&self, table: KeyTable) {
         let mut inner = self.inner.borrow_mut();
-        inner.table = table;
+        inner.table = Cow::Owned(table);
         inner.resolver.reset();
         inner.consumed_key_codes.clear();
     }

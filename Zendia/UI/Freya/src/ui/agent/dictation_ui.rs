@@ -597,7 +597,7 @@ impl Component for PermissionPromptOverlay {
             .active_view_id
             .or_else(|| dict_ctx.active_prompt_view_id_peek());
         let chosen = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
             dict_ctx.select_visible_prompt(&prompts, dictation_view_id, &model)
         };
 

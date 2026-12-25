@@ -191,7 +191,16 @@ pub fn start(ignore_system_gamepads: bool) {
                     }
                 }
 
-                while let Some(event) = gilrs.next_event_blocking(Some(Duration::from_millis(16))) {
+                // Keep 60 Hz polling only while a page actively polls connected gamepads; back off when idle
+                // so a closed game tab does not leave this thread waking 62.5 times/sec indefinitely.
+                let wait = if polling && !handles.is_empty() {
+                    Duration::from_millis(16)
+                } else if polling {
+                    Duration::from_millis(50)
+                } else {
+                    Duration::from_millis(100)
+                };
+                while let Some(event) = gilrs.next_event_blocking(Some(wait)) {
                     match event.event {
                         gilrs::EventType::Connected => {
                             if !handles.contains_key(&event.id) {

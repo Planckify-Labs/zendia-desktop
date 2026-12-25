@@ -12,7 +12,7 @@
 use crate::model::{InputMode, WhichKeyEntry, WhichKeyState};
 use std::cmp::Ordering;
 use std::sync::{Arc, OnceLock, RwLock};
-use zendia_keymap::{KeySequence, KeyStroke, KeyTable, Profile, UserConfigMeta};
+use zendia_keymap::{KeySequence, KeyStroke, KeyTable, ModeTables, Profile, UserConfigMeta};
 
 /// Default duration in milliseconds for transient statusline announcements.
 pub const DEFAULT_ANNOUNCEMENT_TIMEOUT_MS: u64 = 2200;
@@ -242,24 +242,78 @@ pub fn vim_profile() -> &'static Profile {
     PROFILE.get_or_init(Profile::vim)
 }
 
-fn live_vim_profile_cell() -> &'static RwLock<Arc<Profile>> {
-    static ACTIVE: OnceLock<RwLock<Arc<Profile>>> = OnceLock::new();
-    ACTIVE.get_or_init(|| RwLock::new(Arc::new(Profile::vim())))
+#[derive(Default)]
+struct VimProfileCache {
+    profile: Option<Arc<Profile>>,
+    tables: Option<Arc<ModeTables>>,
+    pending_config: Option<(Option<String>, Option<String>)>,
+}
+
+fn live_vim_profile_cell() -> &'static RwLock<VimProfileCache> {
+    static ACTIVE: OnceLock<RwLock<VimProfileCache>> = OnceLock::new();
+    ACTIVE.get_or_init(|| RwLock::new(VimProfileCache::default()))
+}
+
+fn materialize_vim_profile(guard: &mut VimProfileCache) -> Arc<Profile> {
+    if let Some(profile) = &guard.profile {
+        return Arc::clone(profile);
+    }
+    let profile = match guard.pending_config.take() {
+        Some((leader, user_json)) => Profile::vim_configured_with_meta(leader.as_deref(), user_json.as_deref()).0,
+        None => Profile::vim(),
+    };
+    let arc = Arc::new(profile);
+    guard.profile = Some(Arc::clone(&arc));
+    guard.tables = None;
+    arc
 }
 
 /// Returns the active configured vim [`Profile`] (including custom leader and `zendia.json` user keymaps, `CFG-04`, `CFG-05`).
 pub fn active_vim_profile() -> Arc<Profile> {
-    live_vim_profile_cell()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    {
+        let guard = live_vim_profile_cell().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(profile) = &guard.profile {
+            return Arc::clone(profile);
+        }
+    }
+    let mut guard = live_vim_profile_cell().write().unwrap_or_else(|e| e.into_inner());
+    materialize_vim_profile(&mut guard)
+}
+
+/// Returns the cached compiled [`ModeTables`] for the active vim [`Profile`], shared across all browser windows.
+pub fn active_vim_mode_tables() -> Arc<ModeTables> {
+    {
+        let guard = live_vim_profile_cell().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(tables) = &guard.tables {
+            return Arc::clone(tables);
+        }
+    }
+    let mut guard = live_vim_profile_cell().write().unwrap_or_else(|e| e.into_inner());
+    if let Some(tables) = &guard.tables {
+        return Arc::clone(tables);
+    }
+    let profile = materialize_vim_profile(&mut guard);
+    let tables = Arc::new(ModeTables::from_profile(&profile));
+    guard.tables = Some(Arc::clone(&tables));
+    tables
 }
 
 /// Replaces the active configured vim [`Profile`] used by which-key and keymap tables.
 pub fn set_active_vim_profile(profile: Profile) -> Arc<Profile> {
     let arc = Arc::new(profile);
-    *live_vim_profile_cell().write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&arc);
+    let mut guard = live_vim_profile_cell().write().unwrap_or_else(|e| e.into_inner());
+    guard.profile = Some(Arc::clone(&arc));
+    guard.tables = None;
+    guard.pending_config = None;
     arc
+}
+
+/// Records the active vim leader and `zendia.json` overlay without eagerly parsing `vim.toml` until Vim mode is used.
+pub fn configure_active_vim_profile_lazy(leader_override: Option<&str>, user_json: Option<&str>) {
+    let mut guard = live_vim_profile_cell().write().unwrap_or_else(|e| e.into_inner());
+    guard.profile = None;
+    guard.tables = None;
+    guard.pending_config = Some((leader_override.map(str::to_string), user_json.map(str::to_string)));
 }
 
 /// Rebuilds and installs the active configured vim [`Profile`] from `leader_override` and optional `zendia.json` text.
@@ -274,8 +328,11 @@ pub fn rebuild_active_vim_profile(
 
 /// Returns a compiled [`KeyTable`] for `mode` from the active vim profile.
 pub fn vim_table_for_mode(mode: InputMode) -> KeyTable {
-    let profile = active_vim_profile();
-    KeyTable::from_profile_for_mode(&profile, mode_code(mode))
+    let tables = active_vim_mode_tables();
+    tables
+        .table(mode_code(mode))
+        .cloned()
+        .unwrap_or_else(|| KeyTable::from_profile_for_mode(&active_vim_profile(), mode_code(mode)))
 }
 
 fn parse_prefix_strokes(profile: &Profile, tokens: &[String]) -> Option<Vec<KeyStroke>> {

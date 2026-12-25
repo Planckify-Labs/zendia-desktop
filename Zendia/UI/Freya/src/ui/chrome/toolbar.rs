@@ -290,7 +290,7 @@ impl Component for ToolbarItemView {
         let menu_state = try_use_menu_state();
         let download_arc = try_use_download_arc();
         let dock_state = try_use_dock_state();
-        let key_table = use_hook(KeyTable::standard);
+        let key_table = KeyTable::standard_shared();
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let landing_seq = if self.item.id.as_str() == LIBRARY_ITEM_ID {

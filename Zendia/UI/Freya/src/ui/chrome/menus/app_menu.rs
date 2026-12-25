@@ -122,8 +122,8 @@ impl Component for AppMenuOverlay {
         let anchor = *menu_state.app_menu_anchor.read();
         let (items, zoom_level) = if is_open {
             let model = core.model().read();
-            let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
-            let resolved = build_app_menu(&model, Some(&key_table));
+            let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
+            let resolved = build_app_menu(&model, Some(key_table.as_ref()));
             let zoom = model.zoom_level;
             *cached_menu.borrow_mut() = (resolved.clone(), zoom);
             (resolved, zoom)

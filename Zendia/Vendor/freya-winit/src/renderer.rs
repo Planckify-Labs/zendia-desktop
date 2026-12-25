@@ -66,9 +66,33 @@ pub struct WinitRenderer {
     #[cfg(target_os = "linux")]
     pub(crate) x11_dnd: Option<crate::x11_dnd::X11DndManager>,
     pub(crate) active_outgoing_drag_window: Option<WindowId>,
+    pub(crate) pointer_locked_window: Option<WindowId>,
 }
 
 impl WinitRenderer {
+    /// Flushes any accumulated raw pointer-lock mouse motion for `app` immediately (called before
+    /// button/wheel/key events, before unlock, and at the end of every OS event batch in `about_to_wait`).
+    #[inline]
+    fn flush_pending_locked_motion(
+        app: &mut AppWindow,
+        plugins: &mut PluginsManager,
+        proxy: &EventLoopProxy<NativeEvent>,
+    ) {
+        let (dx, dy) = app.pending_locked_motion;
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        app.pending_locked_motion = (0.0, 0.0);
+        let scale_factor = app.effective_scale_factor().max(0.1);
+        plugins.send(
+            PluginEvent::LockedPointerMotion {
+                window: &app.window,
+                delta: (dx, dy),
+                scale_factor,
+            },
+            PluginHandle::new(proxy),
+        );
+    }
     /// Dispatches a real or test-hook-injected [`Ime`] event either to the focused web page
     /// (when `app.page_ime` is enabled) or to Freya's native editable widget pipeline.
     fn dispatch_ime_event(
@@ -676,6 +700,9 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             }
                             Platform::get().unregister_window(window_id);
                             if let Some(app) = self.windows.remove(&window_id) {
+                                if self.pointer_locked_window == Some(window_id) {
+                                    self.pointer_locked_window = None;
+                                }
                                 #[cfg(target_os = "windows")]
                                 crate::windows_dnd::unregister_windows_drop_target(&app.window);
                                 self.plugins.send(
@@ -848,7 +875,15 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         }
                         NativePlatformErasedEventAction::SetPointerLock { window_id, locked } => {
                             if let Some(app) = self.windows.get_mut(&window_id) {
+                                if !locked {
+                                    Self::flush_pending_locked_motion(app, &mut self.plugins, &self.proxy);
+                                }
                                 app.set_pointer_locked(locked);
+                                if locked {
+                                    self.pointer_locked_window = Some(window_id);
+                                } else if self.pointer_locked_window == Some(window_id) {
+                                    self.pointer_locked_window = None;
+                                }
                             }
                         }
                     }
@@ -1307,6 +1342,11 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(locked_wid) = self.pointer_locked_window
+            && let Some(app) = self.windows.get_mut(&locked_wid)
+        {
+            Self::flush_pending_locked_motion(app, &mut self.plugins, &self.proxy);
+        }
         for (&wid, app) in self.windows.iter_mut() {
             if !app.dropped_file_paths.is_empty() {
                 let file_paths = std::mem::take(&mut app.dropped_file_paths);
@@ -1386,27 +1426,19 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
         event: winit::event::DeviceEvent,
     ) {
         if let winit::event::DeviceEvent::MouseMotion { delta } = event {
-            if delta.0 == 0.0 && delta.1 == 0.0 {
+            let Some(window_id) = self.pointer_locked_window else {
+                return;
+            };
+            if !delta.0.is_finite() || !delta.1.is_finite() || (delta.0 == 0.0 && delta.1 == 0.0) {
                 return;
             }
-            let locked_window_id = self
-                .windows
-                .iter()
-                .find(|(_, app)| app.pointer_locked && *app.platform.is_app_focused.peek())
-                .map(|(&id, _)| id);
-            if let Some(window_id) = locked_window_id
-                && let Some(app) = self.windows.get_mut(&window_id)
+            if let Some(app) = self.windows.get_mut(&window_id)
+                && app.pointer_locked
+                && *app.platform.is_app_focused.peek()
             {
                 app.pointer_lock_saw_raw_motion = true;
-                let scale_factor = app.effective_scale_factor().max(0.1);
-                self.plugins.send(
-                    PluginEvent::LockedPointerMotion {
-                        window: &app.window,
-                        delta,
-                        scale_factor,
-                    },
-                    PluginHandle::new(&self.proxy),
-                );
+                app.pending_locked_motion.0 += delta.0;
+                app.pending_locked_motion.1 += delta.1;
             }
         }
     }
@@ -1474,6 +1506,9 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         if let Some(app) = self.windows.remove(&window_id) {
                             #[cfg(target_os = "windows")]
                             crate::windows_dnd::unregister_windows_drop_target(&app.window);
+                            if self.pointer_locked_window == Some(window_id) {
+                                self.pointer_locked_window = None;
+                            }
                             self.plugins.send(
                                 PluginEvent::WindowClosed {
                                     window: &app.window,
@@ -1525,7 +1560,11 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     } else {
                         // Release OS cursor grab immediately on focus loss so the cursor is never trapped.
                         if app.pointer_locked {
+                            Self::flush_pending_locked_motion(app, &mut self.plugins, &self.proxy);
                             app.set_pointer_locked(false);
+                        }
+                        if self.pointer_locked_window == Some(window_id) {
+                            self.pointer_locked_window = None;
                         }
                         // Window switches (e.g. Alt+Tab, Super+workspace) swallow key, modifier, and mouse
                         // releases, so reset them unconditionally on focus loss.
@@ -1745,6 +1784,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     app.platform.navigation_mode.set(NavigationMode::NotKeyboard);
 
                     if app.pointer_locked {
+                        Self::flush_pending_locked_motion(app, &mut self.plugins, &self.proxy);
                         self.plugins.send(
                             PluginEvent::LockedPointerMouseInput {
                                 window: &app.window,
@@ -1787,6 +1827,9 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                     // Ignore synthetic presses (e.g. Tab on alt-tab) but keep synthetic releases so keys don't get stuck.
                     if is_synthetic && event.state == ElementState::Pressed {
                         return;
+                    }
+                    if app.pointer_locked {
+                        Self::flush_pending_locked_motion(app, &mut self.plugins, &self.proxy);
                     }
 
                     let name = match event.state {
@@ -1883,6 +1926,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
 
                     let phase = map_winit_touch_phase(phase);
                     if app.pointer_locked {
+                        Self::flush_pending_locked_motion(app, &mut self.plugins, &self.proxy);
                         let scale_factor = app.effective_scale_factor().max(0.1);
                         self.plugins.send(
                             PluginEvent::LockedPointerWheel {

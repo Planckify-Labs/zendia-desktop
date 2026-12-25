@@ -6378,7 +6378,17 @@ impl std::error::Error for CommandError {}
 pub type CommandResult = Result<(), CommandError>;
 
 /// Descriptors for the core's built-in commands.
+/// Process-wide cached descriptor list for all built-in browser commands (constructed once on first access).
+pub fn builtin_command_descriptors_shared() -> &'static [CommandDescriptor] {
+    static DESCRIPTORS: std::sync::OnceLock<Vec<CommandDescriptor>> = std::sync::OnceLock::new();
+    DESCRIPTORS.get_or_init(build_builtin_command_descriptors).as_slice()
+}
+
 pub fn builtin_command_descriptors() -> Vec<CommandDescriptor> {
+    builtin_command_descriptors_shared().to_vec()
+}
+
+fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
     let mut descriptors = vec![
         CommandDescriptor {
             name: "tab.new".to_string(),

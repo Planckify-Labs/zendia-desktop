@@ -10,6 +10,7 @@ use crate::notation::{KeyCode, KeyModifiers, KeySequence, KeyStroke, NotationErr
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::OnceLock;
 
 /// Embedded default standard browser keyboard profile (`Zendia/Base/res/keyboard/standard.toml`).
 pub const STANDARD_PROFILE_TOML: &str = include_str!("../../../Base/res/keyboard/standard.toml");
@@ -485,9 +486,15 @@ impl Profile {
         })
     }
 
+    /// Returns the cached embedded standard browser keyboard profile (parsed once per process).
+    pub fn standard_shared() -> &'static Self {
+        static PROFILE: OnceLock<Profile> = OnceLock::new();
+        PROFILE.get_or_init(|| Self::from_toml(STANDARD_PROFILE_TOML).expect("embedded standard.toml must be valid"))
+    }
+
     /// Loads the embedded standard browser keyboard profile.
     pub fn standard() -> Self {
-        Self::from_toml(STANDARD_PROFILE_TOML).expect("embedded standard.toml must be valid")
+        Self::standard_shared().clone()
     }
 
     /// Loads the embedded default vim keyboard profile, with the leader keys of normal mode also reaching the
@@ -917,9 +924,15 @@ impl KeyTable {
         Ok(Self::from_profile(&profile))
     }
 
+    /// Returns the cached compiled standard browser keyboard table (compiled once per process).
+    pub fn standard_shared() -> &'static Self {
+        static TABLE: OnceLock<KeyTable> = OnceLock::new();
+        TABLE.get_or_init(|| Self::from_profile(Profile::standard_shared()))
+    }
+
     /// Returns the compiled standard browser keyboard table.
     pub fn standard() -> Self {
-        Self::from_profile(&Profile::standard())
+        Self::standard_shared().clone()
     }
 
     /// Returns the compiled vim keyboard table for `mode` (`"n"`, `"i"`, `"v"`, `"e"`, `"t"`, `"l"`, `"w"`).

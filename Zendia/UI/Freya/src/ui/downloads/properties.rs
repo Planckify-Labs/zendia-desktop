@@ -75,12 +75,15 @@ impl Component for DownloadPropertiesLayer {
         let core = use_core();
         let state = try_consume_context::<DownloadPropertiesState>();
         let open_id = state.and_then(|s| *s.0.read());
-        let (row, defaults) = {
-            let model = core.model().read();
-            (
-                open_id.and_then(|id| model.downloads.iter().find(|d| d.id == id).cloned()),
-                model.download_prefs.general.finish_defaults.clone(),
-            )
+        let (row, defaults) = match open_id {
+            Some(id) => {
+                let model = core.read_slices(crate::ui::core_view::SliceMask::DOWNLOADS);
+                (
+                    model.downloads.iter().find(|d| d.id == id).cloned(),
+                    model.download_prefs.general.finish_defaults.clone(),
+                )
+            }
+            None => (None, FinishActions::default()),
         };
         let is_open = row.is_some();
         let opening = use_openings(is_open);

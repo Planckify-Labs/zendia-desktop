@@ -69,7 +69,10 @@ pub struct TorrentAddLayer;
 impl Component for TorrentAddLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let current = core.model().read().torrent_add.clone();
+        let current = core
+            .read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+            .torrent_add
+            .clone();
         let is_open = current.is_some();
         let opening = use_openings(is_open);
         let shown = use_last_some(&current);

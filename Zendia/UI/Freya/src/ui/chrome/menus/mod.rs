@@ -85,12 +85,12 @@ impl Component for CreateNewOverlay {
 
         let anchor = *menu_state.create_new_anchor.read();
         let items = if is_open {
-            let key_table = zendia_browser_core::shortcuts::standard_key_table(
+            let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(
                 &core
                     .read_slices(crate::ui::core_view::SliceMask::SETTINGS)
                     .shortcut_overrides,
             );
-            let built = builtin_create_new_menu_items(Some(&key_table));
+            let built = builtin_create_new_menu_items(Some(key_table.as_ref()));
             *cached_items.borrow_mut() = built.clone();
             built
         } else {
@@ -293,8 +293,12 @@ pub fn open_hub_context_menu(
             .collect(),
     };
 
-    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
-    let mut items = build_page_context_menu(&core_request, &model.contributions.menu_entries, Some(&key_table));
+    let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
+    let mut items = build_page_context_menu(
+        &core_request,
+        &model.contributions.menu_entries,
+        Some(key_table.as_ref()),
+    );
     if !extension_items.is_empty() {
         if !items.is_empty() {
             items.push(zendia_browser_core::menus::ResolvedMenuItem::separator(
@@ -435,8 +439,8 @@ pub fn open_hub_select_dropdown(
 
 /// Opens the tab context menu for `tab_id` at `position`, built from the core's tab menu contributions.
 pub fn open_tab_context_menu(menu_state: &MenuViewState, model: &BrowserModel, tab_id: TabId, position: (f32, f32)) {
-    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
-    let items = build_tab_context_menu(model, tab_id, Some(&key_table));
+    let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
+    let items = build_tab_context_menu(model, tab_id, Some(key_table.as_ref()));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
             position,
@@ -454,8 +458,8 @@ pub fn open_tab_context_menu_for_tabs(
     tab_ids: &[TabId],
     position: (f32, f32),
 ) {
-    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
-    let items = build_tab_context_menu_for_tabs(model, tab_ids, Some(&key_table));
+    let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
+    let items = build_tab_context_menu_for_tabs(model, tab_ids, Some(key_table.as_ref()));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
             position,
@@ -473,8 +477,8 @@ pub fn open_folder_context_menu(
     folder_id: FolderId,
     position: (f32, f32),
 ) {
-    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
-    let items = build_folder_context_menu(model, folder_id, Some(&key_table));
+    let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
+    let items = build_folder_context_menu(model, folder_id, Some(key_table.as_ref()));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
             position,
@@ -492,8 +496,8 @@ pub fn open_space_context_menu(
     space_id: SpaceId,
     position: (f32, f32),
 ) {
-    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
-    let items = build_space_context_menu(model, space_id, Some(&key_table));
+    let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
+    let items = build_space_context_menu(model, space_id, Some(key_table.as_ref()));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
             position,
@@ -506,8 +510,8 @@ pub fn open_space_context_menu(
 
 /// Opens the sidebar/toolbar empty-space context menu at `position` (Compact Mode options, Tabs on Right, New Tab/Folder/Space).
 pub fn open_sidebar_context_menu(menu_state: &MenuViewState, model: &BrowserModel, position: (f32, f32)) {
-    let key_table = zendia_browser_core::shortcuts::standard_key_table(&model.shortcut_overrides);
-    let items = zendia_browser_core::shell_layout::build_sidebar_context_menu(model, Some(&key_table));
+    let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
+    let items = zendia_browser_core::shell_layout::build_sidebar_context_menu(model, Some(key_table.as_ref()));
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
             position,

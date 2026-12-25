@@ -17,6 +17,9 @@ use zendia_download_protocol::video::choices::{Pick, picks};
 use zendia_download_protocol::video::info::VideoInfo;
 use zendia_download_protocol::video::job::VideoJob;
 
+/// Upper bound for per-post hover lookup caches so scrolling long video feeds never leaks unbounded memory.
+const MAX_BUTTON_CACHE_ENTRIES: usize = 128;
+
 /// In-flight background look-up triggered by hovering a video (or by an agent tool).
 #[derive(Clone, Debug)]
 pub(super) struct ButtonRequest {
@@ -99,17 +102,18 @@ impl StubBackend {
         if !(target.starts_with("https://") || target.starts_with("http://")) {
             return;
         }
-        let (current, cached) = {
+        let cached = {
             let s = self.lock_state();
-            (s.model.media_lookup.clone(), s.button_cache.get(&target).cloned())
+            // Looking or found already; a failed look-up is tried again (a helper may have come in since).
+            if s.model
+                .media_lookup
+                .as_ref()
+                .is_some_and(|l| l.page() == target && !matches!(l, ButtonLookup::Failed { .. }))
+            {
+                return;
+            }
+            s.button_cache.get(&target).cloned()
         };
-        // Looking or found already; a failed look-up is tried again (a helper may have come in since).
-        if current
-            .as_ref()
-            .is_some_and(|l| l.page() == target && !matches!(l, ButtonLookup::Failed { .. }))
-        {
-            return;
-        }
         if let Some(c) = cached {
             self.set_button(Some(c), None);
             return;
@@ -180,9 +184,13 @@ impl StubBackend {
                 best: info.max_height().map(ButtonLookup::quality_name),
             }
         };
-        self.lock_state()
-            .button_cache
-            .insert(req.target.clone(), lookup.clone());
+        {
+            let mut s = self.lock_state();
+            if s.button_cache.len() >= MAX_BUTTON_CACHE_ENTRIES && !s.button_cache.contains_key(&req.target) {
+                s.button_cache.clear();
+            }
+            s.button_cache.insert(req.target.clone(), lookup.clone());
+        }
         self.after_button_lookup(&req.target, lookup);
         true
     }
@@ -225,7 +233,13 @@ impl StubBackend {
         }
         // Not kept in `button_cache`: a helper may be installed, or the site may answer, the next time.
         let target = req.target;
-        self.lock_state().button_failed.insert(target.clone(), message.clone());
+        {
+            let mut s = self.lock_state();
+            if s.button_failed.len() >= MAX_BUTTON_CACHE_ENTRIES && !s.button_failed.contains_key(&target) {
+                s.button_failed.clear();
+            }
+            s.button_failed.insert(target.clone(), message.clone());
+        }
         self.after_button_lookup(
             &target,
             ButtonLookup::Failed {

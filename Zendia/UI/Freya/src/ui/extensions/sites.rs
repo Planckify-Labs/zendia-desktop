@@ -158,7 +158,11 @@ impl Component for ExtensionSitesLayer {
         let state = try_consume_context::<ExtensionSitesState>();
         let ext = {
             let open = state.and_then(|state| state.0.read().clone());
-            open.and_then(|id| core.model().read().extension(&id).cloned())
+            open.and_then(|id| {
+                core.read_slices(crate::ui::core_view::SliceMask::EXTENSIONS)
+                    .extension(&id)
+                    .cloned()
+            })
         };
         let is_open = ext.is_some();
         let opening = use_openings(is_open);

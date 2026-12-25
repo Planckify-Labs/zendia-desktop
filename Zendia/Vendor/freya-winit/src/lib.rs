@@ -259,6 +259,7 @@ fn launch_inner(mut launch_config: LaunchConfig) {
         #[cfg(target_os = "linux")]
         x11_dnd,
         active_outgoing_drag_window: None,
+        pointer_locked_window: None,
     };
 
     #[cfg(feature = "tray")]

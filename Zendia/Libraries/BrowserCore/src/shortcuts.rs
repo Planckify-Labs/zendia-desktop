@@ -10,6 +10,7 @@
 //! ([`zendia_keymap::CommandInvocation::binding_id`]) and saved to `<profile>/shortcuts.json`. Vim keymaps are not
 //! edited here.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use zendia_keymap::{KeySequence, Profile};
@@ -68,17 +69,25 @@ fn category_for(command: &str) -> &'static str {
     }
 }
 
+/// The standard keymap's key table with the user's overrides: borrows the process-wide cached table when no
+/// overrides are active, avoiding TOML parsing and trie allocation on menus and startup.
+pub fn standard_key_table_shared(overrides: &ShortcutOverrides) -> Cow<'static, zendia_keymap::KeyTable> {
+    if overrides.is_empty() {
+        return Cow::Borrowed(zendia_keymap::KeyTable::standard_shared());
+    }
+    Cow::Owned(zendia_keymap::KeyTable::from_profile(
+        &Profile::standard_shared().clone().with_key_overrides(overrides),
+    ))
+}
+
 /// The standard keymap's key table with the user's overrides: what Ctrl-keys do, and what menus show as hints.
 pub fn standard_key_table(overrides: &ShortcutOverrides) -> zendia_keymap::KeyTable {
-    if overrides.is_empty() {
-        return zendia_keymap::KeyTable::standard();
-    }
-    zendia_keymap::KeyTable::from_profile(&Profile::standard().with_key_overrides(overrides))
+    standard_key_table_shared(overrides).into_owned()
 }
 
 /// The standard bindings grouped by id, with the user's overrides applied (in standard.toml order).
 pub fn shortcut_entries(overrides: &ShortcutOverrides) -> Vec<ShortcutEntry> {
-    let standard = Profile::standard();
+    let standard = Profile::standard_shared();
     let mut order: Vec<String> = Vec::new();
     let mut entries: BTreeMap<String, ShortcutEntry> = BTreeMap::new();
     for binding in &standard.bindings {

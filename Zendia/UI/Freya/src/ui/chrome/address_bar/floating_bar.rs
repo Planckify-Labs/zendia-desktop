@@ -359,11 +359,8 @@ impl Component for FloatingAddressBarCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
-        let key_table = use_hook(KeyTable::standard);
-        let static_commands = use_hook({
-            let core = core.clone();
-            move || core.commands()
-        });
+        let key_table = KeyTable::standard_shared();
+        let static_commands = zendia_browser_core::commands::builtin_command_descriptors_shared();
         let fallback_a11y_id = use_hook(AccessibilityId::new_unique);
         let input_a11y_id = self.input_a11y_id.unwrap_or(fallback_a11y_id);
 
@@ -429,7 +426,7 @@ impl Component for FloatingAddressBarCard {
             } else if is_actions {
                 (
                     Vec::new(),
-                    query_palette(&model, &static_commands, &query_text, Some(&key_table)),
+                    query_palette(&model, static_commands, &query_text, Some(key_table)),
                     None,
                 )
             } else {
@@ -439,7 +436,7 @@ impl Component for FloatingAddressBarCard {
                     MAX_ADDRESS_BAR_RESULTS
                 };
                 (
-                    query_address_bar_filtered(&model, &query_text, current_filter, Some(&key_table), cap),
+                    query_address_bar_filtered(&model, &query_text, current_filter, Some(key_table), cap),
                     Vec::new(),
                     chip_label,
                 )

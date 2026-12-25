@@ -151,15 +151,21 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
 
     let page_ctx = use_provide_page_surfaces();
     let keymap = use_provide_keymap();
-    use_hook({
+    let (opens_onboarding, is_popup_window) = use_hook({
         let stub_core = Arc::clone(&stub_core);
         let page_ctx = page_ctx.clone();
         let keymap = keymap.clone();
         move || {
             page_ctx.set_core(Arc::clone(&stub_core) as Arc<dyn BrowserCore>);
-            keymap.reload_standard(&stub_core.model().shortcut_overrides);
             page_ctx.set_window_id(window_id);
-            keymap.reload_vim_profile(stub_core.model().settings.vim_timeoutlen);
+            let initial = stub_core.model();
+            if !initial.shortcut_overrides.is_empty() {
+                keymap.reload_standard(&initial.shortcut_overrides);
+            }
+            keymap.reload_vim_profile(initial.settings.vim_timeoutlen);
+            let opens_onboarding = window_id == WindowId(1) && !initial.onboarding.seen;
+            let is_popup = initial.window(window_id).is_some_and(|w| w.kind.is_popup());
+            (opens_onboarding, is_popup)
         }
     });
     let text_focus = use_provide_text_focus();
@@ -257,7 +263,6 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let webchat_views = use_provide_webchat_views(Some(Arc::clone(&rt.webchat_controller)));
     let screenshot_tool = crate::ui::page::screenshot::use_provide_screenshot_tool(Some(Arc::clone(&hub_adapter)));
     let mut agent_ui_views = use_provide_agent_ui_views(Some(Arc::clone(&hub_adapter)));
-    let opens_onboarding = use_hook(|| window_id == WindowId(1) && !stub_core.model().onboarding.seen);
     let onboarding = use_provide_onboarding(opens_onboarding, opens_onboarding);
     use_hook(move || {
         if window_id == WindowId(1) && crate::setup_handoff::waits() {
@@ -1944,7 +1949,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     };
     let mut was_devtools_dock_open = use_state(|| false);
     {
-        let dock_now = core.model().read().devtools.dock_open;
+        let dock_now = core
+            .read_slices(crate::ui::core_view::SliceMask::DEVTOOLS)
+            .devtools
+            .dock_open;
         if *was_devtools_dock_open.peek() && !dock_now {
             devtools_session.detach();
         }
@@ -1961,14 +1969,15 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     }
 
     // The location bar shows the address of the current tab, other than while the user edits it.
-    let (active_url, active_tab_id, active_title, is_private_window) = {
-        let model = core.model().read();
+    let (active_url, active_tab_id, active_title, is_private_window, is_focused_window) = {
+        let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
         let active = model.active_tab();
         (
             active.map(|tab| tab.url.clone()).unwrap_or_default(),
             model.active_tab,
             active.map(|tab| tab.display_title()).unwrap_or_default(),
             model.is_private_window(),
+            model.focused_window() == Some(window_id),
         )
     };
     let shown_url = use_state(String::new);
@@ -2588,7 +2597,15 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
 
     // Pages and Zendia's own interface draw at the display's native refresh rate (updated reactively from
     // winit display metadata), or capped to 60 FPS under Settings' limit.
-    rt.apply_frame_rate_limit(core.model().read().settings.limit_frame_rate_60);
+    let last_fps_limit = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<bool>)));
+    let limit_frame_rate_60 = core
+        .read_slices(crate::ui::core_view::SliceMask::SETTINGS)
+        .settings
+        .limit_frame_rate_60;
+    if last_fps_limit.get() != Some(limit_frame_rate_60) {
+        last_fps_limit.set(Some(limit_frame_rate_60));
+        rt.apply_frame_rate_limit(limit_frame_rate_60);
+    }
 
     let current_window_dpr = (*Platform::get().current_window().scale_factor.read()).max(0.1);
     let last_stage_logical = use_hook(|| std::rc::Rc::new(std::cell::Cell::new((0.0_f32, 0.0_f32))));
@@ -2636,7 +2653,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     };
 
     // Toasts about downloads stay quiet while the library shows them.
-    if stub_core.model().focused_window() == Some(window_id) {
+    if is_focused_window {
         stub_core.set_library_open(library_state.is_open());
     }
 
@@ -2648,7 +2665,8 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         // No tab is shown: it looks like an empty tab, whether or not the list has tabs waiting to be loaded.
         let glass = crate::ui::chrome::page_shows_window_glass("");
         let (is_first, is_home) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::SETTINGS | SliceMask::PROFILES);
             (
                 crate::ui::profiles::shows_first_tab(&model, None),
                 crate::ui::profiles::shows_home_tab(&model, None),
@@ -2667,7 +2685,6 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
             .into_element()
     };
 
-    let is_popup_window = stub_core.model().window(window_id).is_some_and(|w| w.kind.is_popup());
     let page_stage = PageStage::new()
         .on_sized(on_stage_sized)
         .page(page_content)

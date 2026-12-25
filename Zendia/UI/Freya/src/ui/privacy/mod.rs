@@ -56,9 +56,17 @@ impl Component for ClearDataDialogOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let mut ever_opened = use_state(|| false);
         let (state, focused) = {
-            let model = core.model().read();
-            (model.privacy.clear_dialog.clone(), model.focused_window())
+            use crate::ui::core_view::SliceMask;
+            let settings_model = core.read_slices(SliceMask::SETTINGS);
+            if !settings_model.privacy.clear_dialog.open {
+                (settings_model.privacy.clear_dialog.clone(), None)
+            } else {
+                drop(settings_model);
+                let model = core.read_slices(SliceMask::SETTINGS | SliceMask::LAYOUT);
+                (model.privacy.clear_dialog.clone(), model.focused_window())
+            }
         };
         let window_matches = if self.for_settings {
             state.opened_from_settings
@@ -66,6 +74,12 @@ impl Component for ClearDataDialogOverlay {
             !state.opened_from_settings && core.window_id().is_none_or(|window| focused == Some(window))
         };
         let is_open = state.open && window_matches;
+        if is_open && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
         let clearing = state.clearing;
 
         let scrim_bg = match theme.scheme {
@@ -77,6 +91,7 @@ impl Component for ClearDataDialogOverlay {
         let scrim_core = core.clone();
 
         PopupPresence::centered(is_open)
+            .animate_on_mount(true)
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 2))
             .backdrop_color(scrim_bg)
             .on_escape(move |_| {
@@ -93,6 +108,7 @@ impl Component for ClearDataDialogOverlay {
                 state,
                 key: DiffKey::from(&"clear-data-dialog-card"),
             })
+            .into_element()
     }
 }
 
@@ -104,14 +120,21 @@ impl Component for CertificatesDialogOverlay {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
         let theme = use_theme();
+        let mut ever_opened = use_state(|| false);
         let (is_open, source, certs) = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::SETTINGS);
             (
                 model.privacy.certificates_open,
                 model.privacy.certificates_source.clone(),
                 model.privacy.certificates.clone(),
             )
         };
+        if is_open && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if !is_open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
 
         let scrim_bg = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(0, 0, 0, 0.38).to_color(),
@@ -122,6 +145,7 @@ impl Component for CertificatesDialogOverlay {
         let scrim_core = core.clone();
 
         PopupPresence::centered(is_open)
+            .animate_on_mount(true)
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 2))
             .backdrop_color(scrim_bg)
             .on_escape(move |_| {
@@ -135,6 +159,7 @@ impl Component for CertificatesDialogOverlay {
                 certificates: certs,
                 key: DiffKey::from(&"certificates-dialog-card"),
             })
+            .into_element()
     }
 }
 

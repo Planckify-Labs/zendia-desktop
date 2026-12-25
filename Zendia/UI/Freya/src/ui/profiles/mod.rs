@@ -139,12 +139,22 @@ impl Component for ProfilesPopup {
         let core = use_core();
         let menus = use_menu_state();
         let open = *menus.profiles_open.read();
+        let mut ever_opened = use_state(|| open);
+        let picks_look = use_state(|| false);
+        let still = use_glass_appearance().reduce_motion;
+        if open && !*ever_opened.peek() {
+            ever_opened.set(true);
+        }
+        if !open && !*ever_opened.peek() {
+            return rect().into_element();
+        }
         let anchor = *menus.profiles_anchor.read();
         let mut page = menus.profiles_page;
         let shown = page.read().clone();
-        let picks_look = use_state(|| false);
-        let still = use_glass_appearance().reduce_motion;
-        let state = core.model().read().profile_manager.clone();
+        let state = core
+            .read_slices(crate::ui::core_view::SliceMask::PROFILES)
+            .profile_manager
+            .clone();
 
         let root = *Platform::get().current_window().root_size.read();
         let window = (root.width.max(320.0), root.height.max(240.0));
@@ -163,6 +173,7 @@ impl Component for ProfilesPopup {
             (width, height),
         )
         .radius(POPUP_RADIUS)
+        .animate_on_mount(true)
         .on_dismiss(move |_| menus.close_profiles())
         .on_escape(move |_| {
             let back = page.peek().back();
@@ -189,6 +200,7 @@ impl Component for ProfilesPopup {
                     )),
             ),
         )
+        .into_element()
     }
 }
 

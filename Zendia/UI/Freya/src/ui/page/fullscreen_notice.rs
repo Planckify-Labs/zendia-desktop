@@ -205,6 +205,7 @@ impl Component for FullscreenNoticeLayer {
             }
         };
 
+        let tracks_top_edge = !pinned_mode && active_notice.as_ref().is_some_and(|n| n.reveals_at_top_edge());
         let display_notice = active_notice.or_else(|| (presence > 0.01).then(|| last_notice.read().clone()).flatten());
 
         let notice_card = display_notice.as_ref().filter(|_| presence > 0.01).map(|notice| {
@@ -314,7 +315,7 @@ impl Component for FullscreenNoticeLayer {
         // intercept clicks or hover over the locked page.
         let notice_has_exit_button = display_notice.as_ref().is_some_and(|n| n.exit_button_label().is_some());
         let notice_interactive = notice_card.is_some() && is_shown && notice_has_exit_button;
-        rect()
+        let base = rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_absolute().left(0.0).top(0.0))
             .width(Size::percent(100.0))
@@ -330,8 +331,12 @@ impl Component for FullscreenNoticeLayer {
                     shell_origin.set(next);
                 }
             })
-            .on_global_pointer_move(on_global_pointer_move)
-            .maybe_child(notice_card)
+            .maybe_child(notice_card);
+        if tracks_top_edge {
+            base.on_global_pointer_move(on_global_pointer_move)
+        } else {
+            base
+        }
     }
 }
 

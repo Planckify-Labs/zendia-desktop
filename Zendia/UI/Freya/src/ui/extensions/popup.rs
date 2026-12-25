@@ -409,7 +409,7 @@ impl Component for ExtensionPopupOverlay {
         };
 
         let show_auto_hints = {
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::VIM);
             ExtensionPopupState::hints_active_in_model(&popup, &model)
         };
 

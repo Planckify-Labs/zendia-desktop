@@ -90,10 +90,13 @@ impl Component for ArchivePasswordLayer {
         let core = use_core();
         let state = try_consume_context::<ArchivePasswordState>();
         let open_id = state.and_then(|s| *s.0.read());
-        let row = {
-            let model = core.model().read();
-            open_id.and_then(|id| model.downloads.iter().find(|d| d.id == id).cloned())
-        };
+        let row = open_id.and_then(|id| {
+            core.read_slices(crate::ui::core_view::SliceMask::DOWNLOADS)
+                .downloads
+                .iter()
+                .find(|d| d.id == id)
+                .cloned()
+        });
         let is_open = row.is_some();
         let opening = use_openings(is_open);
         let shown = use_last_some(&row);
