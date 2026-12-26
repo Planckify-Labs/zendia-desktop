@@ -1098,6 +1098,15 @@ faults and crash reports read the program counter and the stack pointer from whe
 - `Libraries/LibWasm/Engine/src/runtime/jit.rs`
 - `Meta/CMake/compile_options.cmake`
 
+### Waking an event loop on Windows
+
+A completion port of an event loop tells what woke it by a number: the address of a packet, or an odd key for a process
+that exited. The packet of a wake was one byte large, so it could be placed at an odd address, and was in the build for
+ARM. Its first wake was then taken for the exit of a process, and no other thread could wake that loop again: the Hub
+never served the pipes that its helpers asked for, and no page loaded. Packets are now aligned, which the build checks.
+
+- `Libraries/LibCore/EventLoopImplementationWindows.cpp`
+
 ### Starting on Windows after a crash
 
 A browser that ended without tidying up leaves its PID file and its socket behind. If another program had got its PID,

@@ -86,11 +86,14 @@ enum class CompletionType : u8 {
     Signal,
 };
 
-struct CompletionPacket {
+// A completion port tells a packet by its address, and a process that exited by an odd key. A packet that is only as
+// aligned as the byte it holds may be placed at an odd address, where a wake would be taken for the exit of a process.
+struct alignas(void*) CompletionPacket {
     AK_ALLOC_WITH_KMALLOC;
 
     CompletionType type;
 };
+static_assert(alignof(CompletionPacket) % 2 == 0);
 
 static CompletionPacket s_signal_packet { CompletionType::Signal };
 static Atomic<HANDLE> s_signal_iocp { nullptr };
