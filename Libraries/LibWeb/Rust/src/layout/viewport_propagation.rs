@@ -5,11 +5,12 @@
  */
 
 //! Propagation of the root element's and its body's style to the viewport: the principal
-//! writing mode, the viewport's overflow and its overscroll behavior. The inputs are the
+//! writing mode, the viewport's overflow, its overscroll behavior and its scrollbars. The inputs are the
 //! elements' own published style records rather than their boxes, since the previous pass
 //! rewrote the boxes' values and a `display: none` body has style but no box. The boxes' final
 //! styles are derived before the layout pass borrows their payloads.
 
+use crate::css::computed_value_types::webkit_scrollbar;
 use crate::css::computed_value_views::ComputedValuesView;
 use crate::css::css_enums::{overflow, overscroll_behavior};
 use crate::css::style::RetainedState;
@@ -29,6 +30,8 @@ pub(crate) struct ViewportPropagationFacts {
     pub root_overflow_y: u8,
     pub root_overscroll_behavior_x: u8,
     pub root_overscroll_behavior_y: u8,
+    /// What its `::-webkit-scrollbar` rules make of the scrollbars.
+    pub root_webkit_scrollbar: u8,
     pub root_writing_mode: u8,
     pub root_direction: u8,
     /// Any of size, inline-size, layout, style or paint containment.
@@ -40,6 +43,7 @@ pub(crate) struct ViewportPropagationFacts {
     pub body_display_is_none: bool,
     pub body_overflow_x: u8,
     pub body_overflow_y: u8,
+    pub body_webkit_scrollbar: u8,
     pub body_writing_mode: u8,
     pub body_direction: u8,
     pub body_has_containment: bool,
@@ -108,6 +112,7 @@ pub(crate) fn viewport_propagation_facts(arena: &LayoutNodeArena) -> ViewportPro
         root_overflow_y: 0,
         root_overscroll_behavior_x: overscroll_behavior::AUTO,
         root_overscroll_behavior_y: overscroll_behavior::AUTO,
+        root_webkit_scrollbar: 0,
         root_writing_mode: 0,
         root_direction: 0,
         root_has_containment: false,
@@ -116,6 +121,7 @@ pub(crate) fn viewport_propagation_facts(arena: &LayoutNodeArena) -> ViewportPro
         body_display_is_none: false,
         body_overflow_x: 0,
         body_overflow_y: 0,
+        body_webkit_scrollbar: 0,
         body_writing_mode: 0,
         body_direction: 0,
         body_has_containment: false,
@@ -137,6 +143,7 @@ pub(crate) fn viewport_propagation_facts(arena: &LayoutNodeArena) -> ViewportPro
         facts.root_overflow_y = root_style.overflow_y();
         facts.root_overscroll_behavior_x = root_style.misc_interaction().overscroll_behavior_x;
         facts.root_overscroll_behavior_y = root_style.misc_interaction().overscroll_behavior_y;
+        facts.root_webkit_scrollbar = root_style.misc_interaction().webkit_scrollbar;
         facts.root_writing_mode = root_style.writing_mode();
         facts.root_direction = root_style.direction();
         facts.root_has_containment = has_any_containment(root_style);
@@ -152,6 +159,7 @@ pub(crate) fn viewport_propagation_facts(arena: &LayoutNodeArena) -> ViewportPro
         facts.body_display_is_none = body_style.display().is_none();
         facts.body_overflow_x = body_style.overflow_x();
         facts.body_overflow_y = body_style.overflow_y();
+        facts.body_webkit_scrollbar = body_style.misc_interaction().webkit_scrollbar;
         facts.body_writing_mode = body_style.writing_mode();
         facts.body_direction = body_style.direction();
         facts.body_has_containment = has_any_containment(body_style);
@@ -220,6 +228,7 @@ pub(crate) struct PropagatedViewportStyles {
     pub(crate) direction: u8,
     pub(crate) viewport_overflow: (u8, u8),
     pub(crate) viewport_overscroll_behavior: (u8, u8),
+    pub(crate) viewport_webkit_scrollbar: u8,
     pub(crate) root_overflow: (u8, u8),
     /// Present when the body has a box that takes part in overflow propagation.
     pub(crate) body_overflow: Option<(u8, u8)>,
@@ -306,6 +315,15 @@ pub(crate) fn decide_viewport_propagation(facts: &ViewportPropagationFacts) -> O
         // applied to it.
         // NOTE: The rules are those of the root element. Unlike overflow, the body never supplies them.
         viewport_overscroll_behavior: (facts.root_overscroll_behavior_x, facts.root_overscroll_behavior_y),
+        // NB: No specification has `::-webkit-scrollbar`. The browsers that do have it take the style of the page's
+        //     scrollbars from the body where any rule styles those, and from the root element otherwise.
+        viewport_webkit_scrollbar: if !facts.body_layout_node.is_invalid()
+            && facts.body_webkit_scrollbar & webkit_scrollbar::STYLED != 0
+        {
+            facts.body_webkit_scrollbar
+        } else {
+            facts.root_webkit_scrollbar
+        },
         root_overflow: if body_is_overflow_origin {
             root_overflow
         } else {
@@ -361,9 +379,22 @@ pub(crate) fn propagate_root_styles_to_viewport(
         }
     };
 
+    let apply_viewport_webkit_scrollbar = |arena: &mut LayoutNodeArena, webkit_scrollbar: u8| {
+        let mut changed = false;
+        arena.update_layout_style(host_calls, viewport, |style, _| {
+            style.set_webkit_scrollbar(webkit_scrollbar);
+            changed = !style.is_unchanged();
+        });
+        // The viewport paints the page's scrollbars, which its new style does not get recorded again by itself.
+        if changed {
+            arena.note_paint_change(viewport, RowPaintChange::DRAWING | RowPaintChange::SCROLL_METADATA);
+        }
+    };
+
     let Some(styles) = decide_viewport_propagation(facts) else {
         apply_overflow(arena, viewport, (overflow::AUTO, overflow::AUTO));
         apply_viewport_overscroll_behavior(arena, (overscroll_behavior::AUTO, overscroll_behavior::AUTO));
+        apply_viewport_webkit_scrollbar(arena, 0);
         return;
     };
     let root = facts.root_layout_node;
@@ -375,6 +406,7 @@ pub(crate) fn propagate_root_styles_to_viewport(
     apply_writing_mode_and_direction(arena, viewport, styles.writing_mode, styles.direction);
     apply_overflow(arena, viewport, styles.viewport_overflow);
     apply_viewport_overscroll_behavior(arena, styles.viewport_overscroll_behavior);
+    apply_viewport_webkit_scrollbar(arena, styles.viewport_webkit_scrollbar);
     apply_overflow(arena, root, styles.root_overflow);
     if let Some(body_overflow) = styles.body_overflow {
         apply_overflow(arena, facts.body_layout_node, body_overflow);
@@ -394,6 +426,7 @@ mod tests {
             root_overflow_y: overflow::VISIBLE,
             root_overscroll_behavior_x: overscroll_behavior::AUTO,
             root_overscroll_behavior_y: overscroll_behavior::AUTO,
+            root_webkit_scrollbar: 0,
             root_writing_mode: writing_mode::HORIZONTAL_TB,
             root_direction: direction::LTR,
             root_has_containment: false,
@@ -402,6 +435,7 @@ mod tests {
             body_display_is_none: false,
             body_overflow_x: overflow::SCROLL,
             body_overflow_y: overflow::HIDDEN,
+            body_webkit_scrollbar: 0,
             body_writing_mode: writing_mode::VERTICAL_RL,
             body_direction: direction::RTL,
             body_has_containment: false,
@@ -503,6 +537,28 @@ mod tests {
             styles_with_overflow_from_the_root.viewport_overscroll_behavior,
             the_roots
         );
+    }
+
+    #[test]
+    fn the_viewport_takes_the_scrollbar_style_of_the_body_where_it_has_one_and_else_of_the_root() {
+        use webkit_scrollbar::{HIDES_HORIZONTAL, HIDES_VERTICAL, STYLED};
+        let of = |root: u8, body: u8, body_has_a_box: bool| {
+            let mut facts = html_document_facts();
+            facts.root_webkit_scrollbar = root;
+            facts.body_webkit_scrollbar = body;
+            if !body_has_a_box {
+                facts.body_layout_node = NodeSlotId::INVALID;
+            }
+            decide_viewport_propagation(&facts).unwrap().viewport_webkit_scrollbar
+        };
+        assert_eq!(of(0, 0, true), 0);
+        assert_eq!(of(HIDES_VERTICAL, 0, true), HIDES_VERTICAL);
+        assert_eq!(
+            of(HIDES_VERTICAL, STYLED | HIDES_HORIZONTAL, true),
+            STYLED | HIDES_HORIZONTAL
+        );
+        assert_eq!(of(HIDES_VERTICAL, STYLED, true), STYLED);
+        assert_eq!(of(HIDES_VERTICAL, STYLED, false), HIDES_VERTICAL);
     }
 
     #[test]

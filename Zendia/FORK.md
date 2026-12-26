@@ -1174,6 +1174,40 @@ rendering fidelity:
 - `Tests/LibWeb/Screenshot/expected/overlay-scrollbar-thumb-outline-over-opposite-content.png`
 - `Tests/LibWebView/TestScrollbarSettings.cpp`
 
+### Scrollbars that sites hide with `::-webkit-scrollbar`
+
+Many sites hide the scrollbar of a row of tabs or cards with `::-webkit-scrollbar` alone, as Google does above its
+results. Upstream knows only `scrollbar-width`, and drew a bar over the row. A rule for `::-webkit-scrollbar` now hides
+both bars with `display: none`, the vertical one with a `width` of zero, and the horizontal one with a `height` of zero.
+Nothing else of it is used: Zendia's scrollbars keep their own look.
+
+- It is no pseudo-element: `matching.rs` and `cascade.rs` weigh its rules with those of the element they are for, and
+  the outcome is one byte of the element's style (`computed_value_types::webkit_scrollbar`), which does not inherit.
+- As in Chrome, a `scrollbar-width` other than `auto` wins over it, and the page's own bar takes the style of the body
+  where a rule styles the scrollbars of the body, and that of the root element otherwise.
+- A value that has to be computed first (`var()`, `calc()`, `revert`) hides nothing.
+
+`Tests/LibWeb/Ref/input/webkit-scrollbar-hides-scrollbars.html` and the tests in `differential_tests.rs` and
+`viewport_propagation.rs` cover it. Drop it when upstream has its own.
+
+- `Libraries/LibWeb/Rust/src/css/computed_value_types.rs`
+- `Libraries/LibWeb/Rust/src/css/computed_values.rs`
+- `Libraries/LibWeb/Rust/src/css/selector_arena.rs`
+- `Libraries/LibWeb/Rust/src/css/style/engine_sample.rs`
+- `Libraries/LibWeb/Rust/src/css/style/layout_style.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/cascade.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/differential_tests.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/matched_declarations.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/matching.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/rules.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/self_check.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/traversal.rs`
+- `Libraries/LibWeb/Rust/src/css/style/style_invalidation.rs`
+- `Libraries/LibWeb/Rust/src/layout/viewport_propagation.rs`
+- `Libraries/LibWeb/Rust/src/painting/chrome_geometry.rs`
+- `Tests/LibWeb/Ref/expected/webkit-scrollbar-hides-scrollbars-ref.html` (new)
+- `Tests/LibWeb/Ref/input/webkit-scrollbar-hides-scrollbars.html` (new)
+
 ### Coding agent rules and skills
 
 Project-level Antigravity coding-agent guardrails (`AGENTS.md`) and the Zendia build, cross-check, and `perf.py`

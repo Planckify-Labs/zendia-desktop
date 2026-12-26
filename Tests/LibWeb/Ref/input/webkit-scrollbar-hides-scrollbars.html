@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<link rel="match" href="../expected/webkit-scrollbar-hides-scrollbars-ref.html" />
+<script src="../../Text/input/include.js"></script>
+<script src="wpt-import/common/reftest-wait.js"></script>
+<style>
+    .scroller {
+        display: inline-block;
+        width: 100px;
+        height: 100px;
+        overflow: scroll;
+    }
+    .content {
+        width: 200px;
+        height: 200px;
+        background: green;
+    }
+    #display-none::-webkit-scrollbar,
+    .hidden-by-class::-webkit-scrollbar {
+        display: none;
+    }
+    #no-width::-webkit-scrollbar {
+        width: 0;
+    }
+    #no-height::-webkit-scrollbar {
+        height: 0;
+    }
+    #no-thickness::-webkit-scrollbar {
+        width: 0px;
+        height: 0px;
+    }
+    #styled::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+        background: transparent;
+    }
+    #scrollbar-width-wins {
+        scrollbar-width: thin;
+    }
+    #scrollbar-width-wins::-webkit-scrollbar {
+        display: none;
+    }
+</style>
+<div class="scroller" id="display-none"><div class="content"></div></div>
+<div class="scroller" id="no-width"><div class="content"></div></div>
+<div class="scroller" id="no-height"><div class="content"></div></div>
+<div class="scroller" id="no-thickness"><div class="content"></div></div>
+<div class="scroller" id="styled"><div class="content"></div></div>
+<div class="scroller" id="scrollbar-width-wins"><div class="content"></div></div>
+<div class="scroller" id="becomes-hidden"><div class="content"></div></div>
+<div class="scroller hidden-by-class" id="becomes-shown"><div class="content"></div></div>
+<script>
+    (async () => {
+        await animationFrame();
+        await animationFrame();
+        document.getElementById("becomes-hidden").classList.add("hidden-by-class");
+        document.getElementById("becomes-shown").classList.remove("hidden-by-class");
+        await animationFrame();
+        await animationFrame();
+        takeScreenshot();
+    })();
+</script>

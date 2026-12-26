@@ -350,6 +350,25 @@ impl RetainedState {
             };
             groups |= 1 << interaction;
         }
+        // Nor does the builder know what the `::-webkit-scrollbar` rules of the element make of its scrollbars.
+        let scrollbars_of = |payload: *const std::ffi::c_void| {
+            // SAFETY: The view keeps its payloads live, and the build handed over a reference to each of its own.
+            unsafe { &*payload.cast::<MiscInteractionValues>() }.webkit_scrollbar
+        };
+        let webkit_scrollbar = scrollbars_of(payloads[interaction]);
+        let built = rebuilt[interaction];
+        if !built.is_null() && scrollbars_of(built) != webkit_scrollbar {
+            // SAFETY: As above, and the reference the build handed over goes once the copy is made.
+            rebuilt[interaction] = unsafe {
+                patch_group_payload(
+                    interaction,
+                    built,
+                    |values: &mut MiscInteractionValues| values.webkit_scrollbar = webkit_scrollbar,
+                    GroupShares::new(build_inputs.defaults, interaction, None),
+                )
+            };
+            crate::css::computed_values::release_group_payload(interaction, built);
+        }
         let mut rebuilt_groups = 0;
         for (group, payload) in rebuilt.into_iter().enumerate() {
             if groups & (1 << group) != 0 && !payload.is_null() {

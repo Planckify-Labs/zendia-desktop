@@ -12,6 +12,7 @@ use super::super::*;
 use super::matching::ElementMatch;
 use super::rules::RuleIndex;
 use crate::css::computed_longhand_table::LONGHAND_COUNT;
+use crate::css::computed_value_types::webkit_scrollbar;
 use crate::css::property_metadata::property_id::{ANIMATION_NAME, POSITION_TRY_FALLBACKS};
 use crate::css::property_metadata::{FIRST_LONGHAND_PROPERTY_ID, LAST_LONGHAND_PROPERTY_ID};
 use crate::css::selector::Specificity;
@@ -129,6 +130,9 @@ pub(super) struct Cascade {
     /// The tree scope of the style sheet the winning `position-try-fallbacks` was declared in, where the
     /// `@position-try` rules it names are looked for first, or none where no style sheet declared it.
     pub(super) position_try_fallbacks_scope: Option<TreeScopeID>,
+    /// What the `::-webkit-scrollbar` rules of the element last cascaded make of its scrollbars, as bits of
+    /// [`webkit_scrollbar`].
+    pub(super) webkit_scrollbar: u8,
     pub(super) statistics: CascadeCounters,
     /// The declarations a cascade of an element's own declarations alone takes in place of its
     /// node's.
@@ -168,6 +172,7 @@ impl Cascade {
             pseudo_kind: u8::MAX,
             animation_name_scope: DeclarationScope::Unscoped,
             position_try_fallbacks_scope: None,
+            webkit_scrollbar: 0,
             statistics: CascadeCounters::default(),
             declared_only: None,
         }
@@ -208,6 +213,7 @@ impl Cascade {
         matches: &[ElementMatch],
     ) {
         self.backed_kind = u8::MAX;
+        self.webkit_scrollbar = self.cascade_scrollbars(state, index, node, matches);
         self.cascade(
             state,
             index,
@@ -215,6 +221,48 @@ impl Cascade {
             matches,
             super::PseudoElementTarget::of_kind(super::rules::ELEMENT_PSEUDO_KIND),
         );
+    }
+
+    /// Cascade the `::-webkit-scrollbar` rules among `matches`, and answer what they make of the element's
+    /// scrollbars. Its winners are gone once the element itself is cascaded.
+    ///
+    /// NB: Only whether a scrollbar shows is taken from them, not how it looks. A value that takes a computation to
+    ///     know, as one with `var()` or `calc()`, or that rolls the cascade back hides nothing, so that the worst
+    ///     that comes of it is a scrollbar the site did not want.
+    fn cascade_scrollbars(
+        &mut self,
+        state: &RetainedState,
+        index: &RuleIndex,
+        node: StyleNodeID,
+        matches: &[ElementMatch],
+    ) -> u8 {
+        use super::rules::SCROLLBAR_PSEUDO_KIND;
+        if !matches
+            .iter()
+            .any(|matched| matched.pseudo_kind == SCROLLBAR_PSEUDO_KIND)
+        {
+            return 0;
+        }
+        self.cascade(
+            state,
+            index,
+            node,
+            matches,
+            super::PseudoElementTarget::of_kind(SCROLLBAR_PSEUDO_KIND),
+        );
+        self.winners.iter().fold(webkit_scrollbar::STYLED, |style, winner| {
+            let WinnerSource::Rule(rule) = winner.source else {
+                return style;
+            };
+            if state.rules.declared_properties_of(rule)[winner.index].operator() != CascadeOperator::Declared {
+                return style;
+            }
+            style
+                | scrollbars_hidden_by(
+                    winner.property,
+                    state.rules.written_values_of(rule)[winner.index].optional_data(),
+                )
+        })
     }
 
     /// Cascade an element standing for its shadow host's pseudo-element of `kind`, such as the
@@ -229,6 +277,7 @@ impl Cascade {
         kind: u8,
     ) {
         self.backed_kind = kind;
+        self.webkit_scrollbar = 0;
         self.cascade(
             state,
             index,
@@ -241,8 +290,10 @@ impl Cascade {
     /// Whether a declaration of `property` by `source` takes part in the cascade: a rule's for a
     /// pseudo-element where the pseudo-element supports the property.
     fn takes(&self, source: WinnerSource, property: u16) -> bool {
-        self.pseudo_kind == u8::MAX
-            || !matches!(source, WinnerSource::Rule(_))
+        matches!(
+            self.pseudo_kind,
+            super::rules::ELEMENT_PSEUDO_KIND | super::rules::SCROLLBAR_PSEUDO_KIND
+        ) || !matches!(source, WinnerSource::Rule(_))
             || crate::css::property_metadata::pseudo_element_supports_property(self.pseudo_kind, property)
     }
 
@@ -715,6 +766,27 @@ fn block_declarations<'a>(
         (WinnerSource::Rule(rule), _) => state.rules.declared_properties_of(rule),
         (WinnerSource::Element(kind), Some(own)) => own.declarations.declarations(kind).declared(),
         (WinnerSource::Element(kind), None) => state.element_declarations.declared_properties(node, kind),
+    }
+}
+
+/// The scrollbars a `::-webkit-scrollbar` declaration of `property` as `value` hides. The width is that of the vertical
+/// scrollbar and the height that of the horizontal one: the other of the two runs along the scrollbar.
+fn scrollbars_hidden_by(property: u16, value: Option<&crate::css::style_value::StyleValueData>) -> u8 {
+    use crate::css::property_metadata::property_id::{DISPLAY, HEIGHT, WIDTH};
+    use crate::css::style_value::StyleValueData;
+    let hides = match (property, value) {
+        (DISPLAY, Some(StyleValueData::Display { raw })) => crate::css::display::FfiDisplay::from_raw(*raw).is_none(),
+        (
+            WIDTH | HEIGHT,
+            Some(StyleValueData::Length { value: thickness, .. } | StyleValueData::Percentage { value: thickness }),
+        ) => *thickness == 0.0,
+        _ => false,
+    };
+    match (hides, property) {
+        (false, _) => 0,
+        (true, WIDTH) => webkit_scrollbar::HIDES_VERTICAL,
+        (true, HEIGHT) => webkit_scrollbar::HIDES_HORIZONTAL,
+        (true, _) => webkit_scrollbar::HIDES_VERTICAL | webkit_scrollbar::HIDES_HORIZONTAL,
     }
 }
 

@@ -64,6 +64,13 @@ impl ElementMatch {
             }
     }
 
+    /// Whether the match decides something of the style of the element or pseudo-element of `kind`: a
+    /// `::-webkit-scrollbar` rule decides what the element's own style makes of its scrollbars.
+    pub(super) fn decides_for(&self, kind: u8) -> bool {
+        use super::rules::{ELEMENT_PSEUDO_KIND, SCROLLBAR_PSEUDO_KIND};
+        self.pseudo_kind == kind || (kind == ELEMENT_PSEUDO_KIND && self.pseudo_kind == SCROLLBAR_PSEUDO_KIND)
+    }
+
     /// Whether the entry styles a pseudo-element.
     #[cfg(test)]
     pub(super) fn pseudo_element(&self) -> bool {

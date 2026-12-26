@@ -16,8 +16,8 @@ use super::counters::StyleCounter;
 use super::rules::SEGMENT_MIN_ENTRIES;
 use super::test_support::{
     add_class, add_feature, add_rules, add_sheet, add_user_agent_sheet, allocate_nodes, assert_live_matches_cold, atom,
-    attach_shadow_tree, describe, document_with_children, hosted_engine, linear_document, nested_document, relations,
-    remove_class, remove_feature, run_style_update, set_atom_feature, set_tag, start_live, start_live_on,
+    attach_shadow_tree, describe, document_with_children, hosted_engine, linear_document, live_record, nested_document,
+    relations, remove_class, remove_feature, run_style_update, set_atom_feature, set_tag, start_live, start_live_on,
 };
 
 // Cover hundreds of committed mutation batches while staying cheap enough for every Rust run.
@@ -1891,4 +1891,150 @@ fn an_inherited_text_fill_color_reaches_an_element_with_a_color_of_its_own() {
         assert_eq!(text.webkit_text_fill_color, 0);
         assert!(!text.webkit_text_fill_color_is_current_color);
     }
+}
+
+/// What the style of `node` makes of its scrollbars: whether the vertical and the horizontal one are hidden.
+fn hidden_scrollbars(engine: &StyleEngine, node: StyleNodeID) -> (bool, bool) {
+    use crate::css::computed_value_types::webkit_scrollbar::{HIDES_HORIZONTAL, HIDES_VERTICAL};
+    let record = live_record(engine, node);
+    let style = crate::css::computed_value_views::ComputedValuesView::of(&record.payloads)
+        .misc_interaction()
+        .webkit_scrollbar;
+    (style & HIDES_VERTICAL != 0, style & HIDES_HORIZONTAL != 0)
+}
+
+#[test]
+fn webkit_scrollbar_rules_hide_the_scrollbars_whose_thickness_they_take_away() {
+    let cases = [
+        ("width: 8px;", (false, false)),
+        ("display: none;", (true, true)),
+        ("width: 0;", (true, false)),
+        ("height: 0;", (false, true)),
+        ("width: 0px; height: 0px;", (true, true)),
+        ("width: 0%;", (true, false)),
+        ("width: 0; width: 6px;", (false, false)),
+        ("width: 0 !important; width: 6px;", (true, false)),
+        ("width: 0; display: block;", (true, false)),
+        // What takes a computation to know hides nothing.
+        ("width: var(--none, 0);", (false, false)),
+        ("width: calc(0px * 2);", (false, false)),
+        ("display: revert;", (false, false)),
+        ("background: transparent;", (false, false)),
+    ];
+    let (mut engine, nodes) = document_with_children(cases.len() + 1);
+    let sheet = add_sheet(&mut engine, TreeScopeID::DOCUMENT);
+    for (index, (declarations, _)) in cases.iter().enumerate() {
+        let class = format!("case{index}");
+        add_class(&mut engine, nodes[index + 1], &class);
+        add_rules(
+            &mut engine,
+            sheet,
+            &format!(".{class}::-webkit-scrollbar {{ {declarations} }}"),
+        );
+    }
+    start_live(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    assert_eq!(hidden_scrollbars(&engine, nodes[0]), (false, false));
+    for (index, (declarations, hidden)) in cases.iter().enumerate() {
+        assert_eq!(hidden_scrollbars(&engine, nodes[index + 1]), *hidden, "{declarations}");
+    }
+}
+
+#[test]
+fn only_a_selector_ending_in_webkit_scrollbar_hides_scrollbars() {
+    let cases = [
+        ("::-webkit-scrollbar", true),
+        ("::-WebKit-Scrollbar", true),
+        (":is(*)::-webkit-scrollbar", true),
+        ("::-webkit-scrollbar:hover", false),
+        ("::-webkit-scrollbar-thumb", false),
+        ("::-webkit-scrollbar-track", false),
+        ("::before", false),
+        ("", false),
+    ];
+    let (mut engine, nodes) = document_with_children(cases.len() + 1);
+    let sheet = add_sheet(&mut engine, TreeScopeID::DOCUMENT);
+    for (index, (selector, _)) in cases.iter().enumerate() {
+        let class = format!("case{index}");
+        add_class(&mut engine, nodes[index + 1], &class);
+        add_rules(&mut engine, sheet, &format!(".{class}{selector} {{ width: 0; }}"));
+    }
+    start_live(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    for (index, (selector, hides)) in cases.iter().enumerate() {
+        assert_eq!(
+            hidden_scrollbars(&engine, nodes[index + 1]),
+            (*hides, false),
+            "{selector}"
+        );
+    }
+}
+
+#[test]
+fn hidden_scrollbars_follow_the_rules_an_element_matches_and_do_not_inherit() {
+    const SHOWN: (bool, bool) = (false, false);
+    const HIDDEN: (bool, bool) = (true, true);
+    let (mut engine, nodes) = nested_document();
+    let sheet = add_sheet(&mut engine, TreeScopeID::DOCUMENT);
+    add_rules(
+        &mut engine,
+        sheet,
+        ".tabs::-webkit-scrollbar { display: none; } .tabs.shown::-webkit-scrollbar { display: block; }",
+    );
+    start_live(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+
+    add_class(&mut engine, nodes[1], "tabs");
+    run_style_update(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    let hidden: Vec<_> = nodes.iter().map(|&node| hidden_scrollbars(&engine, node)).collect();
+    assert_eq!(hidden[1], HIDDEN);
+    assert_eq!(hidden.iter().filter(|&&hidden| hidden == HIDDEN).count(), 1);
+
+    // A rule of greater specificity shows them again, and its class leaving hides them again.
+    add_class(&mut engine, nodes[1], "shown");
+    run_style_update(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    assert_eq!(hidden_scrollbars(&engine, nodes[1]), SHOWN);
+    remove_class(&mut engine, nodes[1], "shown");
+    run_style_update(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    assert_eq!(hidden_scrollbars(&engine, nodes[1]), HIDDEN);
+
+    // A rule arriving for every element, and leaving.
+    let rules = add_rules(&mut engine, sheet, "::-webkit-scrollbar { height: 0; }");
+    run_style_update(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    assert_eq!(hidden_scrollbars(&engine, nodes[0]), (false, true));
+    assert_eq!(hidden_scrollbars(&engine, nodes[1]), HIDDEN);
+    assert_eq!(hidden_scrollbars(&engine, nodes[2]), (false, true));
+    engine.remove_style_rule(rules[0]);
+    run_style_update(&mut engine, nodes[0]);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    assert_eq!(hidden_scrollbars(&engine, nodes[0]), SHOWN);
+    assert_eq!(hidden_scrollbars(&engine, nodes[1]), HIDDEN);
+    assert_eq!(hidden_scrollbars(&engine, nodes[2]), SHOWN);
+}
+
+#[test]
+fn elements_alike_but_for_their_scrollbar_rules_do_not_share_a_style() {
+    // The elements declare the same of themselves, so what their cascades picked is the same too.
+    let (mut engine, nodes) = document_with_children(5);
+    let sheet = add_sheet(&mut engine, TreeScopeID::DOCUMENT);
+    add_rules(
+        &mut engine,
+        sheet,
+        ".a, .b, .c, .d { color: rgb(1, 2, 3); } \
+         .b::-webkit-scrollbar { width: 0; } .c::-webkit-scrollbar { height: 0; } .d::-webkit-scrollbar { width: 4px; }",
+    );
+    for (&node, class) in nodes[1..].iter().zip(["a", "b", "c", "d"]) {
+        add_class(&mut engine, node, class);
+    }
+    start_live_on(&mut engine, nodes[0], 1);
+    assert_live_matches_cold(&mut engine, nodes[0]);
+    let hidden: Vec<_> = nodes[1..]
+        .iter()
+        .map(|&node| hidden_scrollbars(&engine, node))
+        .collect();
+    assert_eq!(hidden, [(false, false), (true, false), (false, true), (false, false)]);
 }

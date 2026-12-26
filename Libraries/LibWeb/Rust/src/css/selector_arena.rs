@@ -1432,6 +1432,23 @@ impl<'a> Selector<'a> {
         })
     }
 
+    /// Whether the selector ends in `::-webkit-scrollbar` and nothing after it, which styles the scrollbars of the
+    /// element left of it.
+    #[must_use]
+    pub(crate) fn styles_scrollbars(self) -> bool {
+        if self.target_pseudo_element() != Some(PseudoElementType::UnknownWebKit) {
+            return false;
+        }
+        let mut simple_selectors = self.first_compound().simple_selectors.iter();
+        matches!(
+            (simple_selectors.next(), simple_selectors.next()),
+            (Some(SimpleSelector::PseudoElement(selector)), None)
+                if selector
+                    .serialized_name
+                    .is_some_and(|name| name.iter().copied().eq("-webkit-scrollbar".encode_utf16()))
+        )
+    }
+
     fn target_highlight(self) -> Option<PseudoElementSelector<'a>> {
         if self.target_pseudo_element() != Some(PseudoElementType::Highlight) {
             return None;

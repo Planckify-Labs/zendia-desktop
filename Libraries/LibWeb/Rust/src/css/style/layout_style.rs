@@ -409,6 +409,10 @@ impl LayoutStyle {
         self.edit::<MiscInteractionValues>(|values| values.scrollbar_width = width);
     }
 
+    pub(crate) fn set_webkit_scrollbar(&mut self, webkit_scrollbar: u8) {
+        self.edit::<MiscInteractionValues>(|values| values.webkit_scrollbar = webkit_scrollbar);
+    }
+
     pub(crate) fn set_overscroll_behavior(&mut self, x: u8, y: u8) {
         self.edit::<MiscInteractionValues>(|values| {
             values.overscroll_behavior_x = x;
@@ -628,6 +632,7 @@ impl LayoutStyle {
                     target.overscroll_behavior_x = source.overscroll_behavior_x;
                     target.overscroll_behavior_y = source.overscroll_behavior_y;
                     target.scrollbar_width = source.scrollbar_width;
+                    target.webkit_scrollbar = source.webkit_scrollbar;
                     target.scroll_snap_axis = source.scroll_snap_axis;
                     target.scroll_snap_strictness = source.scroll_snap_strictness;
                     target.scroll_padding = source.scroll_padding.clone();

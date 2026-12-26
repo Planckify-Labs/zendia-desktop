@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+use crate::css::computed_value_views::ComputedValuesView;
 use crate::css::css_enums;
 use crate::css::css_pixels::{CssPixelFraction, CssPixelPoint, CssPixelRect, CssPixels};
 use crate::layout::node_data::{NodeKind, NodeSlotId};
@@ -247,6 +248,26 @@ pub(crate) fn scrollbar_is_hidden(arena: &impl PaintRead, slot: NodeSlotId, dire
     arena.paintable_data(slot).has_flag(flag)
 }
 
+/// Whether the box of `style` has its scrollbar along `direction` styled away.
+///
+/// NB: As in other browsers, a `scrollbar-width` other than `auto` is what the site means, and what it writes for
+///     `::-webkit-scrollbar` does nothing beside it.
+fn hides_scrollbar(style: ComputedValuesView<'_>, direction: ScrollDirection) -> bool {
+    use crate::css::computed_value_types::webkit_scrollbar::{HIDES_HORIZONTAL, HIDES_VERTICAL};
+    let values = style.misc_interaction();
+    match values.scrollbar_width {
+        css_enums::scrollbar_width::NONE => true,
+        css_enums::scrollbar_width::AUTO => {
+            let hides = match direction {
+                ScrollDirection::Horizontal => HIDES_HORIZONTAL,
+                ScrollDirection::Vertical => HIDES_VERTICAL,
+            };
+            values.webkit_scrollbar & hides != 0
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EffectiveScrollbarMetrics {
     thin_thumb: CssPixels,
@@ -403,12 +424,13 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
                 ScrollDirection::Horizontal => ScrollDirection::Vertical,
                 ScrollDirection::Vertical => ScrollDirection::Horizontal,
             };
-            let scrollbar_width = self
-                .arena
-                .node_style_if_live(slot)
-                .map_or(css_enums::scrollbar_width::AUTO, |style| {
-                    style.misc_interaction().scrollbar_width
-                });
+            let style = self.arena.node_style_if_live(slot);
+            if style.is_some_and(|style| hides_scrollbar(style, other_direction)) {
+                return length;
+            }
+            let scrollbar_width = style.map_or(css_enums::scrollbar_width::AUTO, |style| {
+                style.misc_interaction().scrollbar_width
+            });
             length -= self
                 .effective_scrollbar_metrics(slot, other_direction, scrollbar_width)
                 .expanded_gutter;
@@ -430,10 +452,10 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
             return None;
         }
         let style = self.arena.node_style_if_live(slot)?;
-        let scrollbar_width = style.misc_interaction().scrollbar_width;
-        if scrollbar_width == css_enums::scrollbar_width::NONE {
+        if hides_scrollbar(style, direction) {
             return None;
         }
+        let scrollbar_width = style.misc_interaction().scrollbar_width;
 
         let metrics = self.metrics;
         let effective = self.effective_scrollbar_metrics(slot, direction, scrollbar_width);
@@ -448,7 +470,7 @@ impl<'a, Arena: PaintRead> ChromeGeometry<'a, Arena> {
         let mut rect = paintable_geometry::absolute_padding_box_rect(self.arena, slot);
         match direction {
             ScrollDirection::Horizontal => {
-                if !adjusting_for_resizer && axes.vertical {
+                if !adjusting_for_resizer && axes.vertical && !hides_scrollbar(style, ScrollDirection::Vertical) {
                     let other_gutter = self
                         .effective_scrollbar_metrics(slot, ScrollDirection::Vertical, scrollbar_width)
                         .expanded_gutter;

@@ -136,6 +136,10 @@ impl EntrySource {
 /// What an entry's pseudo-element kind is for an entry styling the element itself.
 pub(super) const ELEMENT_PSEUDO_KIND: u8 = u8::MAX;
 
+/// What an entry's pseudo-element kind is for a `::-webkit-scrollbar` entry. It styles the scrollbars of the element
+/// itself, so what it decides is part of the element's own style, and no record is made for it.
+pub(super) const SCROLLBAR_PSEUDO_KIND: u8 = ELEMENT_PSEUDO_KIND - 2;
+
 /// The entries the selector list `selectors` makes: one for each selector, and a second for a
 /// selector styling every search text match, for the current one; with the specificity and the
 /// kind of pseudo-element each styles, or `ELEMENT_PSEUDO_KIND` for the element itself.
@@ -153,7 +157,11 @@ pub(in crate::css::style) fn entries_of(
         let current = selector
             .styles_every_search_text_match()
             .then(|| (selector, specificity, kind(Some(PseudoElementType::SearchTextCurrent))));
-        std::iter::once((selector, specificity, kind(selector.target_pseudo_element()))).chain(current)
+        let own = match selector.styles_scrollbars() {
+            true => SCROLLBAR_PSEUDO_KIND,
+            false => kind(selector.target_pseudo_element()),
+        };
+        std::iter::once((selector, specificity, own)).chain(current)
     })
 }
 

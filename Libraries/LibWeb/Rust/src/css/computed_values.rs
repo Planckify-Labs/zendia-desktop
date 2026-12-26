@@ -341,6 +341,7 @@ impl_computed_payload_clone_and_eq!(MiscInteractionValues {
     scrollbar_width,
     overscroll_behavior_x,
     overscroll_behavior_y,
+    webkit_scrollbar => paint_only,
     will_change,
     implicit_will_change => implicit_will_change_layout_inputs_equal,
 });
@@ -1520,6 +1521,37 @@ impl ComputedGroups {
         // SAFETY: These groups hold a reference to each of their groups, or borrow it from a set
         //         that outlives them.
         unsafe { value_in_groups_of(|group| self.pointers[group], &self.bits, property) }
+    }
+
+    /// Has the groups say `webkit_scrollbar` of the scrollbars, which the group builders do not know of, holding the
+    /// group of `parent` where that says the same.
+    pub(crate) fn set_webkit_scrollbar(&mut self, webkit_scrollbar: u8, parent: Option<&StyleGroups>) {
+        let group = group_index::MISC_INTERACTION;
+        assert_group_payload_type::<MiscInteractionValues>(group);
+        let held = self.pointers[group];
+        // SAFETY: These groups hold a live payload of the group, whose type was just asserted.
+        if unsafe { payload_ref::<MiscInteractionValues>(held) }.webkit_scrollbar == webkit_scrollbar {
+            return;
+        }
+        // SAFETY: As above.
+        let copy = unsafe { clone_group_payload(group, held) };
+        // SAFETY: The copy is of the same type, and nothing else references it.
+        unsafe { (*copy.cast::<MiscInteractionValues>()).webkit_scrollbar = webkit_scrollbar };
+        let mut set = copy.cast_const();
+        if let Some(parents) = parent.map(|parent| parent[group].as_ptr())
+            // SAFETY: The parent holds a reference to its group.
+            && unsafe { groups_hold_the_same(group, set, parents) }
+        {
+            retain_group_payload(group, parents);
+            release_group_payload(group, set);
+            set = parents;
+        }
+        if self.borrowed.contains(group) {
+            self.borrowed.0 &= !(1 << group);
+        } else {
+            release_group_payload(group, held);
+        }
+        self.pointers[group] = set;
     }
 
     /// The groups as a style's, sharing the sets of `shares` that hold the same groups.
@@ -6862,6 +6894,7 @@ impl MiscInteractionValues {
             scrollbar_width: 0,
             overscroll_behavior_x: crate::css::css_enums::overscroll_behavior::AUTO,
             overscroll_behavior_y: crate::css::css_enums::overscroll_behavior::AUTO,
+            webkit_scrollbar: 0,
             will_change: initial(property_id::WILL_CHANGE),
             implicit_will_change: RetainedWillChangePropertyList::from_vec(Vec::new()),
         }

@@ -1340,6 +1340,16 @@ fn record_move_damage(
         if old_values.misc_interaction().implicit_will_change != new_values.misc_interaction().implicit_will_change {
             result.merge(property_invalidation(property_id::WILL_CHANGE, old_values, new_values));
         }
+        // No longhand says what `::-webkit-scrollbar` rules make of the scrollbars, which show as a `scrollbar-width`
+        // moving would.
+        if old_values.misc_interaction().webkit_scrollbar != new_values.misc_interaction().webkit_scrollbar {
+            result.any_computed_value_changed = true;
+            result.merge(property_invalidation(
+                property_id::SCROLLBAR_WIDTH,
+                old_values,
+                new_values,
+            ));
+        }
         // Equal resolved values can still inherit differently: currentcolor and an RGB color
         // may paint the same here, but resolve to different colors in an inheriting child.
         if !old_record.record.has_identical_inheritance_sources(new_record.record) {
@@ -1514,6 +1524,7 @@ pub(crate) fn element_record_damage_of_views(facts: ElementDamageFacts, record_m
             || old.overscroll_behavior_x != new.overscroll_behavior_x
             || old.overscroll_behavior_y != new.overscroll_behavior_y
             || old.scrollbar_width != new.scrollbar_width
+            || old.webkit_scrollbar != new.webkit_scrollbar
             || old.scroll_snap_axis != new.scroll_snap_axis
             || old.scroll_snap_strictness != new.scroll_snap_strictness
             || old.scroll_padding != new.scroll_padding

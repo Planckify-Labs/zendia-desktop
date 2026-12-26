@@ -97,6 +97,7 @@ pub(super) enum Declared<'d> {
         custom_winners: &'d [(CustomDeclaration, RetainedStyleValueData)],
         animation_name_scope: DeclarationScope,
         position_try_fallbacks_scope: Option<crate::css::style::tree::TreeScopeID>,
+        webkit_scrollbar: u8,
     },
 }
 
@@ -156,6 +157,7 @@ enum EntryDeclarations {
         custom_winners: Box<[(CustomDeclaration, RetainedStyleValueData)]>,
         animation_name_scope: DeclarationScope,
         position_try_fallbacks_scope: Option<crate::css::style::tree::TreeScopeID>,
+        webkit_scrollbar: u8,
     },
 }
 
@@ -258,7 +260,7 @@ impl<'a> MatchedKey<'a> {
         }
         for matched in matches
             .iter()
-            .filter(|matched| matched.pseudo_kind == context.pseudo_kind)
+            .filter(|matched| matched.decides_for(context.pseudo_kind))
         {
             hasher.write_u32(matched.entry);
             hasher.write_u32(matched.context_depth);
@@ -281,15 +283,18 @@ impl<'a> MatchedKey<'a> {
         self.hash
     }
 
-    /// This key, looking for what `winners` and `custom_winners` were picked by a cascade.
+    /// This key, looking for what `winners` and `custom_winners` were picked by a cascade, whose
+    /// `::-webkit-scrollbar` rules made `webkit_scrollbar` of the scrollbars.
     pub(super) fn for_picked(
         &self,
         winners: &[Winner],
         custom_winners: &[(CustomDeclaration, RetainedStyleValueData)],
+        webkit_scrollbar: u8,
     ) -> Self {
         let mut hasher = crate::fast_hash::fast_hasher();
         self.context_hash.hash(&mut hasher);
         winners.hash(&mut hasher);
+        webkit_scrollbar.hash(&mut hasher);
         for (declared, written) in custom_winners {
             declared.hash(&mut hasher);
             written.pointer().hash(&mut hasher);
@@ -486,7 +491,7 @@ impl MatchedDeclarationsCache {
                 Declared::Matched(matches) => EntryDeclarations::Matched {
                     matches: matches
                         .iter()
-                        .filter(|matched| matched.pseudo_kind == key.context.pseudo_kind)
+                        .filter(|matched| matched.decides_for(key.context.pseudo_kind))
                         .copied()
                         .collect(),
                     in_one_tree: record.rare().declaration_scopes.name_shadow_tree(),
@@ -496,11 +501,13 @@ impl MatchedDeclarationsCache {
                     custom_winners,
                     animation_name_scope,
                     position_try_fallbacks_scope,
+                    webkit_scrollbar,
                 } => EntryDeclarations::Picked {
                     winners: winners.into(),
                     custom_winners: custom_winners.into(),
                     animation_name_scope,
                     position_try_fallbacks_scope,
+                    webkit_scrollbar,
                 },
             },
             declared,
@@ -623,7 +630,7 @@ impl EntryDeclarations {
                 let in_tree = |matched: &ElementMatch| (matched.in_any_tree(), in_one_tree.then_some(matched.scope));
                 held.iter().map(in_tree).eq(matches
                     .iter()
-                    .filter(|matched| matched.pseudo_kind == pseudo_kind)
+                    .filter(|matched| matched.decides_for(pseudo_kind))
                     .map(in_tree))
             }
             (
@@ -632,15 +639,18 @@ impl EntryDeclarations {
                     custom_winners: held_custom_winners,
                     animation_name_scope: held_scope,
                     position_try_fallbacks_scope: held_position_try_fallbacks_scope,
+                    webkit_scrollbar: held_webkit_scrollbar,
                 },
                 Declared::Picked {
                     winners,
                     custom_winners,
                     animation_name_scope,
                     position_try_fallbacks_scope,
+                    webkit_scrollbar,
                 },
             ) => {
                 *held_scope == animation_name_scope
+                    && *held_webkit_scrollbar == webkit_scrollbar
                     && *held_position_try_fallbacks_scope == position_try_fallbacks_scope
                     && **held_winners == *winners
                     && held_custom_winners

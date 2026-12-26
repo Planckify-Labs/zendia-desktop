@@ -123,6 +123,7 @@ pub(super) fn pseudo_element_name(kind: u8) -> String {
         SEARCH_TEXT_CURRENT => "::search-text:current".to_owned(),
         SPELLING_ERROR => "::spelling-error".to_owned(),
         BACKDROP => "::backdrop".to_owned(),
+        super::rules::SCROLLBAR_PSEUDO_KIND => "::-webkit-scrollbar".to_owned(),
         MARKER => "::marker".to_owned(),
         kind => format!("pseudo-element {kind}"),
     }

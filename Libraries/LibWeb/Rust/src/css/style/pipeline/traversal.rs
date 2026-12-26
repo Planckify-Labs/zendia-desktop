@@ -38,6 +38,7 @@ use super::rules::{ContainerGateID, RuleIndex};
 use super::sharing::{ParallelCandidates, SharingCache};
 #[cfg(test)]
 use super::write_once::WriteOnce;
+use crate::css::computed_value_types::webkit_scrollbar;
 use crate::css::computed_values::{GroupSeed, GroupValueFacts, LonghandID};
 use crate::css::style_compute::RootFontReads;
 use smallvec::SmallVec;
@@ -1729,7 +1730,7 @@ impl<'a> Scratch<'a> {
             let Some(gate) = index.gate_of_entry(matched.entry) else {
                 return true;
             };
-            let is_pseudo_element = matched.pseudo_kind != u8::MAX;
+            let is_pseudo_element = !matched.decides_for(u8::MAX);
             if is_pseudo_element != pseudo_elements {
                 return true;
             }
@@ -1878,15 +1879,20 @@ impl<'a> Scratch<'a> {
         // An element that matched other rules than one styled before, whose cascade picked the same
         // declarations all the same, takes its record, and the next to match what it did takes it
         // without a cascade.
-        let picked_key = key
-            .as_ref()
-            .map(|key| key.for_picked(&self.cascade.winners, &self.cascade.custom_winners));
+        let picked_key = key.as_ref().map(|key| {
+            key.for_picked(
+                &self.cascade.winners,
+                &self.cascade.custom_winners,
+                self.cascade.webkit_scrollbar,
+            )
+        });
         if let (Some(key), Some(picked_key)) = (key.as_ref(), picked_key.as_ref()) {
             let declared = Declared::Picked {
                 winners: &self.cascade.winners,
                 custom_winners: &self.cascade.custom_winners,
                 animation_name_scope: self.cascade.animation_name_scope,
                 position_try_fallbacks_scope: self.cascade.position_try_fallbacks_scope,
+                webkit_scrollbar: self.cascade.webkit_scrollbar,
             };
             if let Some((record, conditions)) =
                 context
@@ -2146,6 +2152,19 @@ impl<'a> Scratch<'a> {
             },
         );
         let table_flags = self.shared_table_flags(computed.flags);
+        // Any element's scrollbars can be hidden, but whether they are styled at all matters for the body alone, whose
+        // style the viewport's scrollbars look at first.
+        let webkit_scrollbar =
+            match state.projection.adjustment_facts(node) & bridge::element_adjustment_fact::IS_HTML_BODY_ELEMENT {
+                0 => self.cascade.webkit_scrollbar & !webkit_scrollbar::STYLED,
+                _ => self.cascade.webkit_scrollbar,
+            };
+        computed.groups.set_webkit_scrollbar(
+            webkit_scrollbar,
+            parent
+                .and_then(|(parent, _)| context.records.get_shared(parent))
+                .map(|parent| &parent.payloads),
+        );
         let record = std::sync::Arc::new(Record {
             header: super::records::RecordHeader::new(computed.facts),
             payloads: Self::interned_rare(
@@ -2199,6 +2218,7 @@ impl<'a> Scratch<'a> {
                     custom_winners: &self.cascade.custom_winners,
                     animation_name_scope: self.cascade.animation_name_scope,
                     position_try_fallbacks_scope: self.cascade.position_try_fallbacks_scope,
+                    webkit_scrollbar: self.cascade.webkit_scrollbar,
                 };
                 cache.insert(state, node, declared, picked_key, conditions, record.clone());
             }

@@ -537,6 +537,14 @@ pub struct MiscLayoutValues {
     pub content_visibility: u8,
 }
 
+/// What the `::-webkit-scrollbar` rules of an element make of its scrollbars, as bits.
+pub(crate) mod webkit_scrollbar {
+    /// Some rule styles them, whether or not it hides any.
+    pub(crate) const STYLED: u8 = 1 << 0;
+    pub(crate) const HIDES_HORIZONTAL: u8 = 1 << 1;
+    pub(crate) const HIDES_VERTICAL: u8 = 1 << 2;
+}
+
 /// The non-inherited values of how a box scrolls and responds to the user that no more specific
 /// group holds: scrolling, scroll snapping, scrollbars, overscroll, user selection, view
 /// transitions and will-change.
@@ -558,6 +566,8 @@ pub struct MiscInteractionValues {
     pub scrollbar_width: u8,
     pub overscroll_behavior_x: u8,
     pub overscroll_behavior_y: u8,
+    /// Bits of [`webkit_scrollbar`], which no longhand holds: the cascade sets them on the group once it is built.
+    pub webkit_scrollbar: u8,
 }
 
 /// A computed text-indent value, mirroring the C++ TextIndentData layout:
