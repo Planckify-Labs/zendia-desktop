@@ -191,6 +191,29 @@ opens one over the page you're on.
 
 <img src="../Zendia/Documentation/Images/split.webp" alt="Two pages side by side in one window, with their tabs joined in the sidebar">
 
+## Put the bars where you like
+
+Three layouts, on the left or the right, and a compact mode for when you only want the page. Switch in Settings.
+
+<table>
+<tr>
+<td width="50%"><img src="../Zendia/Documentation/Images/layout-single.webp" alt="Only Sidebar: the address bar, pinned sites and tabs all sit in one sidebar on the left"></td>
+<td width="50%"><img src="../Zendia/Documentation/Images/layout-toolbar.webp" alt="Sidebar and Top Toolbar: the address bar runs along the top, with the tab sidebar on the right"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Only sidebar:</b> everything in one column</sub></td>
+<td align="center"><sub><b>Top toolbar:</b> the address bar on top, here with tabs on the right</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="../Zendia/Documentation/Images/layout-collapsed.webp" alt="Collapsed Sidebar: a narrow strip of icons, with the address bar along the top"></td>
+<td width="50%"><img src="../Zendia/Documentation/Images/layout-compact.webp" alt="Compact mode: the page fills the whole window, with no bars at all"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Collapsed:</b> only the icons, more room for the page</sub></td>
+<td align="center"><sub><b>Compact:</b> only the page, until you point at the edge</sub></td>
+</tr>
+</table>
+
 ## One bar for every command
 
 The usual shortcuts work from the start, and <kbd>Ctrl</kbd> <kbd>K</kbd> opens a bar that finds everything else.
@@ -246,7 +269,7 @@ choose [which sites each extension may run on](../Zendia/Documentation/Extension
 
 ## Where it stands
 
-Zendia 0.2.2 is an early version. We opened these with it on 25 December 2026: Wikipedia, GitHub, Reddit, Google Maps,
+Zendia is an early version. We opened these with 0.2.2 on 25 December 2026: Wikipedia, GitHub, Reddit, Google Maps,
 MDN, BBC, and the home pages of YouTube, Discord and Figma. ChatGPT works in the web chat panel.
 
 What to expect for now:
