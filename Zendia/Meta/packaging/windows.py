@@ -779,7 +779,9 @@ class WindowsPackager:
                 file=sys.stderr,
             )
         check_windows_package(bin_dir, arch=self.paths.arch)
-        build_folders = [self.paths.source_root, Path.home()]
+        # NB: The extension host is built from the cgx-webext checkout beside this one (Zendia/Cargo.toml), so the
+        #     programs name its folder too.
+        build_folders = [self.paths.source_root, self.paths.source_root.parent / "cgx-webext", Path.home()]
         remove_build_paths((path for path in stage_dir.rglob("*") if path.is_file()), build_folders)
         setup_program = bin_dir / SETUP_PROGRAM
         setup_libraries = libraries_for(setup_program, bin_dir) if setup_program.is_file() else []
