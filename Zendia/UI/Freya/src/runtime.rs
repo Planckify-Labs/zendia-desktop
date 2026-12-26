@@ -2059,15 +2059,19 @@ impl BrowserRuntime {
                         self.close_os_window(wid);
                     }
                 }
-                // NB: The shortcut and the sidebar's button toggle the panel, which may be what opens it.
+                // NB: The shortcut and the sidebar's button toggle a panel, which may be what opens it. The agent's own
+                //     panel and the list of agents both show what AgentServer knows.
                 ViewRequest::PanelToggle { panel_id }
-                    if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID =>
+                    if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID
+                        || panel_id.as_str() == zendia_browser_core::agent::AGENTS_PANEL_ID =>
                 {
                     self.start_agent_server();
                 }
                 ViewRequest::PanelOpen { panel_id, .. } => {
                     if panel_id.as_str() == zendia_browser_core::webchat::WEBCHAT_PANEL_ID {
                         self.webchat_controller.on_panel_visibility(true);
+                    } else if panel_id.as_str() == zendia_browser_core::agent::AGENTS_PANEL_ID {
+                        self.start_agent_server();
                     } else if panel_id.as_str() == zendia_browser_core::agent::AGENT_PANEL_ID {
                         self.start_agent_server();
                         let model = self.core.model();
