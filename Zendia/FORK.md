@@ -1170,6 +1170,8 @@ rendering fidelity:
 - `Services/Compositor/Rust/src/context_state/mod.rs`
 - `Services/Compositor/Rust/src/context_state/frames_and_viewport.rs`
 - `Services/Compositor/Rust/src/context_state/keys_and_pointer.rs`
+- `Tests/LibWeb/Screenshot/expected/overlay-scrollbar-auto-colors.png`
+- `Tests/LibWeb/Screenshot/expected/overlay-scrollbar-thumb-outline-over-opposite-content.png`
 - `Tests/LibWebView/TestScrollbarSettings.cpp`
 
 ### Coding agent rules and skills
