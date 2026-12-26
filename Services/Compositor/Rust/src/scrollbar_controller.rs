@@ -821,6 +821,43 @@ mod tests {
     }
 
     #[test]
+    fn an_always_shown_scrollbar_grows_and_shrinks_smoothly_as_it_is_hovered() {
+        let snapshot = ScrollStateSnapshot::from_device_offsets(vec![FloatPoint::default()]);
+        let mut controller = ScrollbarController::new(true);
+        controller.set_scrollbars(&[AsyncScrollbar {
+            scroll_node_index: VISUAL_VIEWPORT_NODE_INDEX,
+            track_rect: IntRect::new(90, 0, 10, 100),
+            expanded_gutter_rect: IntRect::new(86, 0, 14, 100),
+            vertical: true,
+            ..Default::default()
+        }]);
+        let halfway = Duration::from_milliseconds(40);
+        let entered = MonotonicTime::from_nanoseconds(1_000_000_000);
+        controller.update_visibility(&snapshot, entered);
+        assert_eq!(controller.expansion(0), 0.0);
+        assert!(!controller.fades_need_frame(entered));
+
+        controller.set_hovered_scrollbar(Some(0));
+        controller.update_visibility(&snapshot, entered);
+        assert!(controller.fades_need_frame(entered));
+        assert!(controller.advance_fades(entered + halfway));
+        assert!(controller.expansion(0) > 0.0 && controller.expansion(0) < 1.0);
+        controller.advance_fades(entered + ScrollbarController::EXPANSION_DURATION);
+        assert_eq!(controller.expansion(0), 1.0);
+
+        let left = entered + ScrollbarController::SHOWN_DURATION_AFTER_ACTIVITY;
+        controller.set_hovered_scrollbar(None);
+        controller.update_visibility(&snapshot, left);
+        assert!(controller.fades_need_frame(left));
+        assert!(controller.advance_fades(left + halfway));
+        assert!(controller.expansion(0) > 0.0 && controller.expansion(0) < 1.0);
+        controller.advance_fades(left + ScrollbarController::EXPANSION_DURATION);
+        assert_eq!(controller.expansion(0), 0.0);
+        assert_eq!(controller.opacity(0), 1.0);
+        assert!(!controller.fades_need_frame(left + ScrollbarController::EXPANSION_DURATION));
+    }
+
+    #[test]
     fn a_hovered_scrollbar_that_stops_taking_pointer_input_is_no_longer_hovered() {
         let scrollbar = AsyncScrollbar {
             scroll_node_index: VISUAL_VIEWPORT_NODE_INDEX,
