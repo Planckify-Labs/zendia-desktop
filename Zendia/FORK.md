@@ -1143,6 +1143,9 @@ rendering fidelity:
 - **Auto-hiding overlay scrollbars by default**: `Libraries/LibWebView/Settings.h` defaults `always_show_scrollbars` to
   `false` across all platforms (matching LibWeb's zero-gutter overlay scrollbar model so scrollbars fade out when idle
   instead of permanently covering page content, while keeping `alwaysShowScrollbars` opt-in).
+- **Old profiles move to that default once**: they saved `alwaysShowScrollbars: true` as nothing but the default of its
+  time. `Libraries/LibWebView/Settings.cpp` writes `scrollbarsHideByDefault` beside it, and drops the saved value of a
+  file without that key. Whoever turns the setting on afterwards keeps it.
 - **Compact tight-container & `scrollbar-width: thin` geometry**: `Libraries/LibWeb/Rust/src/painting/chrome_geometry.rs`
   implements `scrollbar-width: thin` sizing, scales overlay scrollbars proportionally along the cross axis in short or
   narrow containers (such as single-line horizontally scrollable code blocks) so the thumb tucks cleanly along the
@@ -1161,11 +1164,13 @@ rendering fidelity:
 - `Libraries/LibWeb/Rust/src/painting/chrome_geometry.rs`
 - `Libraries/LibCompositing/Rust/src/display_list/replay.rs`
 - `Libraries/LibCompositing/Rust/src/scrolling/overlay_fade.rs`
+- `Libraries/LibWebView/Settings.cpp`
 - `Libraries/LibWebView/Settings.h`
 - `Services/Compositor/Rust/src/scrollbar_controller.rs`
 - `Services/Compositor/Rust/src/context_state/mod.rs`
 - `Services/Compositor/Rust/src/context_state/frames_and_viewport.rs`
 - `Services/Compositor/Rust/src/context_state/keys_and_pointer.rs`
+- `Tests/LibWebView/TestScrollbarSettings.cpp`
 
 ### Coding agent rules and skills
 

@@ -40,6 +40,7 @@ static constexpr auto SHOW_SIDEBAR_BUTTON_KEY = "showSidebarButton"sv;
 static constexpr auto SHOW_HOME_BUTTON_KEY = "showHomeButton"sv;
 static constexpr auto SHOW_MENU_BAR_KEY = "showMenuBar"sv;
 static constexpr auto ALWAYS_SHOW_SCROLLBARS_KEY = "alwaysShowScrollbars"sv;
+static constexpr auto SCROLLBARS_HIDE_BY_DEFAULT_KEY = "scrollbarsHideByDefault"sv;
 static constexpr auto SHOW_BOOKMARKS_BAR_KEY = "showBookmarksBar"sv;
 static constexpr auto INTERFACE_THEME_KEY = "interfaceTheme"sv;
 static constexpr auto WEBSITE_COLOR_SCHEME_KEY = "websiteColorScheme"sv;
@@ -838,6 +839,12 @@ Settings Settings::create(ByteString settings_path, Vector<String> platform_lang
 
     settings.load_from_json(settings_json.value());
 
+    // NB: Scrollbars used to be always shown by default, and the file holds every setting, chosen or not. A file saved
+    //     before they came to hide by default therefore does not say that anybody asked for them. One saved since does.
+    auto appearance = settings_json.value().get_object(APPEARANCE_KEY);
+    if (appearance.has_value() && !appearance->has(SCROLLBARS_HIDE_BY_DEFAULT_KEY))
+        settings.m_appearance.always_show_scrollbars = Appearance {}.always_show_scrollbars;
+
     return settings;
 }
 
@@ -930,6 +937,7 @@ JsonValue Settings::serialize_json() const
     appearance.set(SHOW_HOME_BUTTON_KEY, m_appearance.show_home_button);
     appearance.set(SHOW_MENU_BAR_KEY, m_appearance.show_menu_bar);
     appearance.set(ALWAYS_SHOW_SCROLLBARS_KEY, m_appearance.always_show_scrollbars);
+    appearance.set(SCROLLBARS_HIDE_BY_DEFAULT_KEY, true);
     appearance.set(SHOW_BOOKMARKS_BAR_KEY, show_bookmarks_bar_to_string(m_appearance.show_bookmarks_bar));
     appearance.set(INTERFACE_THEME_KEY, theme_preference_to_string(m_appearance.interface_theme));
     appearance.set(WEBSITE_COLOR_SCHEME_KEY, theme_preference_to_string(m_appearance.website_color_scheme));

@@ -5,6 +5,7 @@
  */
 
 #include <AK/LexicalPath.h>
+#include <LibCore/File.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
@@ -52,4 +53,32 @@ TEST_CASE(always_show_scrollbars_defaults_when_missing_or_invalid)
         auto json = MUST(JsonValue::from_string(input));
         EXPECT_EQ(WebView::Settings::parse_appearance(json).always_show_scrollbars, default_always_show_scrollbars);
     }
+}
+
+TEST_CASE(always_show_scrollbars_saved_as_the_old_default_is_dropped_once)
+{
+    auto path = LexicalPath::join(Core::StandardPaths::tempfile_directory(), ByteString::formatted("test-old-scrollbar-settings-{}.json", Core::System::getpid())).string();
+    {
+        auto file = MUST(Core::File::open(path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        MUST(file->write_until_depleted(R"({"appearance":{"showHomeButton":true,"alwaysShowScrollbars":true}})"sv));
+    }
+    {
+        auto settings = WebView::Settings::create(path);
+        EXPECT(!settings.appearance().always_show_scrollbars);
+        EXPECT(settings.appearance().show_home_button);
+
+        // Saving something else keeps the scrollbars hiding.
+        settings.set_translation_prefers_higher_quality(true);
+    }
+    {
+        auto settings = WebView::Settings::create(path);
+        EXPECT(!settings.appearance().always_show_scrollbars);
+        auto appearance = settings.appearance();
+        appearance.always_show_scrollbars = true;
+        settings.set_appearance(appearance);
+    }
+    // Asked for since, so they stay.
+    auto settings = WebView::Settings::create(path);
+    EXPECT(settings.appearance().always_show_scrollbars);
+    MUST(FileSystem::remove(path, FileSystem::RecursionMode::Disallowed));
 }
