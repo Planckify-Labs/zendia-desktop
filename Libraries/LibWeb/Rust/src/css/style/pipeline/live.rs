@@ -86,6 +86,10 @@ pub(in super::super) struct Live {
     hints: Hints,
     /// What passes and the invalidation of transactions work in.
     scratch: ForkReset<LiveScratch>,
+    /// The body element the tables of a quirks mode document took their color from in the last pass.
+    quirks_body: Option<StyleNodeID>,
+    /// Whether a body element left, arrived or moved since, so that another one may give them their color.
+    quirks_body_moved: bool,
     /// Whether an input since the last pass can restyle any element, such as a stylesheet change.
     pending_everything: bool,
     /// Whether a rule changed since the last pass, which the rule index is rebuilt for.
@@ -631,6 +635,15 @@ impl Live {
                 _ => None,
             }));
         self.note_rule_changes(state, &transaction.rule_changes);
+        // NB: An element that leaves restyles nothing by itself.
+        self.quirks_body_moved |= state.document_style_computation_inputs.in_quirks_mode
+            && changes.iter().any(|&(node, change)| {
+                matches!(change, ElementChange::Relations { .. })
+                    && (self.quirks_body == Some(node)
+                        || state.projection.adjustment_facts(node)
+                            & super::super::bridge::element_adjustment_fact::IS_HTML_BODY_ELEMENT
+                            != 0)
+            });
         // What moved of the document's environment restyles the elements whose computation read
         // it. What the others inherit moves with their parents.
         if !transaction.environment.is_empty() && !self.pending_everything {
@@ -686,6 +699,7 @@ impl Live {
             || self.pending_index_rebuild
             || !self.keyframes_moved.is_empty()
             || !self.hints.marked.is_empty()
+            || self.quirks_body_moved
     }
 
     /// Clear the hints of the pass that styled the elements, but for the children it left for the
@@ -825,6 +839,42 @@ impl Live {
                 continue;
             }
             self.hints.mark(child, RESTYLE_SELF | PARENT_CHANGED);
+        }
+        if impact != ChildImpact::ResetReaders
+            && state.document_style_computation_inputs.in_quirks_mode
+            && state.quirks_table_body(node) == Some(node)
+        {
+            self.hint_quirks_tables(state, node);
+        }
+    }
+
+    /// Restyle, in the next pass, the tables of a quirks mode document, whose color is that of its body
+    /// element wherever they are. `node` is any element of the document.
+    ///
+    /// https://quirks.spec.whatwg.org/#the-tables-inherit-color-from-body-quirk
+    fn hint_quirks_tables(&mut self, state: &RetainedState, node: StyleNodeID) {
+        let top = std::iter::successors(Some(node), |&node| state.projection.inheritance_parent(node)).last();
+        for node in top.into_iter().flat_map(|top| state.projection.style_preorder(top)) {
+            // NB: A table holding no record is under an element that is not displayed, and has no style to compute.
+            if state.is_quirks_table(node) && self.records.get(node).is_some() {
+                self.hints.mark(node, RESTYLE_SELF | RECOMPUTE_SELF);
+            }
+        }
+    }
+
+    /// Restyle the tables of a quirks mode document with the body element they take their color from, where the pass
+    /// under `root` may restyle it or another element became it.
+    fn restyle_quirks_tables_with_body(&mut self, state: &RetainedState, root: StyleNodeID, hinted: bool) {
+        let document_element = traversal::document_element_at(state, root);
+        let body = document_element.and_then(|document_element| state.quirks_table_body(document_element));
+        let previous = std::mem::replace(&mut self.quirks_body, body);
+        self.quirks_body_moved = false;
+        let restyles = |node: Option<StyleNodeID>| node.is_some_and(|node| restyles(self.hints.get(node)));
+        if hinted
+            && (previous != body || restyles(document_element) || restyles(body))
+            && let Some(document_element) = document_element
+        {
+            self.hint_quirks_tables(state, document_element);
         }
     }
 
@@ -2398,6 +2448,10 @@ impl Live {
                     );
                 }
             }
+        }
+        match state.document_style_computation_inputs.in_quirks_mode {
+            true => self.restyle_quirks_tables_with_body(state, root, hinted),
+            false => self.quirks_body_moved = false,
         }
         if hinted {
             self.mark_dirty_ancestors(&state.projection);
@@ -4573,6 +4627,8 @@ impl StyleEngine {
             hints: Hints::default(),
             scratch: Default::default(),
             installed_as_undisplayed: HashSet::default(),
+            quirks_body: None,
+            quirks_body_moved: false,
             pending_everything: false,
             pending_index_rebuild: false,
             changed_rules: HashSet::default(),

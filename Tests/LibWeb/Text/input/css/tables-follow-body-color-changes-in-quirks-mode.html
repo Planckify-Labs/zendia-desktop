@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="help" href="https://quirks.spec.whatwg.org/#the-tables-inherit-color-from-body-quirk">
+<script src="../include.js"></script>
+<script>
+promiseTest(async () => {
+    // NB: An iframe srcdoc document is never in quirks mode, so the document is written into an about:blank one.
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write(`<style>
+        html { color: orange; }
+        body { color: green; }
+        .blue { color: blue; }
+        .inherits body { color: inherit; }
+        .own { color: gray; }
+    </style><body><div id="wrapper" style="color: red"><table><tr><td>X</td></tr></table></div><table class="own"></table>`);
+    doc.close();
+
+    const wrapper = doc.querySelector("#wrapper");
+    const table = wrapper.querySelector("table");
+    const own = doc.querySelector(".own");
+    const before = doc.createElement("table");
+    const after = doc.createElement("table");
+    doc.body.before(before);
+    doc.body.after(after);
+
+    const color = element => frame.contentWindow.getComputedStyle(element).color;
+    // NB: Each step only touches the body or what it inherits from: nothing else asks to restyle the tables.
+    const print = label => {
+        const tables = [table, table.querySelector("td"), before, after].map(color);
+        const followed = tables.every(value => value === color(doc.body));
+        println(`${label}: ${color(doc.body)}, tables ${followed ? "follow" : tables.join(" | ")}, own ${color(own)}`);
+    };
+    print("at first");
+    doc.body.style.color = "purple";
+    print("inline style");
+    doc.body.style.color = "";
+    print("inline style removed");
+    doc.body.className = "blue";
+    print("class");
+    doc.body.className = "";
+    doc.documentElement.className = "inherits";
+    print("inherited from the root");
+    doc.documentElement.style.color = "teal";
+    print("root changed");
+    doc.documentElement.className = "";
+    print("class of the root removed");
+
+    const animation = doc.body.animate({ color: ["rgb(0, 0, 0)", "rgb(200, 100, 0)"] }, { duration: 1000, fill: "both" });
+    animation.pause();
+    animation.currentTime = 500;
+    print("animation");
+    animation.currentTime = 1000;
+    print("animation later");
+    animation.cancel();
+    print("animation canceled");
+
+    const other = doc.createElement("body");
+    other.style.color = "navy";
+    doc.body.before(other);
+    print("another body first");
+    other.remove();
+    print("other body removed");
+    doc.documentElement.append(other);
+    print("other body last");
+    doc.documentElement.prepend(other);
+    print("other body moved first");
+    other.remove();
+
+    const body = doc.body;
+    body.remove();
+    println(`no body: before ${color(before)}, after ${color(after)}`);
+    doc.documentElement.append(body);
+    print("body back");
+});
+</script>

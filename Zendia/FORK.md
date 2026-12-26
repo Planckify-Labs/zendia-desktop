@@ -1208,6 +1208,18 @@ Nothing else of it is used: Zendia's scrollbars keep their own look.
 - `Tests/LibWeb/Ref/expected/webkit-scrollbar-hides-scrollbars-ref.html` (new)
 - `Tests/LibWeb/Ref/input/webkit-scrollbar-hides-scrollbars.html` (new)
 
+### Tables follow the color of the body in quirks mode
+
+A table of a page without a doctype takes the color of the body, not that of its parent. Upstream worked it out only
+when something else restyled the table, so a script that changed the color of the page left its tables in the old one. A
+pass that may restyle the body now restyles the tables too (`restyle_quirks_tables_with_body`).
+`Tests/LibWeb/Text/input/css/tables-follow-body-color-changes-in-quirks-mode.html` fails without it. Drop it when
+upstream's own `--verify-style` run of `tables-inherit-color-from-body-quirk.html` passes.
+
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/live.rs`
+- `Tests/LibWeb/Text/expected/css/tables-follow-body-color-changes-in-quirks-mode.txt` (new)
+- `Tests/LibWeb/Text/input/css/tables-follow-body-color-changes-in-quirks-mode.html` (new)
+
 ### Coding agent rules and skills
 
 Project-level Antigravity coding-agent guardrails (`AGENTS.md`) and the Zendia build, cross-check, and `perf.py`
