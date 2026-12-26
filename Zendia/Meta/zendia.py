@@ -113,7 +113,7 @@ def command_check(args: argparse.Namespace) -> None:
 
 def _make_linux_packager(args: argparse.Namespace, *, need_binaries: bool = True) -> LinuxPackager:
     version = args.version or read_zendia_version(ZENDIA_ROOT)
-    arch = normalize_arch()
+    arch = getattr(args, "arch", None) or normalize_arch()
     if need_binaries:
         engine_dir = resolve_engine_build_dir(
             SOURCE_ROOT, Path(args.engine_build_dir) if args.engine_build_dir else None
@@ -269,12 +269,13 @@ def command_release_feed(args: argparse.Namespace) -> None:
     import json
 
     version = args.version or read_zendia_version(ZENDIA_ROOT)
-    arch = normalize_arch()
     packages_dir = Path(args.dir)
     base_url = (args.base_url or f"{RELEASES_REPOSITORY}/releases/download/v{version}").rstrip("/")
     candidates = {
-        f"linux-{arch}-appimage": packages_dir / f"Zendia-{version}-{arch}.AppImage",
-        f"linux-{arch}-local": packages_dir / f"zendia-{version}-linux-{arch}.tar.gz",
+        "linux-x86_64-appimage": packages_dir / f"Zendia-{version}-x86_64.AppImage",
+        "linux-x86_64-local": packages_dir / f"zendia-{version}-linux-x86_64.tar.gz",
+        "linux-aarch64-appimage": packages_dir / f"Zendia-{version}-aarch64.AppImage",
+        "linux-aarch64-local": packages_dir / f"zendia-{version}-linux-aarch64.tar.gz",
         "macos-aarch64": packages_dir / f"zendia-{version}-macos-aarch64.tar.gz",
         "macos-x86_64": packages_dir / f"zendia-{version}-macos-x86_64.tar.gz",
         # NB: Not `windows-x86_64`, which Zendia 0.1 reads, nor `windows-x86_64-setup`, which 0.2.0 to 0.2.3 read and
@@ -363,12 +364,14 @@ def main() -> int:
     pkg_tar = pkg_sub.add_parser("tarball", help="Build a relocatable Linux .tar.gz release archive + .sha256")
     _add_common_package_args(pkg_tar)
     pkg_tar.add_argument("--output", required=True, help="Output directory for tarball and .sha256")
+    pkg_tar.add_argument("--arch", help="Target architecture (e.g. x86_64, aarch64)")
     pkg_tar.set_defaults(handler=command_package_tarball)
 
     pkg_appimage = pkg_sub.add_parser("appimage", help="Build a validated Zendia.AppDir (and .AppImage if appimagetool is installed)")
     _add_common_package_args(pkg_appimage)
     pkg_appimage.add_argument("--output", required=True, help="Output directory for Zendia.AppDir / .AppImage")
     pkg_appimage.add_argument("--no-pack", action="store_true", help="Build and validate Zendia.AppDir without invoking appimagetool")
+    pkg_appimage.add_argument("--arch", help="Target architecture (e.g. x86_64, aarch64)")
     pkg_appimage.set_defaults(handler=command_package_appimage)
 
     pkg_flatpak = pkg_sub.add_parser("flatpak", help="Generate and validate a Flatpak manifest, desktop entry, metainfo, and icons")

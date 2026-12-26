@@ -71,7 +71,7 @@ if (BROTLI_EXECUTABLE)
     set(LADYBIRD_LICENSES_FILE "${licenses_text_file}.br")
     add_custom_command(
         OUTPUT "${LADYBIRD_LICENSES_FILE}"
-        COMMAND "${BROTLI_EXECUTABLE}" --best --force "--output=${LADYBIRD_LICENSES_FILE}" "${licenses_text_file}"
+        COMMAND ${CMAKE_CROSSCOMPILING_EMULATOR} "${BROTLI_EXECUTABLE}" --best --force "--output=${LADYBIRD_LICENSES_FILE}" "${licenses_text_file}"
         DEPENDS "${licenses_text_file}"
         COMMENT "Compressing the licenses of third-party software"
         VERBATIM

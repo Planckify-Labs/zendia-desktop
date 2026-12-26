@@ -1069,6 +1069,13 @@ has no `fourcc_mod_get_vendor`, so the engine defines it where it is missing. It
 - `Libraries/LibGfx/LinuxDmaBufHandle.cpp`
 - `Services/CameraServer/PipeWireCameraBackend.cpp`
 
+The packages for 64-bit ARM are built on an x86-64 computer. The build runs two of the target's programs, the parser of
+the user-agent style sheets and brotli, so it starts them through `CMAKE_CROSSCOMPILING_EMULATOR`. That is empty in
+every other build.
+
+- `Libraries/LibWeb/CMakeLists.txt`
+- `Meta/CMake/licenses.cmake`
+
 ### Starting on Windows after a crash
 
 A browser that ended without tidying up leaves its PID file and its socket behind. If another program had got its PID,
