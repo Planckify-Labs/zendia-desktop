@@ -23,6 +23,7 @@
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/SourceSnapshotParams.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWeb/Internals/ExtensionBridge.h>
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
@@ -128,6 +129,10 @@ GC::Ref<LocalTraversableNavigable> LocalTraversableNavigable::create_for_new_web
     //         the traversable is named by its window handle.
     if (WebDriver::BiDi::is_active())
         WebDriver::BiDi::document_is_ready_for_scripts(*traversable->active_document());
+
+    // AD-HOC (cgx-webext): document_start content scripts of browser extensions run now: the first document is in its
+    //                      window, and the page that opened the window does not have it yet.
+    Internals::ExtensionBridge::inject_content_scripts(*traversable->active_document());
 
     return traversable;
 }

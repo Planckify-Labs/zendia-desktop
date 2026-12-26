@@ -12,6 +12,7 @@ know about Zendia.
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -49,8 +50,16 @@ def build_upstream() -> None:
     run([sys.executable, str(SOURCE_ROOT / "Meta" / "ladybird.py"), "build"], SOURCE_ROOT)
 
 
-def check_engine(*arguments: str) -> None:
+def check_engine(*arguments: str, profile: str = "release") -> None:
     run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / "run.py"), *arguments], SOURCE_ROOT)
+    # Zendia's own way to run extensions is not in the test runner above, only in the whole browser.
+    if shutil.which("kwin_wayland") is None:
+        print("SKIPPED Tests/Engine/popups.py: it needs KWin (kwin_wayland) for its hidden desktop")
+        return
+    prefix = ZENDIA_ROOT / "target" / profile
+    if not (prefix / "zendia").is_file():
+        sys.exit(f"There is no {prefix / 'zendia'} to check. Build it with: Zendia/Meta/zendia.py build")
+    run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / "popups.py"), str(prefix)], SOURCE_ROOT)
 
 
 def cargo_profile(args: argparse.Namespace) -> list[str]:
@@ -63,7 +72,7 @@ def command_build(args: argparse.Namespace) -> None:
     run(["cargo", "build", "--workspace", *cargo_profile(args)], ZENDIA_ROOT)
     # Last, so that both builds are there to look into when it fails.
     if not args.skip_upstream:
-        check_engine()
+        check_engine(profile="debug" if args.debug else "release")
 
 
 def command_run(args: argparse.Namespace) -> None:

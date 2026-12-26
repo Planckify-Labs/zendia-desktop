@@ -52,7 +52,7 @@ public:
     // Defines `__cgxBridge` for an extension's own page.
     static void install_for_extension_page(HTML::Window&);
     // Runs the content scripts of every extension that match the document. Called when it may first run script, before
-    // its parser starts, which is when `document_start` scripts run.
+    // its parser starts, which is when `document_start` scripts run. Does nothing for a document that is not active.
     static void inject_content_scripts(DOM::Document&);
     // Tells the content scripts of the document that a later stage ("document_end", "document_idle") was reached.
     static void run_content_script_stage(DOM::Document&, StringView stage);

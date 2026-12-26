@@ -21,6 +21,11 @@ published: 0.2.0 went out with a crash that hit music players.
 field out of its owner, which then frees what the closure still uses. The merge script, `zendia.py build`, `check` and
 `check-engine`, and the release builds run it. Its own tests ask the Rust compiler who is right.
 
+`Engine/popups.py PREFIX` opens windows from a page while an extension runs scripts in them, and signs in with another
+site as "Sign in with ..." buttons do. `zendia.py build` and `check-engine` run it on the last build; run it on every
+package too before it is published: 0.2.4 went out with a crash there. It needs the whole browser, because `run.py`'s test
+runner has Ladybird's extension system instead of Zendia's, so it cannot see a crash in ours.
+
 ## Extensions
 
 - `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,

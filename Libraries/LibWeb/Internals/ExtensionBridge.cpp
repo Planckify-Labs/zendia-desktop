@@ -90,8 +90,9 @@ void ExtensionBridge::inject_content_scripts(DOM::Document& document)
     auto is_about_frame = url == URL::about_blank() || url == URL::about_srcdoc();
     if ((!scheme.is_one_of("http"sv, "https"sv, "file"sv) && !is_about_frame) || is_extension_origin(document.origin()))
         return;
-    auto window = document.window();
-    if (!window)
+    // The initial about:blank document of a new window may run scripts before it is in that window, which is when
+    // LocalTraversableNavigable::create_for_new_web_view() calls this.
+    if (!document.is_active())
         return;
 
     auto programs_json = document.page().client().page_did_request_content_script_programs(document.id());
@@ -129,18 +130,17 @@ String ExtensionBridge::document_key(String const& extension_id, Kind kind)
 
 GC::Ptr<ExtensionBridge> ExtensionBridge::start_program(DOM::Document& document, String const& extension_id, String const& program, Kind kind)
 {
+    // What a script knows as `window` is the WindowProxy, which leads to the window of the navigable's active document.
+    // While a document is being created it leads nowhere, so a script that ran then would crash the page.
     auto window = document.window();
-    if (!window)
+    if (!window || !document.is_active())
         return {};
 
     // Content scripts get a world of their own in this document, in which all the extension's scripts run. The programs
     // for the page's world run in the page's own realm.
     GC::Ptr<ExtensionWorld> world;
-    if (kind == Kind::ContentScripts) {
-        if (!document.browsing_context())
-            return {};
+    if (kind == Kind::ContentScripts)
         world = ExtensionWorld::create(*window, extension_id);
-    }
 
     auto bridge = create(*window, extension_id, kind, world);
     document.set_extension_bridge(document_key(extension_id, kind), bridge);

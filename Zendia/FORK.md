@@ -30,6 +30,12 @@ Rust, so their extension checks are in the Rust bindings, which ask C++ through 
 (`a32b8164bc8`), so Zendia's own checks there were dropped on 2026-12-11 (they kept the events from the extension's
 world too).
 
+Content scripts run only in a document that is active in its navigable (`ExtensionBridge::start_program`). Upstream marks
+the initial about:blank document of a new window as ready for scripts while it is still creating it, when its WindowProxy
+has no window, and a script that touches `window` then crashes the page and its opener. So the scripts for that document
+run at the end of `LocalTraversableNavigable::create_for_new_web_view`, next to WebDriver BiDi's preload scripts. Keep
+both when a merge moves this code. `Zendia/Tests/Engine/popups.py` tells whether it still works.
+
 - `Libraries/LibWeb/Bindings/Rust/src/bindings/environment_settings_object.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/exception_reporting.rs`
 - `Libraries/LibWeb/Bindings/Rust/src/html/mod.rs`
@@ -40,6 +46,7 @@ world too).
 - `Libraries/LibWeb/DOM/Document.h`
 - `Libraries/LibWeb/Forward.h`
 - `Libraries/LibWeb/HTML/LocalNavigable.cpp`
+- `Libraries/LibWeb/HTML/LocalTraversableNavigable.cpp`
 - `Libraries/LibWeb/HTML/Parser/HTMLParser.cpp`
 - `Libraries/LibWeb/Internals/ExtensionBridge.cpp`
 - `Libraries/LibWeb/Internals/ExtensionBridge.h`

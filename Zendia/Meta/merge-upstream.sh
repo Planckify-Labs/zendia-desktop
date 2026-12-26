@@ -45,5 +45,5 @@ Zendia/Meta/fork-surface.sh "$remote/master"
 Zendia/Meta/check_closure_captures.py
 
 echo
-echo "Merged. Now build it, and check that pages still survive protected media and extensions that read style sheets:"
+echo "Merged. Now build it, and check that pages still survive protected media, and extensions in style sheets and popups:"
 echo "  Zendia/Meta/zendia.py build && Zendia/Meta/zendia.py check-engine --full"
