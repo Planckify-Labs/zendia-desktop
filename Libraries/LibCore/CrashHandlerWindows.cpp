@@ -58,20 +58,28 @@ ReportFrame CrashHandler::frame_for_address(FlatPtr address)
     return frame;
 }
 
+#if ARCH(AARCH64)
+static constexpr auto program_counter_register = &CONTEXT::Pc;
+static constexpr auto stack_pointer_register = &CONTEXT::Sp;
+#else
+static constexpr auto program_counter_register = &CONTEXT::Rip;
+static constexpr auto stack_pointer_register = &CONTEXT::Rsp;
+
 NEVER_INLINE static DWORD64 read_stack_word(DWORD64 address)
 {
     return *reinterpret_cast<DWORD64 const volatile*>(address);
 }
+#endif
 
 static bool unwind_frame(CONTEXT& context)
 {
     DWORD64 image_base = 0;
-    auto* function = RtlLookupFunctionEntry(context.Rip, &image_base, nullptr);
+    auto* function = RtlLookupFunctionEntry(context.*program_counter_register, &image_base, nullptr);
     if (!function)
         return false;
     void* handler_data = nullptr;
     DWORD64 establisher_frame = 0;
-    RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, context.Rip, function, &context, &handler_data, &establisher_frame, nullptr);
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, context.*program_counter_register, function, &context, &handler_data, &establisher_frame, nullptr);
     return true;
 }
 
@@ -85,7 +93,7 @@ static u32 walk_stack(CONTEXT& context, bool first_frame_follows_a_call)
     u32 frames_without_unwind_info = 0;
     __try {
         while (frame_count < maximum_frames) {
-            auto program_counter = context.Rip;
+            auto program_counter = context.*program_counter_register;
             if (!program_counter && frame_count)
                 break;
             s_frame.binary.size = 0;
@@ -97,7 +105,7 @@ static u32 walk_stack(CONTEXT& context, bool first_frame_follows_a_call)
                 break;
             ++frame_count;
 
-            auto stack_pointer = context.Rsp;
+            auto stack_pointer = context.*stack_pointer_register;
             if (stack_pointer < stack_low || stack_pointer >= stack_high || stack_pointer % alignof(DWORD64))
                 break;
             if (program_counter && unwind_frame(context)) {
@@ -105,10 +113,16 @@ static u32 walk_stack(CONTEXT& context, bool first_frame_follows_a_call)
             } else {
                 if (++frames_without_unwind_info == 2 || stack_high - stack_pointer < sizeof(DWORD64))
                     break;
+#if ARCH(AARCH64)
+                // A leaf function leaves its return address in the link register and the stack as it found it.
+                context.Pc = context.Lr;
+                continue;
+#else
                 context.Rip = read_stack_word(stack_pointer);
                 context.Rsp = stack_pointer + sizeof(DWORD64);
+#endif
             }
-            if (context.Rsp <= stack_pointer)
+            if (context.*stack_pointer_register <= stack_pointer)
                 break;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {

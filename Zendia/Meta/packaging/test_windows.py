@@ -16,6 +16,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zlib
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -385,6 +386,35 @@ class WindowsPackagingTests(unittest.TestCase):
                 # Windows lists it once: by itself, or by the entry that opens its setup.
                 self.assertEqual("AppsEntry" in components, has_setup)
                 self.assertEqual("ARPSYSTEMCOMPONENT" in table(msi, "Property"), has_setup)
+
+    def test_no_file_names_a_build_folder_on_another_drive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as drive:
+            paths = self._make_fake_trees(Path(tmp))
+            engine, programs = Path(drive).resolve() / "someone" / "engine", Path(drive).resolve() / "someone" / "programs"
+            engine.parent.mkdir()
+            shutil.move(paths.engine_build_dir, engine)
+            shutil.move(paths.zendia_bin_dir, programs)
+            # One is given by its own path, and the other through a link in the source folder.
+            paths.zendia_bin_dir.symlink_to(programs)
+            (engine / "bin" / "liblagom-core.dll").write_bytes(b"MZ" + f"{engine}/AK/Format.cpp".encode())
+            (programs / "zendia.exe").write_bytes(b"MZ" + f"{programs}/build/x/out/a.rs".encode())
+            result = WindowsPackager(paths=replace(paths, engine_build_dir=engine)).package_windows(Path(tmp) / "dist")
+            for path in result["stage_dir"].rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(b"someone", path.read_bytes(), path.name)
+
+    def test_an_arm_package_says_so(self) -> None:
+        if not all(shutil.which(tool) for tool in ("wixl", "wixl-heat", "msibuild", "msiinfo")):
+            self.skipTest("msitools not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = self._make_fake_trees(Path(tmp))
+            for arch, template in (("x86_64", "x64;1033"), ("aarch64", "Arm64;1033")):
+                msi = WindowsPackager(paths=replace(paths, arch=arch)).package_windows(
+                    Path(tmp) / arch, keep_package=True
+                )["package"]
+                self.assertEqual(msi.name, f"Zendia-0.1.0-windows-{arch}.msi")
+                summary = subprocess.check_output(["msiinfo", "suminfo", str(msi)], text=True)
+                self.assertIn(f"Template: {template}\n", summary)
 
     def test_the_package_with_wixl_on_linux(self) -> None:
         if not (shutil.which("wixl") and shutil.which("wixl-heat")):

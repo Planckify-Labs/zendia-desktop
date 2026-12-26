@@ -195,16 +195,20 @@ fn compile_aarch64(source: &str) -> Result<String, String> {
 }
 
 #[test]
-fn is_not_available_for_aarch64_windows() {
-    let error = compile_for(
+fn describes_every_instruction_of_its_epilogue_to_aarch64_windows() {
+    let assembly = compile_for(
         Target {
             architecture: Architecture::Aarch64,
             object_format: ObjectFormat::Coff,
         },
         PROGRAM,
     )
-    .unwrap_err();
-    assert!(error.contains("not implemented for AArch64 Windows"), "{error}");
+    .unwrap();
+    let (_, exit) = assembly.split_once(".seh_startepilogue\n").unwrap();
+    let (epilogue, _) = exit.split_once(".seh_endepilogue\n").unwrap();
+    assert!(epilogue.contains("mov sp, x29\n    .seh_set_fp\n"), "{epilogue}");
+    let directives = epilogue.matches(".seh_").count();
+    assert_eq!(epilogue.lines().filter(|line| !line.trim().is_empty()).count(), 2 * directives, "{epilogue}");
 }
 
 #[test]

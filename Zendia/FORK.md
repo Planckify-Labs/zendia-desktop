@@ -1076,6 +1076,28 @@ every other build.
 - `Libraries/LibWeb/CMakeLists.txt`
 - `Meta/CMake/licenses.cmake`
 
+### Windows on ARM
+
+The engine is built for Windows on ARM with `Meta/windows-cross` and `ARCH=aarch64`. JavaScript and WebAssembly run in
+their interpreters there, as neither JIT has a way to make code memory with unwind information on that system yet.
+
+The entry and exit of the WebAssembly interpreter describe themselves to Windows' unwinder, which needed one more
+directive, for the stack pointer that the exit takes from the frame pointer. The JIT has a switch of its own (`wasm_jit`)
+so that the interpreter can run without it, and interpreted calls don't suspend, which needs secondary stacks. Memory
+faults and crash reports read the program counter and the stack pointer from where they are in an ARM64 `CONTEXT`.
+
+- `AK/CMakeLists.txt`
+- `AK/Rust/src/region.rs`
+- `Libraries/LibCore/CrashHandlerWindows.cpp`
+- `Libraries/LibJS/Flap/src/lib.rs`
+- `Libraries/LibJS/Flap/src/target/aarch64.rs`
+- `Libraries/LibJS/Flap/tests/wasm_profile.rs`
+- `Libraries/LibJS/Rust/src/interpreter/slow_paths/mod.rs` and `runtime/bound_function.rs` (what only the JIT uses)
+- `Libraries/LibWasm/Engine/build.rs`
+- `Libraries/LibWasm/Engine/src/runtime/interpreter.rs`
+- `Libraries/LibWasm/Engine/src/runtime/jit.rs`
+- `Meta/CMake/compile_options.cmake`
+
 ### Starting on Windows after a crash
 
 A browser that ended without tidying up leaves its PID file and its socket behind. If another program had got its PID,

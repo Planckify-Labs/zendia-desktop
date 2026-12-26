@@ -29,6 +29,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../Module/src/abi.rs");
     println!("cargo:rerun-if-changed={}", interpreter_source.display());
     println!("cargo::rustc-check-cfg=cfg(wasm_interpreter)");
+    println!("cargo::rustc-check-cfg=cfg(wasm_jit)");
     println!("cargo::rustc-check-cfg=cfg(wasm_suspendable_calls)");
 
     let architecture = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
@@ -40,17 +41,26 @@ fn main() {
     };
     let architecture = match architecture.as_str() {
         "x86_64" => flapc::Architecture::X86_64,
-        // FIXME: Port the interpreter's entry and exit to the Windows AArch64 calling convention.
-        "aarch64" if object_format != flapc::ObjectFormat::Coff => flapc::Architecture::Aarch64,
+        "aarch64" => flapc::Architecture::Aarch64,
         _ => return,
     };
     println!("cargo:rustc-cfg=wasm_interpreter");
+    // FIXME: Port the JIT to AArch64 Windows, which needs code memory with unwind info there (see
+    //        `windows_code_memory` in AK/Rust/src/lib.rs).
+    if (os.as_str(), architecture) != ("windows", flapc::Architecture::Aarch64) {
+        println!("cargo:rustc-cfg=wasm_jit");
+    }
 
     // A call that a host function can suspend runs on a stack of its own, which AK has on these targets (see
     // `secondary_stack` in AK/Rust/src/lib.rs).
     let pointer_width = env::var("CARGO_CFG_TARGET_POINTER_WIDTH").expect("CARGO_CFG_TARGET_POINTER_WIDTH");
     let is_miri = env::var_os("CARGO_CFG_MIRI").is_some();
-    if matches!(os.as_str(), "linux" | "macos" | "windows") && pointer_width == "64" && !is_miri {
+    let has_secondary_stacks = match os.as_str() {
+        "linux" | "macos" => true,
+        "windows" => architecture == flapc::Architecture::X86_64,
+        _ => false,
+    };
+    if has_secondary_stacks && pointer_width == "64" && !is_miri {
         println!("cargo:rustc-cfg=wasm_suspendable_calls");
     }
 

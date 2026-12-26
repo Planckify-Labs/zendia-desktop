@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies of the vcpkg ports that need help to build for Windows on Linux.
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"; WC="$ROOT/Build/win-cross"; P="$WC/overlay-ports"; UP="$ROOT/Meta/CMake/vcpkg/overlay-ports"
+. "$(dirname "$0")/arch.sh"; P="$WC/overlay-ports"; UP="$ROOT/Meta/CMake/vcpkg/overlay-ports"
 . "$WC/env.sh"
 rm -rf "$P"; mkdir -p "$P"
 for p in icu libpsl libvpx skia; do cp -a "$UP/$p" "$P/$p"; done
@@ -77,5 +77,34 @@ edit('libvpx', ('if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW)', '''
     set(LIBVPX_PREFIX "${CURRENT_INSTALLED_DIR}")
     configure_file("${CMAKE_CURRENT_LIST_DIR}/vpx.pc.in" "${CURRENT_PACKAGES_DIR}/lib/pkgconfig/vpx.pc" @ONLY)
 elseif(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW)'''))
-print('ports ready')
 PY
+if [ "$ARCH" = aarch64 ]; then
+  for p in ffmpeg mimalloc; do cp -a "$UP/$p" "$P/$p"; done
+  for pt in opus:63d615e768adfa3b03dc58d1f1fe3712b90de5f6 libyuv:557f40e7241d91a80b55f849a18376613c45f13a; do
+    mkdir "$P/${pt%%:*}"; git -C "$VCPKG_ROOT" archive "${pt#*:}" | tar -x -C "$P/${pt%%:*}"
+  done
+  python3 -I - "$P" <<'PY'
+import sys
+P = sys.argv[1]
+def edit(file, *pairs):
+    t = open(f'{P}/{file}').read()
+    for old, new in pairs:
+        assert old in t, (file, old); t = t.replace(old, new, 1)
+    open(f'{P}/{file}', 'w').write(t)
+edit('openssl/windows/cross-linux.conf', ('"x86_64"', '"aarch64"'), ('"mingw64"', '"win64"'))
+edit('icu/pkgdata-win-cross.sh', ('--target=x86_64-', '--target=aarch64-'), ('/MACHINE:X64', '/MACHINE:ARM64'))
+edit('libvpx/portfile.cmake', ('--target=x86_64-win64-gcc --as=nasm', '--target=arm64-win64-gcc'))
+# Microsoft's assembler for ARM runs on Windows only. Clang's reads the same files, without a translation.
+edit('ffmpeg/portfile.cmake', ('        vcpkg_find_acquire_program(GASPREPROCESSOR)', '        string(APPEND OPTIONS " --as=win-clang")\n        vcpkg_find_acquire_program(GASPREPROCESSOR)'))
+# As on Linux, so that it runs on every ARM computer that the rest does.
+edit('mimalloc/portfile.cmake', ('if(VCPKG_TARGET_IS_LINUX)', 'if(VCPKG_TARGET_IS_LINUX OR VCPKG_TARGET_IS_WINDOWS)'))
+# Every 64-bit ARM processor has NEON. These look for it in ways that are for 32-bit ARM or for Microsoft's compiler: opus
+# asks the processor with instructions of the former, libwebp passes a flag of it, and libyuv leaves its NEON code out.
+edit('opus/portfile.cmake', ('set(ADDITIONAL_OPUS_OPTIONS "")', '''set(ADDITIONAL_OPUS_OPTIONS -DOPUS_PRESUME_NEON=ON -DOPUS_MAY_HAVE_NEON=OFF)
+vcpkg_replace_string("${SOURCE_PATH}/CMakeLists.txt" "OPUS_ARM_PRESUME_NEON_INTR)" "OPUS_ARM_PRESUME_NEON_INTR OPUS_ARM_MAY_HAVE_NEON_INTR)")'''))
+features = 'vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS\n'
+edit('libwebp/portfile.cmake', (features, 'vcpkg_replace_string("${SOURCE_PATH}/cmake/cpu.cmake" "-mfpu=neon;" ";")\n\n' + features))
+edit('libyuv/portfile.cmake', (features, 'vcpkg_replace_string("${SOURCE_PATH}/CMakeLists.txt" "if(NOT MSVC)" "if(TRUE)")\n\n' + features))
+PY
+fi
+echo 'ports ready'

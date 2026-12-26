@@ -124,7 +124,9 @@ pub(crate) mod system {
 }
 
 /// What the system does for a region. Addresses and sizes are multiples of the page size.
+// NB: The guard pages are for secondary stacks, which Windows has on x86-64 alone.
 #[cfg(all(windows, not(miri)))]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub(crate) mod system {
     use core::ffi::{CStr, c_void};
     use core::ptr::NonNull;

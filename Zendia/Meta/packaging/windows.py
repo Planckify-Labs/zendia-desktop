@@ -203,11 +203,13 @@ def annotate_wixl_file_versions(files_wxs_xml: str, stage_dir: Path) -> str:
     return ET.tostring(root, encoding="unicode", xml_declaration=True)
 
 
-def finish_wixl_msi(msi_path: Path) -> None:
+def finish_wixl_msi(msi_path: Path, *, arch: str) -> None:
     """Sets in the package what `wixl` has no words for.
 
     `wixl` takes the old version out before the new one is put in, as an installation of its own. If the new one then
     fails or is stopped, neither is left. Taken out inside the installation, the old version comes back.
+
+    It also knows no ARM, so a package for that is written as one for x64, and says here which processor it is for.
     """
     msibuild = shutil.which("msibuild")
     if not msibuild:
@@ -222,6 +224,9 @@ def finish_wixl_msi(msi_path: Path) -> None:
         ),
     ]
     subprocess.run([msibuild, str(msi_path), "-q", *queries], check=True)
+    if arch == "aarch64":
+        summary = ("Installation Database", "Zendia", "Arm64;1033", "{" + str(uuid.uuid4()).upper() + "}")
+        subprocess.run([msibuild, str(msi_path), "-s", *summary], check=True)
 
 
 def verify_msi_upgrade_integrity(msi_path: Path, stage_dir: Path) -> None:
@@ -780,8 +785,11 @@ class WindowsPackager:
             )
         check_windows_package(bin_dir, arch=self.paths.arch)
         # NB: The extension host is built from the cgx-webext checkout beside this one (Zendia/Cargo.toml), so the
-        #     programs name its folder too.
+        #     programs name its folder too. The builds may be on another drive, or linked to from here.
         build_folders = [self.paths.source_root, self.paths.source_root.parent / "cgx-webext", Path.home()]
+        for folder in (self.paths.engine_build_dir, self.paths.zendia_bin_dir):
+            if folder:
+                build_folders += [folder.absolute(), folder.resolve()]
         remove_build_paths((path for path in stage_dir.rglob("*") if path.is_file()), build_folders)
         setup_program = bin_dir / SETUP_PROGRAM
         setup_libraries = libraries_for(setup_program, bin_dir) if setup_program.is_file() else []
@@ -861,7 +869,7 @@ class WindowsPackager:
                         "--ext",
                         "ui",
                         "-a",
-                        wix_arch,
+                        "x64",
                         "-D",
                         f"StageDir={stage_dir}",
                         "-D",
@@ -874,7 +882,7 @@ class WindowsPackager:
                     cwd=output_dir,
                     check=True,
                 )
-                finish_wixl_msi(msi_path)
+                finish_wixl_msi(msi_path, arch=self.paths.arch)
                 verify_msi_upgrade_integrity(msi_path, stage_dir)
             else:
                 raise RuntimeError("Need either WiX Toolset v4 (`wix`) or Linux `msitools` (`wixl` + `wixl-heat`) for --build-setup")

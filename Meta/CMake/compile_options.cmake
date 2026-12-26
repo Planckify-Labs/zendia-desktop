@@ -62,6 +62,10 @@ if (LADYBIRD_BASELINE_CPU_TARGET)
     if (APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
         add_cxx_compile_options(-mcpu=apple-m1)
         set(RUSTC_TARGET_CPU_FLAGS -Ctarget-cpu=apple-m1)
+    elseif (WIN32 AND CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64")
+        # The same CPUs as below. clang-cl has no small helpers for atomic operations.
+        add_cxx_compile_options(-march=armv8-a)
+        set(RUSTC_TARGET_CPU_FLAGS -Ctarget-cpu=generic)
     elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
         # Keep distributed binaries usable on ARMv8.0 CPUs such as the Cortex-A53 and Cortex-A72. Atomic operations call
         # small helpers that use the large system extensions (LSE) when the CPU has them, as rustc's target does too.

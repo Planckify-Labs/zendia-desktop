@@ -62,7 +62,7 @@ pub struct Options {
     pub threads: u32,
 }
 
-#[cfg(wasm_interpreter)]
+#[cfg(wasm_jit)]
 impl Options {
     fn compile_options(self) -> libwasm_jit::Options {
         libwasm_jit::Options {
@@ -428,7 +428,7 @@ pub unsafe fn redirect_fault(_context: *mut libc::c_void) -> bool {
 
 /// Whether the code at `address` runs in a frame with a compiled function's header, as compiled functions and the stubs
 /// do. Async-signal-safe.
-#[cfg(wasm_interpreter)]
+#[cfg(wasm_jit)]
 pub fn runs_in_compiled_frame(address: usize) -> bool {
     if !CODE_RANGES.contains(address) {
         return false;
@@ -443,8 +443,13 @@ pub fn runs_in_compiled_frame(address: usize) -> bool {
     true
 }
 
+#[cfg(all(wasm_interpreter, not(wasm_jit)))]
+pub fn runs_in_compiled_frame(_address: usize) -> bool {
+    false
+}
+
 /// Appends a line for code at `address` to the process's perf map.
-#[cfg(wasm_interpreter)]
+#[cfg(wasm_jit)]
 fn write_perf_map_entry(address: u64, size: usize, name: &str) {
     let _ = ak::perf_map::write_perf_map_entry(address as usize, size, name);
 }
@@ -470,11 +475,11 @@ pub struct CallShape {
     /// The slots of the parameters' home area, after which the result area pointer is, and where the result area
     /// starts.
     parameter_slots: usize,
-    #[cfg_attr(not(wasm_interpreter), allow(dead_code))]
+    #[cfg_attr(not(wasm_jit), allow(dead_code))]
     result_area_slot: usize,
     /// The slots of the outgoing area: the home slots, and the result area pointer and the result area if there is
     /// one.
-    #[cfg_attr(not(wasm_interpreter), allow(dead_code))]
+    #[cfg_attr(not(wasm_jit), allow(dead_code))]
     image_slots: usize,
     has_result_area: bool,
 }
@@ -484,6 +489,7 @@ pub struct CallShape {
 /// adapter (see `call_from_native()`), also whether the value is in the adapter's save area, the slot it is at there
 /// or in the memory it is in otherwise, and the bits of a slot that are the value's (see `slot_bits()`).
 #[derive(Clone, Copy)]
+#[cfg_attr(not(wasm_jit), allow(dead_code))]
 struct ValueShape {
     ty: libwasm_jit::ir::Type,
     place: libwasm_jit::convention::Place,
@@ -703,7 +709,7 @@ unsafe fn call_from_native(context: *mut ExecutionContext) -> u64 {
     }
 }
 
-#[cfg(wasm_interpreter)]
+#[cfg(wasm_jit)]
 mod native {
     use super::{CODE_RANGES, CallShape, shapes, slot_bits};
     use crate::abi::{ExecutionContext, FUNCTION_KIND_COMPILED, FunctionHeader, OPCODE_TRAP_FROM_NATIVE};
@@ -1971,7 +1977,7 @@ mod native {
 
 // NB: The interface of the native module, for targets without a code generator, where the JIT is off and most of it
 //     goes unused.
-#[cfg(not(wasm_interpreter))]
+#[cfg(not(wasm_jit))]
 #[allow(dead_code)]
 mod native {
     use crate::abi::ExecutionContext;
