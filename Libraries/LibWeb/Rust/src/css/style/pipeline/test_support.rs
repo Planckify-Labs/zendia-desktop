@@ -682,18 +682,15 @@ mod tests {
 pub(crate) fn declaration_block(
     declarations: &[(u16, bool, crate::css::style_value::StyleValueData)],
 ) -> crate::css::declaration_block::SharedDeclarationBlock {
-    crate::css::declaration_block::DeclarationBlockBuilder {
-        properties: declarations
-            .iter()
-            .map(
-                |(property, important, value)| crate::css::declaration_block::DeclaredProperty {
-                    property_id: *property,
-                    important: *important,
-                    value: crate::css::style_value_arc::StyleValueArc::new(value.clone()),
-                },
-            )
-            .collect(),
-        custom_properties: Vec::new(),
-    }
-    .finish()
+    let mut builder = crate::css::declaration_block::DeclarationBlockBuilder::default();
+    builder
+        .properties
+        .extend(declarations.iter().map(|(property, important, value)| {
+            crate::css::declaration_block::DeclaredProperty {
+                property_id: *property,
+                important: *important,
+                value: crate::css::style_value_arc::StyleValueArc::new(value.clone()),
+            }
+        }));
+    builder.finish()
 }

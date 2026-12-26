@@ -1999,6 +1999,9 @@ struct SyntaxParseBuilder<'a> {
     parse_context: Option<&'a ParseContext<'a>>,
     preserve_property_source_text: bool,
     dedup: DeclarationDedup,
+    /// Whether the values of custom properties are those of earlier rules where the rules repeat them. See
+    /// [`KeptCustomValues`].
+    keeps_custom_values: bool,
     /// The arena the selectors of the sheet's style rules go into, frozen as the parse finishes.
     selectors: RefCell<crate::css::selector_arena::SheetSelectorsBuilder>,
     /// The rules that the parser is in, from the outermost one.
@@ -2098,6 +2101,76 @@ impl DeclarationDedup {
 }
 
 type ParsedDeclarationValue = (u16, u8, FfiDeclarationRejection, Option<StyleValueArc>);
+
+/// What the custom properties of the rules parsed one by one parsed to, so that the next rule does not parse them again.
+/// Scripts that change one property of a rule often insert all of the rule again: Dark Reader does so thousands of times
+/// on a page whose rules declare a thousand custom properties each.
+#[derive(Default)]
+struct KeptCustomValues {
+    /// By the hash of the name and the text of the value.
+    values: hashbrown::HashTable<KeptCustomValue>,
+    /// Keyed at random, so that a page cannot make many texts fall into one bucket.
+    hasher: foldhash::fast::RandomState,
+}
+
+struct KeptCustomValue {
+    hash: u64,
+    name_length: usize,
+    /// The name, and the text of the value after it.
+    text: Box<[u16]>,
+    value: StyleValueArc,
+}
+
+impl KeptCustomValues {
+    /// With more than this the values are forgotten, so that a page cannot make them grow without end.
+    const MAXIMUM_COUNT: usize = 8192;
+    /// A longer value is rare, and would make the memory large.
+    const MAXIMUM_TEXT_LENGTH: usize = 128;
+    /// Shorter rules parse fast enough, and there are many of them.
+    const MINIMUM_RULE_LENGTH: usize = 4096;
+
+    /// Whether the text says all of what the value parses to. What a URL names depends on where it is written.
+    fn may_keep(text: &[u16]) -> bool {
+        let names_a_url = |units: &[u16]| {
+            let is = |unit: u16, letter: u8| u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&letter));
+            units[3] == u16::from(b'(')
+                && [b"url", b"src"]
+                    .iter()
+                    .any(|name| units.iter().zip(*name).all(|(&unit, &letter)| is(unit, letter)))
+        };
+        text.len() <= Self::MAXIMUM_TEXT_LENGTH
+            && !text.contains(&u16::from(b'\\'))
+            && !text.windows(4).any(names_a_url)
+    }
+
+    fn hash(&self, name: &[u16], text: &[u16]) -> u64 {
+        std::hash::BuildHasher::hash_one(&self.hasher, (name, text))
+    }
+
+    fn find(&self, hash: u64, name: &[u16], text: &[u16]) -> Option<StyleValueArc> {
+        let kept = self.values.find(hash, |kept| {
+            kept.hash == hash && kept.text.split_at_checked(kept.name_length) == Some((name, text))
+        })?;
+        Some(kept.value.clone())
+    }
+
+    fn keep(&mut self, hash: u64, name: &[u16], text: &[u16], value: &StyleValueArc) {
+        if self.values.len() >= Self::MAXIMUM_COUNT {
+            self.values.clear();
+        }
+        let kept = KeptCustomValue {
+            hash,
+            name_length: name.len(),
+            text: [name, text].concat().into_boxed_slice(),
+            value: value.clone(),
+        };
+        self.values.insert_unique(hash, kept, |kept| kept.hash);
+    }
+}
+
+thread_local! {
+    static KEPT_CUSTOM_VALUES: RefCell<KeptCustomValues> = RefCell::default();
+}
 
 // The shared graph owns typed Rust payloads, independently of any FFI views.
 pub struct ParsedStyleSheet {
@@ -2981,6 +3054,7 @@ impl<'a> SyntaxParseBuilder<'a> {
             parse_context,
             preserve_property_source_text,
             dedup: DeclarationDedup::default(),
+            keeps_custom_values: false,
             selectors: RefCell::new({
                 let mut selectors = crate::css::selector_arena::SheetSelectorsBuilder::default();
                 if let Some(declared) = parse_context.and_then(|context| context.declared_namespaces) {
@@ -3074,7 +3148,9 @@ impl<'a> SyntaxParseBuilder<'a> {
         declaration: &Declaration,
         font_feature_maximum_value_count: Option<usize>,
     ) -> usize {
-        let shareable = declaration.is_property && !declaration.value.may_not_be_shared;
+        // NB: The kept values are what a rule shares its custom properties by. Looking for them here too takes time.
+        let is_kept = self.keeps_custom_values && declaration.name().starts_with(&[u16::from(b'-'); 2]);
+        let shareable = declaration.is_property && !declaration.value.may_not_be_shared && !is_kept;
         let hash = shareable.then(|| declaration.value.hash_of_text(&self.dedup.hasher));
         let shared = hash.and_then(|hash| {
             self.dedup.values.find(hash, |text| {
@@ -3210,6 +3286,23 @@ impl<'a> SyntaxParseBuilder<'a> {
             return (u16::MAX, u8::MAX, rejection, None);
         };
 
+        // NB: Each value uses the memory of the one before it for its component values and its text.
+        let mut text_scratch = std::mem::take(&mut self.text_scratch);
+        let text = declaration.value.text_in(&mut text_scratch);
+        let hash_to_keep = (self.keeps_custom_values
+            && property_id == property_id::CUSTOM
+            && !declaration.value.may_not_be_shared
+            && !parse_context.is_substituted_value
+            && !parse_context.contains_attr_tainted_values
+            && KeptCustomValues::may_keep(text))
+        .then(|| KEPT_CUSTOM_VALUES.with_borrow(|kept| kept.hash(&name, text)));
+        if let Some(hash) = hash_to_keep
+            && let Some(value) = KEPT_CUSTOM_VALUES.with_borrow(|kept| kept.find(hash, &name, text))
+        {
+            self.text_scratch = text_scratch;
+            return (property_id, u8::MAX, FfiDeclarationRejection::None, Some(value));
+        }
+
         let mut value_contexts =
             smallvec::SmallVec::<[FfiValueParsingContext; 8]>::from_slice(parse_context.value_contexts.as_slice());
         value_contexts.push(FfiValueParsingContext {
@@ -3221,11 +3314,15 @@ impl<'a> SyntaxParseBuilder<'a> {
         let mut context = *parse_context;
         context.value_contexts = ak::Span::new(&value_contexts);
 
-        // NB: Each value uses the memory of the one before it for its component values and its text.
         let mut values = std::mem::take(&mut self.value_scratch);
         declaration.value.append_component_values_to(&mut values);
-        let text = declaration.value.text_in(&mut self.text_scratch);
         let outcome = parse_css_value_with_utf16_source(&context, property_id, &values, text);
+        if let Some(hash) = hash_to_keep
+            && let ParseOutcome::Parsed(value) = &outcome
+        {
+            KEPT_CUSTOM_VALUES.with_borrow_mut(|kept| kept.keep(hash, &name, text, value));
+        }
+        self.text_scratch = text_scratch;
         values.clear();
         self.value_scratch = values;
         if let Some(random_function_index) = parse_context.random_function_index {
@@ -3296,6 +3393,12 @@ impl<'a> SyntaxParseBuilder<'a> {
         count: usize,
         ignore_important: bool,
     ) {
+        let hash = |units: &[u16]| std::hash::BuildHasher::hash_one(&self.dedup.hasher, units);
+        if self.keeps_custom_values {
+            block.custom_properties.reserve(count);
+            let mut names = self.dedup.custom_property_names.borrow_mut();
+            names.reserve(count, |string| hash(string.units()));
+        }
         for declaration in &self.declarations[start..start + count] {
             if !declaration.is_property {
                 continue;
@@ -3316,7 +3419,6 @@ impl<'a> SyntaxParseBuilder<'a> {
             };
             if declaration.property_id == property_id::CUSTOM {
                 let name = self.declaration_name(declaration);
-                let hash = |units: &[u16]| std::hash::BuildHasher::hash_one(&self.dedup.hasher, units);
                 let name = self
                     .dedup
                     .custom_property_names
@@ -4157,9 +4259,11 @@ pub(crate) fn parse_shared_rule(
     nested: bool,
     parse_context: Option<&ParseContext<'_>>,
 ) -> Arc<ParsedStyleSheet> {
+    let keeps_custom_values = source.len() >= KeptCustomValues::MINIMUM_RULE_LENGTH;
     let source = source_of(source);
     let mut parser = Parser::new(&source, contexts);
     let mut parse = SyntaxParseBuilder::new(parse_context, false);
+    parse.keeps_custom_values = keeps_custom_values;
     if parser.rule_context().contains(&RuleContext::AtFunction) {
         parse.declarations_kind = NestedDeclarationsKind::Function;
     }
@@ -4400,6 +4504,75 @@ mod tests {
 
     fn parse_test_stylesheet(source: &[u8]) -> ParsedStyleSheet {
         super::parse_stylesheet_uncached(source.into(), Some(&parse_context()))
+    }
+
+    #[test]
+    fn a_long_rule_shares_the_custom_properties_it_repeats_of_the_last_one() {
+        use crate::css::style_value_arc::StyleValueArc;
+
+        let declared = |text: &str| -> Vec<(String, bool, StyleValueArc)> {
+            let source = utf16(&format!(":root {{ {text} }}"));
+            let rule = super::parse_one_native_rule(source.as_slice().into(), Vec::new(), false, &parse_context());
+            let block = rule.unwrap().cascade_declarations().unwrap();
+            block
+                .custom_properties()
+                .iter()
+                .map(|property| {
+                    let name = String::from_utf16(property.name.units()).unwrap();
+                    (name, property.declaration.important, property.declaration.value.clone())
+                })
+                .collect()
+        };
+        let rule = |changed: &str| -> String {
+            let colors = (0..200).map(|index| format!("--color-of-something-{index}: rgb({index}, 2, 3);"));
+            colors.collect::<String>() + changed
+        };
+        let is_shared = |first: &StyleValueArc, second: &StyleValueArc| {
+            std::ptr::eq(StyleValueArc::as_ptr(first), StyleValueArc::as_ptr(second))
+        };
+
+        let special = "--url: URL(a.png); --same: 1px; --other-name: 1px; --escaped: \\75rl(a.png);";
+        let first = declared(&rule(&format!("{special} --color-of-something-7: red;")));
+        let second = declared(&rule(&format!("{special} --color-of-something-7: blue !important;")));
+        assert_eq!(first.len(), 204);
+        assert_eq!(first.len(), second.len());
+        for (index, (first, second)) in first.iter().zip(&second).enumerate() {
+            assert_eq!(first.0, second.0);
+            match first.0.as_str() {
+                "--color-of-something-7" => {
+                    assert!(*first.2 != *second.2);
+                    assert_eq!(
+                        (first.1, second.1),
+                        (false, true),
+                        "being important is not a part of the value"
+                    );
+                }
+                "--url" | "--escaped" => assert!(!is_shared(&first.2, &second.2), "what a URL names may differ"),
+                name => assert!(is_shared(&first.2, &second.2), "{name}, at {index}"),
+            }
+        }
+        assert!(
+            !is_shared(&first[201].2, &first[202].2),
+            "a value knows the property it is of"
+        );
+
+        // A short rule neither takes nor leaves anything.
+        let short = declared("--color-of-something-0: rgb(0, 2, 3);");
+        assert!(!is_shared(&short[0].2, &first[0].2));
+        assert!(*short[0].2 == *first[0].2);
+    }
+
+    #[test]
+    fn a_page_cannot_make_the_kept_custom_values_grow_without_end() {
+        let context = parse_context();
+        for turn in 0..4 {
+            let names = (0..super::KeptCustomValues::MAXIMUM_COUNT / 2);
+            let text: String = names.map(|index| format!("--n{index}: {turn};")).collect();
+            let source = utf16(&format!(":root {{ {text} }}"));
+            assert!(super::parse_one_native_rule(source.as_slice().into(), Vec::new(), false, &context).is_some());
+            let kept = super::KEPT_CUSTOM_VALUES.with_borrow(|kept| kept.values.len());
+            assert!((1..=super::KeptCustomValues::MAXIMUM_COUNT).contains(&kept));
+        }
     }
 
     #[test]

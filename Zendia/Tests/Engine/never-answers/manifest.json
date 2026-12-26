@@ -1,0 +1,8 @@
+{
+  "manifest_version": 2,
+  "name": "Never answers",
+  "version": "1",
+  "description": "Is asked about every page, and never says what to do with /held.html.",
+  "permissions": ["webRequest", "webRequestBlocking", "<all_urls>"],
+  "background": { "scripts": ["background.js"] }
+}

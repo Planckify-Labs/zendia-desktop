@@ -50,16 +50,20 @@ def build_upstream() -> None:
     run([sys.executable, str(SOURCE_ROOT / "Meta" / "ladybird.py"), "build"], SOURCE_ROOT)
 
 
-def check_engine(*arguments: str, profile: str = "release") -> None:
+def check_engine(*arguments: str) -> None:
     run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / "run.py"), *arguments], SOURCE_ROOT)
-    # Zendia's own way to run extensions is not in the test runner above, only in the whole browser.
+
+
+def check_browser(prefix: Path) -> None:
+    """Checks extensions in the whole browser, as the test runner of check_engine() does not have Zendia's own way to run
+    them. Not a part of `build`, which must stay quick: it is for merges, releases and whoever asks for it."""
     if shutil.which("kwin_wayland") is None:
-        print("SKIPPED Tests/Engine/popups.py: it needs KWin (kwin_wayland) for its hidden desktop")
+        print("SKIPPED the checks of extensions in the browser: they need KWin (kwin_wayland) for a hidden desktop")
         return
-    prefix = ZENDIA_ROOT / "target" / profile
     if not (prefix / "zendia").is_file():
         sys.exit(f"There is no {prefix / 'zendia'} to check. Build it with: Zendia/Meta/zendia.py build")
-    run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / "popups.py"), str(prefix)], SOURCE_ROOT)
+    for check in ("popups.py", "extension_delays.py"):
+        run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / check), str(prefix)], SOURCE_ROOT)
 
 
 def cargo_profile(args: argparse.Namespace) -> list[str]:
@@ -72,7 +76,7 @@ def command_build(args: argparse.Namespace) -> None:
     run(["cargo", "build", "--workspace", *cargo_profile(args)], ZENDIA_ROOT)
     # Last, so that both builds are there to look into when it fails.
     if not args.skip_upstream:
-        check_engine(profile="debug" if args.debug else "release")
+        check_engine()
 
 
 def command_run(args: argparse.Namespace) -> None:
@@ -93,6 +97,7 @@ def command_gallery(args: argparse.Namespace) -> None:
 def command_check_engine(args: argparse.Namespace) -> None:
     check_closures()
     check_engine(*(["--full"] if args.full else []))
+    check_browser(ZENDIA_ROOT / "target" / "release")
 
 
 def command_check(args: argparse.Namespace) -> None:

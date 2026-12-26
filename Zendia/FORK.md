@@ -800,6 +800,24 @@ style rules stays fast.
 - `Libraries/LibWeb/Rust/src/css/rule/compilation.rs`
 - `Libraries/LibWeb/Rust/src/css/style/sheet_input.rs`
 
+### Rules with many custom properties
+
+The engine was slow to insert a rule that declares many custom properties: a page that Dark Reader recolors took 11
+seconds where Chromium takes 3 for the same rules. Two things make it faster:
+
+- A block that is built finds a custom property by its name with a map, once it has more than a few. Upstream looks
+  through all of the earlier ones for each it adds.
+- A long rule that is parsed by itself takes the values of its custom properties from the earlier ones where the name and
+  the text are the same (`KeptCustomValues`). Values that name a URL are parsed every time, as the same text may name
+  another one elsewhere.
+
+`Zendia/Tests/Engine/extension_delays.py` fails without the first. Drop a part when upstream has its own.
+
+- `Libraries/LibWeb/Rust/src/css/css_string.rs`
+- `Libraries/LibWeb/Rust/src/css/declaration_block.rs`
+- `Libraries/LibWeb/Rust/src/css/parser/syntax_parser.rs`
+- `Libraries/LibWeb/Rust/src/css/style/pipeline/test_support.rs`
+
 ### Style sheets survive scripts that read them while they change
 
 An extension such as Dark Reader reads the rules of a style sheet the moment it appears. Connecting the sheet's

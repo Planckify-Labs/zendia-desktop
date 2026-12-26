@@ -22,9 +22,15 @@ field out of its owner, which then frees what the closure still uses. The merge 
 `check-engine`, and the release builds run it. Its own tests ask the Rust compiler who is right.
 
 `Engine/popups.py PREFIX` opens windows from a page while an extension runs scripts in them, and signs in with another
-site as "Sign in with ..." buttons do. `zendia.py build` and `check-engine` run it on the last build; run it on every
-package too before it is published: 0.2.4 went out with a crash there. It needs the whole browser, because `run.py`'s test
-runner has Ladybird's extension system instead of Zendia's, so it cannot see a crash in ours.
+site as "Sign in with ..." buttons do. `zendia.py check-engine` runs it on the last build. `zendia.py build` does not, to
+stay quick. Run it on every package too before it is published: 0.2.4 went out with a crash there. It needs the whole
+browser, because `run.py`'s test runner has Ladybird's extension system instead of Zendia's, so it cannot see a crash in
+ours.
+
+`Engine/extension_delays.py PREFIX` checks that a page opens although an extension never answers for it, and that rules
+with thousands of custom properties, which Dark Reader inserts, do not take the engine seconds. It takes about fifteen
+seconds, ten of which the page waits for the extension. `check-engine` runs it too, and `build` does not. Run it on every
+package as well.
 
 ## Extensions
 

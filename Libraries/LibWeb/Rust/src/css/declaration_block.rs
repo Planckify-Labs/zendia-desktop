@@ -20,6 +20,7 @@ use crate::css::style_value_arc::StyleValueArc;
 use ak::Utf16String;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -458,6 +459,7 @@ impl DeclarationBlockHeader {
                     declaration: property.declaration.to_declared(),
                 })
                 .collect(),
+            custom_property_indices: CustomPropertyIndices::default(),
         }
     }
 }
@@ -648,9 +650,45 @@ fn value_pends_shorthand(value: &StyleValueData, declaration: &DeclaredProperty)
 pub(crate) struct DeclarationBlockBuilder {
     pub(crate) properties: Vec<DeclaredProperty>,
     pub(crate) custom_properties: Vec<CustomProperty>,
+    /// The index of every custom property by its name, or empty while there are too few to need it. Design systems
+    /// declare thousands in one block, and looking through all of them for each one that is added takes seconds.
+    custom_property_indices: CustomPropertyIndices,
 }
 
+/// Keyed at random, so that a page cannot make many names fall into one bucket.
+type CustomPropertyIndices = HashMap<CssString, usize, foldhash::fast::RandomState>;
+
 impl DeclarationBlockBuilder {
+    const CUSTOM_PROPERTIES_TO_SEARCH: usize = 32;
+
+    fn custom_property_index(&mut self, name: &CssString) -> Option<usize> {
+        if self.custom_properties.len() < Self::CUSTOM_PROPERTIES_TO_SEARCH {
+            return self
+                .custom_properties
+                .iter()
+                .position(|property| property.name == *name);
+        }
+        if self.custom_property_indices.is_empty() {
+            self.custom_property_indices.reserve(self.custom_properties.capacity());
+            let names = self.custom_properties.iter().map(|property| property.name.clone());
+            self.custom_property_indices.extend(names.zip(0..));
+        }
+        self.custom_property_indices.get(name).copied()
+    }
+
+    fn push_custom_property(&mut self, name: CssString, declaration: DeclaredProperty) {
+        if !self.custom_property_indices.is_empty() {
+            self.custom_property_indices
+                .insert(name.clone(), self.custom_properties.len());
+        }
+        self.custom_properties.push(CustomProperty { name, declaration });
+    }
+
+    fn remove_custom_property(&mut self, index: usize) {
+        self.custom_property_indices.clear();
+        self.custom_properties.remove(index);
+    }
+
     pub(crate) fn finish(mut self) -> SharedDeclarationBlock {
         self.finish_and_reuse()
     }
@@ -692,6 +730,7 @@ impl DeclarationBlockBuilder {
             let values = base.add(layout.values).cast::<StyleValueArc>();
             let names = base.add(layout.names).cast::<CssString>();
             let entries = base.add(layout.entries).cast::<DeclarationEntry>();
+            self.custom_property_indices.clear();
             let custom_properties = self
                 .custom_properties
                 .drain(..)
@@ -791,21 +830,22 @@ impl DeclarationBlockBuilder {
     }
 
     pub(crate) fn append_custom_property(&mut self, name: CssString, declaration: DeclaredProperty) {
-        if let Some(property) = self.custom_properties.iter_mut().find(|property| property.name == name) {
+        if let Some(index) = self.custom_property_index(&name) {
+            let property = &mut self.custom_properties[index];
             if property.declaration.important && !declaration.important {
                 return;
             }
             property.declaration = declaration;
         } else {
-            self.custom_properties.push(CustomProperty { name, declaration });
+            self.push_custom_property(name, declaration);
         }
     }
 
     pub(crate) fn set_custom_property(&mut self, name: CssString, declaration: DeclaredProperty) {
-        if let Some(property) = self.custom_properties.iter_mut().find(|property| property.name == name) {
-            property.declaration = declaration;
+        if let Some(index) = self.custom_property_index(&name) {
+            self.custom_properties[index].declaration = declaration;
         } else {
-            self.custom_properties.push(CustomProperty { name, declaration });
+            self.push_custom_property(name, declaration);
         }
     }
 
@@ -1609,7 +1649,7 @@ impl DeclarationBlock {
             else {
                 return false;
             };
-            data.builder.custom_properties.remove(index);
+            data.builder.remove_custom_property(index);
             true
         })
     }
@@ -1789,6 +1829,53 @@ mod tests {
         let rules = crate::css::rule::NativeRuleList::from_parsed(parse);
         let rule = &rules.rule_at(0);
         rule.cascade_declarations().unwrap()
+    }
+
+    #[test]
+    fn many_custom_properties_keep_their_order_and_their_last_value() {
+        let count = DeclarationBlockBuilder::CUSTOM_PROPERTIES_TO_SEARCH * 3;
+        let names = |data: &SharedDeclarationBlock| -> Vec<String> {
+            let properties = data.custom_properties();
+            properties
+                .iter()
+                .map(|property| String::from_utf16_lossy(property.name.units()))
+                .collect()
+        };
+        let all: Vec<_> = (0..count).map(|index| format!("--name-{index}")).collect();
+        let once: String = all.iter().map(|name| format!("{name}: 1;")).collect();
+        // Every name again, with the first one important in between.
+        let text = format!("{once} --name-0: 2 !important; {once}");
+        let data = parsed_declarations(&text);
+        assert_eq!(names(&data), all);
+        assert!(data.custom_properties().get(0).unwrap().declaration.important);
+        assert!(!data.custom_properties().get(1).unwrap().declaration.important);
+
+        // Properties move when one before them goes, and are still found.
+        let block = DeclarationBlock::new(data);
+        for index in [0, count / 2, count - 1] {
+            assert!(block.remove_custom(&all[index].encode_utf16().collect::<Vec<_>>()));
+        }
+        let left: Vec<_> = (0..count)
+            .filter(|index| ![0, count / 2, count - 1].contains(index))
+            .collect();
+        assert_eq!(
+            names(&block.data()),
+            left.iter().map(|index| all[*index].clone()).collect::<Vec<_>>()
+        );
+        let mut builder = block.data().to_builder();
+        for index in &left {
+            let property = builder.custom_properties[0].declaration.clone();
+            let name = builder
+                .custom_properties
+                .iter()
+                .find(|property| String::from_utf16_lossy(property.name.units()) == all[*index]);
+            let name = name.unwrap().name.clone();
+            builder.set_custom_property(name, property);
+        }
+        assert_eq!(builder.custom_properties.len(), left.len());
+        // The memory of a builder is used again for the next block, which must not know the names of this one.
+        assert_eq!(builder.finish_and_reuse().custom_properties().len(), left.len());
+        assert!(builder.custom_property_indices.is_empty());
     }
 
     #[test]
