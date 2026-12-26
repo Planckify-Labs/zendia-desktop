@@ -1069,6 +1069,15 @@ has no `fourcc_mod_get_vendor`, so the engine defines it where it is missing. It
 - `Libraries/LibGfx/LinuxDmaBufHandle.cpp`
 - `Services/CameraServer/PipeWireCameraBackend.cpp`
 
+### Starting on Windows after a crash
+
+A browser that ended without tidying up leaves its PID file and its socket behind. If another program had got its PID,
+the Hub took "Connection refused" from that socket for a failure on Windows, where it is an error of another kind than on
+the other systems, and quit. It now takes the files to be left over there as well.
+
+- `Libraries/LibWebView/BrowserProcess.cpp`
+- `Tests/LibWebView/TestProfile.cpp`
+
 ### Sealed memory on the kernels of Ubuntu 22.04 and 24.04
 
 The engine seals the font catalog and the payloads of large messages against writing, and maps them read-only. Linux

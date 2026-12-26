@@ -442,13 +442,22 @@ ErrorOr<BrowserProcess::HandoverResult> BrowserProcess::connect_as_client(pid_t 
     return HandoverResult { hand_over(*client, raw_urls, new_window, handover_timeout), pid };
 }
 #else
+// Nothing listens on a socket that a browser left behind. A browser makes its socket before its PID file and removes it
+// after, so a PID file without a socket is left behind as well.
+static bool socket_was_left_behind(Error const& error, [[maybe_unused]] StringView socket_path)
+{
+#    if defined(AK_OS_WINDOWS)
+    return (error.is_windows_error() && error.code() == WSAECONNREFUSED) || !FileSystem::exists(socket_path);
+#    else
+    return error.is_errno() && (error.code() == ECONNREFUSED || error.code() == ENOENT);
+#    endif
+}
+
 ErrorOr<BrowserProcess::HandoverResult> BrowserProcess::connect_as_client(ByteString const& socket_path, Vector<ByteString> const& raw_urls, NewWindow new_window, AK::Duration handover_timeout)
 {
     auto socket = Core::LocalSocket::connect(socket_path);
     if (socket.is_error()) {
-        // Nothing listens on a socket that a browser left behind. A browser makes its socket before its PID file and
-        // removes it after, so a PID file without a socket is left behind as well.
-        if (socket.error().is_errno() && (socket.error().code() == ECONNREFUSED || socket.error().code() == ENOENT))
+        if (socket_was_left_behind(socket.error(), socket_path))
             return HandoverResult { Handover::NoServer };
         return socket.release_error();
     }

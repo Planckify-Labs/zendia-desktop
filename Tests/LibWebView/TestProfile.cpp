@@ -25,6 +25,7 @@
 #include <LibWebView/FaviconStore.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/Process.h>
 #include <LibWebView/Profile.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
@@ -75,20 +76,37 @@ TEST_CASE(routing_identity)
     EXPECT_EQ(WebView::Profile::routing_identifier("/profiles/default"sv).length(), 32u);
 }
 
-#if defined(AK_OS_LINUX)
-TEST_CASE(startup_recovers_when_stale_pid_matches_current_process)
+#if defined(AK_OS_LINUX) || defined(AK_OS_WINDOWS)
+static void start_with_what_an_earlier_browser_left_behind(bool with_socket)
 {
     Test::TemporaryDirectory runtime { "TestProfile"sv };
     {
-        // An earlier browser in another PID namespace can leave behind a PID file that matches ours.
+        // An earlier browser in another PID namespace, or before a restart of the system, can leave behind a PID file
+        // that matches ours.
         auto pid_file = TRY_OR_FAIL(Core::File::open(runtime.path().append("Ladybird.pid"sv).string(), Core::File::OpenMode::Write));
         TRY_OR_FAIL(pid_file->write_until_depleted(ByteString::number(Core::System::getpid())));
+    }
+    if (with_socket) {
+        // The file of a socket stays when the socket is closed.
+        auto socket_path = runtime.path().append("Ladybird.socket"sv).string();
+        (void)TRY_OR_FAIL(WebView::Process::create_ipc_socket(socket_path));
+        EXPECT(FileSystem::exists(socket_path));
     }
 
     Core::EventLoop loop;
     WebView::BrowserProcess browser_process;
     auto disposition = TRY_OR_FAIL(browser_process.connect({}, WebView::NewWindow::No, runtime.path().string(), "test-profile"sv, {}, {}));
     EXPECT_EQ(disposition, WebView::BrowserProcess::ProcessDisposition::ContinueMainProcess);
+}
+
+TEST_CASE(startup_recovers_when_stale_pid_matches_current_process)
+{
+    start_with_what_an_earlier_browser_left_behind(false);
+}
+
+TEST_CASE(startup_recovers_when_nothing_listens_on_stale_socket)
+{
+    start_with_what_an_earlier_browser_left_behind(true);
 }
 #endif
 
