@@ -98,13 +98,15 @@ impl MappedPayload {
         if (first_hole as u64) < size as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "payload file with holes"));
         }
+        // NB: Linux 5.15 and 6.8, as Ubuntu 22.04 and 24.04 ship them, refuse a shared mapping of a file with a
+        //     write seal, even a read-only one. A private one that nothing writes to uses the same pages.
         // NB: The call maps the owned file read-only, and the mapping keeps the file once the descriptor is closed.
         let address = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 size,
                 libc::PROT_READ,
-                libc::MAP_SHARED,
+                libc::MAP_PRIVATE,
                 file.as_raw_fd(),
                 0,
             )

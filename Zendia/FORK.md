@@ -1069,6 +1069,15 @@ has no `fourcc_mod_get_vendor`, so the engine defines it where it is missing. It
 - `Libraries/LibGfx/LinuxDmaBufHandle.cpp`
 - `Services/CameraServer/PipeWireCameraBackend.cpp`
 
+### Sealed memory on the kernels of Ubuntu 22.04 and 24.04
+
+The engine seals the font catalog and the payloads of large messages against writing, and maps them read-only. Linux
+5.15 and 6.8 as Ubuntu ships them refuse to map a file with a write seal as shared, so the Hub quit once a page opened.
+On Linux both are mapped private instead, which uses the same pages and works on every kernel.
+
+- `Libraries/LibCore/MappedFile.cpp`
+- `Libraries/LibIPC/Rust/src/shared_memory.rs`
+
 ### High-refresh frame pacing and engine memory efficiency
 
 Unlocks native high-refresh-rate (>60 Hz) frame delivery and trims idle/peak engine memory usage without sacrificing

@@ -78,7 +78,13 @@ ErrorOr<NonnullOwnPtr<MappedFile>> MappedFile::map_from_fd_range_and_close(int f
     switch (mode) {
     case Mode::ReadOnly:
         protection = PROT_READ;
+#if defined(AK_OS_LINUX)
+        // Linux 5.15 and 6.8, as Ubuntu 22.04 and 24.04 ship them, refuse a shared mapping of a file with a
+        // write seal, even a read-only one. A private one that nothing writes to uses the same pages.
+        flags = MAP_PRIVATE;
+#else
         flags = MAP_SHARED;
+#endif
         break;
     case Mode::ReadWrite:
         protection = PROT_READ | PROT_WRITE;
