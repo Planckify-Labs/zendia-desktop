@@ -10,9 +10,9 @@
 //! timer while hovered, bounces when a duplicate message reuses it, and fades/scales out over 200 ms on dismiss.
 
 use crate::ui::core_view::{CoreView, use_core};
-use crate::ui::kit::focus_ring_border;
 use crate::ui::kit::surface_glass;
-use crate::ui::theme::{Rgba, motion, use_theme};
+use crate::ui::kit::{focus_ring_border, use_surface_theme};
+use crate::ui::theme::{Rgba, motion};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::Duration;
@@ -141,7 +141,7 @@ pub struct ToastCard {
 impl Component for ToastCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let toast_id = self.toast.id;
         let timeout = Duration::from_millis(self.toast.timeout_ms);
         let bounce_seq = self.toast.bounce_seq;

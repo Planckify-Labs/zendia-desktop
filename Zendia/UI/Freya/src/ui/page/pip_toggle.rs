@@ -7,14 +7,15 @@
 //! Floating Liquid Glass Picture-in-Picture hover toggle on the right edge of long videos (`>= 45 s`).
 //!
 //! Mirrors Firefox / old Zendia's `PictureInPictureChild` toggle placement (right edge, vertically centered) while
-//! using Zendia's Liquid Glass material (`GlassVariant::Clear` over dark frames, `GlassVariant::Regular` over light).
+//! using the same Liquid Glass as the download button over videos: glass, icon and label follow the picture behind them.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, IconSize, surface_glass, use_liquid_press};
+use crate::ui::kit::{IconSize, use_liquid_press};
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
-use crate::ui::liquid_glass::{GlassVariant, use_glass_appearance};
-use crate::ui::theme::{CHROME_OVERLAY_LEVEL, motion, use_theme};
+use crate::ui::liquid_glass::{GlassIcon, GlassText, use_glass_appearance};
+use crate::ui::page::media_button::over_video_glass;
+use crate::ui::theme::{CHROME_OVERLAY_LEVEL, motion};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::Duration;
@@ -25,6 +26,7 @@ const PILL_HEIGHT: f32 = 32.0;
 const EDGE_INSET: f32 = 12.0;
 const EXPANDED_WIDTH: f32 = 156.0;
 const COMPACT_WIDTH: f32 = 34.0;
+const REST_PRESENCE: f32 = 0.82;
 
 /// Hovering Picture-in-Picture toggle anchored to the right edge middle of a video.
 #[derive(Clone, PartialEq)]
@@ -33,7 +35,6 @@ pub struct PipVideoToggle {
     pub video_ref: u64,
     /// Video bounds `(x, y, width, height)` in page-area coordinates.
     pub video: (f32, f32, f32, f32),
-    pub page_dark: Option<bool>,
     /// Shared hover state kept alive while the pointer rests on the toggle itself.
     pub hovered: State<bool>,
     /// Gallery override to preview the expanded pill label.
@@ -43,7 +44,6 @@ pub struct PipVideoToggle {
 impl Component for PipVideoToggle {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
         let reduce_motion = use_glass_appearance().reduce_motion;
         let press = use_liquid_press(true);
         let mut hovered = self.hovered;
@@ -52,7 +52,11 @@ impl Component for PipVideoToggle {
         let presence_anim = use_animation_with_dependencies(&expanded, move |conf, exp| {
             conf.on_creation(OnCreation::Finish);
             conf.on_change(OnChange::Rerun);
-            let (from, to) = if *exp { (0.82, 1.0) } else { (1.0, 0.82) };
+            let (from, to) = if *exp {
+                (REST_PRESENCE, 1.0)
+            } else {
+                (1.0, REST_PRESENCE)
+            };
             let duration = if reduce_motion {
                 Duration::from_millis(1)
             } else {
@@ -65,12 +69,6 @@ impl Component for PipVideoToggle {
         });
 
         let (vx, vy, vw, vh) = self.video;
-        let dark = self.page_dark.unwrap_or(theme.scheme.is_dark());
-        let fg = if dark {
-            Color::WHITE
-        } else {
-            Color::from_rgb(24, 24, 30)
-        };
         // Hovered, the pill grows into its labelled form on glass's morph spring (a little past and back) and shrinks
         // back on its close spring, the label fading in as there's room for it.
         let wants_label = expanded && vw >= 220.0;
@@ -124,24 +122,16 @@ impl Component for PipVideoToggle {
                     video_ref: Some(video_ref),
                 });
             })
-            .child(Icon::new("picture-in-picture").size(IconSize::Regular).color(fg))
+            .child(GlassIcon::new("picture-in-picture").size(IconSize::Regular))
             .maybe_child(show_label.then(|| {
-                label()
-                    .text("Picture-in-Picture")
-                    .font_size(12.0)
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .max_lines(1)
+                rect()
                     .opacity(label_t)
-                    .color(fg)
+                    .child(GlassText::new("Picture-in-Picture", 12.0))
             }));
 
-        let glass = surface_glass(PILL_HEIGHT / 2.0)
-            .variant(if dark {
-                GlassVariant::Clear
-            } else {
-                GlassVariant::Regular
-            })
+        let glass = over_video_glass()
             .presence(presence_t)
+            .rests_at(REST_PRESENCE)
             .child(press.attach(content, None));
 
         rect()

@@ -19,8 +19,8 @@ use crate::ui::liquid_glass::glass::Visual;
 use crate::ui::liquid_glass::skia::Uniforms;
 use crate::ui::liquid_glass::spring::{drive, solve};
 use crate::ui::liquid_glass::{
-    Adaptation, FieldLook, GlassAppearance, GlassMaterial, GlassScheme, GlassTokens, GlassVariant, Rgba as GlassRgba,
-    field_glass_effect, paint_field_glass, use_glass_appearance,
+    Adaptation, FieldLook, GlassAppearance, GlassMaterial, GlassScheme, GlassTokens, GlassVariant, OverDesktop,
+    Rgba as GlassRgba, field_glass_effect, paint_field_glass, use_glass_appearance,
 };
 use crate::ui::theme::{Rgba, use_theme};
 use crate::ui::vim::mascot_data::{LETTER_E, LETTER_I, LETTER_L, LETTER_N, LETTER_T, LETTER_V, LETTER_W, LetterSpec};
@@ -839,7 +839,7 @@ fn paint_mascot(
             rim_line: 0.0,
             light: (0.0, 0.0, 0.0),
             reach: 1.0,
-            over_desktop: false,
+            over_desktop: OverDesktop::Dark,
         };
         paint_field_glass(canvas, (width, height), &effect, &look, |builder| {
             let mut set = |name: &str, values: &[f32]| builder.set_uniform_float(name, values).ok();

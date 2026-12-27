@@ -10,9 +10,9 @@
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::use_interactive_feedback;
-use crate::ui::kit::{Icon, IconButton, IconSize, surface_glass, use_last_some};
+use crate::ui::kit::{Icon, IconButton, IconSize, surface_glass, use_last_some, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
-use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
+use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::updater::UpdatePromptKind;
@@ -131,7 +131,7 @@ impl UpdatePromptCard {
 
 impl Component for UpdatePromptCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let is_dark = theme.scheme == ResolvedScheme::Dark;
 
         let primary_fb = use_interactive_feedback(true);

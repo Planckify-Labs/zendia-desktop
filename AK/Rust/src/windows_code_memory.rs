@@ -22,6 +22,7 @@
 //! the caller but stays on track if the caller's frame is laid out the same way. Code that native code calls, which
 //! keeps no frame pointer on Windows, has to start a range.
 
+use core::arch::asm;
 use core::ffi::c_void;
 
 /// The page size on Windows x86-64.
@@ -125,6 +126,38 @@ pub unsafe fn make_executable(address: *mut u8, size: usize) -> bool {
     unsafe {
         VirtualProtect(address.cast(), size, PAGE_EXECUTE_READ, &raw mut old_protect) != 0
             && FlushInstructionCache(GetCurrentProcess(), address.cast(), size) != 0
+    }
+}
+
+/// Calls generated code that uses the System V calling convention and returns up to two integers in registers.
+///
+/// A call through a function pointer may go through Control Flow Guard, which looks for the address to check in rax.
+/// LLVM puts it there for the calling conventions of Windows, but passes it as one more argument to a System V function,
+/// so that the system ends the process over whatever else rax holds. rustc adds no guard to its code by default, but
+/// link-time optimization together with C++ code that has it does. This call never has it.
+///
+/// # Safety
+///
+/// `code` must be a function with this calling convention that takes the arguments, ignores the ones it does not have,
+/// does not unwind, and returns an `R`, which must be made of integers.
+#[inline(never)]
+pub unsafe fn call_generated_code<R>(code: *const u8, arguments: [usize; 3]) -> R {
+    const { assert!(size_of::<R>() <= size_of::<[u64; 2]>() && align_of::<R>() <= align_of::<u64>()) };
+    let [first, second, third] = arguments;
+    let mut result = [0_u64; 2];
+    // SAFETY: The caller keeps the contract. The stack is aligned for a call here, and the registers that a function
+    //         may change are marked as changed.
+    unsafe {
+        asm!(
+            "call {code}",
+            code = in(reg) code,
+            inlateout("rdi") first => _,
+            inlateout("rsi") second => _,
+            inlateout("rdx") third => result[1],
+            lateout("rax") result[0],
+            clobber_abi("sysv64"),
+        );
+        core::ptr::read(result.as_ptr().cast::<R>())
     }
 }
 
@@ -418,6 +451,51 @@ mod tests {
     #[test]
     fn walks_through_frames_with_rbp_above_return_address() {
         check_walk_through(RBP_ABOVE_RETURN_ADDRESS_CODE, FrameLayout::RbpAboveReturnAddress);
+    }
+
+    #[test]
+    fn calls_generated_code_with_its_arguments_and_gets_its_result() {
+        #[repr(C)]
+        struct Pair {
+            sum: u64,
+            third: u64,
+        }
+
+        /// Changes every register that a System V function may change, and returns the sum of its first two arguments
+        /// with the third.
+        const CODE: &[u8] = &[
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp, rsp
+            0x48, 0x8d, 0x04, 0x37, // lea rax, [rdi + rsi]
+            0x31, 0xff, // xor edi, edi
+            0x31, 0xf6, // xor esi, esi
+            0x31, 0xc9, // xor ecx, ecx
+            0x4d, 0x31, 0xc0, // xor r8, r8
+            0x4d, 0x31, 0xc9, // xor r9, r9
+            0x4d, 0x31, 0xd2, // xor r10, r10
+            0x4d, 0x31, 0xdb, // xor r11, r11
+            0x0f, 0x57, 0xf6, // xorps xmm6, xmm6
+            0x45, 0x0f, 0x57, 0xff, // xorps xmm15, xmm15
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        let base = reserve(CHUNK_SIZE);
+        assert!(!base.is_null());
+        // SAFETY: The chunk was just reserved, and the code is a function that fits the call.
+        unsafe {
+            assert!(commit_writable_and_executable(base, PAGE_SIZE));
+            core::ptr::copy_nonoverlapping(CODE.as_ptr(), base, CODE.len());
+            let factor = core::hint::black_box(1.5_f64);
+            let mut total = 0.0;
+            for index in 0..100_usize {
+                let pair: Pair = super::call_generated_code(base, [index, 1000, index * 7]);
+                assert_eq!(pair.sum, index as u64 + 1000);
+                assert_eq!(pair.third, index as u64 * 7);
+                total += factor * pair.sum as f64;
+            }
+            assert_eq!(total, 1.5 * (4950.0 + 100_000.0));
+            release(base);
+        }
     }
 
     #[test]

@@ -42,11 +42,12 @@ class Suite:
 QUICK = [
     Suite("the extension reaches the pages", HERE / "pages", "Crash/style-reader-is-running.html"),
     Suite("protected media reports to its page", HERE / "pages", "Crash/encrypted-media.html", with_extension=False),
+    Suite("Zendia's own watching of every page", HERE / "pages", "Text/input/*", with_extension=False),
     Suite("CSS crash pages", PAGES, "Crash/CSS/*", with_extension=False),
     Suite("CSS crash pages, with the extension", PAGES, "Crash/CSS/*"),
 ]
 FULL = [
-    *QUICK[:2],
+    *QUICK[:3],
     Suite("all crash pages", PAGES, "Crash/*", with_extension=False),
     Suite("all crash pages, with the extension", PAGES, "Crash/*"),
     Suite("CSS text tests, with the extension", PAGES, "Text/input/css/*", only_crashes_count=True),

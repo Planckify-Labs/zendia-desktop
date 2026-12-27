@@ -151,6 +151,26 @@ fn sample_sources() -> Vec<ImportSourceInfo> {
             }],
         },
         ImportSourceInfo {
+            key: "ardia".to_string(),
+            name: "Ardia".to_string(),
+            available_resources: vec![
+                ImportResourceKind::Bookmarks,
+                ImportResourceKind::History,
+                ImportResourceKind::Spaces,
+            ],
+            profiles: vec![ImportProfileInfo {
+                id: "Default".to_string(),
+                name: "Default".to_string(),
+                path: "/fake/.config/ardia/Default".to_string(),
+                available_resources: vec![
+                    ImportResourceKind::Bookmarks,
+                    ImportResourceKind::History,
+                    ImportResourceKind::Spaces,
+                ],
+                is_all_profiles: false,
+            }],
+        },
+        ImportSourceInfo {
             key: "brave".to_string(),
             name: "Brave".to_string(),
             available_resources: vec![ImportResourceKind::Bookmarks, ImportResourceKind::History],

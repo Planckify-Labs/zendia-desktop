@@ -8,6 +8,7 @@
 #include <AK/Hex.h>
 #include <AK/Random.h>
 #include <LibAudio/AudioDevices.h>
+#include <LibAudio/RecordStream.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <LibCamera/Devices.h>
@@ -645,7 +646,7 @@ void MediaDevices::queue_get_user_media_task(GC::Ref<WebIDL::Promise> promise, O
                 track->set_microphone_settings(salted_identifier(media_devices->device_id_salt(), granted_device_id), granted_device.sample_rate_hz, granted_device.channel_count);
                 track->media().set_media_devices({}, *media_devices, granted_device_id);
 
-                track->media().start_audio_capture(GC::create_function(GC::Heap::the(), GC::captures(promise, media_devices, stream, track, move(granted_device_id), video_request), [](auto& promise, auto& media_devices, auto& stream, auto& track, auto& granted_device_id, auto& video_request, ErrorOr<void> access) {
+                auto on_started = GC::create_function(GC::Heap::the(), GC::captures(promise, media_devices, stream, track, granted_device_id, video_request), [](auto& promise, auto& media_devices, auto& stream, auto& track, auto& granted_device_id, auto& video_request, ErrorOr<void> access) {
                     HTML::TemporaryExecutionContext execution_context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
 
                     if (access.is_error()) {
@@ -689,7 +690,15 @@ void MediaDevices::queue_get_user_media_task(GC::Ref<WebIDL::Promise> promise, O
                     // 11.12 Resolve p with stream and abort these steps.
                     // NB: Once the stream has its camera track, if one was asked for.
                     media_devices->finish_get_user_media(*promise, stream, video_request);
-                }));
+                });
+                // Zendia: A microphone the browser opened when the user began to speak has heard more than one that
+                // opens now. It is the one the user chose for the browser, whichever the page asks for.
+                if (auto microphone = media_devices->m_kept_microphone; microphone && microphone->stage() != KeptMicrophone::Stage::Failed) {
+                    media_devices->open_kept_microphone(*microphone, granted_device_id);
+                    track->media().start_audio_capture_from(*microphone, on_started);
+                } else {
+                    track->media().start_audio_capture(on_started);
+                }
             }));
         }));
     }));
@@ -1288,8 +1297,12 @@ void MediaDevices::end_tracks_of_removed_devices()
 void MediaDevices::end_tracks_without_permission()
 {
     auto& settings = HTML::relevant_settings_object(*m_window);
-    if (PermissionsAPI::permission_state(Web::Permissions::PermissionName::Microphone, settings) != PermissionsAPI::PermissionState::Granted)
+    if (PermissionsAPI::permission_state(Web::Permissions::PermissionName::Microphone, settings) != PermissionsAPI::PermissionState::Granted) {
         m_can_expose_microphone_info = false;
+        // Zendia: Sound that another page heard waits in one that is closed, for the user to be asked.
+        if (m_kept_microphone && m_kept_microphone->stage() != KeptMicrophone::Stage::Closed && !m_keeps_microphone_for_browser)
+            let_go_of_kept_microphones();
+    }
     if (PermissionsAPI::permission_state(Web::Permissions::PermissionName::Camera, settings) != PermissionsAPI::PermissionState::Granted)
         m_can_expose_camera_info = false;
     // NB: A track's source is the microphone or a camera, so every live track ends once the document may no longer use
@@ -1362,10 +1375,152 @@ void MediaDevices::stop_all_sources()
     //    MediaDevices.[[mediaStreamTrackSources]], stop source.
     // NB: The tracks stand in for their sources, and stopping a track also ends it.
     // FIXME: End this global object's tracks that no MediaDevices made too.
+    let_go_of_kept_microphones();
     for (auto const& weak_track : exchange(m_media_stream_track_sources, {})) {
         if (auto track = weak_track.ptr())
             track->stop();
     }
+}
+
+RefPtr<KeptMicrophone> MediaDevices::kept_microphone_with_id(u64 id) const
+{
+    for (auto const& microphone : { m_kept_microphone, m_kept_microphone_after_next }) {
+        if (microphone && microphone->id() == id)
+            return microphone;
+    }
+    return nullptr;
+}
+
+bool MediaDevices::may_keep_microphone() const
+{
+    if (!m_window->associated_document().is_fully_active() || !can_use_microphone_feature())
+        return false;
+    return m_keeps_microphone_for_browser
+        || PermissionsAPI::permission_state(Web::Permissions::PermissionName::Microphone, HTML::relevant_settings_object(*m_window)) == PermissionsAPI::PermissionState::Granted;
+}
+
+void MediaDevices::keep_microphone_for_browser()
+{
+    m_keeps_microphone_for_browser = true;
+    keep_microphone();
+}
+
+void MediaDevices::keep_microphone(KeptFor kept_for)
+{
+    auto& place = kept_for == KeptFor::NextRequest ? m_kept_microphone : m_kept_microphone_after_next;
+    // NB: One that is closed only holds what another page heard, and goes on from there.
+    if (place && place->stage() == KeptMicrophone::Stage::Failed)
+        place = nullptr;
+    if (place)
+        place->audio().reopen();
+    if (place && place->stage() != KeptMicrophone::Stage::Closed)
+        return;
+
+    if (!may_keep_microphone())
+        return;
+
+    if (!place) {
+        auto microphone = KeptMicrophone::create();
+        if (microphone.is_error())
+            return;
+        place = microphone.release_value();
+    }
+    run_with_fresh_audio_device_list(GC::create_function(heap(), GC::captures(GC::Ref(*this), place->id()), [](auto& self, auto& id) {
+        auto microphone = self->kept_microphone_with_id(id);
+        if (!microphone)
+            return;
+        Optional<Audio::AudioDeviceInfo> chosen_device;
+        for (auto const& device : Audio::AudioDevices::the().input_devices()) {
+            if (!chosen_device.has_value() || device.is_default)
+                chosen_device = device;
+            if (device.is_default)
+                break;
+        }
+        if (chosen_device.has_value())
+            self->open_kept_microphone(*microphone, Utf16String::from_utf8_with_replacement_character(chosen_device->dom_device_id.view()));
+        else
+            microphone->failed();
+    }));
+}
+
+void MediaDevices::open_kept_microphone(KeptMicrophone& microphone, Utf16String const& device_id)
+{
+    if (microphone.stage() != KeptMicrophone::Stage::Closed)
+        return;
+    microphone.on_revoked = [weak_self = GC::Weak { *this }] {
+        auto self = weak_self.ptr();
+        if (!self)
+            return;
+        self->let_go_of_kept_microphones();
+        GC::RootVector<GC::Ref<MediaStreamTrack>> tracks;
+        for (auto const& weak_track : self->m_media_stream_track_sources) {
+            if (auto track = weak_track.ptr(); track && track->media().kept_microphone())
+                tracks.append(*track);
+        }
+        self->end_tracks(move(tracks));
+    };
+    microphone.open(device_id, [weak_window = GC::Weak { *m_window }](StringView device_id, auto callback) {
+        auto window = weak_window.ptr();
+        if (!window)
+            return Audio::RecordStream::CreatePromise::rejected(Error::from_string_literal("The page is gone"));
+        return window->page().client().create_audio_record_stream(device_id, move(callback));
+    });
+}
+
+void MediaDevices::close_kept_microphone(MonotonicTime time, KeptFor kept_for)
+{
+    // NB: A page that has loaded anew hears for its next request alone.
+    if (auto const& microphone = kept_for == KeptFor::RequestAfterNext && m_kept_microphone_after_next ? m_kept_microphone_after_next : m_kept_microphone)
+        microphone->audio().close_at(time);
+}
+
+void MediaDevices::split_kept_microphone()
+{
+    if (!m_kept_microphone || m_kept_microphone_after_next)
+        return;
+    auto done = KeptMicrophone::create();
+    if (done.is_error())
+        return;
+    m_kept_microphone->audio().move_what_was_read_to(done.value()->audio());
+    m_kept_microphone_after_next = exchange(m_kept_microphone, done.release_value());
+}
+
+void MediaDevices::end_microphone_tracks()
+{
+    for (auto const& weak_track : m_media_stream_track_sources) {
+        if (auto track = weak_track.ptr(); track && track->is_audio())
+            track->stop();
+    }
+}
+
+void MediaDevices::advance_kept_microphone()
+{
+    end_microphone_tracks();
+    m_kept_microphone = move(m_kept_microphone_after_next);
+}
+
+void MediaDevices::let_go_of_kept_microphones()
+{
+    m_kept_microphone = nullptr;
+    m_kept_microphone_after_next = nullptr;
+}
+
+size_t MediaDevices::live_microphone_track_count() const
+{
+    size_t count = 0;
+    for (auto const& weak_track : m_media_stream_track_sources) {
+        if (auto track = weak_track.ptr(); track && track->is_audio() && track->track_ready_state() == MediaStreamTrackState::Live)
+            ++count;
+    }
+    return count;
+}
+
+ErrorOr<void> MediaDevices::add_microphone_samples_of_another_page(ReadonlyBytes samples, Optional<MonotonicTime> captured_until)
+{
+    // NB: Without the permission nothing listens here yet: the page asks the user first, and is given this then.
+    if (!m_kept_microphone)
+        m_kept_microphone = TRY(KeptMicrophone::create());
+    return m_kept_microphone->audio().add_samples_of_another_page(samples, captured_until);
 }
 
 static Optional<StringView> unsatisfied_required_video_constraint(VideoRequest const& request, u32 width, u32 height, double frame_rate)

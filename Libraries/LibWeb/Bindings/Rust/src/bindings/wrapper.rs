@@ -34,7 +34,7 @@
 
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
-use core::hash::{Hash, Hasher};
+use core::hash::{BuildHasher, Hash, Hasher};
 use core::ptr::NonNull;
 use std::collections::HashMap;
 
@@ -548,6 +548,95 @@ pub(crate) fn preserve_wrapper_after_adding_an_own_property(vm: &Vm, wrapper: Gc
     }
 }
 
+/// Zero-cost pass-through hasher for `u32` keys that are already randomized GC cell identity hashes.
+#[derive(Default)]
+struct IdentityU32Hasher(u64);
+
+impl Hasher for IdentityU32Hasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("IdentityU32Hasher only hashes u32 cell identity hashes");
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, value: u32) {
+        // Spread low bits across the hash table index range with one fast multiply.
+        self.0 = u64::from(value).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32 ^ u64::from(value);
+    }
+}
+
+#[derive(Default)]
+struct IdentityU32BuildHasher;
+
+impl BuildHasher for IdentityU32BuildHasher {
+    type Hasher = IdentityU32Hasher;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> Self::Hasher {
+        IdentityU32Hasher(0)
+    }
+}
+
+/// Inline single-entry bucket so the 99.99% case (no identity-hash collision) never heap-allocates a `Vec`.
+enum WorldWrapperBucket {
+    One(WorldWrapper),
+    Many(Vec<WorldWrapper>),
+}
+
+impl WorldWrapperBucket {
+    #[inline(always)]
+    fn as_slice(&self) -> &[WorldWrapper] {
+        match self {
+            Self::One(entry) => core::slice::from_ref(entry),
+            Self::Many(entries) => entries.as_slice(),
+        }
+    }
+
+    #[inline(always)]
+    fn as_mut_slice(&mut self) -> &mut [WorldWrapper] {
+        match self {
+            Self::One(entry) => core::slice::from_mut(entry),
+            Self::Many(entries) => entries.as_mut_slice(),
+        }
+    }
+
+    fn push(&mut self, entry: WorldWrapper) {
+        match self {
+            Self::One(_) => {
+                let Self::One(first) = core::mem::replace(self, Self::Many(Vec::with_capacity(2))) else {
+                    unreachable!()
+                };
+                if let Self::Many(vec) = self {
+                    vec.push(first);
+                    vec.push(entry);
+                }
+            }
+            Self::Many(vec) => vec.push(entry),
+        }
+    }
+
+    fn retain_live(&mut self) -> bool {
+        match self {
+            Self::One(entry) => entry.is_live(),
+            Self::Many(vec) => {
+                vec.retain(WorldWrapper::is_live);
+                !vec.is_empty()
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Many(vec) => vec.len(),
+        }
+    }
+}
+
 /// The wrappers that a wrapper world other than the main one remembers, which the data of the world holds:
 /// the wrapper of each object of the world that has one there, by the identity hash of the object's cell, which stays
 /// the same wherever the collector moves the cell. Both sides of an entry are weak, so that the map keeps neither the
@@ -557,7 +646,7 @@ pub(crate) fn preserve_wrapper_after_adding_an_own_property(vm: &Vm, wrapper: Gc
 /// The world also keeps the wrappers it preserves, as ephemerons: a preserved wrapper is alive while its object is.
 #[derive(Default)]
 pub(crate) struct WorldWrappers {
-    entries: RefCell<HashMap<u32, Vec<WorldWrapper>>>,
+    entries: RefCell<HashMap<u32, WorldWrapperBucket, IdentityU32BuildHasher>>,
     entry_count: Cell<usize>,
     entry_count_to_prune_at: Cell<usize>,
     preserved: RefCell<Vec<WorldWrapper>>,
@@ -611,10 +700,15 @@ impl WorldWrappers {
     const MINIMUM_ENTRY_COUNT_TO_PRUNE_AT: usize = 64;
 
     /// The wrapper that the world remembers for the cell, if it is alive.
+    #[inline]
     pub(crate) fn wrapper_for(&self, cell: Gc<CellHeader>) -> Option<Gc<Object>> {
+        if self.entry_count.get() == 0 {
+            return None;
+        }
         let entries = self.entries.borrow();
         let bucket = entries.get(&identity_hash(cell))?;
         bucket
+            .as_slice()
             .iter()
             .find(|entry| entry.cell.get() == Some(cell))
             .and_then(|entry| entry.wrapper.get())
@@ -629,19 +723,35 @@ impl WorldWrappers {
         let new_cell = GcWeak::new(vm.heap(), cell);
         let new_wrapper = GcWeak::new(vm.heap(), wrapper);
         let mut entries = self.entries.borrow_mut();
-        let bucket = entries.entry(hash).or_default();
-        if let Some(entry) = bucket.iter_mut().find(|entry| entry.cell.get() == Some(cell)) {
-            if let Some(existing) = entry.wrapper.get() {
-                assert!(existing == wrapper, "an object has one wrapper in a wrapper world");
-                return;
+        match entries.get_mut(&hash) {
+            Some(bucket) => {
+                if let Some(entry) = bucket
+                    .as_mut_slice()
+                    .iter_mut()
+                    .find(|entry| entry.cell.get() == Some(cell))
+                {
+                    if let Some(existing) = entry.wrapper.get() {
+                        assert!(existing == wrapper, "an object has one wrapper in a wrapper world");
+                        return;
+                    }
+                    entry.wrapper = new_wrapper;
+                    return;
+                }
+                bucket.push(WorldWrapper {
+                    cell: new_cell,
+                    wrapper: new_wrapper,
+                });
             }
-            entry.wrapper = new_wrapper;
-            return;
+            None => {
+                entries.insert(
+                    hash,
+                    WorldWrapperBucket::One(WorldWrapper {
+                        cell: new_cell,
+                        wrapper: new_wrapper,
+                    }),
+                );
+            }
         }
-        bucket.push(WorldWrapper {
-            cell: new_cell,
-            wrapper: new_wrapper,
-        });
         self.entry_count.set(self.entry_count.get() + 1);
     }
 
@@ -674,11 +784,8 @@ impl WorldWrappers {
     /// Drops the entries whose cell or wrapper died, and lets the map grow to twice what is left before the next prune.
     fn prune(&self) {
         let mut entries = self.entries.borrow_mut();
-        entries.retain(|_, bucket| {
-            bucket.retain(WorldWrapper::is_live);
-            !bucket.is_empty()
-        });
-        let entry_count = entries.values().map(Vec::len).sum::<usize>();
+        entries.retain(|_, bucket| bucket.retain_live());
+        let entry_count = entries.values().map(WorldWrapperBucket::len).sum::<usize>();
         self.entry_count.set(entry_count);
         self.entry_count_to_prune_at
             .set((entry_count * 2).max(Self::MINIMUM_ENTRY_COUNT_TO_PRUNE_AT));

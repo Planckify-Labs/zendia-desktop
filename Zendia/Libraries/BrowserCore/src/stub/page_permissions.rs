@@ -513,13 +513,21 @@ impl StubBackend {
 
     /// The permission of the site to show notifications, which is also its permission to push (as in Firefox).
     pub fn notification_permission_of(&self, origin: &str) -> crate::site_info::PermissionState {
+        self.site_permission_of(origin, crate::site_info::SitePermissionKind::Notifications)
+    }
+
+    pub fn site_permission_of(
+        &self,
+        origin: &str,
+        kind: crate::site_info::SitePermissionKind,
+    ) -> crate::site_info::PermissionState {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state
             .model
             .site_info
             .get(&origin_for_url(origin))
             .map_or(crate::site_info::PermissionState::Prompt, |info| {
-                info.permission_state(crate::site_info::SitePermissionKind::Notifications)
+                info.permission_state(kind)
             })
     }
 

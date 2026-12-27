@@ -477,4 +477,8 @@ endpoint HubServer
     // The sheets are the parts of the area that the pages of a PDF show, measured from its corner. An SVG is this many device
     // pixels to its unit.
     zendia_capture_page(u64 view_id, u64 request_id, Compositing::PageCaptureFormat format, bool from_the_viewport, Optional<Gfx::IntRect> area, Vector<Gfx::IntRect> sheets, bool grayscale, float device_pixels_per_unit) =|
+
+    // Zendia: the view shows nothing, and hears the user for this site while the site's own page loads. It may do so
+    // as long as the user lets the site use the microphone.
+    zendia_listen_for_site(u64 view_id, String url) =|
 }

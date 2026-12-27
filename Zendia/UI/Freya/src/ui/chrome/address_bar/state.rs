@@ -54,6 +54,9 @@ pub struct AddressBarViewState {
     pub last_new_tab_query: State<Option<(String, Instant)>>,
     pub site_panel_open: State<bool>,
     pub site_panel_anchor: State<AnchorRect>,
+    /// The lock and the shield, which open and close the site panel too.
+    pub site_panel_lock: State<Option<AnchorRect>>,
+    pub site_panel_shield: State<Option<AnchorRect>>,
     /// The address bar's key, which the password prompt grows out of.
     pub password_anchor: State<AnchorRect>,
     /// The address bar's passkey button, which the passkey prompt grows out of.
@@ -364,6 +367,8 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
     let bookmark_panel = use_state(|| None);
     let clear_data_confirm = use_state(|| None);
     let identity_popup = use_state(|| None);
+    let site_panel_lock = use_state(|| None);
+    let site_panel_shield = use_state(|| None);
     let site_panel_anchor = use_state(|| AnchorRect {
         x: 152.0,
         y: 44.0,
@@ -422,6 +427,8 @@ pub fn use_provide_address_bar_state() -> AddressBarViewState {
         last_new_tab_query,
         site_panel_open,
         site_panel_anchor,
+        site_panel_lock,
+        site_panel_shield,
         password_anchor,
         passkey_anchor,
         permission_anchor,

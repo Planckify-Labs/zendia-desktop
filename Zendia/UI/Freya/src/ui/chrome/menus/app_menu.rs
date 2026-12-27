@@ -18,12 +18,12 @@ use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     HeightGlide, Icon, IconSize, KitSwitch, KitTooltip, ListNavAction, ListNavConfig, PopupContent, PopupPresence,
     StaggeredRow, TypeaheadState, classify_list_key, first_selectable, last_selectable, max_popup_height,
-    page_step_selectable, scroll_item_into_view, step_selectable, use_interactive_feedback,
+    page_step_selectable, scroll_item_into_view, step_selectable, use_interactive_feedback, use_surface_theme,
 };
 use crate::ui::liquid_glass::spring::{EASE, use_transition};
 use crate::ui::liquid_glass::{Corners, use_glass_appearance};
 use crate::ui::profiles::{ProfilesPanel, ask_browser, page_subject, panel_in_room};
-use crate::ui::theme::{ResolvedTheme, ThemeRole, motion, use_theme};
+use crate::ui::theme::{ResolvedTheme, ThemeRole, motion};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::Instant;
@@ -157,6 +157,7 @@ impl Component for AppMenuOverlay {
         PopupPresence::anchored(is_open, origin)
             .animate_on_mount(true)
             .open_seq(seq)
+            .button(Some(anchor))
             .on_backdrop_mouse_down(move |e: Event<MouseEventData>| {
                 e.stop_propagation();
                 menu_state.close_app_menu();
@@ -266,7 +267,7 @@ impl AppMenuInteractive {
 
 impl Component for AppMenuInteractive {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let core = use_core();
         let still = use_glass_appearance().reduce_motion;
         let mut rounding = use_transition(14.0);

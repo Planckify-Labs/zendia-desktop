@@ -1030,10 +1030,13 @@ impl<'a> SimpleSelectors<'a> {
 
     /// The simple selectors as their components say them: an id or a class by its name alone, read where it lies,
     /// and any other to be decoded where it is asked for.
+    #[inline(always)]
     pub(crate) fn views(self) -> impl Iterator<Item = SimpleView<'a>> + 'a {
         let arena = self.arena;
+        let components = arena.components.as_slice();
         (self.start as usize..self.end as usize).map(move |index| {
-            let Component { bits, data } = arena.components[index];
+            // SAFETY: `start..end` is a valid compound range inside `arena.components`.
+            let Component { bits, data } = unsafe { *components.get_unchecked(index) };
             let name = || NameSelector {
                 name: StyleAtomID(data),
                 is_ascii_lowercase: bits.has(ASCII_LOWERCASE),
@@ -1207,7 +1210,7 @@ impl<'a> Selector<'a> {
     }
 
     /// Where the first compound ends, past its last component, with that component's relation.
-    #[inline]
+    #[inline(always)]
     fn first_compound_end(self) -> (usize, Relation) {
         let end = self.arena.compound_end(self.at.0 as usize);
         (end, self.arena.components[end - 1].bits.relation())
@@ -1215,7 +1218,7 @@ impl<'a> Selector<'a> {
 
     /// The first compound, the subject's, as the matcher reads it.
     #[must_use]
-    #[inline]
+    #[inline(always)]
     pub(crate) fn first_compound(self) -> CompoundRef<'a> {
         let start = self.at.0 as usize;
         let (end, relation) = self.first_compound_end();

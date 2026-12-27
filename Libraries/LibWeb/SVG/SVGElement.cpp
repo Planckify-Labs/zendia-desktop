@@ -8,10 +8,12 @@
 
 #include <AK/HashMap.h>
 #include <AK/NeverDestroyed.h>
+#include <AK/StringConversions.h>
 #include <LibWeb/CSS/PropertyID.h>
 #include <LibWeb/CSS/StyleComputer.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/CSS/StyleValues/KeywordStyleValue.h>
+#include <LibWeb/CSS/StyleValues/LengthStyleValue.h>
 #include <LibWeb/CSS/StyleValues/NumberStyleValue.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/ElementRareData.h>
@@ -264,29 +266,161 @@ static RefPtr<CSS::StyleValue const> parse_presentation_attribute_uncached(DOM::
     return parse_css_value(parsing_context, value, property_id);
 }
 
+static bool is_css_whitespace(u16 c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+// Fast-path parser for plain finite CSS <number> values (no units, no calc/functions) in SVG presentation
+// attributes, matching CSS number token syntax strictly and falling back to the full CSS parser otherwise.
+static Optional<double> try_parse_plain_svg_css_number(Utf16View value)
+{
+    auto length = value.length_in_code_units();
+    size_t start = 0;
+    while (start < length && is_css_whitespace(value.code_unit_at(start)))
+        ++start;
+    size_t end = length;
+    while (end > start && is_css_whitespace(value.code_unit_at(end - 1)))
+        --end;
+    if (start >= end || end - start > 64)
+        return {};
+
+    // Validate strict CSS <number> grammar: [+-]? (digits ('.' digits)? | '.' digits) ([eE] [+-]? digits)?
+    size_t i = start;
+    auto c = value.code_unit_at(i);
+    if (c == '+' || c == '-') {
+        ++i;
+        if (i >= end)
+            return {};
+    }
+    size_t int_digits = 0;
+    while (i < end) {
+        auto ch = value.code_unit_at(i);
+        if (ch >= '0' && ch <= '9') {
+            ++int_digits;
+            ++i;
+        } else {
+            break;
+        }
+    }
+    size_t frac_digits = 0;
+    if (i < end && value.code_unit_at(i) == '.') {
+        ++i;
+        while (i < end) {
+            auto ch = value.code_unit_at(i);
+            if (ch >= '0' && ch <= '9') {
+                ++frac_digits;
+                ++i;
+            } else {
+                break;
+            }
+        }
+        // CSS forbids a trailing decimal point without digits after it (e.g. "1.").
+        if (frac_digits == 0)
+            return {};
+    }
+    if (int_digits == 0 && frac_digits == 0)
+        return {};
+    if (i < end && (value.code_unit_at(i) == 'e' || value.code_unit_at(i) == 'E')) {
+        ++i;
+        if (i < end && (value.code_unit_at(i) == '+' || value.code_unit_at(i) == '-'))
+            ++i;
+        size_t exp_digits = 0;
+        while (i < end) {
+            auto ch = value.code_unit_at(i);
+            if (ch >= '0' && ch <= '9') {
+                ++exp_digits;
+                ++i;
+            } else {
+                break;
+            }
+        }
+        if (exp_digits == 0)
+            return {};
+    }
+    if (i != end)
+        return {};
+
+    auto parsed = AK::parse_number<double>(value.substring_view(start, end - start), TrimWhitespace::No);
+    if (!parsed.has_value() || !isfinite(*parsed))
+        return {};
+    return *parsed;
+}
+
+// Fast-path for plain numeric SVG presentation attributes whose CSS grammar in Properties.json resolves unitless
+// numbers directly to Length (px) or Number without wrapping in a specialized StyleValueData variant.
+// IMPORTANT: Never add opacity properties (opacity, fill-opacity, stroke-opacity, stop-opacity, flood-opacity) here
+// unless constructing StyleValueData::OpacityValue; table_group_builder::resolved_wrapped_number() requires
+// OpacityValue and those attributes already hit the s_values cache with near-100% hit rate.
+static RefPtr<CSS::StyleValue const> try_parse_svg_numeric_presentation_attribute(CSS::PropertyID property_id, Utf16View value)
+{
+    switch (property_id) {
+    case CSS::PropertyID::X:
+    case CSS::PropertyID::Y:
+    case CSS::PropertyID::Cx:
+    case CSS::PropertyID::Cy:
+        if (auto number = try_parse_plain_svg_css_number(value); number.has_value())
+            return CSS::LengthStyleValue::create(CSS::Length::make_px(*number));
+        return {};
+    case CSS::PropertyID::Width:
+    case CSS::PropertyID::Height:
+    case CSS::PropertyID::R:
+    case CSS::PropertyID::Rx:
+    case CSS::PropertyID::Ry:
+        if (auto number = try_parse_plain_svg_css_number(value); number.has_value() && *number >= 0.0)
+            return CSS::LengthStyleValue::create(CSS::Length::make_px(*number));
+        return {};
+    // In value_parser::parse_single_property_leaf(), VALUE_TYPE_NUMBER takes precedence over VALUE_TYPE_LENGTH for
+    // unitless numbers on stroke-dashoffset and stroke-width.
+    case CSS::PropertyID::StrokeDashoffset:
+        if (auto number = try_parse_plain_svg_css_number(value); number.has_value())
+            return CSS::NumberStyleValue::create(*number);
+        return {};
+    case CSS::PropertyID::StrokeWidth:
+    case CSS::PropertyID::StrokeMiterlimit:
+        if (auto number = try_parse_plain_svg_css_number(value); number.has_value() && *number >= 0.0)
+            return CSS::NumberStyleValue::create(*number);
+        return {};
+    default:
+        return {};
+    }
+}
+
 // Every copy of an icon repeats its presentation attributes, and each copy that gets a style parses them. A value
 // without a function in it, like a path's data and a transform list, parses the same in any document of the same
 // mode, and a parsed value is immutable, so the copies share one.
 RefPtr<CSS::StyleValue const> SVGElement::parse_presentation_attribute(CSS::PropertyID property_id, Utf16View value) const
 {
+    // OPTIMIZATION: Parse plain numeric SVG coordinates/dimensions/strokes directly without invoking the CSS
+    //               tokenizer/parser or polluting the shared cache with unique chart coordinates.
+    if (auto fast = try_parse_svg_numeric_presentation_attribute(property_id, value))
+        return fast;
+
     // OPTIMIZATION: Avoid hashing, copying, and thrashing the shared cache for large unique values (e.g. chart paths).
-    if (value.length_in_code_units() > 256)
+    bool const is_geometry_attribute = property_id == CSS::PropertyID::D || property_id == CSS::PropertyID::Transform;
+    size_t const max_cacheable_length = is_geometry_attribute ? 96 : 256;
+    if (value.length_in_code_units() > max_cacheable_length)
         return parse_presentation_attribute_uncached(document(), property_id, value);
 
-    if (property_id != CSS::PropertyID::D && property_id != CSS::PropertyID::Transform && value.contains(u'('))
+    if (!is_geometry_attribute && value.contains(u'('))
         return parse_presentation_attribute_uncached(document(), property_id, value);
 
-    static NeverDestroyed<HashMap<PresentationAttributeValueKey, RefPtr<CSS::StyleValue const>, PresentationAttributeValueKeyTraits>> s_values;
-    auto& values = *s_values;
+    // Keep D and Transform in a separate cache so unique chart paths and translate(x, y) transforms cannot evict
+    // heavily reused paint/text presentation attributes (fill, stroke, text-anchor, font-size, etc.).
+    using PresentationAttributeCache = HashMap<PresentationAttributeValueKey, RefPtr<CSS::StyleValue const>, PresentationAttributeValueKeyTraits>;
+    static NeverDestroyed<PresentationAttributeCache> s_values;
+    static NeverDestroyed<PresentationAttributeCache> s_geometry_values;
+    auto& values = is_geometry_attribute ? *s_geometry_values : *s_values;
+    size_t const max_cache_entries = is_geometry_attribute ? 1024 : 4096;
     auto const in_quirks_mode = document().in_quirks_mode();
     auto const value_hash = value.hash();
     auto hash = PresentationAttributeValueKey::hash(property_id, in_quirks_mode, value_hash);
-    if (auto it = values.find(hash, [&](auto const& entry) { return entry.key.property_id == property_id && entry.key.in_quirks_mode == in_quirks_mode && entry.key.value == value; }); it != values.end())
+    if (auto it = values.find(hash, [&](auto const& entry) { return entry.key.value_hash == value_hash && entry.key.property_id == property_id && entry.key.in_quirks_mode == in_quirks_mode && entry.key.value == value; }); it != values.end())
         return it->value;
 
     auto parsed = parse_presentation_attribute_uncached(document(), property_id, value);
     // A page that generates its attributes would grow this without bound.
-    if (values.size() >= 4096)
+    if (values.size() >= max_cache_entries)
         values.clear();
     values.set({ property_id, in_quirks_mode, value_hash, Utf16String::from_utf16(value) }, parsed);
     return parsed;

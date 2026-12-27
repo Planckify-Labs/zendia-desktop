@@ -184,6 +184,570 @@ type DescendantList = (
     Option<Box<[SubjectNames]>>,
 );
 
+/// A simple compound of optional lowercase tag name, optional id, and zero or more classes, with no default namespace
+/// constraint, pre-resolved to raw `Utf16FlyString` identities for fast DOM query matching.
+struct FastCompound {
+    local_name: usize,
+    id: usize,
+    classes: SmallVec<[usize; 2]>,
+}
+
+impl FastCompound {
+    fn extract(compound: crate::css::selector::CompoundRef<'_>) -> Option<Self> {
+        use crate::css::selector::NamespaceType;
+        let any_namespace = |ns| matches!(ns, NamespaceType::Default | NamespaceType::Any);
+        let mut local_name = 0usize;
+        let mut id = 0usize;
+        let mut classes = SmallVec::<[usize; 2]>::new();
+        for simple in compound.simple_selectors.iter() {
+            match simple {
+                SimpleSelector::TagName(name) if name.name_is_ascii_lowercase && any_namespace(name.namespace_type) => {
+                    let raw = raw_of(name.name);
+                    if raw == 0 || (local_name != 0 && local_name != raw) {
+                        return None;
+                    }
+                    local_name = raw;
+                }
+                SimpleSelector::Universal(name) if any_namespace(name.namespace_type) => {}
+                SimpleSelector::Id(name) => {
+                    let raw = raw_of(name.name);
+                    if raw == 0 || (id != 0 && id != raw) {
+                        return None;
+                    }
+                    id = raw;
+                }
+                SimpleSelector::Class(name) => {
+                    let raw = raw_of(name.name);
+                    if raw == 0 {
+                        return None;
+                    }
+                    if !classes.contains(&raw) {
+                        classes.push(raw);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(Self {
+            local_name,
+            id,
+            classes,
+        })
+    }
+
+    #[inline(always)]
+    fn matches(&self, element: Element<'_>) -> bool {
+        if self.local_name != 0 && element.local_name().raw_identity() != self.local_name {
+            return false;
+        }
+        if self.id != 0 && element.id().is_none_or(|id| id.raw_identity() != self.id) {
+            return false;
+        }
+        if !self.classes.is_empty() {
+            let element_classes = element.classes();
+            if element_classes.is_empty() {
+                return false;
+            }
+            for &required in &self.classes {
+                if !element_classes.iter().any(|class| class.raw_identity() == required) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+enum FastAttributeMatch {
+    Presence,
+    Exact {
+        value: Box<[u8]>,
+        case_insensitive: bool,
+        legacy_html_case_insensitive: bool,
+    },
+    Substring {
+        value: Box<[u8]>,
+        case_insensitive: bool,
+        legacy_html_case_insensitive: bool,
+        is_class_token_safe: bool,
+        is_id_attr: bool,
+    },
+    Prefix {
+        value: Box<[u8]>,
+        case_insensitive: bool,
+        legacy_html_case_insensitive: bool,
+    },
+    Suffix {
+        value: Box<[u8]>,
+        case_insensitive: bool,
+        legacy_html_case_insensitive: bool,
+    },
+}
+
+#[inline(always)]
+fn ascii_bytes_contains(haystack: &[u8], needle: &[u8], insensitive: bool) -> bool {
+    let n = needle.len();
+    if n == 0 || haystack.len() < n {
+        return false;
+    }
+    let first = needle[0];
+    let limit = haystack.len() - n;
+    if !insensitive {
+        let mut i = 0;
+        while i <= limit {
+            if haystack[i] == first && &haystack[i..i + n] == needle {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    } else {
+        let first_lower = first.to_ascii_lowercase();
+        let mut i = 0;
+        while i <= limit {
+            if haystack[i].to_ascii_lowercase() == first_lower && haystack[i..i + n].eq_ignore_ascii_case(needle) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+#[inline(always)]
+fn utf16_equals_ascii(units: &[u16], expected: &[u8], insensitive: bool) -> bool {
+    units.len() == expected.len()
+        && units.iter().zip(expected.iter()).all(|(&cu, &b)| {
+            if insensitive {
+                cu < 0x80 && (cu as u8).eq_ignore_ascii_case(&b)
+            } else {
+                cu == u16::from(b)
+            }
+        })
+}
+
+#[inline(always)]
+fn utf16_contains_ascii(haystack: &[u16], needle: &[u8], insensitive: bool) -> bool {
+    let n = needle.len();
+    if n == 0 || haystack.len() < n {
+        return false;
+    }
+    let limit = haystack.len() - n;
+    if !insensitive {
+        let first = u16::from(needle[0]);
+        let mut i = 0;
+        while i <= limit {
+            if haystack[i] == first && utf16_equals_ascii(&haystack[i..i + n], needle, false) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    } else {
+        let first_lower = needle[0].to_ascii_lowercase();
+        let mut i = 0;
+        while i <= limit {
+            let cu = haystack[i];
+            if cu < 0x80
+                && (cu as u8).to_ascii_lowercase() == first_lower
+                && utf16_equals_ascii(&haystack[i..i + n], needle, true)
+            {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+#[inline(always)]
+fn units_contain_ascii(units: ak::Utf16StringUnits<'_>, needle: &[u8], insensitive: bool) -> bool {
+    match units {
+        ak::Utf16StringUnits::Ascii(bytes) | ak::Utf16StringUnits::Latin1(bytes) => {
+            ascii_bytes_contains(bytes, needle, insensitive)
+        }
+        ak::Utf16StringUnits::Utf16(units) => utf16_contains_ascii(units, needle, insensitive),
+    }
+}
+
+impl FastAttributeMatch {
+    fn from_selector(attr: &crate::css::selector::AttributeSelector<'_>, attr_raw: usize) -> Option<Self> {
+        use crate::css::selector::{AttributeCaseType, AttributeMatchType};
+        if attr.match_type == AttributeMatchType::HasAttribute {
+            return Some(Self::Presence);
+        }
+        if !attr.value.iter().all(|&cu| cu < 0x80) {
+            return None;
+        }
+        let value: Box<[u8]> = attr.value.iter().map(|&cu| cu as u8).collect();
+        let (case_insensitive, legacy_html_case_insensitive) = match attr.case_type {
+            AttributeCaseType::Insensitive => (true, false),
+            AttributeCaseType::Sensitive => (false, false),
+            AttributeCaseType::Default => (false, attr.names_a_legacy_case_insensitive_attribute),
+        };
+        match attr.match_type {
+            AttributeMatchType::ExactValue => Some(Self::Exact {
+                value,
+                case_insensitive,
+                legacy_html_case_insensitive,
+            }),
+            AttributeMatchType::ContainsString => {
+                let is_class_token_safe = attr_raw == ak::fly_string_raw!("class")
+                    && !value.is_empty()
+                    && !value
+                        .iter()
+                        .any(|&b| matches!(b, b'\t' | b'\n' | b'\x0C' | b'\r' | b' '));
+                let is_id_attr = attr_raw == ak::fly_string_raw!("id") && !value.is_empty();
+                Some(Self::Substring {
+                    value,
+                    case_insensitive,
+                    legacy_html_case_insensitive,
+                    is_class_token_safe,
+                    is_id_attr,
+                })
+            }
+            AttributeMatchType::StartsWithString => Some(Self::Prefix {
+                value,
+                case_insensitive,
+                legacy_html_case_insensitive,
+            }),
+            AttributeMatchType::EndsWithString => Some(Self::Suffix {
+                value,
+                case_insensitive,
+                legacy_html_case_insensitive,
+            }),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn is_insensitive(
+        element: Element<'_>,
+        case_insensitive: bool,
+        legacy_html_case_insensitive: bool,
+        html_namespace_raw: usize,
+    ) -> bool {
+        case_insensitive
+            || (legacy_html_case_insensitive
+                && html_namespace_raw != 0
+                && element
+                    .namespace()
+                    .is_some_and(|ns| ns.raw_identity() == html_namespace_raw))
+    }
+
+    #[inline(always)]
+    fn matches(&self, element: Element<'_>, attr_raw: usize, html_namespace_raw: usize) -> bool {
+        if let Self::Substring {
+            value,
+            case_insensitive,
+            legacy_html_case_insensitive,
+            is_class_token_safe,
+            is_id_attr,
+        } = self
+        {
+            if value.is_empty() {
+                return false;
+            }
+            if *is_id_attr {
+                let Some(element_id) = element.id() else {
+                    return false;
+                };
+                let insensitive = Self::is_insensitive(
+                    element,
+                    *case_insensitive,
+                    *legacy_html_case_insensitive,
+                    html_namespace_raw,
+                );
+                return units_contain_ascii(element_id.units(), value, insensitive);
+            }
+            if *is_class_token_safe {
+                let classes = element.classes();
+                if classes.is_empty() {
+                    return false;
+                }
+                let insensitive = Self::is_insensitive(
+                    element,
+                    *case_insensitive,
+                    *legacy_html_case_insensitive,
+                    html_namespace_raw,
+                );
+                return classes
+                    .iter()
+                    .any(|class| units_contain_ascii(class.units(), value, insensitive));
+            }
+        }
+        let attributes = element.attributes();
+        if attributes.is_empty() {
+            return false;
+        }
+        match self {
+            Self::Presence => attributes.iter().any(|attr| {
+                attr.name().local_name().raw_identity() == attr_raw
+                    && attr.name().namespace().is_none_or(FlyStringField::is_empty)
+            }),
+            Self::Exact {
+                value,
+                case_insensitive,
+                legacy_html_case_insensitive,
+            } => {
+                let insensitive = Self::is_insensitive(
+                    element,
+                    *case_insensitive,
+                    *legacy_html_case_insensitive,
+                    html_namespace_raw,
+                );
+                let expected = &**value;
+                attributes.iter().any(|attr| {
+                    if attr.name().local_name().raw_identity() != attr_raw
+                        || !attr.name().namespace().is_none_or(FlyStringField::is_empty)
+                    {
+                        return false;
+                    }
+                    match attr.value().units() {
+                        ak::Utf16StringUnits::Ascii(units) | ak::Utf16StringUnits::Latin1(units) => {
+                            if insensitive {
+                                units.eq_ignore_ascii_case(expected)
+                            } else {
+                                units == expected
+                            }
+                        }
+                        ak::Utf16StringUnits::Utf16(units) => utf16_equals_ascii(units, expected, insensitive),
+                    }
+                })
+            }
+            Self::Substring {
+                value,
+                case_insensitive,
+                legacy_html_case_insensitive,
+                ..
+            } => {
+                let expected = &**value;
+                if expected.is_empty() {
+                    return false;
+                }
+                let insensitive = Self::is_insensitive(
+                    element,
+                    *case_insensitive,
+                    *legacy_html_case_insensitive,
+                    html_namespace_raw,
+                );
+                attributes.iter().any(|attr| {
+                    attr.name().local_name().raw_identity() == attr_raw
+                        && attr.name().namespace().is_none_or(FlyStringField::is_empty)
+                        && units_contain_ascii(attr.value().units(), expected, insensitive)
+                })
+            }
+            Self::Prefix {
+                value,
+                case_insensitive,
+                legacy_html_case_insensitive,
+            } => {
+                let expected = &**value;
+                if expected.is_empty() {
+                    return false;
+                }
+                let insensitive = Self::is_insensitive(
+                    element,
+                    *case_insensitive,
+                    *legacy_html_case_insensitive,
+                    html_namespace_raw,
+                );
+                attributes.iter().any(|attr| {
+                    if attr.name().local_name().raw_identity() != attr_raw
+                        || !attr.name().namespace().is_none_or(FlyStringField::is_empty)
+                    {
+                        return false;
+                    }
+                    match attr.value().units() {
+                        ak::Utf16StringUnits::Ascii(units) | ak::Utf16StringUnits::Latin1(units) => {
+                            units.len() >= expected.len()
+                                && if insensitive {
+                                    units[..expected.len()].eq_ignore_ascii_case(expected)
+                                } else {
+                                    &units[..expected.len()] == expected
+                                }
+                        }
+                        ak::Utf16StringUnits::Utf16(units) => {
+                            units.len() >= expected.len()
+                                && utf16_equals_ascii(&units[..expected.len()], expected, insensitive)
+                        }
+                    }
+                })
+            }
+            Self::Suffix {
+                value,
+                case_insensitive,
+                legacy_html_case_insensitive,
+            } => {
+                let expected = &**value;
+                if expected.is_empty() {
+                    return false;
+                }
+                let insensitive = Self::is_insensitive(
+                    element,
+                    *case_insensitive,
+                    *legacy_html_case_insensitive,
+                    html_namespace_raw,
+                );
+                attributes.iter().any(|attr| {
+                    if attr.name().local_name().raw_identity() != attr_raw
+                        || !attr.name().namespace().is_none_or(FlyStringField::is_empty)
+                    {
+                        return false;
+                    }
+                    match attr.value().units() {
+                        ak::Utf16StringUnits::Ascii(units) | ak::Utf16StringUnits::Latin1(units) => {
+                            units.len() >= expected.len()
+                                && if insensitive {
+                                    units[units.len() - expected.len()..].eq_ignore_ascii_case(expected)
+                                } else {
+                                    &units[units.len() - expected.len()..] == expected
+                                }
+                        }
+                        ak::Utf16StringUnits::Utf16(units) => {
+                            units.len() >= expected.len()
+                                && utf16_equals_ascii(&units[units.len() - expected.len()..], expected, insensitive)
+                        }
+                    }
+                })
+            }
+        }
+    }
+}
+
+/// Fast single-compound selector (optional tag, id, classes, and filtered non-`style` ASCII attributes) evaluated
+/// directly against an element in standards mode outside shadow trees, avoiding `DomQuery` and `walk_compound`.
+struct FastSingleSelector {
+    local_name: usize,
+    id: usize,
+    classes: SmallVec<[usize; 2]>,
+    attributes: SmallVec<[(usize, FastAttributeMatch); 2]>,
+}
+
+impl FastSingleSelector {
+    fn extract(selector: crate::css::selector::Selector<'_>) -> Option<Self> {
+        use crate::css::selector::NamespaceType;
+        if selector.left().is_some() || !selector.describes_its_subject() {
+            return None;
+        }
+        let any_namespace = |ns| matches!(ns, NamespaceType::Default | NamespaceType::Any);
+        let style_raw = ak::fly_string_raw!("style");
+        let mut local_name = 0usize;
+        let mut id = 0usize;
+        let mut classes = SmallVec::<[usize; 2]>::new();
+        let mut attributes = SmallVec::<[(usize, FastAttributeMatch); 2]>::new();
+        for simple in selector.first_compound().simple_selectors.iter() {
+            match simple {
+                SimpleSelector::TagName(name) if name.name_is_ascii_lowercase && any_namespace(name.namespace_type) => {
+                    let raw = raw_of(name.name);
+                    if raw == 0 || (local_name != 0 && local_name != raw) {
+                        return None;
+                    }
+                    local_name = raw;
+                }
+                SimpleSelector::Universal(name) if any_namespace(name.namespace_type) => {}
+                SimpleSelector::Id(name) => {
+                    let raw = raw_of(name.name);
+                    if raw == 0 || (id != 0 && id != raw) {
+                        return None;
+                    }
+                    id = raw;
+                }
+                SimpleSelector::Class(name) => {
+                    let raw = raw_of(name.name);
+                    if raw == 0 {
+                        return None;
+                    }
+                    if !classes.contains(&raw) {
+                        classes.push(raw);
+                    }
+                }
+                SimpleSelector::Attribute(attr) if names_a_filtered_attribute(&attr) => {
+                    let attr_raw = raw_of(attr.qualified_name.name);
+                    if attr_raw == 0 || attr_raw == style_raw {
+                        return None;
+                    }
+                    let matcher = FastAttributeMatch::from_selector(&attr, attr_raw)?;
+                    attributes.push((attr_raw, matcher));
+                }
+                _ => return None,
+            }
+        }
+        Some(Self {
+            local_name,
+            id,
+            classes,
+            attributes,
+        })
+    }
+
+    #[inline(always)]
+    fn matches(&self, element: Element<'_>, html_namespace_raw: usize) -> bool {
+        if self.local_name != 0 && element.local_name().raw_identity() != self.local_name {
+            return false;
+        }
+        if self.id != 0 && element.id().is_none_or(|id| id.raw_identity() != self.id) {
+            return false;
+        }
+        if !self.classes.is_empty() {
+            let element_classes = element.classes();
+            if element_classes.is_empty() {
+                return false;
+            }
+            for &required in &self.classes {
+                if !element_classes.iter().any(|class| class.raw_identity() == required) {
+                    return false;
+                }
+            }
+        }
+        for (attr_raw, matcher) in &self.attributes {
+            if !matcher.matches(element, *attr_raw, html_namespace_raw) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Per-selector precompiled metadata used to prune selectors in multi-selector queries and match simple selectors
+/// without constructing `DomQuery`.
+struct CompiledSelector {
+    /// Names required anywhere in the selector (classes and filtered attributes).
+    names_in_the_tree: RequiredNames,
+    /// Names required on the subject compound itself (for subtree pruning during walks).
+    subject_names: RequiredNames,
+    /// ID required by this selector, if any (for O(1) per-selector pruning against `id_map`).
+    id_lookup: FfiDomIdLookup,
+    /// Fast direct evaluator when this selector is a single simple compound.
+    fast_single: Option<FastSingleSelector>,
+}
+
+/// Specialized fast evaluation plan for common single-selector DOM queries in standards mode outside shadow trees,
+/// avoiding `DomQuery` setup and generic `SelectorEvaluator::walk_compound` overhead.
+enum FastDomQueryPlan {
+    None,
+    /// Single compound with extra classes beyond `subject_class` (e.g. `.a.b`, `div.a.b`).
+    SubjectClasses {
+        extra_classes: SmallVec<[usize; 2]>,
+    },
+    /// Single compound with optional tag/classes and one filtered ASCII attribute presence or exact-value test.
+    SubjectAttribute {
+        extra_classes: SmallVec<[usize; 2]>,
+        attr_raw: usize,
+        matcher: FastAttributeMatch,
+    },
+    /// Simple 2-compound `parent > subject` selector.
+    Child {
+        extra_classes: SmallVec<[usize; 2]>,
+        parent: FastCompound,
+    },
+    /// Simple 2-compound `ancestor subject` selector.
+    Descendant {
+        extra_classes: SmallVec<[usize; 2]>,
+        ancestor: FastCompound,
+    },
+}
+
 /// A selector query compiled for one kind of document, as the host caches it with the query.
 pub struct DomSelectorProgram {
     /// The raw identity of each name the selectors compare, by its atom, in an open-addressed table at most half full,
@@ -194,14 +758,22 @@ pub struct DomSelectorProgram {
     subject_class: usize,
     /// The names every subject requires. A subtree missing any of them has no matches.
     subject_names: RequiredNames,
-    /// The names each selector requires across all its compounds.
-    names_in_the_tree: Box<[RequiredNames]>,
+    /// Precompiled per-selector pruning and fast-path metadata (aligned with `sources`).
+    compiled: Box<[CompiledSelector]>,
+    /// Whether every selector in `compiled` has `fast_single.is_some()`.
+    all_fast_single: bool,
     /// The raw identity of every attribute local name the selectors compare, sorted.
     attribute_names: Box<[usize]>,
     /// Whether any attribute selector can read the element's inline style.
     reads_style_attribute: bool,
     /// Whether the local name and first class tests cover the entire query.
     covered_by_walk: bool,
+    /// Whether `next_element_in_subtree()` already proves the subject compound of a single multi-compound selector.
+    subject_covered_by_walk: bool,
+    /// Pre-compiled fast plan for common queries (`A B`, `A > B`, `.a.b`, `[attr="val"]`).
+    fast_plan: FastDomQueryPlan,
+    /// Raw identity of the HTML namespace in an HTML document, or 0.
+    html_namespace_raw: usize,
     /// Whether matching one element can ask the same question twice, which is only worth remembering answers for.
     lone_match_repeats_questions: bool,
     /// The `:has()` argument lists whose every selector starts with a descendant combinator, which match under no
@@ -311,14 +883,13 @@ struct SubjectRequirements {
 }
 
 impl SubjectRequirements {
-    /// Whether next_element_in_subtree() already checks every simple selector,
-    /// provided it can compare classes case sensitively. Selector queries have
-    /// no default namespace.
-    fn covers(&self, selector: crate::css::selector::Selector<'_>) -> bool {
+    /// Whether next_element_in_subtree() already checks every simple selector of the subject compound,
+    /// provided it can compare classes case sensitively. Selector queries have no default namespace.
+    fn covers_first_compound(&self, selector: crate::css::selector::Selector<'_>) -> bool {
         use crate::css::selector::NamespaceType;
 
         let any_namespace = |namespace| matches!(namespace, NamespaceType::Default | NamespaceType::Any);
-        selector.left().is_none()
+        selector.describes_its_subject()
             && selector
                 .first_compound()
                 .simple_selectors
@@ -329,6 +900,99 @@ impl SubjectRequirements {
                     SimpleSelector::Universal(name) => any_namespace(name.namespace_type),
                     _ => false,
                 })
+    }
+
+    /// Whether next_element_in_subtree() already checks every simple selector,
+    /// provided it can compare classes case sensitively. Selector queries have
+    /// no default namespace.
+    fn covers(&self, selector: crate::css::selector::Selector<'_>) -> bool {
+        selector.left().is_none() && self.covers_first_compound(selector)
+    }
+
+    /// Compiles a specialized plan for common single-selector queries (`A B`, `A > B`, `.a.b`, `[attr="val"]`).
+    fn build_fast_plan(
+        &self,
+        selector: crate::css::selector::Selector<'_>,
+        reads_style_attribute: bool,
+    ) -> FastDomQueryPlan {
+        use crate::css::selector::{Combinator, NamespaceType};
+
+        if !selector.describes_its_subject() {
+            return FastDomQueryPlan::None;
+        }
+        let any_namespace = |ns| matches!(ns, NamespaceType::Default | NamespaceType::Any);
+        let first_class = self.classes.first().copied().unwrap_or(0);
+        let mut extra_classes = SmallVec::<[usize; 2]>::new();
+        let mut attr_spec: Option<(usize, FastAttributeMatch)> = None;
+
+        for simple in selector.first_compound().simple_selectors.iter() {
+            match simple {
+                SimpleSelector::TagName(name) if self.local_name != 0 && any_namespace(name.namespace_type) => {}
+                SimpleSelector::Universal(name) if any_namespace(name.namespace_type) => {}
+                SimpleSelector::Class(name) => {
+                    let raw = raw_of(name.name);
+                    if raw == 0 {
+                        return FastDomQueryPlan::None;
+                    }
+                    if raw != first_class && !extra_classes.contains(&raw) {
+                        extra_classes.push(raw);
+                    }
+                }
+                SimpleSelector::Attribute(attr)
+                    if selector.left().is_none()
+                        && !reads_style_attribute
+                        && attr_spec.is_none()
+                        && names_a_filtered_attribute(&attr) =>
+                {
+                    let attr_raw = raw_of(attr.qualified_name.name);
+                    if attr_raw == 0 {
+                        return FastDomQueryPlan::None;
+                    }
+                    let Some(matcher) = FastAttributeMatch::from_selector(&attr, attr_raw) else {
+                        return FastDomQueryPlan::None;
+                    };
+                    attr_spec = Some((attr_raw, matcher));
+                }
+                _ => return FastDomQueryPlan::None,
+            }
+        }
+
+        if let Some((attr_raw, matcher)) = attr_spec {
+            return FastDomQueryPlan::SubjectAttribute {
+                extra_classes,
+                attr_raw,
+                matcher,
+            };
+        }
+
+        match selector.left() {
+            None => {
+                if extra_classes.is_empty() {
+                    FastDomQueryPlan::None
+                } else {
+                    FastDomQueryPlan::SubjectClasses { extra_classes }
+                }
+            }
+            Some((combinator, left))
+                if !left.is_relative_anchor() && left.left().is_none() && left.describes_its_subject() =>
+            {
+                let Some(left_compound) = FastCompound::extract(left.first_compound()) else {
+                    return FastDomQueryPlan::None;
+                };
+                match combinator {
+                    Combinator::ImmediateChild => FastDomQueryPlan::Child {
+                        extra_classes,
+                        parent: left_compound,
+                    },
+                    Combinator::Descendant => FastDomQueryPlan::Descendant {
+                        extra_classes,
+                        ancestor: left_compound,
+                    },
+                    _ => FastDomQueryPlan::None,
+                }
+            }
+            _ => FastDomQueryPlan::None,
+        }
     }
 }
 
@@ -399,6 +1063,44 @@ fn subject_requirements(selectors: &[crate::css::selector::SelectorRef]) -> Subj
         classes,
         attribute_names: attribute_names.unwrap_or_default(),
     }
+}
+
+/// The classes and filtered attribute names required on the subject compound of `selector`.
+fn subject_names_of(selector: crate::css::selector::Selector<'_>) -> RequiredNames {
+    use crate::css::selector::PseudoClassType;
+    let bit = |atom| {
+        let name = raw_of(atom);
+        if name == 0 {
+            return 0;
+        }
+        // SAFETY: The selector holds its names alive.
+        unsafe { crate::dom::attributes::name_filter_bit(name) }
+    };
+    let mut names = RequiredNames::default();
+    let mut subject_simples = SmallVec::<[SimpleSelector<'_>; 8]>::new();
+    for simple in selector.first_compound().simple_selectors.iter() {
+        if let SimpleSelector::PseudoClass(pseudo_class) = &simple
+            && matches!(pseudo_class.pseudo_class, PseudoClassType::Is | PseudoClassType::Where)
+        {
+            if let Some(argument) = pseudo_class.argument_selector_list.single()
+                && argument.left().is_none()
+            {
+                subject_simples.extend(argument.first_compound().simple_selectors.iter());
+            }
+            continue;
+        }
+        subject_simples.push(simple);
+    }
+    for simple in &subject_simples {
+        match simple {
+            SimpleSelector::Class(name) => names.classes |= bit(name.name),
+            SimpleSelector::Attribute(attribute) if names_a_filtered_attribute(attribute) => {
+                names.attributes |= bit(attribute.qualified_name.name);
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// The classes and attribute names the compounds of `selector` name directly.
@@ -484,18 +1186,35 @@ pub unsafe extern "C" fn rust_dom_selector_program_create(
     attribute_names.sort_unstable();
     attribute_names.dedup();
     let subject = subject_requirements(&selectors);
-    let names_in_the_tree = selectors
+    let compiled: Box<[CompiledSelector]> = selectors
         .iter()
-        .map(|selector| names_in_the_tree_of(selector.view()))
+        .map(|selector| {
+            let view = selector.view();
+            CompiledSelector {
+                names_in_the_tree: names_in_the_tree_of(view),
+                subject_names: subject_names_of(view),
+                id_lookup: FfiDomIdLookup::of(view, raw_of),
+                fast_single: FastSingleSelector::extract(view),
+            }
+        })
         .collect();
+    let all_fast_single = !compiled.is_empty() && compiled.iter().all(|selector| selector.fast_single.is_some());
     // NB: Of several selectors, each could find its matches by another id, which the walk does better than lookups.
-    let (id_lookup, covered_by_walk) = match selectors.as_slice() {
-        [selector] => (
-            FfiDomIdLookup::of(selector.view(), raw_of),
-            subject.covers(selector.view()),
-        ),
-        _ => (FfiDomIdLookup::NONE, false),
+    let (id_lookup, covered_by_walk, subject_covered_by_walk, fast_plan) = match selectors.as_slice() {
+        [selector] => {
+            let view = selector.view();
+            let covered = subject.covers(view);
+            let subject_covered = !covered && view.left().is_some() && subject.covers_first_compound(view);
+            let plan = if covered {
+                FastDomQueryPlan::None
+            } else {
+                subject.build_fast_plan(view, reads_style_attribute)
+            };
+            (compiled[0].id_lookup, covered, subject_covered, plan)
+        }
+        _ => (FfiDomIdLookup::NONE, false, false, FastDomQueryPlan::None),
     };
+    let html_namespace_raw = html_namespace;
     // SAFETY: The caller passes zero or the raw identity of a live fly string.
     let html_namespace = (html_namespace != 0).then(|| unsafe {
         crate::css::style::AtomLease::acquire_raw(crate::css::style::process_atoms(), html_namespace)
@@ -522,13 +1241,17 @@ pub unsafe extern "C" fn rust_dom_selector_program_create(
             classes: bits(&subject.classes),
             attributes: bits(&subject.attribute_names),
         },
-        names_in_the_tree,
+        compiled,
+        all_fast_single,
         attribute_names: attribute_names.into_boxed_slice(),
         reads_style_attribute,
         lone_match_repeats_questions,
         descendant_lists: descendant_lists.into_boxed_slice(),
         id_lookup,
         covered_by_walk,
+        subject_covered_by_walk,
+        fast_plan,
+        html_namespace_raw,
         sources: selectors.into_boxed_slice(),
         html_namespace,
     }))
@@ -777,7 +1500,7 @@ impl<'q> DomSubject<'q> {
     }
 
     /// The raw identity of the name the process atom `atom` names, or zero for `NONE`.
-    #[inline]
+    #[inline(always)]
     fn raw(&self, atom: StyleAtomID) -> usize {
         if atom.is_none() {
             return 0;
@@ -786,7 +1509,8 @@ impl<'q> DomSubject<'q> {
         let mask = table.len() - 1;
         let mut slot = atom.0 as usize & mask;
         loop {
-            let (known, raw) = table[slot];
+            // SAFETY: `table.len()` is a power of two >= 2, so `slot & mask < table.len()`.
+            let (known, raw) = unsafe { *table.get_unchecked(slot) };
             if known == atom {
                 return raw;
             }
@@ -795,6 +1519,12 @@ impl<'q> DomSubject<'q> {
             }
             slot = (slot + 1) & mask;
         }
+        self.raw_slow(atom)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn raw_slow(&self, atom: StyleAtomID) -> usize {
         if let Some(&(_, raw)) = self.raws.borrow().iter().find(|(known, _)| *known == atom) {
             return raw;
         }
@@ -941,13 +1671,25 @@ impl<'q> SelectorSubject for DomSubject<'q> {
         if self.attributes_of == Some(element) {
             return Ok(());
         }
-        let names = &self.query.attribute_names;
         self.attributes.clear();
-        self.attributes.extend(element.attributes().iter().filter(|attribute| {
-            names
-                .binary_search(&attribute.name().local_name().raw_identity())
-                .is_ok()
-        }));
+        let element_attributes = element.attributes();
+        if !element_attributes.is_empty() {
+            let names = &self.query.attribute_names;
+            if let [only] = &**names {
+                let only = *only;
+                for attribute in element_attributes {
+                    if attribute.name().local_name().raw_identity() == only {
+                        self.attributes.push(attribute);
+                    }
+                }
+            } else {
+                self.attributes.extend(element_attributes.iter().filter(|attribute| {
+                    names
+                        .binary_search(&attribute.name().local_name().raw_identity())
+                        .is_ok()
+                }));
+            }
+        }
         self.attributes_of = Some(element);
         Ok(())
     }
@@ -1074,10 +1816,8 @@ impl<'q> SelectorSubject for DomSubject<'q> {
     #[inline]
     fn record_walk_answers(&mut self, selector: Self::WalkAnswers, nodes: &[DomNode<'q>], answer: bool) {
         if let Some(answers) = self.remembered_answers() {
-            // NB: A query that walks up once walks up for most of the elements it matches, across about as many
-            //     ancestors each time, which the table makes room for at once.
             if answers.ancestors.is_empty() {
-                answers.ancestors.reserve(256);
+                answers.ancestors.reserve(32);
             }
             for &node in nodes {
                 answers.ancestors.insert((selector, node), answer);
@@ -1279,6 +2019,27 @@ impl<'q> DomQuery<'q> {
         }
         Ok(false)
     }
+
+    fn matches_subset(&mut self, element: DomNode<'q>, indices: &[usize]) -> Result<bool, StyleAttributeIsDirty> {
+        let context = self.context;
+        for &index in indices {
+            if self
+                .evaluator
+                .matches_selector(self.query.sources[index].view(), element, context)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[inline]
+    fn matches_left_of_covered_subject(&mut self, element: DomNode<'q>) -> Result<bool, StyleAttributeIsDirty> {
+        debug_assert!(self.query.sources.len() == 1);
+        let selector = self.query.sources[0].view();
+        self.evaluator
+            .matches_left_of_covered_subject(selector, element, self.context)
+    }
 }
 
 /// Whether an element matches any selector of a query.
@@ -1310,7 +2071,22 @@ unsafe fn query_matches(
     main_thread: &MainThread<'static>,
 ) -> Result<bool, StyleAttributeIsDirty> {
     // SAFETY: Guaranteed by the caller.
+    let program = unsafe { &*query.program };
+    if program.sources.is_empty() {
+        return Ok(false);
+    }
+    // SAFETY: Guaranteed by the caller.
     let element = unsafe { Node::from_cell(element, main_thread) };
+    if program.all_fast_single && !query.ids_and_classes_ignore_case && !element.root().is_shadow_root() {
+        let element = element.as_element().expect("matches() is called on an element");
+        return Ok(program.compiled.iter().any(|selector| {
+            selector
+                .fast_single
+                .as_ref()
+                .expect("all_fast_single guarantees fast_single")
+                .matches(element, program.html_namespace_raw)
+        }));
+    }
     // SAFETY: Guaranteed by the caller.
     let mut query_run = unsafe { DomQuery::new(query, element, main_thread, true) };
     query_run.matches(element)
@@ -1352,7 +2128,31 @@ unsafe fn query_closest(
     main_thread: &MainThread<'static>,
 ) -> Result<*const NodeCell, (StyleAttributeIsDirty, NonNull<NodeCell>)> {
     // SAFETY: Guaranteed by the caller.
+    let program = unsafe { &*query.program };
+    if program.sources.is_empty() {
+        return Ok(std::ptr::null());
+    }
+    // SAFETY: Guaranteed by the caller.
     let from = unsafe { Node::from_cell(from.as_ref(), main_thread) };
+    if program.all_fast_single && !query.ids_and_classes_ignore_case && !from.root().is_shadow_root() {
+        let mut candidate = Some(from);
+        while let Some(current) = candidate {
+            let Some(element) = current.as_element() else {
+                break;
+            };
+            if program.compiled.iter().any(|selector| {
+                selector
+                    .fast_single
+                    .as_ref()
+                    .expect("all_fast_single guarantees fast_single")
+                    .matches(element, program.html_namespace_raw)
+            }) {
+                return Ok(current.cell());
+            }
+            candidate = current.parent();
+        }
+        return Ok(std::ptr::null());
+    }
     // SAFETY: Guaranteed by the caller.
     let mut query_run = unsafe { DomQuery::new(query, from, main_thread, false) };
     let tree = query_run.evaluator.subject.tree();
@@ -1422,12 +2222,134 @@ unsafe fn query_subtree(
     // SAFETY: The caller keeps the root alive and its tree unchanged.
     let root = unsafe { Node::from_cell(root, main_thread) };
     let ignore_case = query.ids_and_classes_ignore_case;
+    let tree_root = root.root();
+    let in_shadow_root = tree_root.is_shadow_root();
     let tree_names = tree_name_filter(root);
-    if program
-        .names_in_the_tree
-        .iter()
-        .all(|names| names.bits(ignore_case) & !tree_names != 0)
-    {
+
+    if program.compiled.len() > 1 {
+        let can_prune_id = NodeRef::from(root).is_connected()
+            && !ignore_case
+            && (tree_root.node_type() == NodeType::DOCUMENT_NODE || in_shadow_root);
+        let tree_root_ref = NodeRef::from(tree_root);
+        let mut surviving = SmallVec::<[usize; 8]>::new();
+        for (index, compiled) in program.compiled.iter().enumerate() {
+            if compiled.names_in_the_tree.bits(ignore_case) & !tree_names != 0 {
+                continue;
+            }
+            if can_prune_id
+                && compiled.id_lookup.kind != FfiDomIdLookupKind::None
+                && !crate::dom::id_map::has_element_with_id_raw(tree_root_ref, compiled.id_lookup.id)
+            {
+                continue;
+            }
+            surviving.push(index);
+        }
+        if surviving.is_empty() {
+            return Ok(());
+        }
+
+        let mut filter_masks = SmallVec::<[u64; 8]>::new();
+        let mut can_skip_subtrees = true;
+        for &index in &surviving {
+            let bits = program.compiled[index].subject_names.bits(ignore_case);
+            if bits == 0 {
+                can_skip_subtrees = false;
+            }
+            filter_masks.push(bits);
+        }
+
+        if !ignore_case
+            && !in_shadow_root
+            && surviving
+                .iter()
+                .all(|&index| program.compiled[index].fast_single.is_some())
+        {
+            if surviving.len() == 1 {
+                let only = program.compiled[surviving[0]]
+                    .fast_single
+                    .as_ref()
+                    .expect("verified fast_single");
+                let class_name = only.classes.first().copied().unwrap_or(0);
+                let next = |node| next_element_in_subtree(node, root, only.local_name, class_name, filter_masks[0]);
+                let mut candidate = match from {
+                    Some(from) => unsafe { Node::from_cell(from.as_ref(), main_thread) }.as_element(),
+                    None => next(root),
+                };
+                while let Some(element) = candidate {
+                    if only.matches(element, program.html_namespace_raw)
+                        && unsafe { found(context, element.node().cell()) }
+                    {
+                        return Ok(());
+                    }
+                    candidate = next(element.node());
+                }
+                return Ok(());
+            }
+
+            let mut current = match from {
+                Some(from) => Some(unsafe { Node::from_cell(from.as_ref(), main_thread) }),
+                None => root.next_in_subtree(root),
+            };
+            while let Some(node) = current {
+                if let Some(element) = node.as_element() {
+                    if can_skip_subtrees {
+                        let subtree_bits = element.subtree_name_filter();
+                        if !filter_masks.iter().any(|&req| subtree_bits & req == req) {
+                            current = node.next_after_subtree(root);
+                            continue;
+                        }
+                    }
+                    let matched = surviving.iter().any(|&index| {
+                        program.compiled[index]
+                            .fast_single
+                            .as_ref()
+                            .expect("verified fast_single")
+                            .matches(element, program.html_namespace_raw)
+                    });
+                    if matched && unsafe { found(context, element.node().cell()) } {
+                        return Ok(());
+                    }
+                    current = node.next_in_subtree(root);
+                } else {
+                    current = node.next_after_subtree(root);
+                }
+            }
+            return Ok(());
+        }
+
+        // SAFETY: The caller keeps the query and its nodes alive during the walk.
+        let mut matcher = unsafe { DomQuery::new(query, root, main_thread, false) };
+        let mut current = match from {
+            Some(from) => Some(unsafe { Node::from_cell(from.as_ref(), main_thread) }),
+            None => root.next_in_subtree(root),
+        };
+        while let Some(node) = current {
+            if let Some(element) = node.as_element() {
+                if can_skip_subtrees {
+                    let subtree_bits = element.subtree_name_filter();
+                    if !filter_masks.iter().any(|&req| subtree_bits & req == req) {
+                        current = node.next_after_subtree(root);
+                        continue;
+                    }
+                }
+                match matcher.matches_subset(element.node(), &surviving) {
+                    Ok(true) => {
+                        if unsafe { found(context, element.node().cell()) } {
+                            return Ok(());
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(stopped) => return Err((stopped, NonNull::from(element.node().cell()))),
+                }
+                current = node.next_in_subtree(root);
+            } else {
+                current = node.next_after_subtree(root);
+            }
+        }
+        return Ok(());
+    }
+
+    if program.compiled[0].names_in_the_tree.bits(ignore_case) & !tree_names != 0 {
         return Ok(());
     }
 
@@ -1441,11 +2363,74 @@ unsafe fn query_subtree(
         Some(from) => unsafe { Node::from_cell(from.as_ref(), main_thread) }.as_element(),
         None => next(root),
     };
+
+    if !walk_proves_match && !ignore_case && !in_shadow_root && !matches!(program.fast_plan, FastDomQueryPlan::None) {
+        let has_extra_classes = |element: Element<'_>, extra_classes: &[usize]| {
+            if extra_classes.is_empty() {
+                return true;
+            }
+            let element_classes = element.classes();
+            extra_classes
+                .iter()
+                .all(|&required| element_classes.iter().any(|class| class.raw_identity() == required))
+        };
+        while let Some(element) = candidate {
+            let matched = match &program.fast_plan {
+                FastDomQueryPlan::None => unreachable!(),
+                FastDomQueryPlan::SubjectClasses { extra_classes } => has_extra_classes(element, extra_classes),
+                FastDomQueryPlan::SubjectAttribute {
+                    extra_classes,
+                    attr_raw,
+                    matcher,
+                } => {
+                    has_extra_classes(element, extra_classes)
+                        && matcher.matches(element, *attr_raw, program.html_namespace_raw)
+                }
+                FastDomQueryPlan::Child { extra_classes, parent } => {
+                    has_extra_classes(element, extra_classes)
+                        && element
+                            .node()
+                            .parent()
+                            .and_then(Node::as_element)
+                            .is_some_and(|parent_element| parent.matches(parent_element))
+                }
+                FastDomQueryPlan::Descendant {
+                    extra_classes,
+                    ancestor,
+                } => {
+                    has_extra_classes(element, extra_classes) && {
+                        let mut current = element.node().parent();
+                        let mut found_ancestor = false;
+                        while let Some(parent_node) = current {
+                            let Some(parent_element) = parent_node.as_element() else {
+                                break;
+                            };
+                            if ancestor.matches(parent_element) {
+                                found_ancestor = true;
+                                break;
+                            }
+                            current = parent_node.parent();
+                        }
+                        found_ancestor
+                    }
+                }
+            };
+            if matched && unsafe { found(context, element.node().cell()) } {
+                return Ok(());
+            }
+            candidate = next(element.node());
+        }
+        return Ok(());
+    }
+
+    let skip_subject =
+        program.subject_covered_by_walk && !in_shadow_root && (!ignore_case || program.subject_class == 0);
     // A walk that checks the entire selector needs no evaluator.
     // SAFETY: The caller keeps the query and its nodes alive during the walk.
     let mut matcher = (!walk_proves_match).then(|| unsafe { DomQuery::new(query, root, main_thread, false) });
     while let Some(element) = candidate {
         let matches = match &mut matcher {
+            Some(matcher) if skip_subject => matcher.matches_left_of_covered_subject(element.node()),
             Some(matcher) => matcher.matches(element.node()),
             None => Ok(true),
         };
@@ -1636,5 +2621,22 @@ mod tests {
         assert_eq!(tree_name_filter(detached.node()), 0b10);
         let fragment = test_tree::node(&main_thread, NodeType::DOCUMENT_FRAGMENT_NODE);
         assert_eq!(tree_name_filter(fragment), u64::MAX);
+    }
+
+    #[test]
+    fn ascii_substring_and_utf16_helpers_handle_edge_cases() {
+        assert!(!ascii_bytes_contains(b"geetest_panel", b"", false));
+        assert!(!ascii_bytes_contains(b"abc", b"abcd", false));
+        assert!(ascii_bytes_contains(b"foo geetest_panel bar", b"geetest_", false));
+        assert!(!ascii_bytes_contains(b"foo GEETEST_panel bar", b"geetest_", false));
+        assert!(ascii_bytes_contains(b"foo GEETEST_panel bar", b"geetest_", true));
+        assert!(ascii_bytes_contains(b"yidun", b"yidun", false));
+        assert!(!ascii_bytes_contains(b"tcaptch", b"tcaptcha", false));
+
+        let utf16_haystack: Vec<u16> = "pré-GeeTest_1".encode_utf16().collect();
+        assert!(!utf16_contains_ascii(&utf16_haystack, b"", false));
+        assert!(!utf16_contains_ascii(&utf16_haystack, b"geetest_", false));
+        assert!(utf16_contains_ascii(&utf16_haystack, b"geetest_", true));
+        assert!(utf16_contains_ascii(&utf16_haystack, b"GeeTest_", false));
     }
 }

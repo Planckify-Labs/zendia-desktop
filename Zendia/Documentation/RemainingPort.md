@@ -1138,7 +1138,7 @@ handle command".
 These were in the old fork but are not in `FreyaUIPort.md`'s inventory.
 
 > **Ported (2026-12-07): import and default browser.** Import from Zen (spaces, essentials, folders, pinned tabs),
-> Firefox, Chrome, Chromium, Brave, Edge, Opera, Vivaldi, Arc (sidebar spaces) and Dia, per profile or "All
+> Firefox, Chrome, Chromium, Brave, Edge, Opera, Vivaldi, Arc (sidebar spaces), Dia and, since 2026-12-26, Ardia (spaces and tiles), per profile or "All
 > profiles", plus bookmark HTML/JSON and password CSV files; bookmarks as collapsed pinned folders (250 tabs, depth
 > 5); Chromium v10/v11 and Firefox `key4.db` passwords decrypted in Rust into Zendia's encrypted store (`import/`,
 > `stub/import.rs`, `ui/import/`). Other browsers are scanned only when the import dialog or onboarding shows them.

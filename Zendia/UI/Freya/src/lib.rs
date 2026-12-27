@@ -26,6 +26,7 @@ pub mod frames;
 pub mod gallery;
 pub mod hub;
 pub mod hub_adapter;
+pub mod idle_memory;
 pub mod input;
 pub mod page_a11y;
 pub mod page_style;
@@ -33,6 +34,8 @@ pub mod passwords;
 pub mod perf;
 pub mod print;
 pub mod profile_windows;
+#[cfg(target_os = "linux")]
+pub mod read_ahead;
 pub mod runtime;
 pub mod save_page;
 pub mod settings;

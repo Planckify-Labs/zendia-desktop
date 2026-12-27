@@ -9,8 +9,8 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::devtools::{GlassActionButton, GlassActionTone};
-use crate::ui::kit::{Icon, IconSize, surface_glass};
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::kit::{Icon, IconSize, surface_glass, use_surface_theme};
+use crate::ui::theme::ThemeRole;
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::devtools::DevToolsAction;
@@ -54,7 +54,7 @@ impl DevToolsBanner {
 impl Component for DevToolsBanner {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
 
         let (enabled, port, dock_open, show_external_banner) = if let Some(port) = self.port_override {
             (true, Some(port), false, true)

@@ -913,7 +913,12 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
             row = Some(fetched);
             Ok(fetched)
         };
-        let mut deferred: SmallVec<[ComponentRef<'_>; 2]> = SmallVec::new();
+        // Keep up to 4 deferred components in a zero-Drop stack buffer so compounds with only tags/ids/classes/bare
+        // pseudo-classes never run `SmallVec::drop` glue (18M+ calls in Speedometer 3.1).
+        const INLINE_DEFERRED: usize = 4;
+        let mut deferred_inline = [core::mem::MaybeUninit::<ComponentRef<'_>>::uninit(); INLINE_DEFERRED];
+        let mut deferred_len = 0usize;
+        let mut deferred_overflow: Option<Vec<ComponentRef<'_>>> = None;
         for view in simple_selectors.views() {
             let answer = match view {
                 SimpleView::Id(name) => row_of(self).map(|row| self.has_id_in(row, name, context)),
@@ -928,7 +933,12 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
                     self.matches_bare_pseudo_class(kind, node, context)
                 }
                 SimpleView::Other(component) | SimpleView::PseudoClass { component, .. } => {
-                    deferred.push(component);
+                    if deferred_len < INLINE_DEFERRED {
+                        deferred_inline[deferred_len].write(component);
+                        deferred_len += 1;
+                    } else {
+                        deferred_overflow.get_or_insert_with(Vec::new).push(component);
+                    }
                     continue;
                 }
             };
@@ -939,7 +949,15 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
                 Err(_) => known = false,
             }
         }
-        for component in &deferred {
+        if deferred_len == 0 {
+            return Ok(known.then_some(true));
+        }
+        let inline_slice = unsafe {
+            // SAFETY: `deferred_inline[..deferred_len]` was initialized above.
+            core::slice::from_raw_parts(deferred_inline.as_ptr().cast::<ComponentRef<'_>>(), deferred_len)
+        };
+        let overflow_slice = deferred_overflow.as_deref().unwrap_or(&[]);
+        for &component in inline_slice.iter().chain(overflow_slice.iter()) {
             // Attribute tests neither name the scope nor contain a relative selector, so
             // both matching and invalidation can test them directly.
             let answer = if let Some(attribute) = component.attribute() {
@@ -1786,6 +1804,18 @@ impl<S: SelectorSubject> SelectorEvaluator<S> {
         let context = entry.context(document);
         self.bindings.matched_scope_root = None;
         Ok(self.walk_left_of(entry.selector.left(), None, node, context)? == Walk::Matched)
+    }
+
+    /// Whether `node`, already verified to match the subject compound of `selector` (which describes its subject and
+    /// is unconstrained by a default namespace or shadow host featurelessness), matches what is left of it.
+    #[inline]
+    pub(crate) fn matches_left_of_covered_subject(
+        &mut self,
+        selector: Selector<'_>,
+        node: S::Node,
+        context: MatchContext<'_>,
+    ) -> Answer<S> {
+        Ok(self.walk_left_of(selector.left(), None, node, context)? == Walk::Matched)
     }
 
     /// Whether `node` matches the first compound of `compound`, a compound of the selector of `entry` or of one

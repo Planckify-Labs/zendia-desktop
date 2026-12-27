@@ -22,7 +22,7 @@ use libjs_rust::api::{EmbedderCompiledProgram, EmbedderProgram, ProgramType, Sou
 
 use crate::bindings::lent_string::LentUtf16String;
 
-const COMPILED_SCRIPT_CACHE_SIZE_LIMIT: usize = 8 * 1024 * 1024;
+const COMPILED_SCRIPT_CACHE_SIZE_LIMIT: usize = 32 * 1024 * 1024;
 
 /// What tells the source text of an entry apart from other text, without keeping the text.
 #[derive(Clone, Copy, PartialEq, Eq)]

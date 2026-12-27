@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use skia_safe::{
     AlphaType, Canvas, ColorType, Data, FilterMode, ISize, Image, ImageInfo, MipmapMode, Paint, Rect, RuntimeEffect,
@@ -15,6 +16,45 @@ use skia_safe::{
 };
 
 use super::maps::Rgba;
+
+/// A shader of ours. It's compiled once, by whichever thread needs it first, and the others wait for that.
+pub struct SharedShader {
+    name: &'static str,
+    source: fn() -> String,
+    effect: OnceLock<Option<SharedEffect>>,
+}
+
+struct SharedEffect(RuntimeEffect);
+
+// SAFETY: Skia's runtime effects never change once made, and count their owners atomically. `skia_safe` itself lets
+//         other threads have the builders and shaders that own one.
+unsafe impl Send for SharedEffect {}
+// SAFETY: As above.
+unsafe impl Sync for SharedEffect {}
+
+impl SharedShader {
+    pub const fn new(name: &'static str, source: fn() -> String) -> Self {
+        Self {
+            name,
+            source,
+            effect: OnceLock::new(),
+        }
+    }
+
+    /// The compiled shader, or nothing if it doesn't compile, which is said once.
+    pub fn effect(&self) -> Option<&RuntimeEffect> {
+        self.effect
+            .get_or_init(|| match RuntimeEffect::make_for_shader((self.source)(), None) {
+                Ok(effect) => Some(SharedEffect(effect)),
+                Err(error) => {
+                    eprintln!("liquid glass: {} shader failed to compile: {error}", self.name);
+                    None
+                }
+            })
+            .as_ref()
+            .map(|shared| &shared.0)
+    }
+}
 
 /// An image of unpremultiplied RGBA bytes, as a canvas's `putImageData` holds them.
 pub fn image_from_rgba(map: &Rgba) -> Option<Image> {

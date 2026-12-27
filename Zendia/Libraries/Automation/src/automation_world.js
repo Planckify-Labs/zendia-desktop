@@ -1389,23 +1389,25 @@
     }
   }
 
+  const PROMPT_SKIP_SELECTOR = "script,style,noscript,template,textarea,title";
+
   function promptTextNodes() {
     if (!document.body) return [];
     if (typeof document.createTreeWalker === "function") {
       try {
         const texts = [];
-        const walker = document.createTreeWalker(document.body, 5, {
-          acceptNode(node) {
-            if (node.nodeType === 1) {
-              return PROMPT_SKIP_TAGS.has((node.localName || node.tagName || "").toLowerCase()) ? 2 : 3;
-            }
-            const raw = node.data;
-            if (!raw || raw.length >= PROMPT_MAX * 3 || !PROMPT_WORD_RE.test(raw)) return 3;
-            return raw.trim().length > 3 ? 1 : 3;
-          },
-        });
+        // SHOW_TEXT (4) without a JS NodeFilter avoids wrapping every element in the DOM and eliminates per-node
+        // C++->JS filter callbacks; skipped ancestor tags are checked only on the rare text nodes matching PROMPT_WORD_RE.
+        const walker = document.createTreeWalker(document.body, 4);
         let cur;
         while (texts.length < WATCH_MAX_PROMPT_TEXTS && (cur = walker.nextNode())) {
+          const raw = cur.data;
+          if (!raw || raw.length <= 3 || raw.length >= PROMPT_MAX * 3 || !PROMPT_WORD_RE.test(raw)) continue;
+          if (raw.trim().length <= 3) continue;
+          const parent = cur.parentElement;
+          if (!parent) continue;
+          const parentTag = (parent.localName || parent.tagName || "").toLowerCase();
+          if (PROMPT_SKIP_TAGS.has(parentTag) || parent.closest(PROMPT_SKIP_SELECTOR)) continue;
           texts.push(cur);
         }
         return texts;
@@ -1415,7 +1417,7 @@
     for (const node of deepTextNodes(document.body)) {
       if (fallback.length >= WATCH_MAX_PROMPT_TEXTS) break;
       const raw = node.data || "";
-      if (raw.length >= PROMPT_MAX * 3 || !PROMPT_WORD_RE.test(raw) || raw.trim().length <= 3) continue;
+      if (raw.length <= 3 || raw.length >= PROMPT_MAX * 3 || !PROMPT_WORD_RE.test(raw) || raw.trim().length <= 3) continue;
       fallback.push(node);
     }
     return fallback;
@@ -2147,80 +2149,126 @@
     return { drawn: !!content };
   }
 
+  // Tells its followers that the page has changed.
+  //
+  // NB: An observer of the whole page makes a record of each change and has us look at it, which cost busy pages a fifth
+  //     of their speed. So one observer serves all followers, and it is on only while the page rests. Its first record
+  //     turns it off, and from then on a timer has the followers look at the page until it rests again.
+  const PAGE_FIRST_LOOK_MS = 300;
+  const PAGE_NEXT_LOOK_MS = 500;
+  const PAGE_RESTS_AFTER_LOOKS = 3;
+  const pageFollowers = new Set();
+  let pageObserver = null;
+  let pageLookTimer = 0;
+  let pageLookHandle = 0;
+  let pageLooksAtRest = 0;
+  let pageElementCount = 0;
+
+  // `look(added)`: `added` is whether elements or text came or went, as opposed to something having been shown.
+  function followPage(look) {
+    pageFollowers.add(look);
+    if (!pageObserver && typeof MutationObserver === "function") {
+      pageObserver = new MutationObserver(records => {
+        pageObserver.disconnect();
+        pageLooksAtRest = 0;
+        lookAtPageIn(PAGE_FIRST_LOOK_MS, records.some(record => record.type === "childList"));
+      });
+      observePage();
+    }
+  }
+
+  function unfollowPage(look) {
+    pageFollowers.delete(look);
+    if (pageFollowers.size || !pageObserver) return;
+    pageObserver.disconnect();
+    pageObserver = null;
+    if (pageLookTimer) {
+      clearTimeout(pageLookTimer);
+      pageLookTimer = 0;
+    }
+    if (pageLookHandle) {
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(pageLookHandle);
+      pageLookHandle = 0;
+    }
+  }
+
+  function observePage() {
+    pageElementCount = document.getElementsByTagName("*").length;
+    pageObserver.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: WATCH_SHOWN_BY,
+    });
+  }
+
+  // Between the page's frames, so that a look never holds up scrolling, typing or an animation.
+  function lookAtPageIn(delay, added) {
+    if (pageLookTimer) {
+      clearTimeout(pageLookTimer);
+      pageLookTimer = 0;
+    }
+    if (pageLookHandle) {
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(pageLookHandle);
+      pageLookHandle = 0;
+    }
+    pageLookTimer = setTimeout(() => {
+      pageLookTimer = 0;
+      if (typeof requestIdleCallback === "function") {
+        pageLookHandle = requestIdleCallback(
+          () => {
+            pageLookHandle = 0;
+            lookAtPage(added);
+          },
+          { timeout: PAGE_NEXT_LOOK_MS }
+        );
+      } else {
+        lookAtPage(added);
+      }
+    }, delay);
+  }
+
+  function lookAtPage(added) {
+    const count = document.getElementsByTagName("*").length;
+    if (count !== pageElementCount) added = true;
+    pageLooksAtRest = count === pageElementCount ? pageLooksAtRest + 1 : 0;
+    pageElementCount = count;
+    // Before the followers look, so that nothing changes unseen between the two.
+    if (pageLooksAtRest >= PAGE_RESTS_AFTER_LOOKS) {
+      observePage();
+      // The count misses elements that took the place of as many others, so the last look is always a thorough one.
+      added = true;
+    } else {
+      lookAtPageIn(PAGE_NEXT_LOOK_MS, false);
+    }
+    for (const look of pageFollowers) {
+      try {
+        look(added);
+      } catch (_) {}
+    }
+  }
+
   // Live CAPTCHA watch lifecycle (`ZendiaCaptchaWatchChild`, lines 2176-2397)
-  const WATCH_RESCAN_DELAY_MS = 500;
   const WATCH_RESHOW_DELAY_MS = 1000;
+  // A scan reads all text of the page. Where that is slow, it may take this share of the time, up to this pause.
+  const WATCH_SCAN_SHARE = 0.02;
+  const WATCH_SCAN_MAX_PAUSE_MS = 5000;
   const WATCH_LATE_LOOKS_MS = [1500, 4000];
   const WATCH_STATE_POLL_MS = 1500;
-  const WATCH_ADDED_TAGS = new Set(["iframe", "frame", "script", "input", "textarea"]);
   const WATCH_SHOWN_BY = ["style", "class", "hidden", "open", "aria-hidden", "aria-checked", "data-state"];
   const WATCH_NOTHING = JSON.stringify([[], { state: "none" }]);
 
   const WATCH_FRAME_OR_LOADER_TAGS = new Set(["iframe", "frame", "script"]);
 
-  let watchObserver = null;
-  let watchTimer = 0;
+  let watchStarted = false;
   let watchReshowTimer = 0;
+  let watchScanAfter = 0;
+  let watchLoadersSeen = new WeakSet();
   let watchLateTimers = [];
   let watchStateTimer = 0;
   let watchSent = WATCH_NOTHING;
   let watchLastState = "";
   let watchHasDormantCaptcha = false;
-
-  function watchAddsFramesOrLoaders(records) {
-    for (const record of records) {
-      for (const node of record.addedNodes || []) {
-        if (node.nodeType !== 1) continue;
-        if (
-          WATCH_FRAME_OR_LOADER_TAGS.has(node.localName) ||
-          (node.matches && node.matches(WIDGETS)) ||
-          ((node.localName === "input" || node.localName === "textarea") && isTokenField(node.name)) ||
-          (node.querySelector && (node.querySelector("iframe, frame, script") || node.querySelector(WIDGETS)))
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  function watchBringsCaptcha(records) {
-    for (const record of records) {
-      for (const node of record.addedNodes || []) {
-        if (
-          node.nodeType === 1 &&
-          (WATCH_ADDED_TAGS.has(node.localName) ||
-            (node.querySelector && node.querySelector("iframe, frame, script, input, textarea, img, canvas")))
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  function watchShowsSomething(records) {
-    for (const record of records) {
-      if (record.type === "childList") {
-        if (record.addedNodes && record.addedNodes.length) return true;
-        continue;
-      }
-      if (record.type === "attributes") {
-        if (watchHasDormantCaptcha) return true;
-        const target = record.target;
-        if (
-          record.attributeName === "class" &&
-          target &&
-          target.nodeType === 1 &&
-          target.matches &&
-          target.matches(WIDGETS)
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
 
   function watchFollowState(found) {
     if (!found) {
@@ -2238,16 +2286,17 @@
     }, WATCH_STATE_POLL_MS);
   }
 
-  function watchScan(force) {
+  function watchScan(force, prefetchedWidgets) {
     if (!document) return;
     const memo = {
       frames: null,
-      widgetsAll: null,
+      widgetsAll: prefetchedWidgets || null,
       widgetsTop: null,
       own: null,
       hasDormantOwn: false,
     };
     activeWatchScanMemo = memo;
+    const begin = performance.now();
     let detections;
     let state;
     try {
@@ -2256,6 +2305,9 @@
     } finally {
       activeWatchScanMemo = null;
     }
+    const end = performance.now();
+    watchScanAfter =
+      end + Math.min(Math.max((end - begin) / WATCH_SCAN_SHARE, WATCH_RESHOW_DELAY_MS), WATCH_SCAN_MAX_PAUSE_MS);
     const found = detections.length > 0 || state.state !== "none";
     const hasWidgets = !!(memo.widgetsAll && memo.widgetsAll.length > 0);
     watchHasDormantCaptcha = found || isCaptchaFrame() || hasWidgets || memo.hasDormantOwn;
@@ -2277,57 +2329,59 @@
   }
 
   function watchStop() {
-    if (watchObserver) {
-      watchObserver.disconnect();
-      watchObserver = null;
-    }
-    if (watchTimer) {
-      clearTimeout(watchTimer);
-      watchTimer = 0;
-    }
-    if (watchReshowTimer) {
-      clearTimeout(watchReshowTimer);
-      watchReshowTimer = 0;
-    }
-    if (watchStateTimer) {
-      clearInterval(watchStateTimer);
-      watchStateTimer = 0;
-    }
-    for (const t of watchLateTimers) clearTimeout(t);
+    unfollowPage(watchLook);
+    watchStarted = false;
+    clearTimeout(watchReshowTimer);
+    watchReshowTimer = 0;
+    for (const timer of watchLateTimers) clearTimeout(timer);
     watchLateTimers = [];
+    clearInterval(watchStateTimer);
+    watchStateTimer = 0;
+  }
+
+  // Whether the page has frames, scripts, captcha widgets or token fields that were not there the last time.
+  // Returns the queried WIDGETS list when new loaders were found so watchScan() reuses it without re-querying.
+  function watchNewLoaders() {
+    let found = false;
+    const note = element => {
+      if (watchLoadersSeen.has(element)) return;
+      watchLoadersSeen.add(element);
+      found = true;
+    };
+    for (const name of WATCH_FRAME_OR_LOADER_TAGS) {
+      for (const element of document.getElementsByTagName(name)) note(element);
+    }
+    const widgets = [...document.querySelectorAll(WIDGETS)];
+    for (const element of widgets) note(element);
+    for (const field of document.querySelectorAll("input[name], textarea[name]")) {
+      if (isTokenField(field.name)) note(field);
+    }
+    return found ? widgets : null;
+  }
+
+  function watchLook(added) {
+    const newWidgets = watchNewLoaders();
+    if (newWidgets) {
+      initChildFrames(false);
+      watchScan(false, newWidgets);
+      return;
+    }
+    if ((!added && !watchHasDormantCaptcha) || watchReshowTimer) return;
+    watchReshowTimer = setTimeout(
+      () => {
+        watchReshowTimer = 0;
+        requestIdleCallback(() => watchStarted && watchScan(false), { timeout: PAGE_NEXT_LOOK_MS });
+      },
+      Math.max(0, watchScanAfter - performance.now())
+    );
   }
 
   function watchStart(forceScan) {
     if (forceScan) watchScan(true);
-    if (watchObserver || typeof MutationObserver !== "function" || !document.documentElement) return;
-    watchObserver = new MutationObserver(records => {
-      if (watchAddsFramesOrLoaders(records)) {
-        initChildFrames(false);
-        clearTimeout(watchTimer);
-        watchTimer = setTimeout(() => {
-          watchTimer = 0;
-          watchScan(false);
-        }, WATCH_RESCAN_DELAY_MS);
-      } else if (watchBringsCaptcha(records)) {
-        if (!watchTimer) {
-          watchTimer = setTimeout(() => {
-            watchTimer = 0;
-            watchScan(false);
-          }, WATCH_RESCAN_DELAY_MS);
-        }
-      } else if (watchShowsSomething(records) && !watchReshowTimer) {
-        watchReshowTimer = setTimeout(() => {
-          watchReshowTimer = 0;
-          watchScan(false);
-        }, WATCH_RESHOW_DELAY_MS);
-      }
-    });
-    watchObserver.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: WATCH_SHOWN_BY,
-    });
+    if (watchStarted || typeof MutationObserver !== "function" || !document.documentElement) return;
+    watchStarted = true;
+    watchNewLoaders();
+    followPage(watchLook);
     watchLateTimers = WATCH_LATE_LOOKS_MS.map(delay =>
       setTimeout(() => {
         initChildFrames(false);
@@ -6665,7 +6719,7 @@
           response = { kind: "dictation_result", data: dictationProbe(request.site) };
           break;
         case "dictation_start":
-          response = { kind: "dictation_result", data: dictationStart(request.site) };
+          response = { kind: "dictation_result", data: dictationStart(request.site, !!request.by_script) };
           break;
         case "dictation_check_login":
           response = { kind: "dictation_result", data: dictationCheckLogin(request.site) };
@@ -6678,6 +6732,9 @@
           break;
         case "dictation_finish":
           response = { kind: "dictation_result", data: dictationFinish(request.site) };
+          break;
+        case "dictation_microphone":
+          response = { kind: "dictation_result", data: dictationMicrophone(request.command, request.value) };
           break;
         case "dictation_revoke":
           response = { kind: "dictation_result", data: dictationRevoke() };
@@ -10470,7 +10527,7 @@
   const loginRefs = new Map();
   let loginLastReport = "";
   let loginLastReportAt = 0;
-  let loginRescanTimer = null;
+  let loginInputs = new Set();
   const LOGIN_TEXT_TYPES = new Set(["text", "email", "tel", "url", "number", "search", ""]);
 
   function loginRef(element) {
@@ -10967,13 +11024,21 @@
     }
   }
 
-  function loginRescanSoon() {
-    if (loginRescanTimer !== null) return;
-    loginRescanTimer = setTimeout(() => {
-      loginRescanTimer = null;
-      const scan = loginScan();
-      if (scan.forms.length) postEvent(scan);
-    }, 300);
+  function loginLook(added) {
+    if (!added) return;
+    const before = loginInputs;
+    const inputs = document.getElementsByTagName("input");
+    const next = new Set();
+    let hasNew = false;
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i];
+      next.add(input);
+      if (!before.has(input)) hasNew = true;
+    }
+    loginInputs = next;
+    if (!hasNew) return;
+    const scan = loginScan();
+    if (scan.forms.length) postEvent(scan);
   }
 
   function loginWatch(doc) {
@@ -11280,6 +11345,8 @@
     window.addEventListener(
       "pagehide",
       () => {
+        unfollowPage(loginLook);
+        loginInputs = new Set();
         for (const [owner, group] of loginGroups()) {
           const passwordTyped = group.some((i) => (i.getAttribute("type") || "").toLowerCase() === "password" && i.value);
           if (passwordTyped) loginCapture(owner, group);
@@ -11288,18 +11355,8 @@
       true
     );
     // Single-page sites show their login forms late.
-    try {
-      new MutationObserver((records) => {
-        for (const record of records) {
-          for (const node of record.addedNodes) {
-            if (node.nodeType === 1 && (node.localName === "input" || (node.querySelector && node.querySelector("input")))) {
-              loginRescanSoon();
-              return;
-            }
-          }
-        }
-      }).observe(document.documentElement, { childList: true, subtree: true });
-    } catch (_) {}
+    loginInputs = new Set(document.getElementsByTagName("input"));
+    followPage(loginLook);
   }
 
   function loginFill(request) {
@@ -12114,6 +12171,9 @@
   let dictationObserver = null;
   let dictationInterval = null;
   let dictationReportTimer = null;
+  // The last press of the microphone button: whether its click reached the button, and what the button was then.
+  let dictationPress = null;
+  let dictationStopPress = null;
 
   function dictationIsShown(element) {
     if (!element || !element.isConnected || element.disabled) {
@@ -12338,12 +12398,73 @@
     return null;
   }
 
+  // What tells a microphone button that listens from one that waits. Not its classes: those change with every hover.
+  function dictationMicState(button) {
+    const icons = [...button.querySelectorAll("mat-icon")].map(
+      icon => icon.getAttribute("fonticon") || (icon.textContent || "").trim()
+    );
+    return [button.getAttribute("aria-label"), button.getAttribute("aria-pressed"), button.disabled, ...icons].join("|");
+  }
+
+  // Watches whether a press reaches the button. A click that comes from the browser takes its way through the page's
+  // event loop, and the page may move or replace the button meanwhile.
+  function dictationExpectClick(button) {
+    const press = { hit: false, state: dictationMicState(button), listener: null };
+    press.listener = event => {
+      const path = event.composedPath ? event.composedPath() : [event.target];
+      if (path.includes(button)) press.hit = true;
+    };
+    window.addEventListener("click", press.listener, true);
+    return press;
+  }
+
+  function dictationForgetClicks() {
+    for (const press of [dictationPress, dictationStopPress]) {
+      if (press) window.removeEventListener("click", press.listener, true);
+    }
+    dictationPress = null;
+    dictationStopPress = null;
+  }
+
+  // Whether the site did anything with the press: another microphone button, or buttons that were not there.
+  function dictationSiteReacted(site) {
+    if (!dictationPress) return false;
+    const composer = dictationBox(site);
+    const mic = composer && dictationFindMic(site, composer);
+    if (!mic || dictationMicState(mic) !== dictationPress.state) return true;
+    return dictationButtonsIn(dictationScopeOf(composer)).some(button => !dictationBefore.has(button) && button !== mic);
+  }
+
+  // Whether the microphone button is back to what it was before the press: the site is done, or never began.
+  function dictationSiteIsAtRest(site) {
+    if (!dictationPress) return false;
+    const composer = dictationBox(site);
+    const mic = composer && dictationFindMic(site, composer);
+    return !!mic && dictationMicState(mic) === dictationPress.state;
+  }
+
+  // The microphone that the browser opens for the page as soon as the user begins to speak (PageClient.cpp has the
+  // commands): the site gets what was said since then when it asks for the microphone itself.
+  function dictationMicrophone(command, value) {
+    if (typeof globalThis.__zendiaMicrophone !== "function") return null;
+    try {
+      const answer = globalThis.__zendiaMicrophone(command, value);
+      return command === "take" ? { sound: answer } : JSON.parse(answer);
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Press like a user would via real Hub mouse events when uncovered; plain element.click() when something lies over it.
-  function dictationPreparePress(element) {
+  function dictationPreparePress(element, byScript = false) {
     const rect = element.getBoundingClientRect();
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
     const hit = document.elementFromPoint(x, y);
+    if (byScript) {
+      element.click();
+      return { how: "click", click_x: null, click_y: null };
+    }
     if (hit && (hit === element || element.contains(hit))) {
       return { how: "mouse", click_x: x, click_y: y };
     }
@@ -12437,6 +12558,10 @@
       return { state: "loading" };
     }
     const url = (window.location && window.location.href) || "";
+    // The engine's own page for one that could not be loaded.
+    if (document.querySelector("body > main > svg.network-icon + svg.certificate-icon + h1")) {
+      return { state: "failed", url };
+    }
     if (dictationOnLoginHost(site)) {
       return { state: "login", url };
     }
@@ -12447,6 +12572,8 @@
     const found = {
       url,
       signedOut,
+      loaded: document.readyState === "complete",
+      microphone: dictationMicrophone("state"),
       composer: dictationDescribe(composer),
       mic: dictationDescribe(mic),
     };
@@ -12459,238 +12586,10 @@
     return { state: "loading", ...found };
   }
 
-  // Ladybird does not implement `window.MediaRecorder` yet. ChatGPT's dictation checks for `MediaRecorder` before
-  // requesting the microphone and uploads the recorded Blob to `/transcribe`. When absent, install a lightweight
-  // WebAudio 16-bit PCM WAV `MediaRecorder` shim in the page world (routed through a muted GainNode to prevent
-  // speaker feedback) and rename only its WAV blobs from `.webm` to `.wav` in `FormData`.
-  function dictationEnsureMediaRecorder() {
-    if (!document || !document.documentElement) return;
-    try {
-      const s = document.createElement("script");
-      s.textContent = `(function(){
-        if (typeof window.MediaRecorder !== "undefined" || window.__zendiaMediaRecorderInstalled) return;
-        window.__zendiaMediaRecorderInstalled = true;
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return;
-        const TARGET_RATE = 16000;
-        const MAX_RECORD_SECONDS = 300;
-        function downsampleTo16k(chunks, totalSamples, inputRate) {
-          if (!inputRate || inputRate <= TARGET_RATE) {
-            const out = new Float32Array(totalSamples);
-            let pos = 0;
-            for (const ch of chunks) {
-              out.set(ch, pos);
-              pos += ch.length;
-            }
-            return { samples: out, sampleRate: inputRate || TARGET_RATE };
-          }
-          const ratio = inputRate / TARGET_RATE;
-          const outLen = Math.max(1, Math.floor(totalSamples / ratio));
-          const merged = new Float32Array(totalSamples);
-          let pos = 0;
-          for (const ch of chunks) {
-            merged.set(ch, pos);
-            pos += ch.length;
-          }
-          const out = new Float32Array(outLen);
-          for (let i = 0; i < outLen; i++) {
-            const start = Math.floor(i * ratio);
-            const end = Math.min(totalSamples, Math.floor((i + 1) * ratio));
-            let sum = 0;
-            let count = 0;
-            for (let j = start; j < end; j++) {
-              sum += merged[j];
-              count++;
-            }
-            out[i] = count > 0 ? sum / count : 0;
-          }
-          return { samples: out, sampleRate: TARGET_RATE };
-        }
-        function encodeWav(chunks, totalSamples, inputRate) {
-          const { samples, sampleRate } = downsampleTo16k(chunks, totalSamples, inputRate);
-          const count = Math.max(samples.length, Math.floor(sampleRate * 0.1));
-          const buf = new ArrayBuffer(44 + count * 2);
-          const v = new DataView(buf);
-          const w = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
-          w(0, "RIFF"); v.setUint32(4, 36 + count * 2, true); w(8, "WAVE");
-          w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-          v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
-          v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-          w(36, "data"); v.setUint32(40, count * 2, true);
-          let off = 44;
-          for (let i = 0; i < samples.length && off + 2 <= buf.byteLength; i++) {
-            const sample = Math.max(-1, Math.min(1, samples[i]));
-            v.setInt16(off, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-            off += 2;
-          }
-          return new Blob([buf], { type: "audio/wav" });
-        }
-        function isWavBlob(value) {
-          if (!(value instanceof Blob)) return false;
-          const t = String(value.type || "").toLowerCase().trim();
-          return t === "audio/wav" || t === "audio/wave" || t === "audio/x-wav" || t.startsWith("audio/wav;");
-        }
-        function fixWavFilename(filename) {
-          if (typeof filename === "string" && !filename.toLowerCase().endsWith(".wav")) {
-            const dot = filename.lastIndexOf(".");
-            return (dot > 0 ? filename.slice(0, dot) : filename) + ".wav";
-          }
-          return filename;
-        }
-        if (window.FormData && FormData.prototype) {
-          const origAppend = FormData.prototype.append;
-          FormData.prototype.append = function(name, value, filename) {
-            if (isWavBlob(value)) {
-              if (arguments.length >= 3) return origAppend.call(this, name, value, fixWavFilename(filename));
-              if (typeof value.name === "string" && value.name) {
-                return origAppend.call(this, name, value, fixWavFilename(value.name));
-              }
-            }
-            return origAppend.apply(this, arguments);
-          };
-          const origSet = FormData.prototype.set;
-          FormData.prototype.set = function(name, value, filename) {
-            if (isWavBlob(value)) {
-              if (arguments.length >= 3) return origSet.call(this, name, value, fixWavFilename(filename));
-              if (typeof value.name === "string" && value.name) {
-                return origSet.call(this, name, value, fixWavFilename(value.name));
-              }
-            }
-            return origSet.apply(this, arguments);
-          };
-        }
-        class ZendiaMediaRecorder extends EventTarget {
-          static isTypeSupported(type) {
-            const s = String(type || "").toLowerCase().trim();
-            return !s || s === "audio/wav" || s === "audio/wave" || s === "audio/x-wav" || s.startsWith("audio/wav;");
-          }
-          constructor(stream, options) {
-            super();
-            this.stream = stream;
-            this.mimeType = (options && options.mimeType && ZendiaMediaRecorder.isTypeSupported(options.mimeType))
-              ? options.mimeType
-              : "audio/wav";
-            this.state = "inactive";
-            this.ondataavailable = null;
-            this.onstart = null;
-            this.onstop = null;
-            this.onpause = null;
-            this.onresume = null;
-            this.onerror = null;
-            this._chunks = [];
-            this._samples = 0;
-            this._sampleRate = 16000;
-            this._ctx = null;
-            this._src = null;
-            this._proc = null;
-            this._gain = null;
-            this._onTrackEnded = () => { if (this.state !== "inactive") this.stop(); };
-          }
-          _fire(name, extra) {
-            const ev = new Event(name);
-            if (extra) Object.assign(ev, extra);
-            const handler = this["on" + name];
-            if (typeof handler === "function") {
-              try { handler.call(this, ev); } catch (_) {}
-            }
-            this.dispatchEvent(ev);
-          }
-          _teardown() {
-            try { this._src && this._src.disconnect(); } catch (_) {}
-            try { this._proc && this._proc.disconnect(); } catch (_) {}
-            try { this._gain && this._gain.disconnect(); } catch (_) {}
-            try { this._ctx && this._ctx.close && this._ctx.close(); } catch (_) {}
-            this._src = null; this._proc = null; this._gain = null; this._ctx = null;
-            try {
-              for (const t of (this.stream && this.stream.getAudioTracks ? this.stream.getAudioTracks() : [])) {
-                t.removeEventListener("ended", this._onTrackEnded);
-              }
-            } catch (_) {}
-          }
-          start() {
-            if (this.state !== "inactive") return;
-            this.state = "recording";
-            this._chunks = [];
-            this._samples = 0;
-            try {
-              const ctx = new AudioCtx();
-              this._ctx = ctx;
-              this._sampleRate = ctx.sampleRate || 48000;
-              if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-                ctx.resume().catch(function(){});
-              }
-              const src = ctx.createMediaStreamSource(this.stream);
-              const proc = ctx.createScriptProcessor(4096, 1, 1);
-              const gain = ctx.createGain();
-              gain.gain.value = 0;
-              proc.onaudioprocess = (ev) => {
-                if (this.state !== "recording") return;
-                const maxSamples = Math.floor((this._sampleRate || 48000) * MAX_RECORD_SECONDS);
-                if (this._samples >= maxSamples) return;
-                const input = ev.inputBuffer.getChannelData(0);
-                const copy = new Float32Array(input.length);
-                copy.set(input);
-                this._chunks.push(copy);
-                this._samples += copy.length;
-              };
-              src.connect(proc);
-              proc.connect(gain);
-              gain.connect(ctx.destination);
-              this._src = src;
-              this._proc = proc;
-              this._gain = gain;
-              for (const t of (this.stream && this.stream.getAudioTracks ? this.stream.getAudioTracks() : [])) {
-                t.addEventListener("ended", this._onTrackEnded);
-              }
-            } catch (error) {
-              this.state = "inactive";
-              this._teardown();
-              this._fire("error", { error });
-              return;
-            }
-            this._fire("start");
-          }
-          stop() {
-            if (this.state === "inactive") return;
-            this.state = "inactive";
-            const chunks = this._chunks;
-            const samples = this._samples;
-            const rate = this._sampleRate;
-            this._chunks = [];
-            this._samples = 0;
-            this._teardown();
-            const blob = encodeWav(chunks, samples, rate);
-            setTimeout(() => {
-              this._fire("dataavailable", { data: blob, timecode: Date.now() });
-              this._fire("stop");
-            }, 0);
-          }
-          pause() {
-            if (this.state !== "recording") return;
-            this.state = "paused";
-            this._fire("pause");
-          }
-          resume() {
-            if (this.state !== "paused") return;
-            this.state = "recording";
-            this._fire("resume");
-          }
-          requestData() {}
-        }
-        window.MediaRecorder = ZendiaMediaRecorder;
-      })();`;
-      (document.head || document.documentElement).appendChild(s);
-      s.remove();
-    } catch (_) {}
-  }
-
-  function dictationStart(siteId) {
+  function dictationStart(siteId, byScript) {
     const site = DICTATION_SITES[siteId];
     if (!site || !document) {
       return { ok: false };
-    }
-    if (siteId === "chatgpt") {
-      dictationEnsureMediaRecorder();
     }
     const composer = dictationFindShown(document, site.composer);
     const mic = composer && dictationFindMic(site, composer);
@@ -12710,7 +12609,9 @@
     };
     dictationLast = null;
     const pressed = dictationDescribe(mic);
-    const press = dictationPreparePress(mic);
+    dictationForgetClicks();
+    dictationPress = dictationExpectClick(mic);
+    const press = dictationPreparePress(mic, byScript);
     dictationWatch();
     return {
       ok: true,
@@ -12725,7 +12626,7 @@
   function dictationCheckLogin(siteId) {
     const site = DICTATION_SITES[siteId];
     if (!site || !document) {
-      return { login: false };
+      return { login: false, microphone: dictationMicrophone("state") };
     }
     let login = dictationOnLoginHost(site) || !!dictationFindShown(document, site.loginDialog);
     if (!login && siteId === "chatgpt") {
@@ -12742,7 +12643,14 @@
     if (login) {
       dictationUnwatch();
     }
-    return { login, buttons: dictationButtonsNear(site) };
+    return {
+      login,
+      hit: !!dictationPress && dictationPress.hit,
+      reacted: dictationSiteReacted(site),
+      stop_hit: !!dictationStopPress && dictationStopPress.hit,
+      at_rest: dictationSiteIsAtRest(site),
+      microphone: dictationMicrophone("state"),
+    };
   }
 
   function dictationStop(siteId) {
@@ -12756,6 +12664,8 @@
       return { pressed: false, buttons };
     }
     const described = dictationDescribe(button);
+    if (dictationStopPress) window.removeEventListener("click", dictationStopPress.listener, true);
+    dictationStopPress = dictationExpectClick(button);
     const press = dictationPreparePress(button);
     return {
       pressed: true,
@@ -12783,6 +12693,7 @@
         press = dictationPreparePress(stop);
       }
     }
+    dictationForgetClicks();
     dictationUnwatch();
     dictationClear(site);
     return {
@@ -12793,6 +12704,7 @@
 
   function dictationFinish(siteId) {
     const site = DICTATION_SITES[siteId];
+    dictationForgetClicks();
     let finalText = "";
     if (site && document) {
       // Flush any trailing word in the debounce window and also return it synchronously to avoid IPC ordering races.
@@ -12808,6 +12720,7 @@
 
   function dictationRevoke() {
     let stopped = false;
+    dictationMicrophone("let_go");
     if (typeof globalThis.__zendiaStopMicrophone === "function") {
       try {
         stopped = !!globalThis.__zendiaStopMicrophone();
@@ -12886,30 +12799,21 @@
     return null;
   }
 
-  let lightMediaCache = null;
-  let lightMediaObserverAttached = false;
+  // Live lists: the engine keeps them up to date, and a page without media pays nothing for them.
+  const lightMediaLists = [document.getElementsByTagName("video"), document.getElementsByTagName("audio")];
   let allMediaCache = null;
+  let allMediaCacheSet = null;
   let allMediaCacheAt = 0;
-  let mediaCacheEpoch = 0;
+  let allMediaCachePageSize = 0;
   const mediaItemUrlCache = new WeakMap();
   const ALL_MEDIA_CACHE_TTL_MS = 2000;
+  // Short, because feeds reuse the elements of posts that scrolled away.
+  const MEDIA_ITEM_URL_TTL_MS = 300;
 
   function invalidateMediaCaches() {
-    lightMediaCache = null;
     allMediaCache = null;
+    allMediaCacheSet = null;
     allMediaCacheAt = 0;
-    mediaCacheEpoch++;
-  }
-
-  function getLightMediaElements() {
-    if (lightMediaObserverAttached && lightMediaCache) {
-      return lightMediaCache;
-    }
-    const found = [...document.querySelectorAll("video, audio")];
-    if (lightMediaObserverAttached) {
-      lightMediaCache = found;
-    }
-    return found;
   }
 
   function mediaUnder(x, y) {
@@ -12917,17 +12821,21 @@
     // ignore the pointer (pointer-events: none), which hides it from elementsFromPoint.
     let best = null;
     let bestArea = Infinity;
-    for (const el of getLightMediaElements()) {
-      if (!el.isConnected) continue;
-      const box = mediaBox(el, x, y);
-      if (!box) continue;
-      const found = { el, rect: box.rect, hidden: box.hidden };
-      if (!mediaEligible(found)) continue;
-      // A visible picture wins over a hidden player's box; then the smallest box.
-      const area = box.rect.width * box.rect.height * (box.hidden ? 4 : 1);
-      if (area > 0 && area < bestArea) {
-        best = found;
-        bestArea = area;
+    for (let li = 0; li < lightMediaLists.length; li++) {
+      const list = lightMediaLists[li];
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (!el.isConnected) continue;
+        const box = mediaBox(el, x, y);
+        if (!box) continue;
+        const found = { el, rect: box.rect, hidden: box.hidden };
+        if (!mediaEligible(found)) continue;
+        // A visible picture wins over a hidden player's box; then the smallest box.
+        const area = box.rect.width * box.rect.height * (box.hidden ? 4 : 1);
+        if (area > 0 && area < bestArea) {
+          best = found;
+          bestArea = area;
+        }
       }
     }
     return best;
@@ -13114,7 +13022,7 @@
     if (!el) return "";
     const pageHref = location.href;
     const cached = mediaItemUrlCache.get(el);
-    if (cached && cached.epoch === mediaCacheEpoch && cached.href === pageHref) {
+    if (cached && performance.now() - cached.at < MEDIA_ITEM_URL_TTL_MS && cached.href === pageHref) {
       return cached.url;
     }
     let resolved = "";
@@ -13167,7 +13075,7 @@
         break;
       }
     }
-    mediaItemUrlCache.set(el, { epoch: mediaCacheEpoch, href: pageHref, url: resolved });
+    mediaItemUrlCache.set(el, { at: performance.now(), href: pageHref, url: resolved });
     return resolved;
   }
 
@@ -13333,8 +13241,19 @@
 
   function allMediaElements() {
     const now = Date.now();
-    if (allMediaCache && now - allMediaCacheAt < ALL_MEDIA_CACHE_TTL_MS) {
-      return allMediaCache.filter(el => el && el.isConnected);
+    const pageSize = document.getElementsByTagName("*").length;
+    if (allMediaCache && allMediaCacheSet && now - allMediaCacheAt < ALL_MEDIA_CACHE_TTL_MS && pageSize === allMediaCachePageSize) {
+      let allCached = true;
+      for (let li = 0; li < lightMediaLists.length && allCached; li++) {
+        const list = lightMediaLists[li];
+        for (let i = 0; i < list.length; i++) {
+          if (!allMediaCacheSet.has(list[i])) {
+            allCached = false;
+            break;
+          }
+        }
+      }
+      if (allCached) return allMediaCache.filter(el => el && el.isConnected);
     }
     const out = [];
     const seen = new Set();
@@ -13368,7 +13287,9 @@
       }
     } catch (_) {}
     allMediaCache = out;
+    allMediaCacheSet = seen;
     allMediaCacheAt = now;
+    allMediaCachePageSize = pageSize;
     return out;
   }
 
@@ -13905,6 +13826,29 @@
     postEvent({ kind: "media_hover_end" });
   }
 
+  let pipRemovalObserver = null;
+
+  // Sees the video in Picture-in-Picture leave the page, which starts the core's one second until the window closes.
+  // Only while there is one: watching every change to a page slows the page down.
+  function watchPipVideo() {
+    if (pipRemovalObserver || typeof MutationObserver !== "function" || !document.documentElement) return;
+    pipRemovalObserver = new MutationObserver(() => {
+      const video = document.pictureInPictureElement;
+      if (video && !video.isConnected) {
+        stopWatchingPipVideo();
+        postEvent({ kind: "pip_video_gone" });
+      }
+    });
+    pipRemovalObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  function stopWatchingPipVideo() {
+    if (pipRemovalObserver) pipRemovalObserver.disconnect();
+    pipRemovalObserver = null;
+  }
+
+  window.addEventListener("pagehide", stopWatchingPipVideo);
+
   // Watch media playback & PiP lifecycle events so the browser chrome updates immediately.
   if (docInfo().top !== false) {
     for (const evName of ["play", "pause", "ended", "loadedmetadata", "durationchange", "volumechange", "ratechange"]) {
@@ -13925,6 +13869,7 @@
     document.addEventListener(
       "enterpictureinpicture",
       () => {
+        watchPipVideo();
         pipHoverLeave();
         scheduleMediaSnapshotPush();
       },
@@ -13933,6 +13878,7 @@
     document.addEventListener(
       "leavepictureinpicture",
       () => {
+        if (!document.pictureInPictureElement) stopWatchingPipVideo();
         scheduleMediaSnapshotPush();
       },
       { capture: true, passive: true }
@@ -13950,21 +13896,6 @@
       },
       { capture: true, passive: true }
     );
-    // Watch DOM removals for an active PiP video (triggers the 1 s auto-close timer in the core), and invalidate
-    // cached media element lists on light-DOM structural mutations.
-    try {
-      const pipRemovalObserver = new MutationObserver(() => {
-        invalidateMediaCaches();
-        const pipEl = document.pictureInPictureElement;
-        if (pipEl && !pipEl.isConnected) {
-          postEvent({ kind: "pip_video_gone" });
-        }
-      });
-      if (document.documentElement) {
-        pipRemovalObserver.observe(document.documentElement, { childList: true, subtree: true });
-        lightMediaObserverAttached = true;
-      }
-    } catch (_) {}
   }
 
   function mediaCheck() {

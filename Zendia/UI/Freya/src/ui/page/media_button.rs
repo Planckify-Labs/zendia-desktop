@@ -56,6 +56,24 @@ pub struct MediaButton {
     pub initial_menu_open: bool,
 }
 
+/// The glass of a button over a video. It flips light and dark with the picture behind it, so what is on it must take the
+/// glass's own colours ([`GlassText`], [`GlassIcon`]): a page's or theme's colour says nothing about the video.
+pub(super) fn over_video_glass() -> Glass {
+    Glass::new()
+        .corners(Corners::Capsule)
+        .variant(GlassVariant::Default)
+        .flips(true)
+        .elevated(true)
+        .pops_in(true)
+        .clarity(0.70)
+        .tune(GlassTune {
+            blur: Some(6.0),
+            saturate: Some(1.85),
+            rim_shine: Some(0.55),
+            ..GlassTune::default()
+        })
+}
+
 const HEIGHT: f32 = 34.0;
 const INSET: f32 = 12.0;
 /// Settled glass presence over a playing video: stays genuine Liquid Glass without an offscreen opacity layer.
@@ -175,20 +193,9 @@ impl Component for MediaButton {
             })
             .on_pointer_over(move |_| hovered.set_if_modified(true))
             .child(
-                Glass::new()
-                    .corners(Corners::Capsule)
-                    .variant(GlassVariant::Default)
-                    .flips(true)
-                    .elevated(true)
-                    .pops_in(true)
-                    .clarity(0.70)
-                    .tune(GlassTune {
-                        blur: Some(6.0),
-                        saturate: Some(1.85),
-                        rim_shine: Some(0.55),
-                        ..GlassTune::default()
-                    })
+                over_video_glass()
                     .presence(presence_t)
+                    .rests_at(REST_PRESENCE)
                     .child(PillContents {
                         primary_text,
                         quality_badge,

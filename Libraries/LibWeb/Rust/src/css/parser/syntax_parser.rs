@@ -2172,6 +2172,15 @@ thread_local! {
     static KEPT_CUSTOM_VALUES: RefCell<KeptCustomValues> = RefCell::default();
 }
 
+/// Drops thread-local cached custom property parses when the process releases idle memory.
+pub(crate) fn clear_kept_custom_values() {
+    KEPT_CUSTOM_VALUES.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        kept.values.clear();
+        kept.values.shrink_to(0, |item| item.hash);
+    });
+}
+
 // The shared graph owns typed Rust payloads, independently of any FFI views.
 pub struct ParsedStyleSheet {
     pub(crate) identity_count: u64,

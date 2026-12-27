@@ -18,7 +18,7 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, IndeterminateBar, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField,
-    classify_list_key, focus_ring_border, mix_color, use_interactive_feedback,
+    classify_list_key, focus_ring_border, mix_color, use_interactive_feedback, use_surface_theme,
 };
 use crate::ui::liquid_glass::{Corners, GlassVariant};
 use crate::ui::page::{PageSurface, PageSurfaceContext};
@@ -1343,7 +1343,7 @@ impl KeyExt for WebChatAccountsMenu {
 impl Component for WebChatAccountsMenu {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let a11y_id = use_a11y();
         let mut active_idx = use_state(|| 0usize);
 

@@ -78,18 +78,38 @@ fn build_index(entries: &mut [Entry]) -> Vec<u32> {
     indices
 }
 
+#[inline]
 fn find(entries: &[Entry], property_key: &PropertyKey, descriptor_count: u32) -> Option<usize> {
     let target = property_key.raw_bits();
-    if entries.len() <= LINEAR_SEARCH_LIMIT {
-        return entries[..descriptor_count as usize]
-            .iter()
-            .position(|entry| entry.property_key.raw_bits() == target);
+    let len = entries.len();
+    if len <= LINEAR_SEARCH_LIMIT {
+        let count = descriptor_count as usize;
+        let mut i = 0;
+        while i < count {
+            // SAFETY: `descriptor_count <= entries.len()`.
+            if unsafe { entries.get_unchecked(i) }.property_key.raw_bits() == target {
+                return Some(i);
+            }
+            i += 1;
+        }
+        return None;
     }
 
-    let index = entries
-        .binary_search_by_key(&target, |entry| entry.property_key.raw_bits())
-        .ok()?;
-    (u32::from(entries[index].enum_index) < descriptor_count).then_some(index)
+    // Branch-minimal lower-bound binary search over sorted `raw_bits()`.
+    let mut base = 0usize;
+    let mut size = len;
+    while size > 1 {
+        let half = size >> 1;
+        let mid = base + half;
+        // SAFETY: `mid < base + size <= len`.
+        if unsafe { entries.get_unchecked(mid) }.property_key.raw_bits() <= target {
+            base = mid;
+        }
+        size -= half;
+    }
+    // SAFETY: `len > LINEAR_SEARCH_LIMIT > 0` so `base < len`.
+    let entry = unsafe { entries.get_unchecked(base) };
+    (entry.property_key.raw_bits() == target && u32::from(entry.enum_index) < descriptor_count).then_some(base)
 }
 
 fn find_insertion_index(entries: &[Entry], property_key: &PropertyKey) -> usize {
@@ -201,10 +221,13 @@ impl DescriptorArray {
         self.entries.borrow().len() as u32
     }
 
+    #[inline]
     pub fn lookup(&self, property_key: &PropertyKey, descriptor_count: u32) -> Option<PropertyMetadata> {
-        let entries = self.entries.borrow();
-        let index = find(&entries, property_key, descriptor_count)?;
-        Some(entries[index].metadata())
+        // SAFETY: The mutable borrows end within methods of this array that cannot reenter here.
+        let entries = unsafe { &*self.entries.as_ptr() };
+        let index = find(entries, property_key, descriptor_count)?;
+        // SAFETY: `find()` returns a valid index in `entries`.
+        Some(unsafe { entries.get_unchecked(index) }.metadata())
     }
 
     fn entry_index(&self, len: usize, enum_index: u32) -> usize {

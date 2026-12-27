@@ -213,6 +213,16 @@ into the band, eased over 0.25s as the other readings are. Over a plain white pa
 over a dark video the same menu lifts until its dark ink passes. Until the first reading arrives (the frame the glass
 appears), the full squeeze applies, so a menu never shows illegible for a frame.
 
+**Built so far (2026-12-27).** The probe measures the darkest and the lightest part (`Underneath`), in patches as wide as
+the frost blends, so lines of text don't count. Instead of squeezing, glass that keeps its scheme gets a thicker tint
+when either end is of the other lightness: up to 0.66 for light glass and 0.76 for dark glass, whose white ink has less
+room over grey. `Glass::steady_ink` solves the ink for the range that leaves, which is the same before the first reading
+and for a parent, and the test in `kit/liquid.rs` checks it over every page lightness.
+
+A component that builds what goes on its own `surface_glass` stands off that glass, so its `use_theme()` knows nothing of
+it. It takes its colours from `use_surface_theme()`: text, icons, lines and status colours solved for the glass, and the
+theme's own accent. The menus and the popovers of the address bar do; other popups that build their own rows should.
+
 **Which glass.**
 
 | Glass | Squeeze |

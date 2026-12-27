@@ -196,6 +196,46 @@ fn scale_color_alpha(color: Color, factor: f32) -> Color {
     Color::from_argb(alpha, color.r(), color.g(), color.b())
 }
 
+/// The press that closes a popup, when it is on the button the popup came from.
+///
+/// A popup closes as soon as the mouse goes down beside it, and takes no more clicks from then on. The button would get
+/// the end of that press, which opens the popup again, so the popup's backdrop stays in place until it is over. Beside
+/// that button, one click still closes the popup and does what is under it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct ClosingPress(State<bool>);
+
+pub fn use_closing_press() -> ClosingPress {
+    ClosingPress(use_state(|| false))
+}
+
+impl ClosingPress {
+    /// The mouse went down outside the popup, which `buttons` open and close.
+    pub fn begin(mut self, buttons: impl IntoIterator<Item = AnchorRect>, event: &Event<MouseEventData>) {
+        let (x, y) = (event.global_location.x as f32, event.global_location.y as f32);
+        self.0
+            .set_if_modified(buttons.into_iter().any(|button| button.contains(x, y)));
+    }
+
+    /// Clears a pending closing press (e.g. when focus leaves the window before `PointerUp` arrives).
+    pub fn end(mut self) {
+        self.0.set_if_modified(false);
+    }
+
+    /// The popup's backdrop, which takes the click that button would get: only what listens for one keeps it from what is
+    /// under it.
+    pub fn held_by(mut self, backdrop: Rect) -> Rect {
+        backdrop.maybe(self.lasts(), |el| {
+            el.on_pointer_press(move |_: Event<PointerEventData>| self.0.set_if_modified(false))
+                .on_global_pointer_up(move |_: Event<PointerEventData>| self.0.set_if_modified(false))
+        })
+    }
+
+    /// Whether the backdrop has to stay for it.
+    pub fn lasts(self) -> bool {
+        *self.0.read()
+    }
+}
+
 /// Presence wrapper that keeps a popup mounted while its exit animation plays and handles backdrop dismissal, Escape
 /// dismissal, and overlay layering.
 #[derive(Clone, PartialEq)]
@@ -210,6 +250,7 @@ pub struct PopupPresence {
     animate_slide: bool,
     animate_on_mount: bool,
     glass: bool,
+    button: Option<AnchorRect>,
     on_backdrop_mouse_down: Option<EventHandler<Event<MouseEventData>>>,
     on_escape: Option<EventHandler<()>>,
     on_global_key_down: Option<EventHandler<Event<KeyboardEventData>>>,
@@ -243,6 +284,7 @@ impl PopupPresence {
             animate_slide: true,
             animate_on_mount: false,
             glass: true,
+            button: None,
             on_backdrop_mouse_down: None,
             on_escape: None,
             on_global_key_down: None,
@@ -264,6 +306,7 @@ impl PopupPresence {
             animate_slide: true,
             animate_on_mount: false,
             glass: true,
+            button: None,
             on_backdrop_mouse_down: None,
             on_escape: None,
             on_global_key_down: None,
@@ -285,6 +328,7 @@ impl PopupPresence {
             animate_slide: true,
             animate_on_mount: false,
             glass: true,
+            button: None,
             on_backdrop_mouse_down: None,
             on_escape: None,
             on_global_key_down: None,
@@ -342,6 +386,12 @@ impl PopupPresence {
         self
     }
 
+    /// The button that opens and closes the popup, in the window. A press on it while the popup is open only closes it.
+    pub fn button(mut self, button: Option<AnchorRect>) -> Self {
+        self.button = button;
+        self
+    }
+
     /// Invoked when the user presses a mouse button on the backdrop outside the popup while open.
     pub fn on_backdrop_mouse_down(mut self, handler: impl Into<EventHandler<Event<MouseEventData>>>) -> Self {
         self.on_backdrop_mouse_down = Some(handler.into());
@@ -367,7 +417,8 @@ impl Component for PopupPresence {
         // little bounce (`MORPH_OPEN`) and goes back on one without (`MORPH_CLOSE`), and the glass in it bends light
         // in and out with it rather than fading (see `GlassPresence`). With Reduce Motion it doesn't bounce, and the
         // glass fades.
-        let reduce_motion = use_glass_appearance().reduce_motion;
+        let appearance = use_glass_appearance();
+        let reduce_motion = appearance.reduce_motion;
         let starts_open = self.open && !self.animate_on_mount;
         let mut spring = use_spring_spec(if starts_open { 1.0 } else { 0.0 }, glass_motion::MORPH_OPEN);
         let mut seen = use_state(|| (self.open, self.open_seq, starts_open || !self.open));
@@ -393,7 +444,12 @@ impl Component for PopupPresence {
         let (opacity, y_offset, scale) = popup_transform(self.open, progress, self.animate_slide, self.animate_scale);
         use_provide_glass_presence(progress);
 
-        if !self.open && progress <= 0.01 {
+        let closing = use_closing_press();
+        if !appearance.window_focused && closing.lasts() {
+            closing.end();
+        }
+        let gone = !self.open && progress <= 0.01;
+        if gone && !closing.lasts() {
             return rect().into_element();
         }
 
@@ -420,7 +476,7 @@ impl Component for PopupPresence {
                 TransformOrigin::center()
             })
             .interactive(interactive_mode)
-            .children(self.children.clone());
+            .children(if gone { Vec::new() } else { self.children.clone() });
 
         if matches!(self.placement, PopupPlacement::Inline) {
             let mut el = content_box;
@@ -453,11 +509,19 @@ impl Component for PopupPresence {
             .unwrap_or(Color::TRANSPARENT);
 
         let on_backdrop = self.on_backdrop_mouse_down.clone();
-        let mut root = rect()
-            .position(Position::new_global().left(0.0).top(0.0))
-            .width(Size::window_percent(100.0))
-            .height(Size::window_percent(100.0))
-            .interactive(interactive_mode);
+        let button = self.button;
+        let takes_presses = if is_open || closing.lasts() {
+            Interactive::Yes
+        } else {
+            Interactive::No
+        };
+        let mut root = closing.held_by(
+            rect()
+                .position(Position::new_global().left(0.0).top(0.0))
+                .width(Size::window_percent(100.0))
+                .height(Size::window_percent(100.0))
+                .interactive(takes_presses),
+        );
 
         if let Some(layer) = self.layer {
             root = root.layer(layer);
@@ -487,13 +551,14 @@ impl Component for PopupPresence {
                 .width(Size::window_percent(100.0))
                 .height(Size::window_percent(100.0))
                 .background(backdrop_bg)
-                .interactive(if is_open && self.capture_backdrop {
-                    Interactive::Yes
+                .interactive(if self.capture_backdrop {
+                    takes_presses
                 } else {
                     Interactive::No
                 });
             if is_open && self.capture_backdrop {
                 bg_rect = bg_rect.on_mouse_down(move |e: Event<MouseEventData>| {
+                    closing.begin(button, &e);
                     if let Some(handler) = &on_backdrop {
                         handler.call(e);
                     }

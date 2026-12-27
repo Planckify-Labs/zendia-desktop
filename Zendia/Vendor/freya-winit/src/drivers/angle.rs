@@ -16,7 +16,7 @@ use std::{
     mem::ManuallyDrop,
     rc::{Rc, Weak},
     sync::{
-        OnceLock,
+        Once, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -37,7 +37,7 @@ use winit::{
     window::{Window, WindowAttributes},
 };
 
-use crate::drivers::surface::wrap_render_target;
+use crate::drivers::{DriverError, shader_cache, skia_shaders, surface::wrap_render_target};
 
 type EglDisplay = *mut c_void;
 type EglConfig = *mut c_void;
@@ -70,12 +70,15 @@ const EGL_CONTEXT_CLIENT_VERSION: EglInt = 0x3098;
 const EGL_PLATFORM_ANGLE_ANGLE: EglEnum = 0x3202;
 const EGL_PLATFORM_ANGLE_TYPE_ANGLE: EglInt = 0x3203;
 const EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE: EglInt = 0x3208;
+const EGL_CONTEXT_LOST: EglInt = 0x300E;
 const EGL_DIRECT_COMPOSITION_ANGLE: EglInt = 0x33A5;
 const EGL_DEVICE_EXT: EglInt = 0x322C;
 const EGL_D3D11_DEVICE_ANGLE: EglInt = 0x33A1;
 const EGL_D3D11_TEXTURE_ANGLE: EglEnum = 0x3484;
 
+const GL_VENDOR: c_uint = 0x1F00;
 const GL_RENDERER: c_uint = 0x1F01;
+const GL_VERSION: c_uint = 0x1F02;
 const GL_TEXTURE_2D: c_uint = 0x0DE1;
 const GL_TEXTURE_MAG_FILTER: c_uint = 0x2800;
 const GL_TEXTURE_MIN_FILTER: c_uint = 0x2801;
@@ -169,6 +172,9 @@ type EglQueryDeviceAttribExtFn = unsafe extern "system" fn(EglDevice, EglInt, *m
 type EglCreateImageFn =
     unsafe extern "system" fn(EglDisplay, EglContext, EglEnum, *mut c_void, *const EglAttrib) -> EglImage;
 type EglDestroyImageFn = unsafe extern "system" fn(EglDisplay, EglImage) -> EglBoolean;
+type EglSetBlobFn = unsafe extern "C" fn(*const c_void, isize, *const c_void, isize);
+type EglGetBlobFn = unsafe extern "C" fn(*const c_void, isize, *mut c_void, isize) -> isize;
+type EglSetBlobCacheFuncsAndroidFn = unsafe extern "system" fn(EglDisplay, EglSetBlobFn, EglGetBlobFn);
 type GlGetStringFn = unsafe extern "system" fn(c_uint) -> *const c_char;
 type GlGenTexturesFn = unsafe extern "system" fn(c_int, *mut c_uint);
 type GlBindTextureFn = unsafe extern "system" fn(c_uint, c_uint);
@@ -197,6 +203,7 @@ struct AngleLibrary {
     egl_query_device_attrib_ext: Option<EglQueryDeviceAttribExtFn>,
     egl_create_image: Option<EglCreateImageFn>,
     egl_destroy_image: Option<EglDestroyImageFn>,
+    egl_set_blob_cache_funcs_android: Option<EglSetBlobCacheFuncsAndroidFn>,
     gl_get_string: Option<GlGetStringFn>,
     gl_gen_textures: Option<GlGenTexturesFn>,
     gl_bind_texture: Option<GlBindTextureFn>,
@@ -279,6 +286,8 @@ impl AngleLibrary {
             let egl_destroy_image = opt_fn(resolve_egl(c"eglDestroyImage"))
                 .or_else(|| opt_fn(resolve_egl(c"eglDestroyImageKHR")))
                 .map(|p| core::mem::transmute::<*const c_void, EglDestroyImageFn>(p));
+            let egl_set_blob_cache_funcs_android = opt_fn(resolve_egl(c"eglSetBlobCacheFuncsANDROID"))
+                .map(|p| core::mem::transmute::<*const c_void, EglSetBlobCacheFuncsAndroidFn>(p));
 
             let gl_get_string =
                 opt_fn(resolve_gles(c"glGetString")).map(|p| core::mem::transmute::<*const c_void, GlGetStringFn>(p));
@@ -314,6 +323,7 @@ impl AngleLibrary {
                 egl_query_device_attrib_ext,
                 egl_create_image,
                 egl_destroy_image,
+                egl_set_blob_cache_funcs_android,
                 gl_get_string,
                 gl_gen_textures,
                 gl_bind_texture,
@@ -369,6 +379,22 @@ impl AngleLibrary {
             .filter(|d| !d.is_null())
             .unwrap_or_else(|| unsafe { (self.egl_get_display)(core::ptr::null_mut()) })
     }
+
+    /// Initializes `display`, the one that [`Self::d3d11_display`] gives, and lets it keep the shaders it compiles.
+    unsafe fn initialize(&self, display: EglDisplay) -> EglBoolean {
+        static KEEP_SHADERS: Once = Once::new();
+        let (mut major, mut minor) = (0, 0);
+        let initialized = unsafe { (self.egl_initialize)(display, &mut major, &mut minor) };
+        // A display takes the functions only once, and has them before any thread can make a context with it.
+        if initialized != EGL_FALSE
+            && shader_cache::is_on()
+            && let Some(set_functions) = self.egl_set_blob_cache_funcs_android
+        {
+            KEEP_SHADERS
+                .call_once(|| unsafe { set_functions(display, shader_cache::set_blob, shader_cache::get_blob) });
+        }
+        initialized
+    }
 }
 
 /// Loads ANGLE DLLs and initializes the process-wide D3D11 `EGLDisplay` ahead of time on a
@@ -380,9 +406,7 @@ pub(crate) fn prewarm() {
     unsafe {
         let display = lib.d3d11_display();
         if !display.is_null() {
-            let mut major = 0;
-            let mut minor = 0;
-            let _ = (lib.egl_initialize)(display, &mut major, &mut minor);
+            let _ = lib.initialize(display);
         }
     }
 }
@@ -391,7 +415,11 @@ static ACTIVE_ANGLE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ANGLE_D3D_SHARING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
+    /// The context every ANGLE window draws with, for as long as one is open.
+    static SHARED_ANGLE: RefCell<Weak<AngleInner>> = const { RefCell::new(Weak::new()) };
+    /// The context pages' textures are imported into: the shared one, unless a window had to use another renderer.
     static ACTIVE_ANGLE: RefCell<Option<Weak<AngleInner>>> = const { RefCell::new(None) };
+    /// What `eglMakeCurrent` bound last. Every call to it has to update this, or a window goes on drawing to nothing.
     static CURRENT_EGL_BINDING: Cell<(EglDisplay, EglSurface, EglContext)> =
         const { Cell::new((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())) };
     static ACTIVE_ANGLE_PRESENT_RESOURCES: RefCell<Option<Vec<Rc<dyn Any>>>> = const { RefCell::new(None) };
@@ -424,36 +452,106 @@ pub fn supports_d3d_shared_texture_presentation() -> bool {
     AngleLibrary::load().is_ok_and(|lib| lib.has_d3d11_import_entry_points())
 }
 
+/// The EGL context and Skia state that all windows share, as [`super::vulkan`]'s do. A page's texture lives in the context
+/// it was imported into, and it's imported before anyone knows which window draws it, so there can only be one.
 struct AngleInner {
     lib: &'static AngleLibrary,
     display: EglDisplay,
-    surface: EglSurface,
+    config: EglConfig,
     context: EglContext,
+    /// The surfaces of the open windows.
+    surfaces: RefCell<Vec<EglSurface>>,
     gr_context: RefCell<ManuallyDrop<DirectContext>>,
     d3d11_device1: *mut c_void,
     d3d_sharing_supported: bool,
+    gpu_name: Option<String>,
 }
 
 impl AngleInner {
-    fn ensure_current(&self) {
-        let wanted = (self.display, self.surface, self.context);
+    /// Binds `surface` to this context. Returns `Ok(true)` on success, `Ok(false)` on a transient non-device-lost
+    /// EGL error (caller must skip drawing rather than draw into the wrong surface), and `Err(DriverError::DeviceLost)`
+    /// when `EGL_CONTEXT_LOST` occurs.
+    fn bind(&self, surface: EglSurface) -> Result<bool, DriverError> {
+        let wanted = (self.display, surface, self.context);
         if CURRENT_EGL_BINDING.with(|cell| cell.get()) == wanted {
-            return;
+            return Ok(true);
         }
-        // SAFETY: Display, surface, and context are owned by `self` and stay valid until `Drop`.
-        unsafe {
-            if (self.lib.egl_make_current)(self.display, self.surface, self.surface, self.context) != EGL_FALSE {
-                CURRENT_EGL_BINDING.with(|cell| cell.set(wanted));
+        // SAFETY: Display and context are owned by `self`, and `surface` is a live window's or none.
+        let bound = unsafe { (self.lib.egl_make_current)(self.display, surface, surface, self.context) } != EGL_FALSE;
+        if bound {
+            CURRENT_EGL_BINDING.with(|cell| cell.set(wanted));
+            Ok(true)
+        } else {
+            self.check_for_lost_device("eglMakeCurrent")?;
+            Ok(false)
+        }
+    }
+
+    /// Reads the error of the call that just failed, and has the next frame bind its surface anew.
+    fn check_for_lost_device(&self, call: &str) -> Result<(), DriverError> {
+        // SAFETY: Only reads the last error.
+        let error = unsafe { (self.lib.egl_get_error)() };
+        tracing::error!("ANGLE {call} failed: 0x{error:x}");
+        CURRENT_EGL_BINDING
+            .with(|cell| cell.set((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())));
+        if error == EGL_CONTEXT_LOST {
+            // Evict the lost shared context immediately so subsequent windows/recovery create a fresh context.
+            SHARED_ANGLE.with(|slot| *slot.borrow_mut() = Weak::new());
+            ACTIVE_ANGLE.with(|slot| *slot.borrow_mut() = None);
+            Err(DriverError::DeviceLost)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Makes the context current for work that draws to no window. Which window's surface comes with it doesn't matter.
+    fn ensure_current(&self) {
+        let (display, _, context) = CURRENT_EGL_BINDING.with(|cell| cell.get());
+        if (display, context) != (self.display, self.context)
+            && let Some(surface) = self.surfaces.borrow().last().copied()
+        {
+            let _ = self.bind(surface);
+        }
+    }
+
+    fn add_surface(&self, window: &Window, transparent: bool) -> Result<EglSurface, Box<dyn std::error::Error>> {
+        // SAFETY: Display and config are owned by `self`, and `window` is alive.
+        let surface = unsafe { create_window_surface(self.lib, self.display, self.config, window, transparent) }?;
+        self.surfaces.borrow_mut().push(surface);
+        Ok(surface)
+    }
+
+    /// Destroys a closed window's surface, and switches the context to another live window's surface (or unbinds it
+    /// cleanly without assuming `EGL_KHR_surfaceless_context` when no surfaces remain).
+    fn remove_surface(&self, surface: EglSurface) {
+        self.surfaces.borrow_mut().retain(|&other| other != surface);
+        if CURRENT_EGL_BINDING.with(|cell| cell.get().1) == surface {
+            if let Some(other) = self.surfaces.borrow().last().copied() {
+                let _ = self.bind(other);
+            } else {
+                // SAFETY: Unbinding the context releases `surface` without requiring surfaceless context support.
+                unsafe {
+                    let _ = (self.lib.egl_make_current)(
+                        self.display,
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                    );
+                }
+                CURRENT_EGL_BINDING
+                    .with(|cell| cell.set((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())));
             }
         }
+        // SAFETY: The surface belonged to the window that closed. EGL keeps one that is still current until it no longer is.
+        let _ = unsafe { (self.lib.egl_destroy_surface)(self.display, surface) };
     }
 }
 
 impl Drop for AngleInner {
     fn drop(&mut self) {
-        // SAFETY: Context and surface belong to `self`; release Skia GPU resources before destroying EGL objects.
+        self.ensure_current();
+        // SAFETY: The context belongs to `self`; release Skia GPU resources before destroying it.
         unsafe {
-            let _ = (self.lib.egl_make_current)(self.display, self.surface, self.surface, self.context);
             ManuallyDrop::drop(self.gr_context.get_mut());
             let _ = (self.lib.egl_make_current)(
                 self.display,
@@ -461,14 +559,201 @@ impl Drop for AngleInner {
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
             );
-            CURRENT_EGL_BINDING.with(|cell| {
-                if cell.get().2 == self.context {
-                    cell.set((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut()));
-                }
-            });
-            let _ = (self.lib.egl_destroy_surface)(self.display, self.surface);
+            CURRENT_EGL_BINDING
+                .with(|cell| cell.set((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())));
             let _ = (self.lib.egl_destroy_context)(self.display, self.context);
             com_release(self.d3d11_device1);
+        }
+    }
+}
+
+/// # Safety
+///
+/// `display` and `config` must be `lib`'s, initialized and chosen for windows.
+unsafe fn create_window_surface(
+    lib: &AngleLibrary,
+    display: EglDisplay,
+    config: EglConfig,
+    window: &Window,
+    transparent: bool,
+) -> Result<EglSurface, Box<dyn std::error::Error>> {
+    let RawWindowHandle::Win32(win32) = window.window_handle()?.as_raw() else {
+        return Err("missing Win32 window handle".into());
+    };
+    let attributes: &[EglInt] = if transparent {
+        &[EGL_DIRECT_COMPOSITION_ANGLE, EGL_TRUE as EglInt, EGL_NONE]
+    } else {
+        &[EGL_NONE]
+    };
+    let hwnd = win32.hwnd.get() as EglNativeWindowType;
+    let surface = unsafe { (lib.egl_create_window_surface)(display, config, hwnd, attributes.as_ptr()) };
+    if surface.is_null() {
+        return Err(format!(
+            "ANGLE eglCreateWindowSurface(DirectComposition={transparent}) failed: 0x{:x}",
+            unsafe { (lib.egl_get_error)() }
+        )
+        .into());
+    }
+    Ok(surface)
+}
+
+impl AngleInner {
+    /// Makes the shared context along with the first window's surface.
+    fn new(
+        window: &Window,
+        gpu_resource_cache_limit: usize,
+        transparent: bool,
+    ) -> Result<(Rc<Self>, EglSurface), Box<dyn std::error::Error>> {
+        let lib = AngleLibrary::load()?;
+
+        // SAFETY: Calling loaded ANGLE EGL entry points with valid null-terminated attribute lists and HWND.
+        unsafe {
+            let display = lib.d3d11_display();
+            if display.is_null() {
+                return Err("eglGetPlatformDisplayEXT(D3D11) returned null".into());
+            }
+
+            if lib.initialize(display) == EGL_FALSE {
+                return Err(format!("eglInitialize failed: 0x{:x}", (lib.egl_get_error)()).into());
+            }
+            if (lib.egl_bind_api)(EGL_OPENGL_ES_API) == EGL_FALSE {
+                return Err(format!("eglBindAPI(GLES) failed: 0x{:x}", (lib.egl_get_error)()).into());
+            }
+
+            let choose_cfg = |renderable_bit: EglInt| -> Option<EglConfig> {
+                let attribs: [EglInt; 15] = [
+                    EGL_SURFACE_TYPE,
+                    EGL_WINDOW_BIT,
+                    EGL_RENDERABLE_TYPE,
+                    renderable_bit,
+                    EGL_RED_SIZE,
+                    8,
+                    EGL_GREEN_SIZE,
+                    8,
+                    EGL_BLUE_SIZE,
+                    8,
+                    EGL_ALPHA_SIZE,
+                    8,
+                    EGL_STENCIL_SIZE,
+                    8,
+                    EGL_NONE,
+                ];
+                let mut config: EglConfig = core::ptr::null_mut();
+                let mut count: EglInt = 0;
+                if (lib.egl_choose_config)(display, attribs.as_ptr(), &mut config, 1, &mut count) != EGL_FALSE
+                    && count > 0
+                    && !config.is_null()
+                {
+                    Some(config)
+                } else {
+                    None
+                }
+            };
+
+            let (config, gles_version) = match choose_cfg(EGL_OPENGL_ES3_BIT) {
+                Some(cfg) => (cfg, 3),
+                None => (
+                    choose_cfg(EGL_OPENGL_ES2_BIT).ok_or("ANGLE eglChooseConfig returned no matching RGBA8 config")?,
+                    2,
+                ),
+            };
+
+            let surface = create_window_surface(lib, display, config, window, transparent)?;
+
+            let ctx_attrs: [EglInt; 3] = [EGL_CONTEXT_CLIENT_VERSION, gles_version, EGL_NONE];
+            let context = (lib.egl_create_context)(display, config, core::ptr::null_mut(), ctx_attrs.as_ptr());
+            if context.is_null() {
+                let err = (lib.egl_get_error)();
+                let _ = (lib.egl_destroy_surface)(display, surface);
+                return Err(format!("ANGLE eglCreateContext failed: 0x{err:x}").into());
+            }
+
+            if (lib.egl_make_current)(display, surface, surface, context) == EGL_FALSE {
+                let err = (lib.egl_get_error)();
+                let _ = (lib.egl_destroy_surface)(display, surface);
+                let _ = (lib.egl_destroy_context)(display, context);
+                return Err(format!("ANGLE eglMakeCurrent failed: 0x{err:x}").into());
+            }
+            CURRENT_EGL_BINDING.with(|cell| cell.set((display, surface, context)));
+
+            // Query ANGLE's underlying ID3D11Device1 so cross-process D3D12 shared textures can be
+            // imported directly into VRAM with zero CPU copies.
+            let d3d11_device1 = if lib.has_d3d11_import_entry_points() {
+                let mut egl_device: EglAttrib = 0;
+                let mut raw_d3d11: EglAttrib = 0;
+                let ok_dev = lib
+                    .egl_query_display_attrib_ext
+                    .is_some_and(|f| f(display, EGL_DEVICE_EXT, &mut egl_device) != EGL_FALSE)
+                    && egl_device != 0;
+                let ok_d3d = ok_dev
+                    && lib.egl_query_device_attrib_ext.is_some_and(|f| {
+                        f(egl_device as EglDevice, EGL_D3D11_DEVICE_ANGLE, &mut raw_d3d11) != EGL_FALSE
+                    })
+                    && raw_d3d11 != 0;
+                if ok_d3d {
+                    com_query_interface(raw_d3d11 as *mut c_void, &IID_ID3D11_DEVICE1).unwrap_or(core::ptr::null_mut())
+                } else {
+                    core::ptr::null_mut()
+                }
+            } else {
+                core::ptr::null_mut()
+            };
+            let d3d_sharing_supported = !d3d11_device1.is_null();
+
+            let gpu_name = lib.gl_get_string.and_then(|get_str| {
+                let ptr = get_str(GL_RENDERER);
+                (!ptr.is_null()).then(|| CStr::from_ptr(ptr).to_string_lossy().into_owned())
+            });
+
+            let cleanup_partial = || {
+                let _ = (lib.egl_make_current)(
+                    display,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                );
+                CURRENT_EGL_BINDING
+                    .with(|cell| cell.set((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())));
+                let _ = (lib.egl_destroy_surface)(display, surface);
+                let _ = (lib.egl_destroy_context)(display, context);
+                com_release(d3d11_device1);
+            };
+
+            let Some(interface) = Interface::new_load_with(|name| lib.resolve_gl(name)) else {
+                cleanup_partial();
+                return Err("could not build Skia GLES interface for ANGLE".into());
+            };
+            let describe = |name| {
+                let text = lib
+                    .gl_get_string
+                    .map_or(core::ptr::null(), |get_string| get_string(name));
+                (!text.is_null()).then(|| CStr::from_ptr(text).to_bytes())
+            };
+            let device = [GL_VENDOR, GL_RENDERER, GL_VERSION].map(|name| describe(name).unwrap_or_default());
+            let options = skia_shaders::context_options(&device);
+            let Some(mut gr_context) = direct_contexts::make_gl(interface, &options) else {
+                cleanup_partial();
+                return Err("could not build Skia Ganesh GLES DirectContext for ANGLE".into());
+            };
+            gr_context.set_resource_cache_limit(gpu_resource_cache_limit);
+
+            tracing::info!(
+                d3d_sharing_supported,
+                "Initialized shared ANGLE D3D11 DirectComposition Skia context"
+            );
+
+            let inner = Rc::new(Self {
+                lib,
+                display,
+                config,
+                context,
+                surfaces: RefCell::new(vec![surface]),
+                gr_context: RefCell::new(ManuallyDrop::new(gr_context)),
+                d3d11_device1,
+                d3d_sharing_supported,
+                gpu_name,
+            });
+            Ok((inner, surface))
         }
     }
 }
@@ -636,7 +921,7 @@ pub fn import_d3d_shared_texture(
 
     let sk_image = {
         let mut gr_context = inner.gr_context.borrow_mut();
-        gr_context.reset(None);
+        gr_context.reset(Some(gpu::gl::BackendState::TEXTURE_BINDING.bits()));
         gpu::images::borrow_texture_from(
             &mut **gr_context,
             &backend_tex,
@@ -667,15 +952,46 @@ pub fn import_d3d_shared_texture(
 
 /// Hardware-accelerated Windows graphics driver backed by ANGLE Direct3D 11 + DirectComposition.
 pub struct AngleDriver {
+    /// Goes before the context it belongs to.
+    skia_surface: ManuallyDrop<SkiaSurface>,
     inner: Rc<AngleInner>,
-    fb_info: FramebufferInfo,
-    skia_surface: SkiaSurface,
-    gpu_name: Option<String>,
+    surface: EglSurface,
     vsync_enabled: bool,
     last_present: Option<Instant>,
     /// Holds release tokens for D3D12 shared textures sampled in the most recently submitted frame
     /// until the next frame has been submitted and swapped.
     previous_frame_resources: Vec<Rc<dyn Any>>,
+}
+
+impl Drop for AngleDriver {
+    fn drop(&mut self) {
+        self.inner.ensure_current();
+        // SAFETY: Nothing uses the Skia surface after this.
+        unsafe { ManuallyDrop::drop(&mut self.skia_surface) };
+        self.previous_frame_resources.clear();
+        // If this is the final window sharing `AngleInner`, release Skia GPU resources while `self.surface` is still
+        // bound so `AngleInner::drop` never needs `EGL_KHR_surfaceless_context`.
+        if Rc::strong_count(&self.inner) == 1 {
+            self.inner.gr_context.borrow_mut().release_resources_and_abandon();
+        }
+        self.inner.remove_surface(self.surface);
+    }
+}
+
+fn wrap_window_framebuffer(gr_context: &mut DirectContext, size: PhysicalSize<u32>) -> Option<SkiaSurface> {
+    let fb_info = FramebufferInfo {
+        fboid: 0,
+        format: Format::RGBA8.into(),
+        ..Default::default()
+    };
+    let size = (size.width.max(1) as i32, size.height.max(1) as i32);
+    let render_target = backend_render_targets::make_gl(size, 0, 8, fb_info);
+    wrap_render_target(
+        gr_context,
+        &render_target,
+        SurfaceOrigin::BottomLeft,
+        ColorType::RGBA8888,
+    )
 }
 
 impl AngleDriver {
@@ -686,7 +1002,7 @@ impl AngleDriver {
     }
 
     pub fn gpu_name(&self) -> Option<&str> {
-        self.gpu_name.as_deref()
+        self.inner.gpu_name.as_deref()
     }
 
     pub fn new(
@@ -722,181 +1038,47 @@ impl AngleDriver {
         gpu_resource_cache_limit: usize,
         transparent: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let lib = AngleLibrary::load()?;
-        let RawWindowHandle::Win32(win32) = window.window_handle()?.as_raw() else {
-            return Err("missing Win32 window handle".into());
+        let shared = SHARED_ANGLE.with(|slot| slot.borrow().upgrade());
+        let (inner, surface) = match shared {
+            Some(inner) => {
+                let surface = inner.add_surface(window, transparent)?;
+                (inner, surface)
+            }
+            None => {
+                let (inner, surface) = AngleInner::new(window, gpu_resource_cache_limit, transparent)?;
+                SHARED_ANGLE.with(|slot| *slot.borrow_mut() = Rc::downgrade(&inner));
+                (inner, surface)
+            }
         };
-        let hwnd = win32.hwnd.get() as EglNativeWindowType;
 
-        // SAFETY: Calling loaded ANGLE EGL entry points with valid null-terminated attribute lists and HWND.
-        unsafe {
-            let display = lib.d3d11_display();
-            if display.is_null() {
-                return Err("eglGetPlatformDisplayEXT(D3D11) returned null".into());
-            }
+        let bound = matches!(inner.bind(surface), Ok(true));
+        // SAFETY: The window's surface is current, which is the one the interval is for.
+        let vsync_enabled = bound && unsafe { (inner.lib.egl_swap_interval)(inner.display, 1) } != EGL_FALSE;
+        let skia_surface =
+            bound.then(|| wrap_window_framebuffer(&mut inner.gr_context.borrow_mut(), window.inner_size()));
+        let Some(skia_surface) = skia_surface.flatten() else {
+            inner.remove_surface(surface);
+            return Err("could not wrap ANGLE framebuffer as Skia surface".into());
+        };
 
-            let mut major = 0;
-            let mut minor = 0;
-            if (lib.egl_initialize)(display, &mut major, &mut minor) == EGL_FALSE {
-                return Err(format!("eglInitialize failed: 0x{:x}", (lib.egl_get_error)()).into());
-            }
-            if (lib.egl_bind_api)(EGL_OPENGL_ES_API) == EGL_FALSE {
-                return Err(format!("eglBindAPI(GLES) failed: 0x{:x}", (lib.egl_get_error)()).into());
-            }
+        ACTIVE_ANGLE_INITIALIZED.store(true, Ordering::Release);
+        ACTIVE_ANGLE_D3D_SHARING.store(inner.d3d_sharing_supported, Ordering::Release);
+        ACTIVE_ANGLE.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&inner)));
 
-            let choose_cfg = |renderable_bit: EglInt| -> Option<EglConfig> {
-                let attribs: [EglInt; 15] = [
-                    EGL_SURFACE_TYPE,
-                    EGL_WINDOW_BIT,
-                    EGL_RENDERABLE_TYPE,
-                    renderable_bit,
-                    EGL_RED_SIZE,
-                    8,
-                    EGL_GREEN_SIZE,
-                    8,
-                    EGL_BLUE_SIZE,
-                    8,
-                    EGL_ALPHA_SIZE,
-                    if transparent { 8 } else { 0 },
-                    EGL_STENCIL_SIZE,
-                    8,
-                    EGL_NONE,
-                ];
-                let mut config: EglConfig = core::ptr::null_mut();
-                let mut count: EglInt = 0;
-                if (lib.egl_choose_config)(display, attribs.as_ptr(), &mut config, 1, &mut count) != EGL_FALSE
-                    && count > 0
-                    && !config.is_null()
-                {
-                    Some(config)
-                } else {
-                    None
-                }
-            };
-
-            let (config, gles_version) = match choose_cfg(EGL_OPENGL_ES3_BIT) {
-                Some(cfg) => (cfg, 3),
-                None => (
-                    choose_cfg(EGL_OPENGL_ES2_BIT).ok_or("ANGLE eglChooseConfig returned no matching RGBA8 config")?,
-                    2,
-                ),
-            };
-
-            let surface_attrs_dcomp: [EglInt; 3] = [EGL_DIRECT_COMPOSITION_ANGLE, EGL_TRUE as EglInt, EGL_NONE];
-            let surface_attrs_plain: [EglInt; 1] = [EGL_NONE];
-            let surface_attrs = if transparent {
-                surface_attrs_dcomp.as_ptr()
-            } else {
-                surface_attrs_plain.as_ptr()
-            };
-            let surface = (lib.egl_create_window_surface)(display, config, hwnd, surface_attrs);
-            if surface.is_null() {
-                return Err(format!(
-                    "ANGLE eglCreateWindowSurface(DirectComposition={transparent}) failed: 0x{:x}",
-                    (lib.egl_get_error)()
-                )
-                .into());
-            }
-
-            let ctx_attrs: [EglInt; 3] = [EGL_CONTEXT_CLIENT_VERSION, gles_version, EGL_NONE];
-            let context = (lib.egl_create_context)(display, config, core::ptr::null_mut(), ctx_attrs.as_ptr());
-            if context.is_null() {
-                let err = (lib.egl_get_error)();
-                let _ = (lib.egl_destroy_surface)(display, surface);
-                return Err(format!("ANGLE eglCreateContext failed: 0x{err:x}").into());
-            }
-
-            if (lib.egl_make_current)(display, surface, surface, context) == EGL_FALSE {
-                let err = (lib.egl_get_error)();
-                let _ = (lib.egl_destroy_surface)(display, surface);
-                let _ = (lib.egl_destroy_context)(display, context);
-                return Err(format!("ANGLE eglMakeCurrent failed: 0x{err:x}").into());
-            }
-            CURRENT_EGL_BINDING.with(|cell| cell.set((display, surface, context)));
-            let vsync_enabled = (lib.egl_swap_interval)(display, 1) != EGL_FALSE;
-
-            // Query ANGLE's underlying ID3D11Device1 so cross-process D3D12 shared textures can be
-            // imported directly into VRAM with zero CPU copies.
-            let d3d11_device1 = if lib.has_d3d11_import_entry_points() {
-                let mut egl_device: EglAttrib = 0;
-                let mut raw_d3d11: EglAttrib = 0;
-                let ok_dev = lib
-                    .egl_query_display_attrib_ext
-                    .is_some_and(|f| f(display, EGL_DEVICE_EXT, &mut egl_device) != EGL_FALSE)
-                    && egl_device != 0;
-                let ok_d3d = ok_dev
-                    && lib.egl_query_device_attrib_ext.is_some_and(|f| {
-                        f(egl_device as EglDevice, EGL_D3D11_DEVICE_ANGLE, &mut raw_d3d11) != EGL_FALSE
-                    })
-                    && raw_d3d11 != 0;
-                if ok_d3d {
-                    com_query_interface(raw_d3d11 as *mut c_void, &IID_ID3D11_DEVICE1).unwrap_or(core::ptr::null_mut())
-                } else {
-                    core::ptr::null_mut()
-                }
-            } else {
-                core::ptr::null_mut()
-            };
-            let d3d_sharing_supported = !d3d11_device1.is_null();
-
-            let gpu_name = lib.gl_get_string.and_then(|get_str| {
-                let ptr = get_str(GL_RENDERER);
-                (!ptr.is_null()).then(|| CStr::from_ptr(ptr).to_string_lossy().into_owned())
-            });
-
-            let interface = Interface::new_load_with(|name| lib.resolve_gl(name))
-                .ok_or("could not build Skia GLES interface for ANGLE")?;
-            let mut gr_context = direct_contexts::make_gl(interface, None)
-                .ok_or("could not build Skia Ganesh GLES DirectContext for ANGLE")?;
-            gr_context.set_resource_cache_limit(gpu_resource_cache_limit);
-
-            let size = window.inner_size();
-            let fb_info = FramebufferInfo {
-                fboid: 0,
-                format: Format::RGBA8.into(),
-                ..Default::default()
-            };
-            let render_target =
-                backend_render_targets::make_gl((size.width.max(1) as i32, size.height.max(1) as i32), 0, 8, fb_info);
-            let skia_surface = wrap_render_target(
-                &mut gr_context,
-                &render_target,
-                SurfaceOrigin::BottomLeft,
-                ColorType::RGBA8888,
-            )
-            .ok_or("could not wrap ANGLE framebuffer as Skia surface")?;
-
-            let inner = Rc::new(AngleInner {
-                lib,
-                display,
-                surface,
-                context,
-                gr_context: RefCell::new(ManuallyDrop::new(gr_context)),
-                d3d11_device1,
-                d3d_sharing_supported,
-            });
-            ACTIVE_ANGLE_INITIALIZED.store(true, Ordering::Release);
-            ACTIVE_ANGLE_D3D_SHARING.store(d3d_sharing_supported, Ordering::Release);
-            ACTIVE_ANGLE.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&inner)));
-            tracing::info!(
-                d3d_sharing_supported,
-                "Initialized ANGLE D3D11 DirectComposition Skia context"
-            );
-
-            Ok(AngleDriver {
-                inner,
-                fb_info,
-                skia_surface,
-                gpu_name,
-                vsync_enabled,
-                last_present: None,
-                previous_frame_resources: Vec::new(),
-            })
-        }
+        Ok(Self {
+            skia_surface: ManuallyDrop::new(skia_surface),
+            inner,
+            surface,
+            vsync_enabled,
+            last_present: None,
+            previous_frame_resources: Vec::new(),
+        })
     }
 
-    pub fn present(&mut self, window: &Window, render: impl FnOnce(&mut SkiaSurface)) {
-        self.inner.ensure_current();
+    pub fn present(&mut self, window: &Window, render: impl FnOnce(&mut SkiaSurface)) -> Result<(), DriverError> {
+        if !self.inner.bind(self.surface)? {
+            return Ok(());
+        }
         ACTIVE_ANGLE_PRESENT_RESOURCES.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
         render(&mut self.skia_surface);
         let drawn_resources = ACTIVE_ANGLE_PRESENT_RESOURCES
@@ -906,10 +1088,9 @@ impl AngleDriver {
         window.pre_present_notify();
         self.inner.gr_context.borrow_mut().flush_and_submit();
         // SAFETY: Present DirectComposition swapchain buffer.
-        unsafe {
-            if (self.inner.lib.egl_swap_buffers)(self.inner.display, self.inner.surface) == EGL_FALSE {
-                tracing::error!("ANGLE eglSwapBuffers failed: 0x{:x}", (self.inner.lib.egl_get_error)());
-            }
+        let swapped = unsafe { (self.inner.lib.egl_swap_buffers)(self.inner.display, self.surface) } != EGL_FALSE;
+        if !swapped {
+            self.inner.check_for_lost_device("eglSwapBuffers")?;
         }
         // Release backing store tokens from the previous frame only after the replacement frame has
         // been submitted and swapped, ensuring D3D11 finishes sampling before D3D12 reuses a store.
@@ -920,6 +1101,7 @@ impl AngleDriver {
         if !self.vsync_enabled {
             crate::drivers::wait_for_display(window, &mut self.last_present);
         }
+        Ok(())
     }
 
     pub fn perform_deferred_cleanup(&mut self, not_used: Duration) {
@@ -940,21 +1122,226 @@ impl AngleDriver {
         self.inner.gr_context.borrow_mut().purge_unlocked_resources(opts);
     }
 
-    pub fn resize(&mut self, size: PhysicalSize<u32>) {
-        self.inner.ensure_current();
-        let render_target = backend_render_targets::make_gl(
-            (size.width.max(1) as i32, size.height.max(1) as i32),
-            0,
-            8,
-            self.fb_info,
-        );
-        let mut gr_context = self.inner.gr_context.borrow_mut();
-        self.skia_surface = wrap_render_target(
-            &mut gr_context,
-            &render_target,
-            SurfaceOrigin::BottomLeft,
-            ColorType::RGBA8888,
+    pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        if !self.inner.bind(self.surface)? {
+            return Ok(());
+        }
+        *self.skia_surface =
+            wrap_window_framebuffer(&mut self.inner.gr_context.borrow_mut(), size).ok_or(DriverError::DeviceLost)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use freya_engine::prelude::{Color, Data, Paint, RuntimeEffect};
+    use winit::{
+        application::ApplicationHandler,
+        event::WindowEvent,
+        event_loop::{ActiveEventLoop, EventLoop},
+        platform::windows::EventLoopBuilderExtWindows,
+        window::WindowId,
+    };
+
+    use super::*;
+
+    const CACHE_LIMIT: usize = 16 * 1024 * 1024;
+
+    fn open(event_loop: &ActiveEventLoop) -> (AngleDriver, Window) {
+        let attributes = Window::default_attributes()
+            .with_visible(false)
+            .with_inner_size(PhysicalSize::new(200, 120));
+        let window = event_loop.create_window(attributes).expect("a window");
+        // NB: An opaque window draws the same way, and Wine has no DirectComposition.
+        let driver = AngleDriver::from_window(&window, CACHE_LIMIT, false).expect("an ANGLE driver");
+        (driver, window)
+    }
+
+    /// What the window holds in its middle after it drew `draw` over black, as RGBA.
+    fn drawn(driver: &mut AngleDriver, window: &Window, draw: impl FnOnce(&mut SkiaSurface)) -> [u8; 4] {
+        let mut pixel = [0; 4];
+        let presented = driver.present(window, |surface| {
+            surface.canvas().clear(Color::BLACK);
+            draw(surface);
+            let info = ImageInfo::new(ISize::new(1, 1), ColorType::RGBA8888, AlphaType::Premul, None);
+            assert!(
+                surface.read_pixels(&info, &mut pixel, 4, IPoint::new(50, 50)),
+                "no pixels to read"
+            );
+        });
+        assert!(presented.is_ok(), "the window could not be drawn");
+        pixel
+    }
+
+    /// A picture that lives where a page's shared textures are imported.
+    fn imported_picture(color: Color) -> SkImage {
+        let inner = ACTIVE_ANGLE
+            .with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade))
+            .expect("a context to import into");
+        inner.ensure_current();
+        let info = ImageInfo::new(ISize::new(100, 100), ColorType::RGBA8888, AlphaType::Premul, None);
+        let mut gr_context = inner.gr_context.borrow_mut();
+        let mut surface = render_target(
+            &mut **gr_context,
+            Budgeted::No,
+            &info,
+            None,
+            SurfaceOrigin::TopLeft,
+            None,
+            false,
+            None,
         )
-        .expect("Could not resize ANGLE skia surface");
+        .expect("a GPU surface");
+        surface.canvas().clear(color);
+        let picture = surface.image_snapshot();
+        gr_context.flush_and_submit();
+        picture
+    }
+
+    /// Green, by way of enough work that no compiler sees it at once.
+    const EFFECT: &str = "half4 main(float2 at) {
+        float sum = 0;
+        for (int i = 0; i < 24; i++) {
+            float2 turned = float2(cos(float(i)), sin(float(i))) * length(at - float2(50, 50));
+            sum += smoothstep(0, 1, abs(sin(turned.x * 0.3)) * exp(-turned.y * turned.y * 0.01)) + pow(abs(turned.x), 0.4);
+        }
+        return half4(0, sum < -1 ? 0 : 1, 0, 1);
+    }";
+
+    struct Checks(Vec<&'static str>);
+
+    impl ApplicationHandler for Checks {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            let failed = &mut self.0;
+            let mut check = |name, seen: [u8; 4], wanted: [u8; 4]| {
+                println!("{name}: {seen:?}, wanted {wanted:?}");
+                if seen != wanted {
+                    failed.push(name);
+                }
+            };
+            let clear = |color| {
+                move |surface: &mut SkiaSurface| {
+                    surface.canvas().clear(color);
+                }
+            };
+            let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+
+            let (mut browser, browser_window) = open(event_loop);
+            check("alone", drawn(&mut browser, &browser_window, clear(Color::RED)), red);
+
+            // As glass is drawn: by a shader of our own. The second time it is there already.
+            let effect = RuntimeEffect::make_for_shader(EFFECT, None).expect("an effect");
+            for time in ["first", "second"] {
+                let effect = &effect;
+                let begin = Instant::now();
+                let seen = drawn(&mut browser, &browser_window, |surface| {
+                    let mut paint = Paint::default();
+                    paint.set_shader(effect.make_shader(Data::new_empty(), &[], None));
+                    surface.canvas().draw_paint(&paint);
+                });
+                println!("drawn with a shader for the {time} time in {:?}", begin.elapsed());
+                check("a shader of our own", seen, green);
+            }
+
+            let (mut settings, settings_window) = open(event_loop);
+            check(
+                "second window",
+                drawn(&mut settings, &settings_window, clear(Color::BLUE)),
+                blue,
+            );
+
+            let page = imported_picture(Color::GREEN);
+            let draw_page = |surface: &mut SkiaSurface| {
+                surface.canvas().draw_image(&page, (0.0, 0.0), None);
+            };
+            check(
+                "page imported with a second window open",
+                drawn(&mut browser, &browser_window, draw_page),
+                green,
+            );
+            check(
+                "the same page in the second window",
+                drawn(&mut settings, &settings_window, draw_page),
+                green,
+            );
+
+            assert!(settings.resize(PhysicalSize::new(160, 90)).is_ok());
+            check(
+                "first window",
+                drawn(&mut browser, &browser_window, clear(Color::RED)),
+                red,
+            );
+            drop((settings, settings_window));
+            check(
+                "after the second window closed",
+                drawn(&mut browser, &browser_window, clear(Color::BLUE)),
+                blue,
+            );
+            check(
+                "page after the second window closed",
+                drawn(&mut browser, &browser_window, draw_page),
+                green,
+            );
+
+            // The window that opened first can also be the first to go.
+            let (mut other, other_window) = open(event_loop);
+            check("third window", drawn(&mut other, &other_window, clear(Color::RED)), red);
+            drop((browser, browser_window));
+            check(
+                "after the first window closed",
+                drawn(&mut other, &other_window, clear(Color::BLUE)),
+                blue,
+            );
+            check(
+                "page after the first window closed",
+                drawn(&mut other, &other_window, draw_page),
+                green,
+            );
+            drop(page);
+            drop((other, other_window));
+
+            // Nothing is left of the context, and the next window makes a new one.
+            let (mut last, last_window) = open(event_loop);
+            check(
+                "after every window closed",
+                drawn(&mut last, &last_window, clear(Color::GREEN)),
+                green,
+            );
+            event_loop.exit();
+        }
+
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+
+    #[test]
+    #[ignore = "needs a screen, and ANGLE's libraries next to the test"]
+    fn windows_draw_the_same_pages_and_outlive_each_other() {
+        // Kept from one run of this test to the next when a folder is given.
+        let kept = std::env::var_os("SHADER_CACHE").map(std::path::PathBuf::from);
+        let shaders = kept
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("angle-test-shaders-{}", std::process::id())));
+        shader_cache::keep_shaders_in(shaders.clone(), "test");
+        let mut checks = Checks(Vec::new());
+        let event_loop = EventLoop::builder()
+            .with_any_thread(true)
+            .build()
+            .expect("an event loop");
+        event_loop.run_app(&mut checks).expect("the event loop to run");
+        assert!(checks.0.is_empty(), "wrong: {:?}", checks.0);
+
+        let count = || std::fs::read_dir(&shaders).map_or(0, |files| files.count());
+        let end = Instant::now() + Duration::from_secs(10);
+        while count() == 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        println!("{} shaders are kept", count());
+        assert!(count() > 0, "no compiled shader was kept");
+        if kept.is_none() {
+            let _ = std::fs::remove_dir_all(shaders);
+        }
     }
 }

@@ -215,6 +215,10 @@ mod angle;
 mod gl;
 #[cfg(all(target_os = "macos", feature = "gpu"))]
 mod metal;
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+mod shader_cache;
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+mod skia_shaders;
 mod software;
 mod surface;
 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
@@ -281,13 +285,21 @@ pub(crate) fn prewarm_angle() {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn prewarm_vulkan() {
+pub(crate) fn prewarm_vulkan_loader() {
     #[cfg(feature = "gpu")]
-    vulkan::prewarm_entry();
+    vulkan::prewarm_loader();
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn prewarm_vulkan_driver() {
+    #[cfg(feature = "gpu")]
+    vulkan::prewarm_driver();
 }
 
 #[cfg(all(target_os = "windows", feature = "gpu"))]
 pub use angle::{ImportedD3DTexture, import_d3d_shared_texture, supports_d3d_shared_texture_presentation};
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+pub use shader_cache::keep_shaders_in;
 
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use vulkan::{
@@ -332,7 +344,7 @@ pub fn supports_dmabuf_presentation() -> bool {
 
 /// Unrecoverable graphics error requiring a driver rebuild.
 #[derive(Debug)]
-// Used by the Vulkan driver.
+// Used by the Vulkan and ANGLE drivers.
 #[cfg_attr(
     not(all(any(target_os = "linux", target_os = "windows"), feature = "gpu")),
     allow(dead_code)
@@ -511,13 +523,33 @@ impl GraphicsDriver {
     }
 
     /// Rebuild the driver on the existing window, skipping Vulkan.
+    ///
+    /// On Windows, transparent ANGLE windows are created with `WS_EX_NOREDIRECTIONBITMAP`, which neither WGL nor GDI
+    /// can present to, so when recovering from an ANGLE device loss we first attempt to rebuild a fresh ANGLE context
+    /// on the same window before falling back.
     #[cfg_attr(any(target_os = "macos", not(feature = "gpu")), allow(unused_variables))]
     pub fn recover_reusing_window(
         event_loop: &ActiveEventLoop,
         window: &Window,
         gpu_resource_cache_limit: usize,
         transparent: bool,
+        was_angle: bool,
     ) -> Self {
+        #[cfg(all(target_os = "windows", feature = "gpu"))]
+        if was_angle {
+            match angle::AngleDriver::from_window(window, gpu_resource_cache_limit, transparent) {
+                Ok(driver) => {
+                    tracing::info!("Recovered onto a fresh ANGLE-D3D11 context");
+                    return Self::Angle(driver);
+                }
+                Err(error) => {
+                    tracing::warn!("ANGLE recovery failed, falling back: {error}");
+                }
+            }
+        }
+        #[cfg(not(all(target_os = "windows", feature = "gpu")))]
+        let _ = was_angle;
+
         #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
         vulkan::set_active_driver_non_vulkan();
         #[cfg(all(target_os = "windows", feature = "gpu"))]
@@ -546,10 +578,7 @@ impl GraphicsDriver {
     ) -> Result<(), DriverError> {
         match self {
             #[cfg(all(target_os = "windows", feature = "gpu"))]
-            Self::Angle(angle) => {
-                angle.present(window, render);
-                Ok(())
-            }
+            Self::Angle(angle) => angle.present(window, render),
             #[cfg(all(
                 any(target_os = "linux", target_os = "windows", target_os = "android"),
                 feature = "gpu"
@@ -686,10 +715,7 @@ impl GraphicsDriver {
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
         match self {
             #[cfg(all(target_os = "windows", feature = "gpu"))]
-            Self::Angle(angle) => {
-                angle.resize(size);
-                Ok(())
-            }
+            Self::Angle(angle) => angle.resize(size),
             #[cfg(all(
                 any(target_os = "linux", target_os = "windows", target_os = "android"),
                 feature = "gpu"

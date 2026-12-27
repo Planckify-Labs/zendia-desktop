@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf8><title>frames</title><body><h1>Frames</h1><script src=report.js></script><script>
+addEventListener('load',async()=>{
+ const add=src=>new Promise(r=>{const f=document.createElement('iframe');f.src=src;f.onload=()=>r(f);document.body.append(f)});
+ await step('same origin frame',async()=>{const f=await add('frame.html');return f.contentWindow.parent===window&&f.contentWindow.top===window&&f.contentWindow.self===f.contentWindow&&f.contentDocument.body.textContent.includes('frame')&&window[0]===f.contentWindow&&frames.length===1});
+ await step('other origin frame',async()=>{const f=await add('http://localhost:'+location.port+'/frame.html');const w=f.contentWindow;let blocked=false;try{w.document}catch(e){blocked=e.name==='SecurityError'}return blocked&&w.self!==undefined&&w.window!==undefined&&w.parent===window&&w.top===window&&w.closed===false&&w.length===0});
+ await step('message to other origin',()=>new Promise(r=>{onmessage=e=>{if(e.data.from)r(e.data.got===7&&e.origin==='http://localhost:'+location.port)};window[1].postMessage(7,'*')}));
+ await step('srcdoc',async()=>{const f=document.createElement('iframe');f.srcdoc='<p id=p>hi<script>parent.x=self===window<\/script>';const p=new Promise(r=>f.onload=r);document.body.append(f);await p;return window.x===true});
+ await step('remove frames',()=>{document.querySelectorAll('iframe').forEach(f=>f.remove());return frames.length===0});
+ await done('frames');
+});
+</script>

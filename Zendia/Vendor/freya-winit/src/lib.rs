@@ -34,6 +34,8 @@ mod tray_icon;
 pub(crate) mod wayland_dnd;
 mod window;
 pub mod windows_dnd;
+#[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "gpu"))]
+pub use drivers::keep_shaders_in;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 pub use drivers::{DmaBufImportParams, ImportedDmaBuf, import_dmabuf};
 #[cfg(all(target_os = "windows", feature = "gpu"))]
@@ -64,25 +66,71 @@ pub mod tray {
     pub use crate::tray_icon::*;
 }
 
-/// Wrapper transferring a freshly constructed `SkFontMgr` from the startup prewarm thread onto
-/// the UI thread before any font lookups occur. Skia's `SkFontMgr` uses atomic `SkRefCnt` and
-/// is never shared concurrently here (single producer -> single consumer transfer).
-struct SendFontMgr(freya_engine::prelude::FontMgr);
+/// Takes the fonts of the system from the warm-up thread to the UI thread, before anything there looks a font up.
+/// Skia counts their owners atomically, and only one thread at a time ever has them.
+struct SendFontCollection(freya_engine::prelude::FontCollection);
 // SAFETY: Created exclusively on the prewarm thread and moved once to the UI thread before use.
-unsafe impl Send for SendFontMgr {}
+unsafe impl Send for SendFontCollection {}
 
-static PREWARMED_FONT_MGR: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::JoinHandle<SendFontMgr>>>> =
+static PREWARMED_FONTS: std::sync::OnceLock<std::sync::Mutex<Option<std::thread::JoinHandle<SendFontCollection>>>> =
     std::sync::OnceLock::new();
 
-fn take_prewarmed_font_mgr() -> freya_engine::prelude::FontMgr {
-    if let Some(slot) = PREWARMED_FONT_MGR.get()
-        && let Ok(mut guard) = slot.lock()
-        && let Some(handle) = guard.take()
-        && let Ok(SendFontMgr(mgr)) = handle.join()
+/// Puts the fonts of the warm-up thread in place, if there is one that still has them, and waits until it's done.
+///
+/// `embedded` are the fonts the app brings along. They go before the system's.
+pub(crate) fn take_prewarmed_fonts(
+    fonts: &mut freya_engine::prelude::FontCollection,
+    embedded: &freya_engine::prelude::FontMgr,
+) {
+    let Some(handle) = PREWARMED_FONTS
+        .get()
+        .and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take())
+    else {
+        return;
+    };
+    *fonts = match handle.join() {
+        Ok(SendFontCollection(fonts)) => fonts,
+        Err(_) => system_fonts(),
+    };
+    add_embedded_fonts(fonts, embedded);
+    // The thread doesn't know of an embedded font that has the name of one it looked up.
+    if freya_core::style::default_fonts::default_fonts()
+        .iter()
+        .any(|family| embedded.match_family(family).count() > 0)
     {
-        return mgr;
+        fonts.clear_caches();
     }
-    freya_engine::prelude::FontMgr::default()
+}
+
+fn add_embedded_fonts(fonts: &mut freya_engine::prelude::FontCollection, embedded: &freya_engine::prelude::FontMgr) {
+    fonts.set_dynamic_font_manager(embedded.clone());
+    fonts.paragraph_cache_mut().turn_on(true);
+}
+
+/// A collection with the fonts of the system.
+fn system_fonts() -> freya_engine::prelude::FontCollection {
+    let mut fonts = freya_engine::prelude::FontCollection::new();
+    fonts.set_default_font_manager(freya_engine::prelude::FontMgr::default(), None);
+    fonts
+}
+
+/// Looks up the default fonts in the weights the first frame is drawn with. The collection keeps the answers. Each
+/// lookup goes through all the files of a font family, which are often more than a hundred.
+fn look_up_default_fonts(fonts: &freya_engine::prelude::FontCollection) {
+    use freya_engine::prelude::{FontStyle, ParagraphBuilder, ParagraphStyle, Slant, TextStyle, Weight, Width};
+
+    let families = freya_core::style::default_fonts::default_fonts();
+    for weight in [Weight::NORMAL, Weight::MEDIUM, Weight::SEMI_BOLD] {
+        let mut style = TextStyle::new();
+        style.set_font_families(&families);
+        style.set_font_style(FontStyle::new(weight, Width::NORMAL, Slant::Upright));
+        let mut paragraph_style = ParagraphStyle::new();
+        paragraph_style.set_text_style(&style);
+        let mut builder = ParagraphBuilder::new(&paragraph_style, fonts);
+        builder.push_style(&style);
+        builder.add_text("Aa");
+        builder.build().layout(f32::MAX);
+    }
 }
 
 /// Pre-warms expensive platform GPU/font singletons on background threads so they overlap
@@ -90,14 +138,14 @@ fn take_prewarmed_font_mgr() -> freya_engine::prelude::FontMgr {
 pub fn prewarm_startup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        // Construct and retain the default system `FontMgr` (`SkFontMgr_FontConfig` on Linux,
-        // DirectWrite on Windows) off the critical path, then transfer it into `launch_inner()`
-        // so Fontconfig/DirectWrite scanning overlaps completely with Hub startup with zero throwaway work.
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("freya-font-prewarm".into())
-            .spawn(|| SendFontMgr(freya_engine::prelude::FontMgr::default()))
-        {
-            let _ = PREWARMED_FONT_MGR.set(std::sync::Mutex::new(Some(handle)));
+        // Fontconfig (or DirectWrite on Windows) reads the fonts of the system and finds the default ones while the Hub
+        // starts. `launch_inner()` goes on with the result.
+        if let Ok(handle) = std::thread::Builder::new().name("freya-font-prewarm".into()).spawn(|| {
+            let fonts = system_fonts();
+            look_up_default_fonts(&fonts);
+            SendFontCollection(fonts)
+        }) {
+            let _ = PREWARMED_FONTS.set(std::sync::Mutex::new(Some(handle)));
         }
 
         std::thread::Builder::new()
@@ -109,9 +157,24 @@ pub fn prewarm_startup() {
                 }
                 #[cfg(target_os = "linux")]
                 {
-                    drivers::prewarm_vulkan();
+                    drivers::prewarm_vulkan_loader();
                 }
             })
+            .ok();
+    });
+}
+
+/// Loads the GPU's driver on a background thread, ahead of the first window.
+///
+/// NB: Call this once the processes that the first window waits for are started. A process can't start while a library
+///     is being loaded, and this one is large.
+#[cfg(target_os = "linux")]
+pub fn prewarm_gpu_driver() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::Builder::new()
+            .name("freya-gpu-driver".into())
+            .spawn(drivers::prewarm_vulkan_driver)
             .ok();
     });
 }
@@ -172,8 +235,6 @@ fn launch_inner(mut launch_config: LaunchConfig) {
     let proxy = event_loop.create_proxy();
     crate::page_ime::maybe_spawn_test_ime_hook(proxy.clone());
 
-    let mut font_collection = FontCollection::new();
-    let def_mgr = take_prewarmed_font_mgr();
     let font_mgr = FontMgr::custom_empty().unwrap_or_default();
     let mut provider = TypefaceFontProvider::new();
     for (font_name, font_data) in &launch_config.embedded_fonts {
@@ -183,9 +244,13 @@ fn launch_inner(mut launch_config: LaunchConfig) {
         register_font_typeface(&mut provider, font_name.as_ref(), typeface);
     }
     let font_mgr: FontMgr = provider.clone().into();
-    font_collection.set_default_font_manager(def_mgr, None);
-    font_collection.set_dynamic_font_manager(font_mgr.clone());
-    font_collection.paragraph_cache_mut().turn_on(true);
+    // The first window takes the fonts of the warm-up thread, which may still be at it, once it needs them.
+    let mut font_collection = if PREWARMED_FONTS.get().is_some() {
+        FontCollection::new()
+    } else {
+        system_fonts()
+    };
+    add_embedded_fonts(&mut font_collection, &font_mgr);
 
     struct FuturesWaker(EventLoopProxy<NativeEvent>);
 

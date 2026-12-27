@@ -16,9 +16,10 @@ use crate::runtime::value::same_value;
 pub struct ValueTraitsKey(pub Value);
 
 impl Hash for ValueTraitsKey {
+    #[inline(always)]
     fn hash<H: Hasher>(&self, state: &mut H) {
         let value = self.0;
-        assert!(!value.is_empty());
+        debug_assert!(!value.is_empty());
         if value.is_string() {
             value.as_string().utf16_string_view().hash(state);
             return;
@@ -41,6 +42,7 @@ impl Hash for ValueTraitsKey {
 }
 
 impl PartialEq for ValueTraitsKey {
+    #[inline(always)]
     fn eq(&self, other: &Self) -> bool {
         // A key is always the same value as itself, including NaN. Different strings
         // and BigInts can still be equal by value.

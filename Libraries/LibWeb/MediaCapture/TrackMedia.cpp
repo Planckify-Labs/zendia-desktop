@@ -11,6 +11,7 @@
 #include <LibGC/Weak.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/MediaCapture/EncodedVideoSource.h>
+#include <LibWeb/MediaCapture/KeptMicrophone.h>
 #include <LibWeb/MediaCapture/MediaDevices.h>
 #include <LibWeb/MediaCapture/MediaStreamTrack.h>
 #include <LibWeb/MediaCapture/TrackMedia.h>
@@ -27,16 +28,40 @@ GC_DEFINE_ALLOCATOR(TrackMedia);
 //        negotiate it; until then the track source applies unity gain.
 static constexpr float TRACK_SOURCE_GAIN = 1.0f;
 
+AudioFrameFanout::~AudioFrameFanout()
+{
+    if (m_kept_audio)
+        m_kept_audio->remove_readers_of(*this);
+}
+
 void AudioFrameFanout::add_sink(NonnullRefPtr<AudioFrameSink> sink)
 {
     MutexLocker locker(m_mutex);
+    if (m_kept_audio)
+        m_kept_audio->add_reader(sink, *this);
     m_sinks.append(move(sink));
+}
+
+void AudioFrameFanout::read_from(RefPtr<KeptAudio> kept_audio)
+{
+    MutexLocker locker(m_mutex);
+    if (m_kept_audio == kept_audio)
+        return;
+    if (m_kept_audio)
+        m_kept_audio->remove_readers_of(*this);
+    m_kept_audio = move(kept_audio);
+    if (!m_kept_audio)
+        return;
+    for (auto const& sink : m_sinks)
+        m_kept_audio->add_reader(sink, *this);
 }
 
 void AudioFrameFanout::remove_sink(AudioFrameSink const& sink)
 {
     sink.deactivate();
     MutexLocker locker(m_mutex);
+    if (m_kept_audio)
+        m_kept_audio->remove_reader(sink);
     m_sinks.remove_first_matching([&](auto const& existing) { return existing.ptr() == &sink; });
 }
 
@@ -156,8 +181,12 @@ void TrackMedia::share_source_with_clone(TrackMedia& clone)
         media_devices->track_was_cloned({}, *clone.m_track);
         clone.m_media_devices = m_media_devices;
     }
-    if (clone_is_live && m_track->is_audio() && m_platform_device_id.has_value())
-        clone.start_audio_capture();
+    if (clone_is_live && m_track->is_audio() && m_platform_device_id.has_value()) {
+        if (m_kept_microphone)
+            clone.start_audio_capture_from(*m_kept_microphone);
+        else
+            clone.start_audio_capture();
+    }
     // NB: The clone shows the source's latest picture without waiting for a new one.
     if (clone_is_live && m_video_picture_source)
         clone.set_video_picture_source(*m_video_picture_source);
@@ -420,6 +449,34 @@ void TrackMedia::start_audio_capture(GC::Ptr<GC::Function<void(ErrorOr<void>)>> 
     });
 }
 
+void TrackMedia::start_audio_capture_from(KeptMicrophone& microphone, GC::Ptr<GC::Function<void(ErrorOr<void>)>> on_started)
+{
+    if (m_audio_capture_stream || m_audio_capture_start_pending || m_kept_microphone)
+        return;
+
+    m_audio_capture_start_pending = true;
+    auto capture_request_id = ++m_audio_capture_request_id;
+    microphone.when_opened([weak_self = GC::Weak { *this }, weak_microphone = microphone.make_weak_ptr<KeptMicrophone>(), capture_request_id, on_started = GC::Root(on_started)](bool opened) {
+        auto self = weak_self.ptr();
+        if (!self || self->m_audio_capture_request_id != capture_request_id)
+            return;
+        self->m_audio_capture_start_pending = false;
+        if (self->m_track->track_ready_state() != MediaStreamTrackState::Live)
+            return;
+        auto microphone = weak_microphone.strong_ref();
+        if (!opened || !microphone) {
+            // It may open for the page all the same, and if not, the page gets to know why.
+            self->start_audio_capture(on_started.ptr());
+            return;
+        }
+        microphone->was_given_to_track();
+        self->m_audio_fanout->read_from(microphone->audio());
+        self->m_kept_microphone = move(microphone);
+        if (on_started)
+            on_started->function()({});
+    });
+}
+
 void TrackMedia::audio_source_ended()
 {
     if (auto media_devices = m_media_devices.ptr())
@@ -441,6 +498,10 @@ void TrackMedia::stop_audio_capture()
     m_audio_capture_start_pending = false;
     ++m_audio_capture_request_id;
     m_audio_capture_stream = nullptr;
+    if (m_kept_microphone) {
+        m_audio_fanout->read_from(nullptr);
+        m_kept_microphone = nullptr;
+    }
 }
 
 void TrackMedia::finalize()

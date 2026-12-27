@@ -12,9 +12,10 @@ use crate::ui::chrome::address_bar::state::{
     use_address_bar_state,
 };
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
-use crate::ui::core_view::{CoreView, use_core};
+use crate::ui::core_view::{CoreView, SliceMask, use_core};
 use crate::ui::kit::{
     Icon, IconSize, PickerItem, PickerList, PopupPresence, TextField, page_step_selectable, surface_glass,
+    use_surface_theme,
 };
 use crate::ui::page::PageSurfaceContext;
 use crate::ui::theme::{ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
@@ -358,7 +359,7 @@ impl FloatingAddressBarCard {
 impl Component for FloatingAddressBarCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let key_table = KeyTable::standard_shared();
         let static_commands = zendia_browser_core::commands::builtin_command_descriptors_shared();
         let fallback_a11y_id = use_hook(AccessibilityId::new_unique);
@@ -417,7 +418,20 @@ impl Component for FloatingAddressBarCard {
         }
 
         let (address_results, palette_results, filter_chip_label) = {
-            let model = core.model().read();
+            let model = core.read_slices(
+                SliceMask::TABS
+                    | SliceMask::SPACES
+                    | SliceMask::LAYOUT
+                    | SliceMask::THEME
+                    | SliceMask::SETTINGS
+                    | SliceMask::VIM
+                    | SliceMask::DOWNLOADS
+                    | SliceMask::OVERLAYS
+                    | SliceMask::PANELS
+                    | SliceMask::PROFILES
+                    | SliceMask::PAGE
+                    | SliceMask::EXTENSIONS,
+            );
             let chip_label = (!is_actions && !is_download_url)
                 .then(|| current_filter.chip_label(&model.search_engine))
                 .flatten();

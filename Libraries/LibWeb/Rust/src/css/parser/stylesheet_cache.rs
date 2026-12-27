@@ -9,8 +9,10 @@ use super::value_parser::{FfiValueParsingContext, ParseContext, RandomFunctionIn
 use crate::css::css_tokenizer::TokenizerInput;
 use crate::css::ffi_support::FfiUtf16View;
 use crate::css::style_compute::{FfiFontMetrics, FfiLengthResolutionContext};
+use crate::fast_hash::{FastMap, FastSet};
+use foldhash::fast::RandomState as FastRandomState;
+use foldhash::quality::RandomState as QualityRandomState;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, hash_map::RandomState};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
@@ -252,11 +254,11 @@ struct TextDigest {
 impl TextDigest {
     fn new(source: TokenizerInput<'_>) -> Self {
         const CHUNK_BYTES: usize = 4096;
-        static KEYS: OnceLock<[RandomState; 2]> = OnceLock::new();
+        static KEYS: OnceLock<[QualityRandomState; 2]> = OnceLock::new();
         let mut hashers = KEYS
-            .get_or_init(|| [RandomState::new(), RandomState::new()])
+            .get_or_init(|| [QualityRandomState::default(), QualityRandomState::default()])
             .each_ref()
-            .map(RandomState::build_hasher);
+            .map(QualityRandomState::build_hasher);
         let mut write = |bytes: &[u8]| hashers.iter_mut().for_each(|hasher| hasher.write(bytes));
         // NB: Equal texts hash equally whether they arrive as Latin-1 or as UTF-16, so UTF-16 text that is all Latin-1 is
         //     hashed as Latin-1. The first byte keeps the two forms apart otherwise.
@@ -264,7 +266,11 @@ impl TextDigest {
         match source {
             TokenizerInput::Latin1(units) => {
                 write(&[0]);
-                write(units);
+                // NB: Chunk Latin-1 at the same CHUNK_BYTES boundary as UTF-16 so non-streaming hashers (foldhash)
+                //     produce identical digests for equal texts regardless of storage width.
+                for part in units.chunks(CHUNK_BYTES) {
+                    write(part);
+                }
             }
             TokenizerInput::Utf16(units) if units.iter().all(|&unit| unit <= 0xFF) => {
                 write(&[0]);
@@ -335,8 +341,12 @@ impl SitePartition {
                 .map_or(url.len(), |end| separator + 3 + end),
             None => url.iter().position(|&byte| byte == b':').unwrap_or(url.len()),
         };
-        static HASHER: OnceLock<RandomState> = OnceLock::new();
-        Self(HASHER.get_or_init(RandomState::new).hash_one(&url[..end_of_host]))
+        static HASHER: OnceLock<QualityRandomState> = OnceLock::new();
+        Self(
+            HASHER
+                .get_or_init(QualityRandomState::default)
+                .hash_one(&url[..end_of_host]),
+        )
     }
 }
 
@@ -350,7 +360,7 @@ pub(super) struct CachedParseMetadata {
     kept: AtomicBool,
 }
 
-type Entries = HashMap<u64, Vec<Weak<ParsedStyleSheet>>>;
+type Entries = FastMap<u64, Vec<Weak<ParsedStyleSheet>>>;
 
 #[derive(Default)]
 struct Cache {
@@ -358,7 +368,7 @@ struct Cache {
     /// The common hashes of the sheets a worker is parsing right now. A worker whose sheet is among them waits for
     /// that parse to publish rather than parsing the same sheet again: documents that load one sheet at the same
     /// time (a page's frames, e.g.) would otherwise each parse it in full, and all but one throw the result away.
-    in_flight: HashSet<u64>,
+    in_flight: FastSet<u64>,
 }
 
 struct SharedCache {
@@ -432,8 +442,8 @@ pub(super) fn parse_with_cache(
         text: TextDigest::new(source),
         context: context_key,
     };
-    static HASHER: OnceLock<RandomState> = OnceLock::new();
-    let hash = HASHER.get_or_init(RandomState::new).hash_one(&key);
+    static HASHER: OnceLock<FastRandomState> = OnceLock::new();
+    let hash = HASHER.get_or_init(FastRandomState::default).hash_one(&key);
     // Keep context-dependent variants in separate buckets so many documents using one
     // contextual sheet do not create a linear scan. Independent sheets use the common key.
     let hasher = HASHER.get().unwrap();

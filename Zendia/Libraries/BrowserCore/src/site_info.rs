@@ -465,6 +465,24 @@ impl TabContentBlocking {
     pub fn can_toggle(&self) -> bool {
         self.site.is_some() && (self.enabled() || self.status == ContentBlockingStatus::SiteDisabled)
     }
+
+    /// Takes on what the exceptions say of its site. `turned_on` when the blocker was just switched on for the browser.
+    pub fn follow_exceptions(&mut self, exceptions: &std::collections::BTreeSet<String>, turned_on: bool) {
+        if self.status == ContentBlockingStatus::Unavailable {
+            return;
+        }
+        let Some(site) = &self.site else {
+            return;
+        };
+        if self.status == ContentBlockingStatus::Disabled && !turned_on {
+            return;
+        }
+        if exceptions.contains(site) {
+            self.status = ContentBlockingStatus::SiteDisabled;
+        } else if !self.status.is_enabled() {
+            self.status = ContentBlockingStatus::Enabled;
+        }
+    }
 }
 
 /// Security, permissions, tracking protection, and site data state for a single site origin.

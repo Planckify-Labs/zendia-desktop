@@ -54,6 +54,10 @@ edit('libvpx', ('if(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW)', '''
     set(BUILD_DIR "${CURRENT_BUILDTREES_DIR}/${TARGET_TRIPLET}-rel")
     file(REMOVE_RECURSE "${BUILD_DIR}")
     file(MAKE_DIRECTORY "${BUILD_DIR}")
+    if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
+        # The encoder calls these two functions unless it is built with GCC, and only a Visual Studio project has them.
+        vcpkg_replace_string("${SOURCE_PATH}/vpx_ports/vpx_ports.mk" "$(CONFIG_MSVS) += float_control_word.asm" "yes += float_control_word.asm")
+    endif()
     set(ENV{CC} "win-clang")
     set(ENV{CXX} "win-clang++")
     set(ENV{LD} "win-clang")

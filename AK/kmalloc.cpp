@@ -25,11 +25,6 @@
 #    include <mimalloc.h>
 #    ifdef AK_OS_MACOS
 #        include <mach/vm_statistics.h>
-#    elif defined(AK_OS_WINDOWS)
-#        ifndef WIN32_LEAN_AND_MEAN
-#            define WIN32_LEAN_AND_MEAN
-#        endif
-#        include <windows.h>
 #    endif
 #endif
 
@@ -133,16 +128,21 @@ static struct MimallocConfiguration {
         mi_option_set_default(mi_option_arena_eager_commit, 0);
         mi_option_set_default(mi_option_abandoned_page_purge, 1);
 #        elif defined(AK_OS_WINDOWS)
-        // Avoid eagerly committing unused segments/arenas and purge abandoned pages promptly when threads exit.
+        // Avoid eagerly committing unused segments/arenas and purge abandoned pages promptly when threads exit,
+        // while keeping active allocation bursts free of 50 ms VirtualAlloc(MEM_RESET) purge thrashing (idle/hidden
+        // tabs still trigger immediate collection via ak_kmalloc_collect()).
         mi_option_set_default(mi_option_eager_commit, 0);
         mi_option_set_default(mi_option_arena_eager_commit, 0);
         mi_option_set_default(mi_option_abandoned_page_purge, 1);
-        mi_option_set_default(mi_option_purge_delay, 50);
+        mi_option_set_default(mi_option_purge_delay, 2500);
 #        else
-        // Avoid eagerly committing unused segments/arenas and purge abandoned pages promptly when threads exit.
+        // Avoid eagerly committing unused segments/arenas and purge abandoned pages promptly when threads exit,
+        // while keeping active allocation bursts free of 10 ms madvise() thrashing (idle/hidden tabs still purge
+        // after 2.5 s and immediately via ak_kmalloc_collect()).
         mi_option_set_default(mi_option_eager_commit, 0);
         mi_option_set_default(mi_option_arena_eager_commit, 0);
         mi_option_set_default(mi_option_abandoned_page_purge, 1);
+        mi_option_set_default(mi_option_purge_delay, 2500);
         // mimalloc otherwise purges with MADV_DONTNEED, and every later reuse of a purged page takes a page fault.
         mi_option_set_default(mi_option_purge_decommits, 0);
 #        endif
@@ -202,16 +202,17 @@ AK_TLS_INITIAL_EXEC static thread_local PartitionHeapCleanup s_partition_heap_cl
 #        pragma clang diagnostic pop
 #    endif
 
-static mi_heap_t* heap_for_partition(HeapPartition partition)
+static ALWAYS_INLINE mi_heap_t* heap_for_partition(HeapPartition partition)
 {
     if (partition == HeapPartition::General)
         return mi_heap_get_default();
     VERIFY(static_cast<size_t>(partition) < PARTITION_COUNT);
-    if (!s_partition_heap_cleanup_has_run)
-        s_partition_heap_cleanup.register_for_thread();
     auto*& heap = s_partition_heaps[to_underlying(partition)];
-    if (!heap) [[unlikely]]
+    if (!heap) [[unlikely]] {
+        if (!s_partition_heap_cleanup_has_run)
+            s_partition_heap_cleanup.register_for_thread();
         heap = mi_heap_new();
+    }
     return heap;
 }
 
@@ -341,12 +342,9 @@ void ak_kmalloc_collect()
             mi_heap_collect(heap, true);
     }
 
+    // NB: This gives back what was freed, also on Windows. The working set is left alone: emptying it takes all of the
+    //     process's memory out, and any idle thread gets here while others draw or run a page.
     mi_collect(true);
-#    ifdef AK_OS_WINDOWS
-    // Ask Windows to trim freed pages from the working set right away so idle helpers and hidden tabs drop their
-    // Private Working Set immediately instead of waiting for system-wide paging pressure.
-    SetProcessWorkingSetSizeEx(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1), 0);
-#    endif
 #    ifdef ENABLE_ALLOCATION_TRACING
     Trace::record(Trace::Operation::Collect, HeapPartition::General, nullptr, 0);
 #    endif

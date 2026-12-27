@@ -8,12 +8,11 @@
 //! Windows setup and the profile picker have it, each with a disc that goes into it.
 
 use super::GlassTokens;
-use super::field_glass::{FieldLook, field_glass_effect, paint_field_glass};
+use super::field_glass::{FieldLook, OverDesktop, field_glass_source, paint_field_glass};
 use super::glass::{GlassMaterial, GlassVariant};
-use super::skia::Uniforms;
+use super::skia::{SharedShader, Uniforms};
 use super::tokens::rgba;
-use skia_safe::{Canvas, Paint, Rect, RuntimeEffect};
-use std::cell::OnceCell;
+use skia_safe::{Canvas, Paint, Rect};
 
 /// The bowl's radius, the radius of its two corners, and that of the logo's disc, in the logo's units.
 pub const BOWL: f32 = 276.0;
@@ -53,23 +52,16 @@ half4 main(float2 p) {
 }
 ";
 
-struct Effects {
-    glass: Option<RuntimeEffect>,
-    shadow: Option<RuntimeEffect>,
+static GLASS: SharedShader = SharedShader::new("bowl", || field_glass_source(&field()));
+static SHADOW_UNDER: SharedShader = SharedShader::new("bowl's shadow", || format!("{}{UNDER_BOWL}", field()));
+
+fn field() -> String {
+    FIELD.replace("CORNER", &format!("{:.6}", CORNER / BOWL))
 }
 
-thread_local! {
-    static EFFECTS: OnceCell<Effects> = const { OnceCell::new() };
-}
-
-fn compile() -> Effects {
-    let field = FIELD.replace("CORNER", &format!("{:.6}", CORNER / BOWL));
-    Effects {
-        glass: field_glass_effect(&field),
-        shadow: RuntimeEffect::make_for_shader(format!("{field}{UNDER_BOWL}"), None)
-            .inspect_err(|error| eprintln!("liquid glass: the bowl's shadow failed to compile: {error}"))
-            .ok(),
-    }
+pub(super) fn prewarm_shaders() {
+    let _ = GLASS.effect();
+    let _ = SHADOW_UNDER.effect();
 }
 
 /// Where the bowl is and how it looks, in px.
@@ -103,51 +95,52 @@ impl Bowl {
         let scale = self.scale.max(0.01);
         let bowl = [self.x, self.y, scale, BOWL];
         let rounded = self.rounded.clamp(0.0, 1.0);
-        EFFECTS.with(|effects| {
-            let effects = effects.get_or_init(compile);
-            if let Some(effect) = &effects.shadow {
-                let mut uniforms = Uniforms::new(effect);
-                uniforms
-                    .floats("bowl", &bowl)
-                    .floats("axis", &self.axis)
-                    .float("rounded", rounded)
-                    .float("life", life)
-                    .float("dpr", dpr);
-                if let Some(shader) = effect.make_shader(uniforms.data(), &[], None) {
-                    let mut paint = Paint::default();
-                    paint.set_shader(shader);
-                    let reach = BOWL * scale + SHADOW;
-                    let area = Rect::new(self.x - reach, self.y - reach, self.x + reach, self.y + reach);
-                    canvas.draw_rect(area, &paint);
-                }
+        if let Some(effect) = SHADOW_UNDER.effect() {
+            let mut uniforms = Uniforms::new(effect);
+            uniforms
+                .floats("bowl", &bowl)
+                .floats("axis", &self.axis)
+                .float("rounded", rounded)
+                .float("life", life)
+                .float("dpr", dpr);
+            if let Some(shader) = effect.make_shader(uniforms.data(), &[], None) {
+                let mut paint = Paint::default();
+                paint.set_shader(shader);
+                let reach = BOWL * scale + SHADOW;
+                let area = Rect::new(self.x - reach, self.y - reach, self.x + reach, self.y + reach);
+                canvas.draw_rect(area, &paint);
             }
-            let Some(effect) = &effects.glass else {
-                return;
-            };
-            // Glass goes as it came: it bends, frosts and shines less until there is none.
-            let [r, g, b] = self.tint;
-            let look = FieldLook {
-                material: GlassMaterial {
-                    tint: rgba(r, g, b, self.tinted.clamp(0.0, 1.0) * life),
-                    blur: 11.0 * scale * life,
-                    saturate: 1.0 + 0.5 * life,
-                    bend: Some(1.5 * life),
-                    rim_shine: 0.5 * life,
-                    ..GlassMaterial::of(&GlassTokens::LIGHT, GlassVariant::Default, None)
-                },
-                depth: (BOWL * scale * 0.3).min(BEVEL),
-                edge: 0.16 * life,
-                rim_line: 1.0,
-                light: (0.0, 0.0, 0.0),
-                reach: 1.0,
-                over_desktop: self.over_desktop,
-            };
-            paint_field_glass(canvas, size, effect, &look, |builder| {
-                let mut set = |name: &str, values: &[f32]| builder.set_uniform_float(name, values).ok();
-                set("bowl", &bowl)?;
-                set("axis", &self.axis)?;
-                set("rounded", &[rounded]).map(|_| ())
-            });
+        }
+        let Some(effect) = GLASS.effect() else {
+            return;
+        };
+        // Glass goes as it came: it bends, frosts and shines less until there is none.
+        let [r, g, b] = self.tint;
+        let look = FieldLook {
+            material: GlassMaterial {
+                tint: rgba(r, g, b, self.tinted.clamp(0.0, 1.0) * life),
+                blur: 11.0 * scale * life,
+                saturate: 1.0 + 0.5 * life,
+                bend: Some(1.5 * life),
+                rim_shine: 0.5 * life,
+                ..GlassMaterial::of(&GlassTokens::LIGHT, GlassVariant::Default, None)
+            },
+            depth: (BOWL * scale * 0.3).min(BEVEL),
+            edge: 0.16 * life,
+            rim_line: 1.0,
+            light: (0.0, 0.0, 0.0),
+            reach: 1.0,
+            over_desktop: if self.over_desktop {
+                OverDesktop::Hidden
+            } else {
+                OverDesktop::Dark
+            },
+        };
+        paint_field_glass(canvas, size, effect, &look, |builder| {
+            let mut set = |name: &str, values: &[f32]| builder.set_uniform_float(name, values).ok();
+            set("bowl", &bowl)?;
+            set("axis", &self.axis)?;
+            set("rounded", &[rounded]).map(|_| ())
         });
     }
 }
@@ -158,7 +151,6 @@ mod tests {
 
     #[test]
     fn the_bowl_can_be_drawn() {
-        let effects = compile();
-        assert!(effects.glass.is_some() && effects.shadow.is_some());
+        assert!(GLASS.effect().is_some() && SHADOW_UNDER.effect().is_some());
     }
 }

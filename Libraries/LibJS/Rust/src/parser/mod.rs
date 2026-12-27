@@ -57,6 +57,7 @@ use kept::FunctionIndex;
 use kept::KeptNames;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use unit::Unit;
 
@@ -200,7 +201,7 @@ impl ScriptData {
             + self.positions.source.memory_size()
             + self.index.memory_size()
             + self.names.memory_size()
-            + self.positions.lines.memory_size()
+            + self.positions.lines_memory_size()
             + self.global_names_used_in_with.capacity() * size_of::<u32>()
             + self.captured_names_of_program.capacity() * size_of::<CapturedName>()
             + self.retained_code_size.load(Ordering::Relaxed)
@@ -364,7 +365,29 @@ pub struct ParseError {
 /// rest of [`ScriptData`] is of no use to anything.
 pub struct SourcePositions {
     pub(crate) source: Arc<SourceText>,
-    pub(crate) lines: LineTable,
+    initial_line_number: u32,
+    lines: OnceLock<LineTable>,
+}
+
+impl SourcePositions {
+    #[inline]
+    pub(crate) fn position(&self, offset: u32) -> Position {
+        self.lines
+            .get_or_init(|| {
+                let source = self.source.get();
+                with_work_zone(|zone| match source.as_units() {
+                    ak::Utf16StringUnits::Ascii(units) | ak::Utf16StringUnits::Latin1(units) => {
+                        LineTable::new(zone, units, self.initial_line_number)
+                    }
+                    ak::Utf16StringUnits::Utf16(units) => LineTable::new(zone, units, self.initial_line_number),
+                })
+            })
+            .position(offset)
+    }
+
+    pub(crate) fn lines_memory_size(&self) -> usize {
+        self.lines.get().map_or(0, LineTable::memory_size)
+    }
 }
 
 /// Maps source offsets to lines and columns. Lines count from the line number of the first line, and columns count
@@ -617,7 +640,6 @@ fn parse_code_units<'z, U: Unit, R>(
     if purpose == ParsePurpose::CheckSyntax {
         return Ok(None);
     }
-    let lines = LineTable::new(zone, units, options.initial_line_number);
     let index = core::mem::replace(&mut parser.index, FunctionIndexBuilder::with_capacity(zone, 0)).finish();
     let top_level_rows = parser
         .parse_top_level_rows(
@@ -643,7 +665,8 @@ fn parse_code_units<'z, U: Unit, R>(
         names,
         positions: Arc::new(SourcePositions {
             source: SourceText::of(source),
-            lines,
+            initial_line_number: options.initial_line_number,
+            lines: OnceLock::new(),
         }),
         program_type: options.program_type,
         program_context: options.program_context(),

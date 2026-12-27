@@ -81,32 +81,66 @@ struct Indices {
 }
 
 impl Indices {
+    #[inline(always)]
     fn hash(&self, key: Value) -> u64 {
         self.hasher.hash_one(ValueTraitsKey(key))
     }
 
     /// On a miss, return the hash so the caller can insert the key without hashing it again.
+    #[inline]
     fn find<V: StoredValue>(&self, entries: &[StoredEntry<V>], key: Value) -> Result<usize, u64> {
         let hash = self.hash(key);
+        if !(key.is_string() || key.is_bigint()) {
+            let key_bits = key.0;
+            return self
+                .positions
+                .find(hash, |&index| {
+                    // SAFETY: Every index stored in `positions` points to a live entry in `entries`.
+                    unsafe { entries.get_unchecked(index) }.key.0 == key_bits
+                })
+                .copied()
+                .ok_or(hash);
+        }
         let key = ValueTraitsKey(key);
         self.positions
-            .find(hash, |&index| ValueTraitsKey(entries[index].key) == key)
+            .find(hash, |&index| {
+                // SAFETY: Every index stored in `positions` points to a live entry in `entries`.
+                ValueTraitsKey(unsafe { entries.get_unchecked(index) }.key) == key
+            })
             .copied()
             .ok_or(hash)
     }
 
+    #[inline]
     fn insert<V: StoredValue>(&mut self, entries: &[StoredEntry<V>], hash: u64, index: usize) {
         let hasher = &self.hasher;
         self.positions.insert_unique(hash, index, |&index| {
-            hasher.hash_one(ValueTraitsKey(entries[index].key))
+            // SAFETY: Every index stored in `positions` points to a live entry in `entries`.
+            hasher.hash_one(ValueTraitsKey(unsafe { entries.get_unchecked(index) }.key))
         });
     }
 
+    #[inline]
     fn remove<V: StoredValue>(&mut self, entries: &[StoredEntry<V>], key: Value) -> Option<usize> {
+        let hash = self.hash(key);
+        if !(key.is_string() || key.is_bigint()) {
+            let key_bits = key.0;
+            let entry = self
+                .positions
+                .find_entry(hash, |&index| {
+                    // SAFETY: Every index stored in `positions` points to a live entry in `entries`.
+                    unsafe { entries.get_unchecked(index) }.key.0 == key_bits
+                })
+                .ok()?;
+            return Some(entry.remove().0);
+        }
         let key = ValueTraitsKey(key);
         let entry = self
             .positions
-            .find_entry(self.hash(key.0), |&index| ValueTraitsKey(entries[index].key) == key)
+            .find_entry(hash, |&index| {
+                // SAFETY: Every index stored in `positions` points to a live entry in `entries`.
+                ValueTraitsKey(unsafe { entries.get_unchecked(index) }.key) == key
+            })
             .ok()?;
         Some(entry.remove().0)
     }

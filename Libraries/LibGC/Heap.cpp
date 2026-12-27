@@ -54,13 +54,13 @@
 
 namespace GC {
 
-static constexpr size_t GC_MIN_BYTES_THRESHOLD { 16 * MiB };
+static constexpr size_t GC_MIN_BYTES_THRESHOLD { 32 * MiB };
 
 // A nursery here is a budget of new allocations, wherever their cells are. Let it grow when the mutator
 // allocates faster than minor collections can keep up with.
 static constexpr size_t GC_MIN_YOUNG_BUDGET { 8 * MiB };
-static constexpr size_t GC_INITIAL_YOUNG_BUDGET { 12 * MiB };
-static constexpr size_t GC_MAX_YOUNG_BUDGET { 24 * MiB };
+static constexpr size_t GC_INITIAL_YOUNG_BUDGET { 16 * MiB };
+static constexpr size_t GC_MAX_YOUNG_BUDGET { 32 * MiB };
 // A large heap has more old cells for a minor collection to visit again, so the limit grows with the live size.
 static constexpr double GC_MAX_YOUNG_BUDGET_LIVE_SHARE { 0.5 };
 static constexpr size_t GC_SMALL_HEAP_BUDGET { 24 * MiB };
@@ -91,16 +91,16 @@ static constexpr double GC_STEADY_TIME_FRACTION { 0.02 };
 // page that allocates slowly ends up. A lower minimum would save more memory, but marking pauses the page for as long
 // as it takes to mark everything alive, and it would do so more often while the page is busy.
 static constexpr double GC_MIN_GROWTH_FACTOR { 2 };
-static constexpr double GC_MAX_GROWTH_FACTOR { 3 };
+static constexpr double GC_MAX_GROWTH_FACTOR { 8 };
 
 // The maximum factor goes down to the minimum as the live heap, counting the memory its cells own outside it, grows
 // from the first size to the second. Letting a large heap grow by the maximum factor would add gigabytes of garbage.
-static constexpr size_t GC_LARGE_HEAP_START_BYTES { 96 * 1024 * 1024 };
-static constexpr size_t GC_LARGE_HEAP_END_BYTES { 384 * 1024 * 1024 };
+static constexpr size_t GC_LARGE_HEAP_START_BYTES { 128 * 1024 * 1024 };
+static constexpr size_t GC_LARGE_HEAP_END_BYTES { 512 * 1024 * 1024 };
 
 // OPTIMIZATION: A program that allocates fast and keeps little alive gains from a budget far above the maximum factor,
 //               so the maximum never limits a budget below this.
-static constexpr size_t GC_MAX_BUDGET_FLOOR_BYTES { 64 * 1024 * 1024 };
+static constexpr size_t GC_MAX_BUDGET_FLOOR_BYTES { 256 * 1024 * 1024 };
 
 // NB: Memory that cells own outside the heap (array buffer contents, decoded images) is mostly large, long-lived data,
 //     and allocating more cells does not grow it. Letting it grow the threshold by the growth factor makes a page with
@@ -126,10 +126,10 @@ static constexpr int GC_IDLE_GC_INTERVAL_MS = 4000;
 // that runs a little script for every frame, then seldom reaches the budget itself, and it holds less garbage on
 // average. Marking for these collections may take at most GC_GAP_TIME_FRACTION of the running time, which keeps a heap
 // that is expensive to mark from collecting in every gap. See gap_collection_on_timer().
-static constexpr size_t GC_GAP_COLLECTION_BUDGET_SHARE_DENOMINATOR { 4 };
-static constexpr int GC_GAP_QUIET_MS = 2;
+static constexpr size_t GC_GAP_COLLECTION_BUDGET_SHARE_DENOMINATOR { 2 };
+static constexpr int GC_GAP_QUIET_MS = 50;
 static constexpr u64 GC_GAP_QUIET_BYTES { 64 * KiB };
-static constexpr double GC_GAP_TIME_FRACTION { 0.05 };
+static constexpr double GC_GAP_TIME_FRACTION { 0.02 };
 
 // The shortest time from hearing of an abandoned object graph to collecting it. Whatever replaces the graph, like the
 // next page, gets this long to settle, and a burst of abandoned graphs, like closing a window of tabs, shares one

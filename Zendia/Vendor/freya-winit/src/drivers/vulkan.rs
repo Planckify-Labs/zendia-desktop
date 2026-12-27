@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use std::sync::{Mutex, PoisonError};
 use std::{
     any::Any,
     cell::RefCell,
@@ -29,8 +31,7 @@ use ash::{
 use ash_window::enumerate_required_extensions;
 use freya_engine::prelude::{
     ColorType, DirectContext, SkImage, Surface as SkiaSurface, SurfaceOrigin, backend_render_targets, direct_contexts,
-    gpu::{self, ContextOptions},
-    vk,
+    gpu, vk,
 };
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle};
 use rustc_hash::FxHashMap;
@@ -42,7 +43,7 @@ use winit::{
 
 use crate::{
     config::GpuPreference,
-    drivers::{DriverError, surface::wrap_render_target},
+    drivers::{DriverError, skia_shaders, surface::wrap_render_target},
 };
 
 /// Vulkan device extensions always enabled for swapchain presentation.
@@ -235,11 +236,101 @@ fn load_vulkan_entry() -> Result<&'static Entry, String> {
         .map_err(Clone::clone)
 }
 
-/// Pre-loads `libvulkan` into [`VULKAN_ENTRY`] on a background thread so `VulkanDriver::new`
-/// avoids dynamic loader latency on the UI thread during startup.
+/// An instance made ahead of the first window, which takes it. Loading the GPU's driver is most of the work, and the UI
+/// thread would do it with nothing on the screen yet.
 #[cfg(target_os = "linux")]
-pub(crate) fn prewarm_entry() {
+enum EarlyInstance {
+    NotMade,
+    Ready {
+        instance: Instance,
+        extensions: Vec<&'static CStr>,
+        api_version: u32,
+    },
+    /// A window came, with or without the instance: one made now would never be used.
+    TooLate,
+}
+
+#[cfg(target_os = "linux")]
+static EARLY_INSTANCE: Mutex<EarlyInstance> = Mutex::new(EarlyInstance::NotMade);
+
+/// Loads `libvulkan` on a background thread.
+#[cfg(target_os = "linux")]
+pub(crate) fn prewarm_loader() {
     let _ = load_vulkan_entry();
+}
+
+/// Loads the GPU's driver on a background thread, so that `VulkanDriver::new` finds it ready.
+#[cfg(target_os = "linux")]
+pub(crate) fn prewarm_driver() {
+    let Ok(entry) = load_vulkan_entry() else {
+        return;
+    };
+    // These never draw with Vulkan.
+    if std::env::var("FREYA_RENDERER").is_ok_and(|name| matches!(&*name.to_ascii_lowercase(), "software" | "opengl")) {
+        return;
+    }
+    // NB: A window that comes meanwhile waits here for the rest of the work, instead of starting over.
+    let mut early = EARLY_INSTANCE.lock().unwrap_or_else(PoisonError::into_inner);
+    if matches!(*early, EarlyInstance::NotMade)
+        && let Some((instance, extensions, api_version)) = make_early_instance(entry)
+    {
+        *early = EarlyInstance::Ready {
+            instance,
+            extensions,
+            api_version,
+        };
+    }
+}
+
+/// An instance for a window of any kind the GPU's driver knows: which one it will be isn't known yet.
+#[cfg(target_os = "linux")]
+fn make_early_instance(entry: &Entry) -> Option<(Instance, Vec<&'static CStr>, u32)> {
+    let api_version = unsafe { entry.try_enumerate_instance_version() }
+        .ok()?
+        .unwrap_or(API_VERSION_1_0);
+    let available = unsafe { entry.enumerate_instance_extension_properties(None) }.ok()?;
+    let extensions: Vec<&'static CStr> = [
+        ash::khr::surface::NAME,
+        ash::khr::wayland_surface::NAME,
+        ash::khr::xlib_surface::NAME,
+        ash::khr::xcb_surface::NAME,
+    ]
+    .into_iter()
+    .filter(|name| {
+        available
+            .iter()
+            .any(|extension| extension.extension_name_as_c_str() == Ok(name))
+    })
+    .collect();
+    let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
+    let instance = create_instance(entry, &names, api_version).ok()?;
+    // Drivers look for their GPUs when they are first asked.
+    let _ = unsafe { instance.enumerate_physical_devices() };
+    Some((instance, extensions, api_version))
+}
+
+/// The instance [`prewarm_driver`] made, if it can do what `extension_names` ask for.
+#[cfg(target_os = "linux")]
+fn take_early_instance(extension_names: &[*const c_char], api_version: u32) -> Option<Instance> {
+    let mut early = EARLY_INSTANCE.lock().unwrap_or_else(PoisonError::into_inner);
+    let EarlyInstance::Ready {
+        instance,
+        extensions,
+        api_version: made_for,
+    } = std::mem::replace(&mut *early, EarlyInstance::TooLate)
+    else {
+        return None;
+    };
+    let has_all = extension_names.iter().all(|name| {
+        // SAFETY: These are the names of extensions that `ash` has, as C strings.
+        extensions.contains(&unsafe { CStr::from_ptr(*name) })
+    });
+    if made_for == api_version && has_all {
+        return Some(instance);
+    }
+    // SAFETY: Nothing was made from it.
+    unsafe { instance.destroy_instance(None) };
+    None
 }
 
 thread_local! {
@@ -248,9 +339,21 @@ thread_local! {
     static ACTIVE_PRESENT_DMABUFS: RefCell<Option<Vec<DrawnDmaBuf>>> = const { RefCell::new(None) };
 }
 
+/// Destroys any prewarmed early Vulkan instance that will never be consumed (e.g. non-Vulkan fallback).
+#[cfg(target_os = "linux")]
+fn discard_early_instance() {
+    let mut early = EARLY_INSTANCE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let EarlyInstance::Ready { instance, .. } = std::mem::replace(&mut *early, EarlyInstance::TooLate) {
+        // SAFETY: Nothing was created from the unused early instance.
+        unsafe { instance.destroy_instance(None) };
+    }
+}
+
 /// Mark that a non-Vulkan graphics driver (OpenGL or software) is active, disabling DMA-BUF
 /// GPU presentation so views request CPU backing stores instead.
 pub(crate) fn set_active_driver_non_vulkan() {
+    #[cfg(target_os = "linux")]
+    discard_early_instance();
     ACTIVE_DRIVER_INITIALIZED.store(true, Ordering::Release);
     ACTIVE_DRIVER_DMABUF.store(false, Ordering::Release);
     ACTIVE_VULKAN.with(|slot| *slot.borrow_mut() = None);
@@ -939,12 +1042,17 @@ struct VulkanInner {
     queue: Queue,
     gr_context: RefCell<ManuallyDrop<DirectContext>>,
     gpu_name: String,
+    /// Tracks whether `device_wait_idle()` already completed since the last GPU submission so `VulkanInner::drop`
+    /// does not repeat a blocking wait right after `VulkanDriver::drop`.
+    device_idle_after_drop: std::cell::Cell<bool>,
 }
 
 impl Drop for VulkanInner {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.device.device_wait_idle();
+            if !self.device_idle_after_drop.get() {
+                let _ = self.device.device_wait_idle();
+            }
             // Drop Skia before the Vulkan device.
             ManuallyDrop::drop(self.gr_context.get_mut());
             self.device.destroy_device(None);
@@ -970,7 +1078,14 @@ impl VulkanInner {
         }
 
         let instance_extensions = enumerate_required_extensions(window.display_handle()?.as_raw())?;
-        let instance = create_instance(entry, instance_extensions, api_version)?;
+        #[cfg(target_os = "linux")]
+        let early = take_early_instance(instance_extensions, api_version);
+        #[cfg(not(target_os = "linux"))]
+        let early = None;
+        let instance = match early {
+            Some(instance) => instance,
+            None => create_instance(entry, instance_extensions, api_version)?,
+        };
         let surface_fns = InstanceSurfaceFns::new(entry, &instance);
         let surface = unsafe {
             ash_window::create_surface(
@@ -1003,14 +1118,23 @@ impl VulkanInner {
         #[cfg(not(target_os = "linux"))]
         let dmabuf_supported = false;
 
-        let (device, queue) = create_logical_device(
+        let (device, queue) = match create_logical_device(
             &instance,
             physical_device,
             queue_family_index,
             &enabled_device_extensions,
-        )?;
+        ) {
+            Ok(pair) => pair,
+            Err(error) => {
+                unsafe {
+                    surface_fns.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                }
+                return Err(error);
+            }
+        };
 
-        let gr_context = create_gr_context(
+        let gr_context = match create_gr_context(
             entry,
             &instance,
             physical_device,
@@ -1021,7 +1145,17 @@ impl VulkanInner {
             instance_extensions,
             &enabled_device_extensions,
             api_version,
-        )?;
+        ) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                unsafe {
+                    device.destroy_device(None);
+                    surface_fns.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                }
+                return Err(error);
+            }
+        };
 
         let swapchain_fns = DeviceSwapchainFns::new(&instance, &device);
         #[cfg(target_os = "linux")]
@@ -1042,6 +1176,7 @@ impl VulkanInner {
             queue,
             gr_context: RefCell::new(ManuallyDrop::new(gr_context)),
             gpu_name,
+            device_idle_after_drop: std::cell::Cell::new(false),
         });
 
         ACTIVE_DRIVER_INITIALIZED.store(true, Ordering::Release);
@@ -1127,7 +1262,8 @@ impl Drop for VulkanDriver {
         self.shared.gr_context.borrow_mut().flush_and_submit();
         let device = &self.shared.device;
         unsafe {
-            let _ = device.device_wait_idle();
+            let waited = device.device_wait_idle().is_ok();
+            self.shared.device_idle_after_drop.set(waited);
             for frame in &mut self.frames {
                 frame.in_flight_resources.clear();
                 if frame.image_available_semaphore != Semaphore::null() {
@@ -1265,7 +1401,12 @@ impl VulkanDriver {
         } else {
             gpu::PurgeResourceOptions::AllResources
         };
-        self.shared.gr_context.borrow_mut().purge_unlocked_resources(opts);
+        let mut gr_context = self.shared.gr_context.borrow_mut();
+        gr_context.purge_unlocked_resources(opts);
+        // Persist newly compiled Vulkan pipelines once the window settles so the next startup hits Skia's pipeline cache.
+        if !scratch_only && gr_context.has_new_vk_pipeline_cache_data() {
+            gr_context.store_vk_pipeline_cache_data_with_max_size(4 * 1024 * 1024);
+        }
     }
 
     /// Whether [`Self::present`] drew nothing since the last call, as the GPU or the compositor was not done with the
@@ -1334,6 +1475,7 @@ impl VulkanDriver {
         if size.width == 0 || size.height == 0 {
             return Ok(());
         }
+        self.shared.device_idle_after_drop.set(false);
 
         if self.requested_swapchain_size != size {
             self.recreate_swapchain(size)?;
@@ -1597,7 +1739,7 @@ impl VulkanDriver {
     }
 
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
-        if size.width == 0 || size.height == 0 {
+        if size.width == 0 || size.height == 0 || self.requested_swapchain_size == size {
             return Ok(());
         }
         self.recreate_swapchain(size)
@@ -1971,7 +2113,14 @@ fn create_gr_context(
         .build()
     };
 
-    let context_options = ContextOptions::default();
+    let about = unsafe { instance.get_physical_device_properties(physical_device) };
+    let context_options = skia_shaders::context_options(&[
+        &about.vendor_id.to_le_bytes(),
+        &about.device_id.to_le_bytes(),
+        &about.api_version.to_le_bytes(),
+        &about.driver_version.to_le_bytes(),
+        &about.pipeline_cache_uuid,
+    ]);
 
     let mut gr_context = direct_contexts::make_vulkan(&backend_context, &context_options)
         .ok_or("Failed to create Vulkan Skia context")?;
@@ -1999,4 +2148,120 @@ fn create_semaphores(device: &Device, count: usize) -> Result<Vec<Semaphore>, Bo
         out.push(sem);
     }
     Ok(out)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use freya_engine::prelude::{
+        AlphaType, Budgeted, Color, ColorType, Data, ISize, ImageInfo, Paint, RRect, Rect, RuntimeEffect,
+        SurfaceOrigin, gpu,
+    };
+
+    use super::*;
+    use crate::drivers::{shader_cache, skia_shaders::cache::FOUND};
+
+    const EFFECT: &str = "half4 main(float2 at) { return half4(fract(at.x / 9), 0.5, fract(at.y / 7), 1); }";
+
+    /// Draws what needs several shaders with a new context, and returns the picture and the time it took.
+    fn draw(entry: &Entry) -> (Vec<u8>, Duration) {
+        let instance = create_instance(entry, &[], API_VERSION_1_1).expect("an instance");
+        let physical_device = unsafe { instance.enumerate_physical_devices() }.expect("devices")[0];
+        let queues = unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
+        let queue_family = queues
+            .iter()
+            .position(|family| family.queue_flags.contains(QueueFlags::GRAPHICS))
+            .expect("a queue") as u32;
+        let (device, queue) = create_logical_device(&instance, physical_device, queue_family, &[]).expect("a device");
+        let mut context = create_gr_context(
+            entry,
+            &instance,
+            physical_device,
+            &device,
+            queue,
+            queue_family,
+            1 << 24,
+            &[],
+            &[],
+            API_VERSION_1_1,
+        )
+        .expect("a context");
+
+        let info = ImageInfo::new(ISize::new(64, 64), ColorType::RGBA8888, AlphaType::Premul, None);
+        let begin = std::time::Instant::now();
+        let mut surface = gpu::surfaces::render_target(
+            &mut context,
+            Budgeted::Yes,
+            &info,
+            None,
+            SurfaceOrigin::TopLeft,
+            None,
+            false,
+            None,
+        )
+        .expect("a surface");
+        let canvas = surface.canvas();
+        canvas.clear(Color::WHITE);
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_shader(
+            RuntimeEffect::make_for_shader(EFFECT, None)
+                .expect("an effect")
+                .make_shader(Data::new_empty(), &[], None),
+        );
+        canvas.draw_rrect(
+            RRect::new_rect_xy(Rect::from_xywh(4.0, 4.0, 40.0, 30.0), 9.0, 9.0),
+            &paint,
+        );
+        paint.set_shader(None);
+        paint.set_color(Color::BLUE);
+        canvas.draw_circle((40.0, 40.0), 20.0, &paint);
+        let mut pixels = vec![0; 64 * 64 * 4];
+        assert!(surface.read_pixels(&info, &mut pixels, 64 * 4, (0, 0)));
+        let took = begin.elapsed();
+        drop(surface);
+        drop(context);
+        unsafe {
+            device.destroy_device(None);
+            instance.destroy_instance(None);
+        }
+        (pixels, took)
+    }
+
+    #[test]
+    #[ignore = "needs a GPU, and a process of its own"]
+    fn skia_finds_its_shaders_again() {
+        let folder = std::env::temp_dir().join(format!("zendia-skia-shaders-{}", std::process::id()));
+        let entry = load_vulkan_entry().expect("Vulkan");
+        let (plain, _) = draw(entry);
+        assert_eq!(plain[..4], [255; 4]);
+        assert_ne!(plain[(20 * 64 + 20) * 4..][..4], [255; 4]);
+
+        shader_cache::keep_shaders_in(folder.clone(), "test");
+        let (first, slow) = draw(entry);
+        assert_eq!(FOUND.load(Ordering::Relaxed), 0);
+        let count = || std::fs::read_dir(&folder).map_or(0, |files| files.count());
+        let mut kept = 0;
+        while kept == 0 || kept != count() {
+            kept = count();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let (second, quick) = draw(entry);
+        let found = FOUND.load(Ordering::Relaxed);
+        println!("{kept} shaders kept, {found} found again; drawn in {slow:?}, then in {quick:?}");
+        assert!(kept > 1 && found == kept, "{kept} kept, {found} found");
+        assert!(first == plain && second == plain, "the pictures differ");
+
+        // Damaged ones are as good as none.
+        for file in std::fs::read_dir(&folder).unwrap().flatten() {
+            let mut shader = std::fs::read(file.path()).unwrap();
+            let middle = shader.len() * 3 / 4;
+            shader[middle] ^= 1;
+            std::fs::write(file.path(), shader).unwrap();
+        }
+        assert!(draw(entry).0 == plain, "the pictures differ");
+        assert_eq!(FOUND.load(Ordering::Relaxed), found);
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }

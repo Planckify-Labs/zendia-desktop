@@ -38,7 +38,8 @@ use crate::ui::kit::surface_glass;
 use crate::ui::kit::tile::{Plate, plate_color, plate_edge, well_color};
 use crate::ui::kit::{
     AnimatedIcon, CapsuleButton, Icon, IconButton, IconSize, KitTooltip, ListNavAction, ListNavConfig, PopupPresence,
-    TILE_GAP, TextField, classify_list_key, focus_ring_border, mix_color, use_interactive_feedback, use_vivid,
+    TILE_GAP, TextField, classify_list_key, focus_ring_border, mix_color, use_interactive_feedback, use_surface_theme,
+    use_vivid,
 };
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
@@ -2172,8 +2173,9 @@ impl Component for AgentPanel {
                                                 hold_key_label: hold_key_display.clone(),
                                                 static_snapshot,
                                                 on_press: EventHandler::new({
-                                                    let has_agent_for_mic =
-                                                        !available_agents.is_empty() || active_conv.is_some();
+                                                    let has_agent_for_mic = !available_agents.is_empty()
+                                                        || all_agents.is_empty()
+                                                        || active_conv.is_some();
                                                     move |e: Event<PressEventData>| {
                                                         e.stop_propagation();
                                                         if let Some(mut d) = dictation_ui
@@ -4296,7 +4298,7 @@ impl KeyExt for OtherChatsPopover {
 
 impl Component for OtherChatsPopover {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut cursor = use_state(|| 0usize);
         let mut was_open = use_state(|| false);
 

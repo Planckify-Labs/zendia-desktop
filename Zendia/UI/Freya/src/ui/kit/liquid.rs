@@ -16,7 +16,11 @@
 use freya::prelude::*;
 
 use crate::ui::kit::interactive::InteractiveFeedback;
-use crate::ui::liquid_glass::{Corners, Glass, GlassTune, GlassVariant, Press, use_glass_appearance, use_press};
+use crate::ui::liquid_glass::{
+    Corners, Glass, GlassTune, GlassVariant, Press, use_glass_appearance, use_glass_tokens, use_press,
+};
+use crate::ui::theme::ink::{adapted_for, use_raw_theme};
+use crate::ui::theme::{ResolvedTheme, use_theme};
 
 /// A box covering a control whose padding is `padding`, for a child of that control: Freya lays an absolute child out
 /// inside its parent's padding, so it reaches back out by as much.
@@ -174,7 +178,8 @@ impl LiquidPress {
 /// Large glass adapts to what's behind it but never flips light and dark: it keeps the theme's.
 ///
 /// Its content keeps the theme's colours, so it never flips light and dark (small glass otherwise would); use
-/// [`chip_glass`] for glass whose content takes the glass's own colours.
+/// [`chip_glass`] for glass whose content takes the glass's own colours. A component that builds what goes on this
+/// glass itself takes its colours from [`use_surface_theme`].
 pub fn surface_glass(radius: f32) -> Glass {
     Glass::new()
         .variant(GlassVariant::Regular)
@@ -192,6 +197,86 @@ pub fn surface_glass(radius: f32) -> Glass {
             rim_shine: Some(0.5),
             ..GlassTune::default()
         })
+}
+
+/// The theme for what a component puts on its own [`surface_glass`]. `use_theme` there gives the colours for whatever
+/// the glass floats over, as the component isn't on its glass itself: on a dark menu over a white page, shortcuts and
+/// icons then nearly had the colour of the glass. Text, icons, lines and status colours are solved for the glass; the
+/// accent and what is made of it (highlights, chosen rows) stay the theme's.
+pub fn use_surface_theme() -> ResolvedTheme {
+    // `ink_enabled()` is a process-wide `OnceLock<bool>`, so branching before hooks is invariant for the process
+    // lifetime and avoids subscribing every surface component to `ThemeContext` + cloning `ResolvedTheme` only to drop it.
+    if !crate::ui::liquid_glass::ink::ink_enabled() {
+        return use_theme();
+    }
+    let raw = use_raw_theme();
+    let tokens = use_glass_tokens();
+    let appearance = use_glass_appearance();
+
+    type SurfaceKey = (
+        bool,
+        crate::ui::theme::SemanticColors,
+        crate::ui::theme::SemanticColors,
+        crate::ui::liquid_glass::GlassScheme,
+        bool,
+        u32,
+        bool,
+        bool,
+        bool,
+    );
+    thread_local! {
+        static SURFACE_MEMO: std::cell::RefCell<Vec<(SurfaceKey, ResolvedTheme)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key: SurfaceKey = (
+        raw.scheme.is_dark(),
+        raw.colors,
+        raw.other_scheme,
+        tokens.scheme,
+        appearance.increase_contrast,
+        appearance.tinting.to_bits(),
+        appearance.reduce_transparency,
+        appearance.adaptive,
+        appearance.window_focused,
+    );
+    if let Some(cached) = SURFACE_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        let pos = memo.iter().position(|(k, _)| *k == key)?;
+        if pos != 0 {
+            let entry = memo.remove(pos);
+            let out = entry.1.clone();
+            memo.insert(0, entry);
+            Some(out)
+        } else {
+            Some(memo[0].1.clone())
+        }
+    }) {
+        return cached;
+    }
+
+    let tokens = if appearance.increase_contrast {
+        tokens.contrasted()
+    } else {
+        tokens
+    };
+    let mut theme = adapted_for(&raw, &surface_glass(0.0).steady_ink(&tokens, &appearance));
+    let own = if theme.scheme == raw.scheme {
+        raw.colors
+    } else {
+        raw.other_scheme
+    };
+    let colours = &mut theme.colors;
+    colours.accent = own.accent;
+    colours.text_on_accent = own.text_on_accent;
+    colours.ink = own.ink;
+    colours.selection = own.selection;
+    colours.hover = own.hover;
+    colours.focus_ring = own.focus_ring;
+    SURFACE_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        memo.truncate(7);
+        memo.insert(0, (key, theme.clone()));
+    });
+    theme
 }
 
 /// Small glass for a button or capsule floating over the window or a page: it flips light and dark with what's
@@ -505,5 +590,46 @@ impl Component for PressWrap {
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::liquid_glass::ink::{Rgb, wcag_ratio};
+    use crate::ui::liquid_glass::{GlassAppearance, GlassTokens, adapt::Adaptation};
+    use crate::ui::theme::ink::rgb;
+
+    /// On a dark menu over a white page, shortcuts and icons nearly had the colour of the glass.
+    #[test]
+    fn text_on_surface_glass_reads_over_any_page() {
+        let appearance = GlassAppearance::default();
+        for dark in [false, true] {
+            let raw = ResolvedTheme::resolve(&zendia_browser_core::model::ThemeSettings::default(), dark);
+            let tokens = if dark { GlassTokens::DARK } else { GlassTokens::LIGHT };
+            let glass = surface_glass(12.0);
+            let theme = adapted_for(&raw, &glass.steady_ink(&tokens, &appearance));
+            assert_eq!(theme.scheme, raw.scheme);
+            for step in 0..=20 {
+                let page = step as f32 / 20.0;
+                let behind = Adaptation {
+                    light: page,
+                    darkest: page,
+                    lightest: page,
+                    active: true,
+                    ..Adaptation::fixed(tokens.scheme)
+                };
+                let [r, g, b, a] = glass
+                    .resting_material(&tokens, &appearance)
+                    .adapted(&behind)
+                    .tint
+                    .unit();
+                let seen = Rgb::new(page, page, page).under(Rgb::new(r, g, b), a);
+                for (colour, least) in [(theme.colors.text, 5.5), (theme.colors.text_muted, 3.5)] {
+                    let ratio = wcag_ratio(rgb(colour), seen);
+                    assert!(ratio >= least, "{colour:?} over {page} reaches {ratio} (dark {dark})");
+                }
+            }
+        }
     }
 }

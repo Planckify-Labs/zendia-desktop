@@ -9,7 +9,7 @@
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::use_interactive_feedback;
-use crate::ui::kit::{Icon, IconButton, IconSize, KitCheckbox, PopupPresence, surface_glass};
+use crate::ui::kit::{Icon, IconButton, IconSize, KitCheckbox, PopupPresence, surface_glass, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::onboarding::logos::brand_logo_element;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
@@ -175,7 +175,7 @@ impl ImportDialogCard {
 impl Component for ImportDialogCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let is_dark = theme.scheme == ResolvedScheme::Dark;
 
         let title_fg = theme.color(ThemeRole::Text);
@@ -800,7 +800,7 @@ impl DefaultBrowserPromptCard {
 impl Component for DefaultBrowserPromptCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let own_tick = use_state(|| false);
         let mut dont_ask_again = self.dont_ask_again.unwrap_or(own_tick);
         let is_dark = theme.scheme == ResolvedScheme::Dark;

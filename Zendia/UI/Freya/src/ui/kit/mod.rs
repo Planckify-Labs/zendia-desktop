@@ -53,6 +53,7 @@ pub use interactive::{InteractiveFeedback, mix_color, press_scale_for, use_inter
 pub use key_label::{KeyCap, KeyLabel, parse_key_notation};
 pub use liquid::{
     LiquidPress, PressLift, PressWrap, chip_glass, full_box, surface_glass, use_glass_linger_list, use_liquid_press,
+    use_surface_theme,
 };
 pub use list_nav::{
     ListNavAction, ListNavConfig, TYPEAHEAD_TIMEOUT, TypeaheadState, classify_list_key, compute_scroll_into_view_y,
@@ -67,7 +68,7 @@ pub use pick_tiles::{PickRow, PickTiles, Pickable};
 pub use picker::{PickerGrid, PickerItem, PickerList};
 pub use popup_presence::{
     PopupContent, PopupHorizontalAlign, PopupPlacement, PopupPresence, StaggeredRow, anchor_popup_origin,
-    clamp_popup_origin, delayed_ease_out, max_popup_height, popup_transform, use_last_some,
+    clamp_popup_origin, delayed_ease_out, max_popup_height, popup_transform, use_closing_press, use_last_some,
 };
 pub use pressable::Pressable;
 pub use selection_plate::SelectionPlate;

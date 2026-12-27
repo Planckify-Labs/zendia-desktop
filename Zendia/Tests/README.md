@@ -47,6 +47,44 @@ package as well.
   `extension_notifications.rs`, `idle.rs` in BrowserCore, or the cookie and offscreen parts of LibWebView's
   `EmbedderExtensionBridge.cpp`.
 
+- `Extensions/workers/run.py`: a test extension's page starts workers from the extension's own files, with imports,
+  `fetch()` and WebAssembly in them, and a website's worker asks for a public and a private file of that extension. It
+  takes a few seconds. Run it after a merge from upstream and after changing how extensions' files are served.
+
+## Windows
+
+`Windows/run.py --app DIR --wine WINE` opens five pages in the browser built for Windows, in Wine, and has them say what
+works: scripts, workers, frames of the same and of other origins, layout, canvas, WebGL, WebAssembly, storage and more.
+Two small libraries (`Windows/wine`) stand in for what Wine lacks. With `--engine $ENGINE_DIR/bin` it tries an engine
+before the rest is built. Run it on every engine for Windows on x86_64; `zendia.py package windows` runs it on every
+setup and doesn't finish one that fails. The first engine for 0.2.7 was optimized at link time, passed every check that
+only read it, and crashed on every page.
+
+The second engine passed this test too, and crashed on Windows as soon as a script had run for long enough to be
+compiled. The test has two parts since that find such things:
+
+- Scripts and WebAssembly run as compiled code from almost the start (`LIBJS_JIT`), which Wine otherwise never gets to.
+- `Windows/wine/call_guard.c` does what Control Flow Guard does on Windows: it ends a program that calls something
+  through a pointer that is no function, and says who called what. The test fails if it doesn't watch the pages.
+
+Wine isn't Windows, so the sandbox, the graphics driver and the speed still need a real one. After a crash there, the
+event log "Microsoft-Windows-WER-Diag/Operational" names the caller and the address of a call that the guard refused.
+
+## Dictation
+
+`Dictation/run.py` speaks to the browser and compares what was said with what is written. Every word is a tone of its own,
+played into a microphone on a sound server of its own, and the two chat sites are local pages (`Dictation/chat.html`)
+that misbehave as real ones do: they load slowly, lose clicks, draw their button anew, drop what they have not written
+yet, reload, crash, want an account, or write nothing at all. All cases take about two minutes, or one with `--jobs 6`.
+`--random 1-20` makes up cases instead: somebody who speaks, pauses, lets go of the key and presses it again as it comes
+to them. The pages forbid every script but their own, as the real ones do. `--app DIR --wine WINE` speaks to a Windows
+build under Wine, with one case at a time (`--jobs 1`). A seed that fails makes the same case again. Run both after changing `UI/Freya/src/dictation.rs`, the dictation
+part of `automation_world.js`, or LibWeb's `MediaCapture`: what goes wrong here goes wrong now and then.
+
+Whoever dictated in the last three days finds the page loaded a few seconds after the start. It is loaded again when it is
+three hours old, and let go when nobody uses it any more (`UI/Freya/src/dictation/upkeep.rs`).
+`ZENDIA_DICTATION_UPKEEP_SPEED=900` lets these hours pass 900 times as fast.
+
 ## Performance
 
 `Performance/perf.py` measures start-up, UI response, smoothness, pages, memory, idle use, Speedometer and size on a hidden

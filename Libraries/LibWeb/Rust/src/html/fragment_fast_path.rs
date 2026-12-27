@@ -15,6 +15,7 @@ use ak::Utf16View;
 use libweb_html_tokenizer::code_units::RustFfiHtmlUtf16View;
 use libweb_html_tokenizer::fragment::RustFfiHtmlFragmentOperationKind;
 use libweb_html_tokenizer::fragment::ScannedFragment;
+use smallvec::SmallVec;
 
 use crate::dom::attributes::ParserAttribute;
 use crate::dom::attributes::RepeatedAttributes;
@@ -66,9 +67,10 @@ unsafe extern "C" {
 fn name_in(input: Utf16View<'_>, start: u32, length: u32) -> ak::Utf16FlyString {
     let range = start as usize..(start + length) as usize;
     match input {
-        Utf16View::Latin1(units) => ak::Utf16FlyString::from_utf8(
-            core::str::from_utf8(&units[range]).expect("the scanner only takes ASCII names"),
-        ),
+        // SAFETY: The scanner only accepts lowercase ASCII letters, digits, and hyphens.
+        Utf16View::Latin1(units) => {
+            ak::Utf16FlyString::from_utf8(unsafe { core::str::from_utf8_unchecked(&units[range]) })
+        }
         Utf16View::Utf16(units) => ak::Utf16FlyString::from_utf16(&units[range]),
     }
 }
@@ -249,13 +251,13 @@ fn build(
     // OPTIMIZATION: Markup repeats a few attribute names, so the qualified name of each one is found once.
     // NB: A name that is found once is held until the nodes are built, and another until the element whose attribute
     //     it names has taken it.
-    let mut known_attribute_names: Vec<KnownAttributeName> = Vec::new();
-    let mut uncached_attribute_names: Vec<NonNull<QualifiedNameImpl>> = Vec::new();
-    let mut element_attributes = Vec::new();
+    let mut known_attribute_names = SmallVec::<[KnownAttributeName; MAX_KNOWN_ATTRIBUTE_NAMES]>::new();
+    let mut uncached_attribute_names = SmallVec::<[NonNull<QualifiedNameImpl>; 4]>::new();
+    let mut element_attributes = SmallVec::<[ParserAttribute; 8]>::new();
 
     // Every tag name on the tape belongs to an element we will make, and the scanner
     // numbers them in order of appearance. Resolve them in that order once.
-    let mut tag_interfaces = Vec::with_capacity(fragment.tag_names().len());
+    let mut tag_interfaces = SmallVec::<[TagInterface; 16]>::with_capacity(fragment.tag_names().len());
     for &tag_name in fragment.tag_names() {
         // NB: The name is held until the nodes are built.
         // SAFETY: The scanner gives the raw word of a live interned string.

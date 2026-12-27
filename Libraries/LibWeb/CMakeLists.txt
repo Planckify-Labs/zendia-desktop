@@ -380,13 +380,16 @@ set(SOURCES
     MediaCapture/CameraVideoSource.cpp
     MediaCapture/CanvasCaptureMediaStreamTrack.cpp
     MediaCapture/EncodedVideoSource.cpp
+    MediaCapture/KeptMicrophone.cpp
     MediaCapture/MediaDeviceInfo.cpp
     MediaCapture/MediaDevices.cpp
+    MediaCapture/MediaRecording.cpp
     MediaCapture/MediaStream.cpp
     MediaCapture/MediaStreamTrack.cpp
     MediaCapture/TrackMedia.cpp
     MediaCapture/VideoPictureSource.cpp
     MediaCapture/VideoTrackEncoder.cpp
+    MediaCapture/WebMWriter.cpp
     MediaSession/ActiveMediaSessionTracker.cpp
     MediaSession/MediaSession.cpp
     MediaSourceExtensions/MediaSource.cpp

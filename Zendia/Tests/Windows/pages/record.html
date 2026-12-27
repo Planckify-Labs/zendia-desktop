@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf8><title>record</title><body><canvas id=c width=320 height=240></canvas><script src=report.js></script><script>
+const record=async(stream,type,ms)=>{const r=new MediaRecorder(stream,{mimeType:type}),parts=[];r.ondataavailable=e=>parts.push(e.data);const over=new Promise((y,n)=>{r.onstop=y;r.onerror=n});r.start();await wait(ms);r.stop();await over;return new Blob(parts,{type:r.mimeType})};
+addEventListener('load',async()=>{
+ // Nothing may sound before the user clicked, so this is a recording of silence. It has the Opus encoder's header.
+ await step('sound',async()=>{const b=await record(new AudioContext().createMediaStreamDestination().stream,'audio/webm;codecs=opus',300);return new TextDecoder('latin1').decode(await b.arrayBuffer()).includes('OpusHead')});
+ await step('video',async()=>{const x=c.getContext('2d'),draw=()=>{x.fillStyle='rgb(0,200,0)';x.fillRect(0,0,320,240)};draw();const t=setInterval(draw,30);const b=await record(c.captureStream(),'video/webm;codecs=vp8',2500);clearInterval(t);
+  const v=document.createElement('video');v.muted=true;const there=new Promise((y,n)=>{v.onloadeddata=y;v.onerror=n});v.src=URL.createObjectURL(b);document.body.append(v);await there;x.clearRect(0,0,320,240);x.drawImage(v,0,0);const d=x.getImageData(160,120,1,1).data;if(v.videoWidth!==320||d[0]>=40||d[1]<=160||d[2]>=40)throw new Error(`${v.videoWidth} wide, colour ${[...d]}, ${b.size} bytes`);return true});
+ await done('record');
+});
+</script>

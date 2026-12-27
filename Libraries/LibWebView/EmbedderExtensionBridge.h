@@ -22,7 +22,9 @@
 #include <LibCore/Notifier.h>
 #include <LibCore/Timer.h>
 #include <LibHTTP/Cookie/Cookie.h>
+#include <LibHTTP/Header.h>
 #include <LibRequests/Forward.h>
+#include <LibURL/Origin.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Forward.h>
 
@@ -61,6 +63,14 @@ public:
     // Packed resource response for WebContentClient::did_request_extension_resource:
     // u32 LE meta_length | meta JSON {status, mime, csp} | body; empty if unhandled.
     ByteBuffer serve_resource(URL::URL const& url, StringView initiator_origin);
+
+    struct WorkerResource {
+        Vector<HTTP::Header> response_headers;
+        ByteBuffer body;
+    };
+    // The same for a worker, whose requests don't go through the hook for those of pages. Nothing if there is no such file,
+    // or none that the worker may load.
+    Optional<WorkerResource> serve_resource_to_worker(URL::URL const& url, URL::Origin const& initiator_origin, IsPrivate);
 
     // JSON array of content-script programs matching a document. `page_url` is the URL of the page it is in, which is what
     // the user's rules for the websites an extension runs on go by.

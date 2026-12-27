@@ -66,6 +66,11 @@ Only the thread that installed the host asks extensions. Workers run on threads 
 2026-11 change, and their requests go straight to the network. Before this rule, asking from a worker waited forever,
 which hung uploads (ChatGPT's) and any worker fetch whenever an extension listened to webRequest.
 
+A worker's request for a file of an extension therefore reaches `WebWorkerClient` in the Hub, which looks in upstream's
+registry. Zendia's extensions aren't there, so the Hub then asks their own host, by the origin that the Hub knows the
+worker to have. Without that no extension could start a worker, and Proton Pass, which decrypts in workers, waited
+forever (`Tests/Extensions/workers/run.py`).
+
 Two LibWeb tests fail by design: `Text/input/wpt-import/url/url-origin.any.html` and `url/a-element-origin.html` each
 expect the origin of `chrome-extension://x:0` to be `null`, where Zendia gives extension pages a tuple origin, as Chrome
 does.
@@ -83,6 +88,7 @@ does.
 - `Libraries/LibWebCommon/Loader/SiteCompatibility.cpp`
 - `Libraries/LibWebCommon/Loader/SiteCompatibility.h`
 - `Libraries/LibWebView/NavigationParamsCreation.cpp`
+- `Libraries/LibWebView/WebWorkerClient.cpp`
 
 ### Embedder channel in the Hub, LibWebView and WebContent (seam)
 
@@ -816,6 +822,7 @@ seconds where Chromium takes 3 for the same rules. Two things make it faster:
 - `Libraries/LibWeb/Rust/src/css/css_string.rs`
 - `Libraries/LibWeb/Rust/src/css/declaration_block.rs`
 - `Libraries/LibWeb/Rust/src/css/parser/syntax_parser.rs`
+- `Libraries/LibWeb/Rust/src/css/style_sheet.rs`
 - `Libraries/LibWeb/Rust/src/css/style/pipeline/test_support.rs`
 
 ### Style sheets survive scripts that read them while they change
@@ -1060,6 +1067,72 @@ video })`, `enumerateDevices()`, and `getDisplayMedia()` work on Windows:
 - `Services/Hub/ConnectionFromUI.cpp`
 - `Services/Hub/HubServer.ipc`
 
+### A microphone that listens before the page asks for it (seam)
+
+Dictation speaks to a chat site in a hidden page, and people speak the moment they press the key, and let go of it with
+the last word still on their lips. A page that asks for the microphone itself hears neither. `KeptMicrophone` listens for
+the page from the key press on, and the track the page's `getUserMedia()` gets reads from the first word: every sink at
+its own pace, through the pauses faster, until the moment the user was done. The embedder drives it with
+`__zendiaMicrophone(command, argument)` in its isolated world (`run_kept_microphone_command`), and can take what was
+heard out and give it to another page, for when this one crashes, loads anew or writes nothing. It opens only where the
+user has allowed the page the microphone, and no page can tell that it is there. Without it, tracks work as upstream's
+do. A site that takes a pause for the end stops reading while the user may already speak on: `split` keeps what it had
+not read by then for the next time it asks. `MediaStreamAudioSourceNode` tells how much room its ring has, so that
+nothing is dropped while a page catches up.
+
+Without a loaded page of the site there is none to listen for. An empty view does so in the meantime, and gives what it
+heard to the site's page: `zendia_listen_for_site` tells the Hub which site it hears the user for, and
+`ViewImplementation::permission_origin()` then answers with that site. So the AudioServer, which refuses every tab
+without the permission, lets the view hear exactly as long as the user allows the site the microphone.
+
+`PageClient::deliver_embedder_message`, `run_javascript`, `get_source`, `reset_zoom` and `exit_fullscreen` also leave a
+page alone that went on to another process while the message was on its way. They crashed the process before.
+
+- `Libraries/LibWeb/CMakeLists.txt`
+- `Libraries/LibWeb/MediaCapture/KeptMicrophone.cpp` (new)
+- `Libraries/LibWeb/MediaCapture/KeptMicrophone.h` (new)
+- `Libraries/LibWeb/MediaCapture/MediaDevices.cpp`
+- `Libraries/LibWeb/MediaCapture/MediaDevices.h`
+- `Libraries/LibWeb/MediaCapture/TrackMedia.cpp`
+- `Libraries/LibWeb/MediaCapture/TrackMedia.h`
+- `Libraries/LibWeb/WebAudio/MediaStreamAudioSourceNode.cpp`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/ViewImplementation.h`
+- `Services/Hub/HubServer.ipc`
+- `Services/Hub/Operations.cpp`
+- `Services/Hub/Rust/src/commands.rs`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/ConnectionFromClient.h`
+- `Services/WebContent/PageClient.cpp`
+- `Services/WebContent/WebContentServer.ipc`
+
+### Recording with MediaRecorder
+
+The engine has `MediaRecorder` and `BlobEvent`, which it lacked upstream: ChatGPT and others record with it what they then
+write down. It writes WebM with Opus sound and VP8 pictures. The Rust object holds the state and fires the events;
+`MediaRecording` takes sound and pictures from the tracks, mixes and encodes the sound in the page's process, has the
+pictures encoded where calls have theirs, and gives both in order to `WebMWriter`. Do not put a stand-in in the page
+instead: sites forbid scripts that are not theirs.
+
+- `Libraries/LibMediaCodecs/FFmpeg/FFmpegAudioEncoder.cpp`
+- `Libraries/LibMediaCodecs/FFmpeg/FFmpegAudioEncoder.h`
+- `Libraries/LibWeb/Bindings/Rust/src/media_capture/blob_event.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/media_capture/media_recorder.rs` (new)
+- `Libraries/LibWeb/Bindings/Rust/src/media_capture/mod.rs`
+- `Libraries/LibWeb/CMakeLists.txt`
+- `Libraries/LibWeb/MediaCapture/BlobEvent.idl` (new)
+- `Libraries/LibWeb/MediaCapture/MediaRecorder.idl` (new)
+- `Libraries/LibWeb/MediaCapture/MediaRecording.cpp` (new)
+- `Libraries/LibWeb/MediaCapture/MediaRecording.h` (new)
+- `Libraries/LibWeb/MediaCapture/WebMWriter.cpp` (new)
+- `Libraries/LibWeb/MediaCapture/WebMWriter.h` (new)
+- `Libraries/LibWeb/idl_files.cmake`
+- `Tests/LibWeb/Text/expected/all-window-properties.txt`
+- `Tests/LibWeb/Text/expected/MediaCapture/media-recorder.txt` (new)
+- `Tests/LibWeb/Text/expected/MediaCapture/media-recorder-video.txt` (new)
+- `Tests/LibWeb/Text/input/MediaCapture/media-recorder.html` (new)
+- `Tests/LibWeb/Text/input/MediaCapture/media-recorder-video.html` (new)
+
 ### Building on Ubuntu 22.04
 
 Releases for Linux are built on Ubuntu 22.04, the oldest Linux Zendia supports, with `Meta/linux-release`. Its libdrm
@@ -1075,6 +1148,55 @@ every other build.
 
 - `Libraries/LibWeb/CMakeLists.txt`
 - `Meta/CMake/licenses.cmake`
+
+### An engine optimized with a profile
+
+`Meta/linux-release/build.sh engine` optimizes at link time and with a recorded profile of which code runs, with
+Ladybird's own `LADYBIRD_ENABLE_LTO` and `LADYBIRD_PGO_PROFILE`. The newest profile in `Build/linux-release/profiles` is
+used. Record a new one after a merge or larger engine changes; an old one still works, but functions that changed since
+are optimized without it:
+
+```sh
+Zendia/Meta/linux-release/build.sh instrumented
+Zendia/Meta/zendia.py build
+Zendia/Meta/record_engine_profile.py --speedometer DIR    # a checkout of WebKit/Speedometer, branch release/3.1
+```
+
+Windows on x86_64 gets link-time optimization too, and its Rust code (JavaScript, bindings, the garbage collector) the
+same profile. Clang for Windows refuses it for the C++, whose names differ anyway. Rust's names only differ in the
+numbers of the crates, which `engine_profile.py` replaces:
+
+```sh
+export LLVM_PROFDATA="docker run --rm -u $(id -u):$(id -g) -v $PWD:$PWD zendia-jammy llvm-profdata"    # LLVM 22, as rustc's
+export ENGINE_DIR=$PWD/Build/release-windows-lto
+Zendia/Meta/windows-cross/engine.sh    # once without a profile, for the numbers
+Zendia/Meta/windows-cross/engine_profile.py Build/linux-release/profiles/NEWEST.profdata $ENGINE_DIR windows-1.profdata
+PROFILE=$PWD/windows-1.profdata Zendia/Meta/windows-cross/engine.sh
+```
+
+Give each profile a new file name: the compiler caches go by it. The engines for ARM get neither, as nothing here can
+test them.
+
+`ENGINE_BUILD=DIR` puts either engine into another folder, such as one on a disk with more room.
+
+Everything optimized at link time is compiled with `-fno-strict-aliasing`. Bindings hand C++ objects over as plain
+pointers, and a function that returns a `GC::Ref` writes it into what its caller reads as a `GC::Ptr`. Once the linker saw
+both sides, it took that read for one of nothing and dropped the code after the call: every page of the first Windows
+build of 0.2.7 crashed. `Meta/windows-cross/check_dead_ends.py` looks for code that ends that way in every engine that
+`engine.sh` builds for x86_64.
+
+The second Windows build of 0.2.7 crashed every page that ran a script for long enough to be compiled. Link-time
+optimization spreads the Control Flow Guard of the C++ code to the Rust code that takes in some of it, and LLVM gets the
+guard wrong for functions with the System V convention, as JIT code has: it leaves the address to check out of rax, so
+Windows checked whatever was in there and ended the process. Native code now enters the code of both JITs with an
+instruction of its own (`call_generated_code()`), which never has the guard, and `engine.sh` passes
+`-Ccontrol-flow-guard=nochecks` to rustc, so that Rust code has none, as without link-time optimization. The guard stays
+in the C++ code. `Tests/Windows/run.py` runs compiled scripts under a guard of its own and finds both.
+
+- `Meta/CMake/compile_options.cmake`
+- `AK/Rust/src/windows_code_memory.rs`
+- `Libraries/LibJS/Rust/src/jit/entry_exit.rs`
+- `Libraries/LibWasm/Engine/src/runtime/jit.rs`
 
 ### Windows on ARM
 
@@ -1092,11 +1214,27 @@ faults and crash reports read the program counter and the stack pointer from whe
 - `Libraries/LibJS/Flap/src/lib.rs`
 - `Libraries/LibJS/Flap/src/target/aarch64.rs`
 - `Libraries/LibJS/Flap/tests/wasm_profile.rs`
-- `Libraries/LibJS/Rust/src/interpreter/slow_paths/mod.rs` and `runtime/bound_function.rs` (what only the JIT uses)
+- `Libraries/LibJS/Rust/src/interpreter/slow_paths/mod.rs` (what only the JIT uses)
+- `Libraries/LibJS/Rust/src/runtime/bound_function.rs` (the same)
 - `Libraries/LibWasm/Engine/build.rs`
 - `Libraries/LibWasm/Engine/src/runtime/interpreter.rs`
 - `Libraries/LibWasm/Engine/src/runtime/jit.rs`
 - `Meta/CMake/compile_options.cmake`
+
+### A network process that stops answering
+
+The Hub ends a RequestServer that doesn't answer in time. What it did next with that process could end the whole browser:
+handing a page's body over waited for an answer that may not fail. It now fails, and the page with it. The Hub also no
+longer asks a new RequestServer for a number that it was just told.
+
+One way to get there: the runtime calls a closed socket ready for good, and before version 2004 of Windows 10 `WSAPoll`
+says nothing about a connection that failed. The task that watched such a socket never waited, so nothing else ran in the
+process, not even its own end.
+
+- `Libraries/LibRequests/RequestClient.cpp`
+- `Libraries/LibWebView/RequestServerManager.cpp`
+- `Services/RequestServer/Rust/src/curl.rs`
+- `Tests/LibRequests/TestRequestClient.cpp`
 
 ### Waking an event loop on Windows
 
@@ -1125,6 +1263,22 @@ On Linux both are mapped private instead, which uses the same pages and works on
 - `Libraries/LibCore/MappedFile.cpp`
 - `Libraries/LibIPC/Rust/src/shared_memory.rs`
 
+### Limiting parallel links
+
+`Meta/CMake/rust_crate.cmake` replaced the list of job pools instead of adding to it, so configuring with
+`LAGOM_LINK_POOL_SIZE` gave a build that Ninja refused ("unknown pool name 'link_pool'"). The release build needs that
+limit: linking with link-time optimization takes gigabytes for each library.
+
+- `Meta/CMake/rust_crate.cmake`
+
+### Removing many nodes while something watches the page
+
+- `Libraries/LibWeb/Bindings/Rust/src/dom/mutation_observer.rs`
+
+An observer of a whole tree notes each node that is removed, and searched all of its notes for the node first. Emptying
+a long list so took quadratic time as soon as anything observed the page: 3.8 % of Speedometer's. It no longer searches.
+A node noted twice costs nothing when the notes are cleared.
+
 ### High-refresh frame pacing and engine memory efficiency
 
 Unlocks native high-refresh-rate (>60 Hz) frame delivery and trims idle/peak engine memory usage without sacrificing
@@ -1151,7 +1305,7 @@ rendering fidelity:
   `60 s` to `5 s`.
 - **Mimalloc OS page return, proactive memory pressure & TabDiscarder, PerSite isolation, and Hub SQLite trimming**:
   disables eager segment/arena commit and enables abandoned-page purging in mimalloc on Linux and Windows, switches
-  `ak_kmalloc_collect()` to decommit (`MADV_DONTNEED` on Linux, `SetProcessWorkingSetSizeEx` on Windows) so explicit
+  `ak_kmalloc_collect()` to decommit (`MADV_DONTNEED` on Linux) so explicit
   reclaim drops RSS/PSS immediately, purges zygote temporary CSS parser allocations before `fork()`, releases Rust
   per-thread pools on `WebContent::release_memory`, trims hidden tabs after `2 s` and shared renderers on tab close,
   adds `MemoryPressure::Warning` at ≤15% available RAM on Linux and Windows, teaches `TabDiscarder` to trim hidden
@@ -1165,8 +1319,34 @@ rendering fidelity:
   `Compositor/BackingStoreFactory.cpp` when `presents_from_cpu_memory` is false on DirectX, and adds optional LCD
   text antialiasing props to `PaintingSurface::create_from_d3d_texture_also_drawn_from` so Windows frames stay in VRAM
   from `ladybird-gpu` through `zendia.exe` ANGLE without GPU->CPU->GPU copies.
+  All windows share one ANGLE context (`freya-winit/src/drivers/angle.rs`), as they do on Vulkan. With one each, pages
+  were imported into that of the window opened last, so they went blank in the browser's window once it was resized while
+  Settings or picture-in-picture was open, and closing that window froze the browser's. The driver's test covers both. It
+  needs a screen and ANGLE's libraries, so it's ignored by default; a Wine with Direct3D 11 runs it under Xvfb.
+  ANGLE has shaders compiled when something is first drawn with them, and keeps them only until the browser ends. We give
+  it a place on disk (`freya-winit/src/drivers/shader_cache.rs`, `shader-cache` in the data folder) through
+  `EGL_ANDROID_blob_cache`, so that popups don't stutter anew after every start.
+  Skia's own step before that, translating its shaders for the driver, is kept in the same place on Linux and Windows
+  (`drivers/skia_shaders.rs`). Skia's Rust bindings don't offer its `PersistentCache`, so the hook is a C++ object made
+  by hand, for x86-64 only: check its layout after an update of Skia. The test `skia_finds_its_shaders_again` covers it.
+  The direct dependency on `freya-skia-bindings` needs `default-features = false`, or cargo builds Skia from source.
+
+- **Memory that leaves without being missed**: what a process lets go of has to be fetched again when it's used again, so
+  that happens at few moments. On Windows the working set is emptied in page processes whose tabs were hidden for a while
+  (`WebContent/ConnectionFromClient.cpp`), and in the UI once after the start and after a minute in the background
+  (`UI/Freya/src/idle_memory.rs`). `ak_kmalloc_collect()` must not do it: any idle thread calls that, also while a page
+  is running or being drawn. On Linux, the Hub (`Core::Platform::release_program_pages()`) and the UI unmap their program
+  code once after the start. The first menu is about 4 ms late for that, and an empty browser takes a third of the
+  memory. The graphics process only lets go of LLVM, which it never uses.
+
+- **A start that does not wait** (`UI/Freya/src/main.rs`, `freya-winit/src/lib.rs`): threads of their own look up the
+  default fonts, load the graphics driver and compile the glass shaders while the Hub starts. The driver may be loaded
+  only once the Hub is spawned, since starting a process waits for a library that another thread is loading. On Linux
+  `UI/Freya/src/read_ahead.rs` has the kernel fetch the files that `Meta/packaging/linux.py` lists in
+  `share/Lagom/read-at-start.txt`, 128 KB at a time: it drops the rest of a larger request without a word.
 
 - `AK/kmalloc.cpp`
+- `Libraries/LibCore/Platform/MemoryPressure.h`
 - `Libraries/LibCore/Platform/MemoryPressureLinux.cpp`
 - `Libraries/LibCore/Platform/MemoryPressureWindows.cpp`
 - `Libraries/LibDatabase/Database.cpp`
@@ -1293,6 +1473,91 @@ upstream's own `--verify-style` run of `tables-inherit-color-from-body-quirk.htm
 - `Libraries/LibWeb/Rust/src/css/style/pipeline/live.rs`
 - `Tests/LibWeb/Text/expected/css/tables-follow-body-color-changes-in-quirks-mode.txt` (new)
 - `Tests/LibWeb/Text/input/css/tables-follow-body-color-changes-in-quirks-mode.html` (new)
+
+### Engine throughput optimizations (Round 12)
+
+Profile-guided, spec-preserving engine optimizations across GC, allocator, strings, JS bytecode/runtime/JIT, HTML
+parsing, DOM selector matching, CSS hashing, SVG presentation attributes, and Canvas 2D stroking while preserving idle
+and hidden-tab memory reclamation:
+
+- **GC & allocator tuning**: `Libraries/LibGC/Heap.cpp` restores burst-throughput heap budgets while keeping
+  `IdleCollectionPolicy` and hidden-tab `release_memory()`, and raises `GC_GAP_QUIET_MS` to 50 ms (100 ms quiet
+  window) so background gap collections do not interrupt active rendering frames; `AK/kmalloc.cpp` raises
+  `mi_option_purge_delay` to 2500 ms and inlines `heap_for_partition()`.
+- **String interning**: `AK/Utf16StringData.h`, `AK/Utf16FlyString.h`, and `AK/Utf16FlyString.cpp` add
+  `cached_hash_unchecked()` for hash table lookups, guard static-string probes by `UTF16_STATIC_STRING_MAX_LENGTH_IN_CODE_UNITS`,
+  fast-path short ASCII strings in a single pass, and avoid double hashing/lookups on `from_view_with_factory` misses.
+- **JS bytecode, runtime, and JIT**: `Libraries/LibJS/JIT/Rust/src/codegen/speculation.rs` strength-reduces constant
+  non-power-of-two `i32` `%` divisors (`lhs >= 0`) via exact unsigned magic multiplication; `parser/mod.rs`, `ast.rs`,
+  `bytecode/executable.rs`, and `bytecode/executable_data.rs` compute `SourcePositions::lines` lazily (`OnceLock`) and
+  fast-path `PropertyLookupCacheEntry::clear_if_it_has_a_dead_cell`; `bytecode/feedback.rs` fast-paths
+  `update_value_feedback`; `interpreter/vm.rs` fast-paths `static_property_key` and raises `FLY_STRING_CACHE_SIZE` to
+  4096; `jit_options.rs` lowers tier-up threshold/warmup (200/4) and raises callee-boost/inlining budgets (32/400/50) so
+  hot functions reach JIT code faster; `runtime/{accessor,descriptor_array,map,value_traits}.rs` and `utf16.rs` optimize
+  accessor lookup, descriptor binary search, `Map::Indices` identity lookups, and 2x`u64` chunked `Utf16View::hash`.
+- **Bindings & compiled script cache**: `Libraries/LibWeb/Internals/ExtensionWorld.cpp` and
+  `Libraries/LibWeb/Bindings/Rust/src/html/zendia_worlds.rs` pass script text zero-copy across FFI and avoid
+  allocations in `KEPT_SCRIPTS`; `bindings/wrapper.rs` uses `IdentityU32BuildHasher` and inline
+  `WorldWrapperBucket::{One, Many}`; `html/script_compilation.rs` raises `COMPILED_SCRIPT_CACHE_SIZE_LIMIT` to 32 MiB
+  and `Services/WebContent/ConnectionFromClient.cpp` clears it on idle/hidden-tab memory release.
+- **HTML parser & fragment fast path**: `Libraries/LibWeb/HTML/Parser/Rust/src/{token,parser,fragment}.rs` and
+  `Libraries/LibWeb/Rust/src/html/fragment_fast_path.rs` inline `HtmlName::equals`, replace linear foreign-name scans
+  and tag chains with O(1) byte/first-byte `match` dispatch, and use `SmallVec` in fragment building.
+- **DOM selector matching, CSS, layout, painting, SVG, and Canvas 2D**: `Libraries/LibWeb/Rust/src/dom/id_map.rs` and
+  `css/dom_selector_matching.rs` add single-selector `FastDomQueryPlan`, `matches_left_of_covered_subject`, per-selector
+  `names_in_the_tree` + O(1) `id_map` pruning for multi-selector queries, subtree-filter skipping across surviving
+  selectors, `FastAttributeMatch::{Exact, Substring, Prefix, Suffix}` (with class-token and `id` fast paths), and
+  `FastSingleSelector` for `query_subtree`/`matches`/`closest`; `css/{static_data,computed_values,selector_arena,style/component_matching,style/selector}.rs`,
+  `dom/element_core.rs`, and `painting/ink_overflow.rs` inline hot helpers and use inline zero-`Drop` deferred buffers;
+  `css/{inline_style_blocks,animation,parser/stylesheet_cache,style/arrival_walk}.rs`, `dom/collection.rs`,
+  `layout/{line_builder,svg_formatting_context}.rs`, and `painting/{paint_passes,paint_state,selection}.rs` replace
+  hot SipHash tables/digests with `foldhash`; `Libraries/LibWeb/SVG/SVGElement.cpp` adds a strict CSS `<number>` fast
+  path and separates `D`/`Transform` into a dedicated geometry cache so unique chart coordinates do not evict paint
+  attributes; and `Libraries/LibGfx/Rust/src/path.rs` + `Libraries/LibCompositing/Rust/src/display_list/canvas_2d.rs`
+  add a zero-allocation read-only pre-check in `stroke_path()`.
+
+- `AK/Utf16FlyString.cpp`
+- `AK/Utf16FlyString.h`
+- `AK/Utf16StringData.h`
+- `Libraries/LibCompositing/Rust/src/display_list/canvas_2d.rs`
+- `Libraries/LibGfx/Rust/src/path.rs`
+- `Libraries/LibJS/JIT/Rust/src/codegen/speculation.rs`
+- `Libraries/LibJS/Rust/src/ast.rs`
+- `Libraries/LibJS/Rust/src/bytecode/executable.rs`
+- `Libraries/LibJS/Rust/src/bytecode/executable_data.rs`
+- `Libraries/LibJS/Rust/src/bytecode/feedback.rs`
+- `Libraries/LibJS/Rust/src/interpreter/vm.rs`
+- `Libraries/LibJS/Rust/src/jit_options.rs`
+- `Libraries/LibJS/Rust/src/parser/mod.rs`
+- `Libraries/LibJS/Rust/src/runtime/accessor.rs`
+- `Libraries/LibJS/Rust/src/runtime/descriptor_array.rs`
+- `Libraries/LibJS/Rust/src/runtime/map.rs`
+- `Libraries/LibJS/Rust/src/runtime/value_traits.rs`
+- `Libraries/LibJS/Rust/src/utf16.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/bindings/wrapper.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/script_compilation.rs`
+- `Libraries/LibWeb/HTML/Parser/Rust/src/fragment.rs`
+- `Libraries/LibWeb/HTML/Parser/Rust/src/parser.rs`
+- `Libraries/LibWeb/HTML/Parser/Rust/src/token.rs`
+- `Libraries/LibWeb/Rust/src/css/animation.rs`
+- `Libraries/LibWeb/Rust/src/css/dom_selector_matching.rs`
+- `Libraries/LibWeb/Rust/src/css/inline_style_blocks.rs`
+- `Libraries/LibWeb/Rust/src/css/parser/stylesheet_cache.rs`
+- `Libraries/LibWeb/Rust/src/css/static_data.rs`
+- `Libraries/LibWeb/Rust/src/css/style/arrival_walk.rs`
+- `Libraries/LibWeb/Rust/src/css/style/component_matching.rs`
+- `Libraries/LibWeb/Rust/src/css/style/selector.rs`
+- `Libraries/LibWeb/Rust/src/dom/collection.rs`
+- `Libraries/LibWeb/Rust/src/dom/element_core.rs`
+- `Libraries/LibWeb/Rust/src/dom/id_map.rs`
+- `Libraries/LibWeb/Rust/src/html/fragment_fast_path.rs`
+- `Libraries/LibWeb/Rust/src/layout/line_builder.rs`
+- `Libraries/LibWeb/Rust/src/layout/svg_formatting_context.rs`
+- `Libraries/LibWeb/Rust/src/painting/ink_overflow.rs`
+- `Libraries/LibWeb/Rust/src/painting/paint_passes.rs`
+- `Libraries/LibWeb/Rust/src/painting/paint_state.rs`
+- `Libraries/LibWeb/Rust/src/painting/selection.rs`
+- `Libraries/LibWeb/SVG/SVGElement.cpp`
 
 ### Coding agent rules and skills
 

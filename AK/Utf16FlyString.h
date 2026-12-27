@@ -243,8 +243,8 @@ private:
     {
     }
 
-    template<typename ViewType>
-    static Optional<Utf16FlyString> create_fly_string_from_cache(ViewType const&);
+    template<bool KnownAscii, typename ViewType, typename Factory>
+    static Utf16FlyString from_view_with_factory(ViewType const&, Factory&&);
 
     Detail::Utf16StringBase m_data;
 };

@@ -15,7 +15,7 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, surface_glass, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, surface_glass, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::liquid_glass::{Corners, use_glass_appearance};
@@ -54,7 +54,7 @@ impl FullscreenNoticeLayer {
 impl Component for FullscreenNoticeLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let reduce_motion = use_glass_appearance().reduce_motion;
 
         let active_notice = core

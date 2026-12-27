@@ -14,7 +14,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::{
     DEFAULT_OVERSCAN_PX, Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, build_prefix_tops,
     classify_list_key, compute_scroll_into_view_y, compute_variable_window, max_popup_height, moved_index,
-    scroll_item_into_view,
+    scroll_item_into_view, use_surface_theme,
 };
 use crate::ui::kit::{SelectionPlate, surface_glass, use_last_some};
 use crate::ui::theme::POPUP_OVERLAY_LEVEL;
@@ -246,7 +246,7 @@ impl SelectDropdownCard {
 
 impl Component for SelectDropdownCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let core = use_core();
         let rows = flatten_select_items(&self.items);
 

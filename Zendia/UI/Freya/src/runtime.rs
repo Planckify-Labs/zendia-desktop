@@ -50,7 +50,8 @@ use zendia_browser_core::sync_source::SyncSource;
 use zendia_browser_core::tab_source::TabSource;
 use zendia_browser_core::windows::WindowKind;
 
-/// Hints the OS allocator to return freed heap pages and trims the process working set when idle or after closing tabs.
+/// Hints the OS allocator to return freed heap pages. This runs after every tab change, so it must not take memory that is
+/// in use: see [`crate::idle_memory`] for that.
 pub fn trim_process_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: `malloc_trim(0)` is a thread-safe glibc call returning free top-of-heap arena pages to Linux.
@@ -63,15 +64,9 @@ pub fn trim_process_memory() {
         unsafe extern "C" {
             fn _heapmin() -> std::ffi::c_int;
         }
-        // SAFETY: `_heapmin()` and `SetProcessWorkingSetSize(..., usize::MAX, usize::MAX)` are standard Win32
-        // hints asking the CRT and memory manager to release unused pages from the working set.
+        // SAFETY: `_heapmin()` only asks the CRT to release unused heap memory.
         unsafe {
             let _ = _heapmin();
-            let _ = windows_sys::Win32::System::Threading::SetProcessWorkingSetSize(
-                windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                usize::MAX,
-                usize::MAX,
-            );
         }
     }
 }
@@ -1216,13 +1211,6 @@ impl BrowserRuntime {
             });
         }
 
-        // One-shot post-startup SkSL prewarm on the UI thread so the first Liquid Glass overlay open
-        // (address palette, app menu, floating sidebar) never pays SkSL compilation latency on Frame 1.
-        spawn_global(async move {
-            timer(std::time::Duration::from_millis(250)).await;
-            crate::ui::liquid_glass::glass::prewarm_shaders();
-        });
-
         // A setup that replaces Zendia's files closes it first. It has asked the user already.
         {
             let core = Arc::clone(&self.core);
@@ -1695,8 +1683,14 @@ impl BrowserRuntime {
             }
             CoreEvent::WindowClosed { window_id } => {
                 self.close_os_window(*window_id);
-                if let Some(next) = self.core.model().focused_window() {
-                    self.focus_os_window(next);
+                let next = self.core.model().focused_window().and_then(|id| self.os_window(id));
+                if let Some(next) = next {
+                    Platform::get().with_window(next, |window| {
+                        // A window the user put in the taskbar stays there.
+                        if window.is_minimized() != Some(true) {
+                            window.focus_window();
+                        }
+                    });
                 }
                 self.schedule_session_save();
             }

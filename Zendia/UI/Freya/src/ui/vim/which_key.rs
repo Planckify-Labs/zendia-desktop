@@ -15,8 +15,8 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::popup_presence::use_last_some;
-use crate::ui::kit::surface_glass;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
+use crate::ui::kit::{surface_glass, use_surface_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion};
 use crate::ui::vim::statusline::{STATUSLINE_CORNER_GAP, try_use_vim_statusline_state};
 use freya::animation::*;
 use freya::prelude::*;
@@ -161,7 +161,7 @@ impl WhichKeyPopup {
 impl Component for WhichKeyPopup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let vim_state = try_use_vim_statusline_state();
 
         let (vim_enabled, mode, pending_keys, model_wk, sidebar_side) = {

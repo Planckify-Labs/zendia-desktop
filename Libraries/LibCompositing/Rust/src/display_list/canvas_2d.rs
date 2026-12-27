@@ -254,8 +254,15 @@ impl TapeWriter {
     }
 
     pub fn stroke_path(&mut self, path: &Path, paint: &Paint, stroke: &Stroke, compositing: &Compositing) {
+        let pruned;
+        let effective_path = if path.has_zero_length_segments_or_empty_subpaths() {
+            pruned = path.without_zero_length_segments();
+            &pruned
+        } else {
+            path
+        };
         self.append_with_inline_data(|inline_data| Canvas2DStrokePath {
-            path_data: inline_data.append_path(&path.without_zero_length_segments()),
+            path_data: inline_data.append_path(effective_path),
             paint: inline_data.append_paint(paint),
             thickness: stroke.thickness,
             cap_style: stroke.cap_style,

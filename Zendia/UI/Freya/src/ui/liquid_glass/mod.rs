@@ -77,10 +77,11 @@ pub use appearance::{
 pub use content::{Emphasis, GlassIcon, GlassText, IconSize};
 pub use corners::{ContainerCorner, Corners, concentric, control_radius, use_provide_glass_corners};
 pub use field::ShapeField;
-pub use field_glass::{FieldLook, field_glass_effect, paint_field_glass};
+pub use field_glass::{FieldLook, OverDesktop, field_glass_effect, paint_field_glass};
 pub use glass::{
-    Glass, GlassMaterial, GlassPresence, GlassTune, GlassVariant, InsideGlass, RimLit, paint_glass, paint_shaped_glass,
-    use_inherited_presence, use_inside_glass, use_provide_glass_presence,
+    Glass, GlassLanding, GlassMaterial, GlassPresence, GlassTune, GlassVariant, InsideGlass, RimLit, paint_glass,
+    paint_shaped_glass, use_inherited_presence, use_inside_glass, use_provide_glass_landing,
+    use_provide_glass_presence,
 };
 pub use group::{GlassGroup, GroupShape};
 pub use motion::{SpringSpec, VelocityTracker};

@@ -15,7 +15,7 @@ use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, ListNavAction, ListNavConfig, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
     TypeaheadState, anchor_popup_origin, classify_list_key, focus_ring_border, max_popup_height, moved_index,
-    scroll_item_into_view, use_interactive_feedback, use_last_some,
+    scroll_item_into_view, use_interactive_feedback, use_last_some, use_surface_theme,
 };
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ThemeRole, use_theme};
@@ -138,6 +138,7 @@ impl Component for ExtensionsMenuOverlay {
         PopupPresence::anchored(is_open, origin)
             .animate_on_mount(true)
             .open_seq(seq)
+            .button(Some(effective_anchor))
             .on_backdrop_mouse_down(move |_| menu_state.close_extensions_menu())
             .child(
                 PopupContent::new(seq).child(
@@ -225,7 +226,7 @@ fn manage_extensions(core: &CoreView) {
 impl Component for ExtensionsMenuPanel {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let menu_state = crate::ui::chrome::menus::try_use_menu_state();
         let mut cursor = use_state(|| None::<usize>);
         let mut typeahead = use_state(TypeaheadState::default);
@@ -718,7 +719,7 @@ struct ExtensionRowOptions {
 impl Component for ExtensionRowOptions {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let menu_state = crate::ui::chrome::menus::try_use_menu_state();
         let mut row_menu = self.row_menu;
         let id = self.ext.id.clone();

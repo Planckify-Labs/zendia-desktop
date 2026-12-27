@@ -105,6 +105,7 @@ impl Component for CreateNewOverlay {
         PopupPresence::anchored(is_open, origin)
             .animate_on_mount(true)
             .open_seq(seq)
+            .button(Some(anchor))
             .on_backdrop_mouse_down(move |_| menu_state.close_create_new())
             .on_escape(move |_| menu_state.close_create_new())
             .child(

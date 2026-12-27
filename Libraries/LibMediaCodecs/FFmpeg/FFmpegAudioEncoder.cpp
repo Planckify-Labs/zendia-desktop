@@ -86,6 +86,18 @@ int FFmpegAudioEncoder::frame_size() const
     return m_codec_context->frame_size;
 }
 
+ReadonlyBytes FFmpegAudioEncoder::codec_private() const
+{
+    if (!m_codec_context->extradata || m_codec_context->extradata_size <= 0)
+        return {};
+    return { m_codec_context->extradata, static_cast<size_t>(m_codec_context->extradata_size) };
+}
+
+int FFmpegAudioEncoder::frames_of_delay() const
+{
+    return m_codec_context->initial_padding;
+}
+
 DecoderErrorOr<void> FFmpegAudioEncoder::receive_pcm_data(AK::Duration timestamp, AudioBlock const& block)
 {
     auto channel_count = block.channel_count();

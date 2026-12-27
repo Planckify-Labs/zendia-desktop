@@ -25,7 +25,7 @@ use std::rc::Rc;
 use super::field::ShapeField;
 use super::geometry::Shape;
 use super::picture::{GlassPicture, MAX_LEVELS};
-use super::skia::Uniforms;
+use super::skia::{SharedShader, Uniforms};
 
 // Lengths are in the drawing's pixels. `atlas` holds the picture's mip levels; `under` reads one level, clamped to its
 // edge, and `lod` blends two as a trilinear `textureLod` does.
@@ -220,23 +220,18 @@ half4 main(float2 coord) {
 }
 "#;
 
+static SHADER: SharedShader = SharedShader::new("optics", || SKSL.to_owned());
+
 thread_local! {
-    static EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
     static BLANK: OnceCell<Option<Image>> = const { OnceCell::new() };
 }
 
 fn with_effect<T>(run: impl FnOnce(&RuntimeEffect) -> T) -> Option<T> {
-    EFFECT.with(|cell| {
-        cell.get_or_init(|| match RuntimeEffect::make_for_shader(SKSL, None) {
-            Ok(effect) => Some(effect),
-            Err(error) => {
-                eprintln!("liquid glass: optics shader failed to compile: {error}");
-                None
-            }
-        })
-        .as_ref()
-        .map(run)
-    })
+    SHADER.effect().map(run)
+}
+
+pub(super) fn prewarm_shader() {
+    let _ = SHADER.effect();
 }
 
 /// A box of one colour under the lens: its middle and half size, in logical px from the glass's top left (as drawn),

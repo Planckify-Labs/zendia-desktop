@@ -227,12 +227,18 @@ impl ExecutableFeedback {
     /// Folds the value buckets, the call sites' too, into the value feedback bits. The buckets are not references, so
     /// this runs when the feedback is about to be used and at every garbage collection.
     pub fn update_value_feedback(&self) {
-        let buckets = self.value_buckets().iter().zip(self.value());
-        let cache_buckets = self.cache_value_buckets().iter().rev().zip(self.cache_value());
-        for (bucket, value) in buckets.chain(cache_buckets) {
-            let bits = bucket.get();
-            if bits != value_feedback::EMPTY_VALUE_BUCKET {
-                value.set(value.get() | value_feedback::for_bits(bits));
+        if self.value_bucket_storage.get().is_some() {
+            for (bucket, value) in self.value_buckets().iter().zip(self.value()) {
+                let bits = bucket.get();
+                if bits != value_feedback::EMPTY_VALUE_BUCKET {
+                    value.set(value.get() | value_feedback::for_bits(bits));
+                }
+            }
+            for (bucket, value) in self.cache_value_buckets().iter().rev().zip(self.cache_value()) {
+                let bits = bucket.get();
+                if bits != value_feedback::EMPTY_VALUE_BUCKET {
+                    value.set(value.get() | value_feedback::for_bits(bits));
+                }
             }
         }
         for call in self.call() {

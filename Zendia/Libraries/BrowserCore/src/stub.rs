@@ -2566,20 +2566,39 @@ impl StubBackend {
         let Some(host) = crate::site_info::content_blocking_host(&url) else {
             return Ok(());
         };
-        let (hosts, active_tab) = {
+        let (hosts, active_tab, turned_on) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let hosts = &mut state.model.content_blocker_disabled_hosts;
-            if !hosts.remove(&host) {
-                hosts.insert(host);
+            let model = &mut state.model;
+            // While the blocker is off for the whole browser, what a site is excepted from shows nowhere: switching it
+            // on for this site switches it on.
+            let turned_on = model
+                .active_tab
+                .and_then(|tab| model.tab_content_blocking.get(&tab))
+                .is_some_and(|blocking| blocking.status == crate::site_info::ContentBlockingStatus::Disabled);
+            if turned_on {
+                model.privacy.content_blocker_enabled = true;
+                model.content_blocker_disabled_hosts.remove(&host);
+            } else if !model.content_blocker_disabled_hosts.remove(&host) {
+                model.content_blocker_disabled_hosts.insert(host);
             }
-            let hosts: Vec<String> = hosts.iter().cloned().collect();
-            state.model.privacy.content_blocker_disabled_sites = hosts.clone();
-            (hosts, state.model.active_tab)
+            // The engine says so too, once the page is loaded again.
+            for blocking in model.tab_content_blocking.values_mut() {
+                blocking.follow_exceptions(&model.content_blocker_disabled_hosts, turned_on);
+            }
+            let hosts: Vec<String> = model.content_blocker_disabled_hosts.iter().cloned().collect();
+            model.privacy.content_blocker_disabled_sites = hosts.clone();
+            (hosts, model.active_tab, turned_on)
         };
         self.bus
             .publish(Event::ContentBlockerExceptionsChanged { hosts: hosts.clone() });
+        if turned_on {
+            self.publish_privacy_state();
+        }
         // The fork reloads the page so the change takes effect.
         if let Some(source) = self.current_tab_source() {
+            if turned_on {
+                let _ = source.set_engine_setting("contentBlockerEnabled", "true");
+            }
             let _ = source.set_content_blocker_disabled_sites(&hosts);
             if let Some(tab_id) = active_tab {
                 let _ = source.reload(tab_id, false);
@@ -11073,6 +11092,40 @@ mod tests {
                 notification_id: NotificationId(1),
             }
         );
+    }
+
+    #[test]
+    fn tracking_protection_shows_what_a_click_did() {
+        use crate::site_info::{ContentBlockingStatus, TabContentBlocking};
+        let core = StubBackend::new();
+        let tab = core.model().active_tab().cloned().unwrap();
+        let Some(host) = crate::site_info::content_blocking_host(&tab.url) else {
+            panic!("the first tab shows a website");
+        };
+        let status = || core.model().active_site_info().content_blocking.unwrap().status;
+        let click = || {
+            core.invoke(Command::SiteTrackingProtectionToggle { origin: None })
+                .unwrap()
+        };
+        // The blocker is off for the whole browser, as it is at first.
+        core.state.lock().unwrap().model.tab_content_blocking.insert(
+            tab.id,
+            TabContentBlocking {
+                site: Some(host.clone()),
+                status: ContentBlockingStatus::Disabled,
+                blocked_resources: Vec::new(),
+            },
+        );
+        click();
+        assert_eq!(status(), ContentBlockingStatus::Enabled);
+        assert!(core.model().privacy.content_blocker_enabled);
+        assert!(!core.model().content_blocker_disabled_hosts.contains(&host));
+        click();
+        assert_eq!(status(), ContentBlockingStatus::SiteDisabled);
+        assert!(core.model().privacy.content_blocker_enabled);
+        assert!(core.model().content_blocker_disabled_hosts.contains(&host));
+        click();
+        assert_eq!(status(), ContentBlockingStatus::Enabled);
     }
 
     #[test]

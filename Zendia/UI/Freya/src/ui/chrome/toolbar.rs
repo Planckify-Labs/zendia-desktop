@@ -1721,6 +1721,12 @@ impl Component for LocationBar {
                         .corner_radius(CornerRadius::new_all(999.0))
                         .center()
                         .cursor(CursorIcon::Pointer)
+                        .on_sized(move |e: Event<SizedEventData>| {
+                            if let Some(state) = addr_state {
+                                let mut place = state.site_panel_shield;
+                                place.set_if_modified(Some(AnchorRect::from_area(e.area)));
+                            }
+                        })
                         .on_press(move |e: Event<PressEventData>| {
                             e.stop_propagation();
                             shield_core.invoke_or_log(Command::SitePanelToggle);
@@ -1759,9 +1765,15 @@ impl Component for LocationBar {
                 .center()
                 .cursor(CursorIcon::Pointer)
                 .on_sized(move |e: Event<SizedEventData>| {
-                    if !has_perm_icon && let Some(state) = addr_state {
+                    let Some(state) = addr_state else {
+                        return;
+                    };
+                    let area = AnchorRect::from_area(e.area);
+                    let mut place = state.site_panel_lock;
+                    place.set_if_modified(Some(area));
+                    if !has_perm_icon {
                         let mut anchor = state.permission_anchor;
-                        anchor.set_if_modified(AnchorRect::from_area(e.area));
+                        anchor.set_if_modified(area);
                     }
                 })
                 .on_press(move |e: Event<PressEventData>| {

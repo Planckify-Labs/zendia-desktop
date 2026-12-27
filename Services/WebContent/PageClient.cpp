@@ -74,6 +74,7 @@
 #include <LibWeb/InvalidateDisplayList.h>
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Layout/NodeArena.h>
+#include <LibWeb/MediaCapture/KeptMicrophone.h>
 #include <LibWeb/MediaClient/RemotePlaybackManager.h>
 #include <LibWeb/Painting/BoxViews.h>
 #include <LibWeb/Platform/EventLoopPlugin.h>
@@ -3260,7 +3261,7 @@ Optional<Web::HTML::ConsoleInputCompletion> PageClient::complete_js_console_inpu
 
 void PageClient::run_javascript(StringView js_source)
 {
-    auto active_document = page().local_traversable()->active_document();
+    auto active_document = page().has_local_traversable() ? page().local_traversable()->active_document() : nullptr;
 
     if (!active_document)
         return;
@@ -3536,6 +3537,23 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
         &realm);
     realm.global_object().define_direct_property("__zendiaStopMicrophone"_utf16_fly_string, stop_mic_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
 
+    // See MediaCapture::run_kept_microphone_command() for the commands.
+    auto microphone_fn = JS::NativeFunction::create(
+        realm,
+        GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
+            realm.heap(),
+            GC::captures(world),
+            [](GC::Ref<Web::Internals::ExtensionWorld>& world, JS::VM& vm) -> JS::ThrowCompletionOr<JS::Value> {
+                auto command = TRY(vm.argument(0).to_utf16_string(vm)).to_well_formed_utf8();
+                auto argument = TRY(vm.argument(1).to_utf16_string(vm)).to_well_formed_utf8();
+                auto answer = Web::MediaCapture::run_kept_microphone_command(world->window(), command, argument);
+                return Web::Internals::ExtensionWorld::make_string(Utf16String::from_utf8(answer));
+            }),
+        2,
+        "__zendiaMicrophone"_utf16_fly_string,
+        &realm);
+    realm.global_object().define_direct_property("__zendiaMicrophone"_utf16_fly_string, microphone_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
+
     return world;
 }
 
@@ -3622,7 +3640,8 @@ void PageClient::deliver_embedder_message_in_document(Web::DOM::Document& docume
 
 void PageClient::deliver_embedder_message(u64 request_id, String world_name, String script_source)
 {
-    auto active_document = page().local_traversable()->active_document();
+    // NB: The page may have moved to another process while this message was on its way here.
+    auto active_document = page().has_local_traversable() ? page().local_traversable()->active_document() : nullptr;
     if (!active_document) {
         client().async_did_reply_embedder_message(m_id, request_id, false, "{\"kind\":\"message\",\"text\":\"No active document\"}"_string);
         return;

@@ -82,6 +82,12 @@ impl Host for Pretend {
                 &["Default"],
             ),
             source("edge", "Edge", &most[..3], &["Default"]),
+            source(
+                "ardia",
+                "Ardia",
+                &[Spaces, Bookmarks, History, Passwords],
+                &["Personal", "Work"],
+            ),
             source("brave", "Brave", &most[..3], &["Default"]),
         ];
         let installed = match self.kind.as_str() {

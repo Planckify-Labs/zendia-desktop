@@ -25,7 +25,7 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, KitTooltip, TextField, focus_ring_border, mix_color, scroll_item_into_view,
-    use_interactive_feedback,
+    use_interactive_feedback, use_surface_theme,
 };
 use crate::ui::liquid_glass::Corners;
 use crate::ui::panels::try_use_dock_state;
@@ -282,7 +282,7 @@ impl AgentModelCard {
 impl Component for AgentModelCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let dock_state = try_use_dock_state();
 
         let mut search_query = use_state(String::new);

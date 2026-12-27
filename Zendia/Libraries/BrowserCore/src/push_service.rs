@@ -284,8 +284,7 @@ impl PushService {
         waiting: &mut Vec<ServiceCommand>,
     ) -> Result<(), String> {
         use tungstenite::Message;
-        let (mut socket, _) =
-            tungstenite::connect(self.shared.server_url.as_str()).map_err(|error| error.to_string())?;
+        let mut socket = open_socket(self.shared.server_url.as_str())?;
         set_read_timeout(&mut socket, Some(Duration::from_millis(200)));
 
         // Hello, with the user agent id and channels this browser has.
@@ -442,6 +441,16 @@ impl PushService {
     }
 }
 
+fn open_socket(
+    url: &str,
+) -> Result<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, String> {
+    // NB: The programs are built together with others that bring another crypto library for rustls along. With two of
+    //     them it takes neither by itself, and panics.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (socket, _) = tungstenite::connect(url).map_err(|error| error.to_string())?;
+    Ok(socket)
+}
+
 fn set_read_timeout(
     socket: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
     timeout: Option<Duration>,
@@ -453,4 +462,19 @@ fn set_read_timeout(
         _ => return,
     };
     let _ = stream.set_read_timeout(timeout);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secure_connection_that_fails_says_so() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // It takes the connection and hangs up on the handshake.
+        let server = std::thread::spawn(move || drop(listener.accept()));
+        assert!(open_socket(&format!("wss://127.0.0.1:{port}/")).is_err());
+        server.join().unwrap();
+    }
 }

@@ -28,6 +28,19 @@ use zendia_browser_core::profiles::{
     resolve_startup_profile, set_active_profile,
 };
 
+/// Where compiled shaders are kept for the next start.
+fn shader_cache_folder() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let caches = zendia_browser_core::profiles::default_registry_roots().map(|(_, data_root)| data_root);
+    #[cfg(not(windows))]
+    let caches = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))
+        .map(|caches| caches.join("zendia"));
+    Some(caches?.join("shader-cache"))
+}
+
 fn system_locale() -> String {
     #[cfg(target_os = "windows")]
     {
@@ -591,8 +604,16 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     let (mut child, socket) = spawn_hub_with_env(&hub_path, &hub_arguments, info.clone(), &hub_extra_env)
         .map_err(|error| format!("{} could not be started: {error}", hub_path.display()))?;
     zendia::perf::mark("hub_spawned");
-    // Warm Fontconfig / DirectWrite and Windows ANGLE DLLs + D3D11 in parallel while Hub initializes.
-    freya_winit::prewarm_startup();
+    // NB: Start readahead and GPU driver prewarm right after Hub spawns (never before, which saturates the block
+    //     queue and delays Hub spawn by 60-85 ms on cold starts) and skip both when handing off to a live UI.
+    if running_ui.is_none() {
+        #[cfg(target_os = "linux")]
+        zendia::read_ahead::start();
+        #[cfg(target_os = "linux")]
+        freya_winit::prewarm_gpu_driver();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        zendia::idle_memory::release_memory_of_the_start();
+    }
 
     let (sender, receiver) = async_channel::unbounded();
     let connection = HubConnection::new(socket, move |incoming| {
@@ -624,6 +645,15 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     };
     if let Some(directory) = &instance_directory {
         single_instance::claim(directory, child.id());
+    }
+
+    if running_ui.is_some() {
+        #[cfg(target_os = "linux")]
+        zendia::read_ahead::start();
+        #[cfg(target_os = "linux")]
+        freya_winit::prewarm_gpu_driver();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        zendia::idle_memory::release_memory_of_the_start();
     }
 
     zendia::perf::mark("hub_ready");
@@ -831,6 +861,9 @@ fn main() {
         exit_now(0);
     }
 
+    if let Some(folder) = shader_cache_folder() {
+        freya_winit::keep_shaders_in(folder, env!("CARGO_PKG_VERSION"));
+    }
     // Start warming system FontMgr (Fontconfig / DirectWrite) and GPU loader (libvulkan / ANGLE)
     // immediately so they run completely in parallel with Hub process startup and IPC handshake.
     freya_winit::prewarm_startup();
@@ -861,6 +894,7 @@ fn main() {
     // Pre-initialize BrowserRuntime (profile loads + async ExtensionServer boot) on a background thread right after
     // Hub is ready so it overlaps completely with winit / Vulkan / ANGLE window creation instead of blocking Frame 1.
     zendia::runtime::prewarm();
+    zendia::ui::liquid_glass::glass::prewarm_shaders();
 
     // Touchpad pinch on X11, which winit doesn't read.
     zendia::ui::page::x11_pinch::start();
@@ -950,7 +984,7 @@ fn main() {
     hub::connection().shutdown();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while matches!(hub_process.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     if matches!(hub_process.try_wait(), Ok(None)) {
         eprintln!("zendia: the Hub did not exit after its connection closed; stopping it");

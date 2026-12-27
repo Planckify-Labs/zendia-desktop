@@ -10,7 +10,8 @@
 use core::ffi::c_void;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use super::arrivals;
 use super::boundary::{self, StyleChange};
@@ -782,7 +783,7 @@ pub(crate) fn record_top_layer_changed(document: NodeRef) {
 /// of the relation publish again on arrival: a slottable the list it became a member of, a slot the list it owns.
 fn republish_assigned_slots_of(main_thread: &mut MainThread<'_>, nodes: &[NodeRef]) {
     with_rooted_nodes(main_thread, |main_thread, slot_list| {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for &node in nodes {
             if let Some(slot) = node.assigned_slot() {
                 assign_slottables_if_needed(main_thread, slot);

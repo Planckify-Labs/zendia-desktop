@@ -10,9 +10,9 @@
 //! whether the bar is open and its text are this window's.
 
 use crate::ui::core_view::use_core;
-use crate::ui::kit::surface_glass;
 use crate::ui::kit::text_field::TextField;
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::kit::{surface_glass, use_surface_theme};
+use crate::ui::theme::ThemeRole;
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::tab_actions::TabAction;
@@ -81,7 +81,7 @@ impl KeyExt for FindBar {
 impl Component for FindBar {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let Some(state) = try_consume_context::<FindBarState>() else {
             return rect().into_element();
         };

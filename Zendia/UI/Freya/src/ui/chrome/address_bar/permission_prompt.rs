@@ -14,7 +14,9 @@ use crate::ui::chrome::address_bar::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, KitCheckbox, PopupContent, mix_color, surface_glass, use_interactive_feedback};
+use crate::ui::kit::{
+    Icon, IconSize, KitCheckbox, mix_color, surface_glass, use_interactive_feedback, use_surface_theme,
+};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -129,11 +131,8 @@ impl Component for PermissionPromptOverlay {
         .animate_on_mount(true)
         .on_escape(move |_| fold_escape())
         .on_dismiss(move |_| fold())
-        .content(
-            PopupContent::new(*open_seq.read())
-                .animate_on_mount(true)
-                .maybe_child(card),
-        )
+        .maybe_content(card)
+        .content_seq(*open_seq.read())
         .into_element()
     }
 }
@@ -171,7 +170,7 @@ pub struct PermissionPromptCard {
 impl Component for PermissionPromptCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let close_hovered_fb = use_interactive_feedback(true);
         let close_hovered_lp = use_liquid_press(true);
 

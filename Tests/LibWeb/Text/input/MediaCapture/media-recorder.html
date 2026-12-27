@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    asyncTest(async done => {
+        const next = (target, name) => new Promise(resolve => target.addEventListener(name, resolve, { once: true }));
+        const nameOf = steps => {
+            try {
+                steps();
+                return "no error";
+            } catch (error) {
+                return error.name;
+            }
+        };
+
+        for (const type of ["", "audio/webm", "audio/webm;codecs=opus", "video/webm;codecs=vp8,opus", "audio/mp4", "audio/webm;codecs=vp8"])
+            println(`isTypeSupported(${JSON.stringify(type)}): ${MediaRecorder.isTypeSupported(type)}`);
+
+        internals.setAutoplayPolicy("allow-audio-and-video");
+        const context = new AudioContext();
+        const destination = context.createMediaStreamDestination();
+        const oscillator = context.createOscillator();
+        oscillator.frequency.value = 440;
+        oscillator.connect(destination);
+        oscillator.start();
+        await context.resume();
+
+        println(`Unsupported type: ${nameOf(() => new MediaRecorder(destination.stream, { mimeType: "audio/mp4" }))}`);
+        println(`Empty stream: ${nameOf(() => new MediaRecorder(new MediaStream()).start())}`);
+
+        const recorder = new MediaRecorder(destination.stream);
+        println(`state: ${recorder.state}`);
+        for (const name of ["pause", "resume", "requestData"]) println(`${name}() while inactive: ${nameOf(() => recorder[name]())}`);
+        const events = [];
+        for (const name of ["start", "dataavailable", "pause", "resume", "error", "stop"])
+            recorder.addEventListener(name, () => events.push(name));
+        const parts = [];
+        recorder.ondataavailable = event => {
+            if (!(event instanceof BlobEvent)) println("FAIL: the event is no BlobEvent");
+            parts.push(event.data);
+        };
+
+        recorder.start();
+        println(`state: ${recorder.state}`);
+        println(`start() while recording: ${nameOf(() => recorder.start())}`);
+        await next(recorder, "start");
+        println(`mimeType: ${recorder.mimeType}`);
+        await timeout(300);
+        recorder.requestData();
+        await next(recorder, "dataavailable");
+        recorder.pause();
+        println(`state: ${recorder.state}`);
+        await next(recorder, "pause");
+        recorder.resume();
+        await next(recorder, "resume");
+        await timeout(300);
+        recorder.stop();
+        println(`state: ${recorder.state}`);
+        await next(recorder, "stop");
+        println(`events: ${events.join(" ")}`);
+
+        const recording = new Blob(parts, { type: recorder.mimeType });
+        const bytes = await recording.arrayBuffer();
+        const sound = await context.decodeAudioData(bytes);
+        const samples = sound.getChannelData(0);
+        println(`Longer than 400 ms: ${sound.duration > 0.4}`);
+        let crossings = 0;
+        const begin = Math.floor(sound.sampleRate * 0.1);
+        const end = begin + Math.floor(sound.sampleRate * 0.1);
+        for (let i = begin; i < end; ++i) crossings += samples[i - 1] < 0 && samples[i] >= 0;
+        println(`Hears 440 Hz: ${Math.abs(crossings - 44) <= 1}`);
+
+        const event = new BlobEvent("dataavailable", { data: recording, timecode: 5 });
+        println(`BlobEvent: ${event.type} ${event.data === recording} ${event.timecode}`);
+        println(`BlobEvent without data: ${nameOf(() => new BlobEvent("dataavailable", {}))}`);
+        done();
+    });
+</script>

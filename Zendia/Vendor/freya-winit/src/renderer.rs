@@ -35,6 +35,10 @@ use crate::{
 /// How long a window whose frame was skipped waits before it tries again, so that other windows and events get a turn.
 /// Kept at 2 ms so 120/144/165/240 Hz displays recover on the very next refresh interval instead of dropping an extra frame.
 const SKIPPED_FRAME_RETRY: Duration = Duration::from_millis(2);
+
+/// How far apart the frames of a window in the taskbar are. They are laid out, so that web pages and animations go on,
+/// but not drawn, and no display sets their pace.
+const UNSEEN_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 /// Interval between periodic Skia deferred GPU cache cleanups during active rendering.
 const GPU_DEFERRED_CLEANUP_INTERVAL: Duration = Duration::from_secs(2);
 /// Idle duration after the last present before purging unlocked Skia GPU resources.
@@ -704,7 +708,11 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                                     self.pointer_locked_window = None;
                                 }
                                 #[cfg(target_os = "windows")]
-                                crate::windows_dnd::unregister_windows_drop_target(&app.window);
+                                {
+                                    // It is gone at once, however long the rest takes.
+                                    app.window.set_visible(false);
+                                    crate::windows_dnd::unregister_windows_drop_target(&app.window);
+                                }
                                 self.plugins.send(
                                     PluginEvent::WindowClosed {
                                         window: &app.window,
@@ -893,7 +901,20 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 if let Some(app) = &mut self.windows.get_mut(&window_id) {
                     match action {
                         NativeWindowEventAction::PollRunner => {
-                            if app.poll_runner(&mut self.plugins, PluginHandle::new(&self.proxy)) {
+                            let dirty = app.poll_runner(&mut self.plugins, PluginHandle::new(&self.proxy));
+                            // NB: Windows asks no hidden window to draw; render Frame 1 synchronously before showing
+                            //     rather than requesting an extra redundant redraw first.
+                            #[cfg(target_os = "windows")]
+                            if app.unshown_backdrop.is_some() {
+                                self.window_event(active_event_loop, window_id, WindowEvent::RedrawRequested);
+                                if let Some(app) = self.windows.get_mut(&window_id) {
+                                    app.show();
+                                }
+                            } else if dirty {
+                                app.window.request_redraw();
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            if dirty {
                                 app.window.request_redraw();
                             }
                         }
@@ -1505,7 +1526,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         Platform::get().unregister_window(window_id);
                         if let Some(app) = self.windows.remove(&window_id) {
                             #[cfg(target_os = "windows")]
-                            crate::windows_dnd::unregister_windows_drop_target(&app.window);
+                            {
+                                app.window.set_visible(false);
+                                crate::windows_dnd::unregister_windows_drop_target(&app.window);
+                            }
                             if self.pointer_locked_window == Some(window_id) {
                                 self.pointer_locked_window = None;
                             }
@@ -1597,16 +1621,26 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 WindowEvent::RedrawRequested => {
                     // Under a frame rate cap below the display's, a frame asked for too soon waits for its turn.
                     let now = Instant::now();
-                    if let Some(min_interval) = crate::window::capped_frame_interval()
-                        && let Some(last) = app.last_present
+                    let unseen = app.has_no_area();
+                    let (min_interval, last_frame) = if unseen {
+                        (Some(UNSEEN_FRAME_INTERVAL), app.last_unseen_frame)
+                    } else {
+                        (crate::window::capped_frame_interval(), app.last_present)
+                    };
+                    if let Some(min_interval) = min_interval
+                        && let Some(last) = last_frame
                         && now.duration_since(last) < min_interval
                     {
                         app.deferred_redraw = Some(last + min_interval);
                         return;
                     }
-                    app.last_present = Some(now);
                     app.deferred_redraw = None;
-                    app.gpu_cache_purged_idle = false;
+                    if unseen {
+                        app.last_unseen_frame = Some(now);
+                    } else {
+                        app.last_present = Some(now);
+                        app.gpu_cache_purged_idle = false;
+                    }
                     let scale_factor = app.effective_scale_factor();
                     hotpath::measure_block!("RedrawRequested", {
                         app.measure_layout(
@@ -1617,86 +1651,86 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             PluginHandle::new(&self.proxy),
                         );
 
-                        let resource_cache = app.driver.resource_cache_usage();
-                        let present_result =
-                            app.driver
-                                .present(app.window.inner_size().cast(), &app.window, |surface| {
-                                    self.plugins.send(
-                                        PluginEvent::BeforeRender {
-                                            window: &app.window,
-                                            canvas: surface.canvas(),
-                                            font_collection: &self.font_collection,
-                                            tree: &app.tree,
-                                        },
-                                        PluginHandle::new(&self.proxy),
-                                    );
-
-                                    let render_pipeline = RenderPipeline {
-                                        font_collection: &mut self.font_collection,
-                                        font_manager: &self.font_manager,
-                                        tree: &app.tree,
+                        if !unseen {
+                            let resource_cache = app.driver.resource_cache_usage();
+                            let present_result = app.driver.present(app.size().cast(), &app.window, |surface| {
+                                self.plugins.send(
+                                    PluginEvent::BeforeRender {
+                                        window: &app.window,
                                         canvas: surface.canvas(),
-                                        scale_factor,
-                                        background: app.background,
-                                    };
+                                        font_collection: &self.font_collection,
+                                        tree: &app.tree,
+                                    },
+                                    PluginHandle::new(&self.proxy),
+                                );
 
-                                    render_pipeline.render();
+                                let render_pipeline = RenderPipeline {
+                                    font_collection: &mut self.font_collection,
+                                    font_manager: &self.font_manager,
+                                    tree: &app.tree,
+                                    canvas: surface.canvas(),
+                                    scale_factor,
+                                    background: app.background,
+                                };
 
-                                    let cached_assets = app.runner.with_root_context(|| {
-                                        AssetCacher::try_get()
-                                            .map(|asset_cacher| asset_cacher.cached_size())
-                                            .unwrap_or_default()
-                                    });
-                                    let metrics = Metrics::new(&app.runner, &app.tree, cached_assets, resource_cache);
+                                render_pipeline.render();
 
-                                    self.plugins.send(
-                                        PluginEvent::AfterRender {
-                                            window: &app.window,
-                                            canvas: surface.canvas(),
-                                            font_collection: &self.font_collection,
-                                            tree: &app.tree,
-                                            animation_clock: &app.animation_clock,
-                                            metrics,
-                                        },
-                                        PluginHandle::new(&self.proxy),
-                                    );
-
-                                    for render_callback in app.render_callbacks.drain(..) {
-                                        render_callback(&mut *surface);
-                                    }
-
-                                    self.plugins.send(
-                                        PluginEvent::BeforePresenting {
-                                            window: &app.window,
-                                            font_collection: &self.font_collection,
-                                            tree: &app.tree,
-                                        },
-                                        PluginHandle::new(&self.proxy),
-                                    );
+                                let cached_assets = app.runner.with_root_context(|| {
+                                    AssetCacher::try_get()
+                                        .map(|asset_cacher| asset_cacher.cached_size())
+                                        .unwrap_or_default()
                                 });
-                        if let Err(error) = present_result {
-                            tracing::warn!("Graphics driver lost ({error:?}), rebuilding on the same window");
-                            needs_recovery = true;
-                        }
-                        if app.driver.take_skipped_frame() {
-                            app.deferred_redraw = Some(Instant::now() + SKIPPED_FRAME_RETRY);
-                        }
-                        if app
-                            .last_gpu_cleanup
-                            .is_none_or(|last| now.duration_since(last) >= GPU_DEFERRED_CLEANUP_INTERVAL)
-                        {
-                            app.driver.perform_deferred_cleanup(Duration::from_secs(3));
-                            app.last_gpu_cleanup = Some(now);
-                        }
+                                let metrics = Metrics::new(&app.runner, &app.tree, cached_assets, resource_cache);
 
-                        self.plugins.send(
-                            PluginEvent::AfterPresenting {
-                                window: &app.window,
-                                font_collection: &self.font_collection,
-                                tree: &app.tree,
-                            },
-                            PluginHandle::new(&self.proxy),
-                        );
+                                self.plugins.send(
+                                    PluginEvent::AfterRender {
+                                        window: &app.window,
+                                        canvas: surface.canvas(),
+                                        font_collection: &self.font_collection,
+                                        tree: &app.tree,
+                                        animation_clock: &app.animation_clock,
+                                        metrics,
+                                    },
+                                    PluginHandle::new(&self.proxy),
+                                );
+
+                                for render_callback in app.render_callbacks.drain(..) {
+                                    render_callback(&mut *surface);
+                                }
+
+                                self.plugins.send(
+                                    PluginEvent::BeforePresenting {
+                                        window: &app.window,
+                                        font_collection: &self.font_collection,
+                                        tree: &app.tree,
+                                    },
+                                    PluginHandle::new(&self.proxy),
+                                );
+                            });
+                            if let Err(error) = present_result {
+                                tracing::warn!("Graphics driver lost ({error:?}), rebuilding on the same window");
+                                needs_recovery = true;
+                            }
+                            if app.driver.take_skipped_frame() {
+                                app.deferred_redraw = Some(Instant::now() + SKIPPED_FRAME_RETRY);
+                            }
+                            if app
+                                .last_gpu_cleanup
+                                .is_none_or(|last| now.duration_since(last) >= GPU_DEFERRED_CLEANUP_INTERVAL)
+                            {
+                                app.driver.perform_deferred_cleanup(Duration::from_secs(3));
+                                app.last_gpu_cleanup = Some(now);
+                            }
+
+                            self.plugins.send(
+                                PluginEvent::AfterPresenting {
+                                    window: &app.window,
+                                    font_collection: &self.font_collection,
+                                    tree: &app.tree,
+                                },
+                                PluginHandle::new(&self.proxy),
+                            );
+                        }
 
                         self.plugins.send(
                             PluginEvent::BeforeAccessibility {
@@ -2101,6 +2135,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
 
         // Rebuild on the same window.
         if needs_recovery && let Some(mut app) = self.windows.remove(&window_id) {
+            let was_angle = app.driver.name() == "ANGLE-D3D11";
             // Drop the lost driver first to release its GPU surface.
             drop(app.driver);
             app.driver = GraphicsDriver::recover_reusing_window(
@@ -2108,6 +2143,7 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 &app.window,
                 self.gpu_resource_cache_limit,
                 app.window_attributes.transparent,
+                was_angle,
             );
             tracing::info!("Recovered onto the {} driver", app.driver.name());
             self.plugins.send(

@@ -56,20 +56,20 @@ impl<T: 'static> StaticSlice<T> {
         }
     }
 
+    #[inline(always)]
     pub fn is_static(&self) -> bool {
         self.length_and_tag & STATIC_SLICE_BIT != 0
     }
 
+    #[inline(always)]
     fn slice_len(&self) -> usize {
         self.length_and_tag & !STATIC_SLICE_BIT
     }
 
+    #[inline(always)]
     pub fn as_slice(&self) -> &[T] {
         let len = self.slice_len();
-        if len == 0 {
-            return &[];
-        }
-        // SAFETY: Non-empty `StaticSlice` points to `len` initialized elements.
+        // SAFETY: Non-empty `StaticSlice` points to `len` initialized elements; empty ones store `NonNull::dangling()`.
         unsafe { ak::slice_from_raw_parts(self.pointer.as_ptr(), len) }
     }
 
@@ -130,12 +130,14 @@ impl<T: 'static> Default for StaticSlice<T> {
 impl<T: 'static> Deref for StaticSlice<T> {
     type Target = [T];
 
+    #[inline(always)]
     fn deref(&self) -> &[T] {
         self.as_slice()
     }
 }
 
 impl<T: 'static> AsRef<[T]> for StaticSlice<T> {
+    #[inline(always)]
     fn as_ref(&self) -> &[T] {
         self.as_slice()
     }

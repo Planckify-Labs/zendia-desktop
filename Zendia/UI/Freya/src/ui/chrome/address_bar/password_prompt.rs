@@ -13,7 +13,7 @@ use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::text_field::TextField;
-use crate::ui::kit::{Icon, IconSize, KitCheckbox, PopupContent, mix_color, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KitCheckbox, mix_color, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -97,11 +97,8 @@ impl Component for PasswordPromptOverlay {
         .animate_on_mount(true)
         .on_escape(move |_| fold_escape())
         .on_dismiss(move |_| fold())
-        .content(
-            PopupContent::new(*shown_seq.read())
-                .animate_on_mount(true)
-                .maybe_child(card),
-        )
+        .maybe_content(card)
+        .content_seq(*shown_seq.read())
         .into_element()
     }
 }
@@ -120,7 +117,7 @@ struct PasswordPromptCard {
 impl Component for PasswordPromptCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut show_password = use_state(|| false);
         let (username, password) = (self.username, self.password);
         let tab_id = Some(self.prompt.tab_id);

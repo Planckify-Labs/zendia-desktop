@@ -11,7 +11,7 @@ use crate::ui::kit::surface_glass;
 use crate::ui::kit::use_interactive_feedback;
 use crate::ui::kit::use_liquid_press;
 use crate::ui::kit::{
-    Icon, IconSize, PopupPresence, TextField, focus_ring_border, handle_modal_tab_key, use_last_some,
+    Icon, IconSize, PopupPresence, TextField, focus_ring_border, handle_modal_tab_key, use_last_some, use_surface_theme,
 };
 use crate::ui::liquid_glass::Corners;
 use crate::ui::share::state::try_use_share_state;
@@ -99,7 +99,7 @@ impl ShareConfirmDialog {
 impl Component for ShareConfirmDialog {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let input_a11y_id = use_a11y();
         let checkbox_a11y_id = use_a11y();
         let cancel_a11y_id = use_a11y();

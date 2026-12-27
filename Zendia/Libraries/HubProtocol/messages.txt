@@ -202,6 +202,7 @@ view_request_accessibility_tree
 view_perform_accessibility_action
 zendia_set_widevine_cdm
 zendia_capture_page
+zendia_listen_for_site
 
 [HubClient]
 zendia_screenshot_taken

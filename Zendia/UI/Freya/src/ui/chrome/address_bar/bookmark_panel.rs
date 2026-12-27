@@ -16,12 +16,12 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_glass_linger;
 use crate::ui::kit::reveal::Reveal;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KitCheckbox, PopupContent, PressWrap, SelectionPlate};
+use crate::ui::kit::{Icon, IconSize, KitCheckbox, PressWrap, SelectionPlate, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::model::{
@@ -172,7 +172,8 @@ impl Component for BookmarkPanelOverlay {
             }
         })
         .on_dismiss(move |_| commit_backdrop(true))
-        .content(PopupContent::new(seq).animate_on_mount(true).maybe_child(card))
+        .maybe_content(card)
+        .content_seq(seq)
         .into_element()
     }
 }
@@ -196,7 +197,7 @@ struct BookmarkPanelCard {
 impl Component for BookmarkPanelCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let dark = theme.scheme == ResolvedScheme::Dark;
         let name = self.name;
         let mut folder_id = self.folder_id;

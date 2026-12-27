@@ -1881,12 +1881,17 @@ mod native {
             call.image = image as u64;
             call.image_slots = shape.image_slots as u64;
             #[cfg(not(all(target_arch = "x86_64", windows)))]
-            let trampoline: extern "C" fn(*mut NativeCall) = std::mem::transmute(stubs().entry as usize);
+            {
+                let trampoline: extern "C" fn(*mut NativeCall) = std::mem::transmute(stubs().entry as usize);
+                trampoline(&raw mut call);
+            }
             // NB: Compiled code uses the System V calling convention on Windows too. Calling it with that convention
             //     keeps the registers that are callee-saved only on Windows.
             #[cfg(all(target_arch = "x86_64", windows))]
-            let trampoline: extern "sysv64" fn(*mut NativeCall) = std::mem::transmute(stubs().entry as usize);
-            trampoline(&raw mut call);
+            ak::windows_code_memory::call_generated_code::<()>(
+                stubs().entry as *const u8,
+                [(&raw mut call) as usize, 0, 0],
+            );
             give_back_large_images(usize::from(large));
             let context = (*header_data.instance).context;
             if (*context).exception != 0 {

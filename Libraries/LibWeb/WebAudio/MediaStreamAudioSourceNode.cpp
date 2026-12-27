@@ -80,6 +80,10 @@ RustFFI::FfiSharedCppObject web_audio_media_source_attach(MediaCapture::MediaStr
             push_frames_if_enough_room(*ring, scratch);
         }
     };
+    // Zendia: Room for what the converter may still hold back is part of it.
+    sink->on_ask_for_room = [ring = NonnullRefPtr { *ring }, ring_sample_rate = static_cast<u32>(sample_rate)](size_t frame_count, u32 sample_rate) {
+        return ring->frames_free() >= frame_count * ring_sample_rate / sample_rate + 64;
+    };
     track->media().add_audio_sink(*sink);
     return { &sink.leak_ref(), [](void* sink) { static_cast<MediaCapture::AudioFrameSink*>(sink)->ref(); }, [](void* sink) { static_cast<MediaCapture::AudioFrameSink*>(sink)->unref(); } };
 }

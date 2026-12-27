@@ -130,7 +130,7 @@ struct LineTextFacts {
     /// The fragments from the first to the last that isn't collapsible whitespace, all of which the line keeps.
     kept_fragments: std::ops::Range<usize>,
     /// The inline boxes that hold text the line keeps directly.
-    boxes_holding_text: std::collections::HashSet<Node>,
+    boxes_holding_text: crate::fast_hash::FastSet<Node>,
     /// Whether a block ellipsis displaced all of the line's content.
     holds_only_block_ellipsis: bool,
 }
@@ -1813,7 +1813,7 @@ impl<'builder, 'context> LineBuilder<'builder, 'context> {
             (Some(first), Some(last)) => first..last + 1,
             _ => 0..0,
         };
-        let mut boxes_holding_text = std::collections::HashSet::new();
+        let mut boxes_holding_text = crate::fast_hash::FastSet::default();
         for (fragment_index, fragment) in fragments.iter().enumerate() {
             // NB: A block ellipsis borrows the text node of the content it displaces, but isn't text in the
             //     block container.

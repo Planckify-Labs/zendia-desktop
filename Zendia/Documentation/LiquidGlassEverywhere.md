@@ -52,7 +52,8 @@ What the material gained for this (`ui/liquid_glass/glass.rs`):
 
 - **Like the main window, not a white card.** Floating glass keeps 45% of its variant's tint (`SURFACE_CLARITY`)
   and frosts at 10px, so at the default transparency it is a light wash of about the window's 0.45, showing the
-  colours behind it. Over content of the opposite brightness its tint rises only to 0.66, enough for its text.
+  colours behind it. Over content of the opposite brightness, even if only a part of it is, its tint rises only to 0.66
+  (0.76 for dark glass), enough for its text.
 - **It bends at the rim.** glisse stops bending glass above 80,000 px² (a browser guard), so menus, panels and the
   URL bar only frosted. They now bend too, and large frosted glass draws a *rim band*: within its bevel (at most
   36px) the lens bends a barely softened backdrop, fading through a soft mask into the frosted body, so what's
@@ -273,7 +274,10 @@ the textures, and two `FillSlider`s with `.live(true)`, which change the window 
 ## Adding a surface
 
 1. A floating surface: `surface_glass(radius)` around its content; drop its background, border and shadow; move its
-   `position`, `layer`, `offset` and `scale` to a wrapper; turn its `opacity` into `.presence(..)`.
+   `position`, `layer`, `offset` and `scale` to a wrapper; turn its `opacity` into `.presence(..)`. Colours for what
+   the same component puts on it come from `use_surface_theme()`, not `use_theme()`.
+   Look at it over the sidebar too, on a real graphics card: the window is see-through there, and glass has to take the
+   place of what it frosts (`BlendMode::Src`, `OverDesktop::Seen`), or that shows through it sharp.
 2. Inside the chrome rather than floating: `.elevated(false)`.
 3. A control: `use_liquid_press`, `.attach(..)` and `.lift(..)` first among its children.
 4. A list with a highlight: a `SelectionPlate` first in the box its rows are laid out in, rows without their own

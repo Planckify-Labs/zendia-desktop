@@ -13,8 +13,8 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::devtools::{GlassActionButton, GlassActionTone};
-use crate::ui::kit::{Icon, IconButton, IconSize, Spinner, surface_glass};
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::kit::{Icon, IconButton, IconSize, Spinner, surface_glass, use_surface_theme};
+use crate::ui::theme::ThemeRole;
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::drm::DrmBarKind;
@@ -59,7 +59,7 @@ impl DrmNotificationBar {
 impl Component for DrmNotificationBar {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
 
         let (tab_id, kind) = if let Some(override_kind) = &self.preview_override {
             (TabId(1), Some(override_kind.clone()))

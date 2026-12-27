@@ -10,9 +10,9 @@
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{PickerGrid, PickerItem as KitPickerItem, PickerList};
+use crate::ui::kit::{PickerGrid, PickerItem as KitPickerItem, PickerList, use_surface_theme};
 use crate::ui::page::PageSurfaceContext;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion, use_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, ResolvedTheme, Rgba, ThemeRole, motion};
 use crate::ui::vim::statusline::try_use_vim_statusline_state;
 use freya::animation::*;
 use freya::prelude::*;
@@ -425,7 +425,7 @@ impl VimPickerCard {
 impl Component for VimPickerCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
 
         let query_text = self.query.read().clone();
         let filtered = filter_picker_items(&self.request, &query_text);

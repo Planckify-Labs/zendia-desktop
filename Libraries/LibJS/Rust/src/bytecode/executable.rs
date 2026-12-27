@@ -126,18 +126,6 @@ impl PropertyLookupCacheEntryData {
             PropertyLookupCacheEntryType::Empty => unreachable!("empty entries have no cache key"),
         }
     }
-
-    fn has_dead_cell(&self, sweep: &Sweep<'_>) -> bool {
-        (self.key != 0 && sweep.is_dead_or_moving(Value::from_bits(self.key).as_cell()))
-            || self.new_shape.is_some_and(|shape| sweep.is_dead_or_moving(shape))
-            || self.shape.is_some_and(|key| sweep.is_dead_or_moving(key.shape))
-            || self
-                .prototype
-                .is_some_and(|prototype| sweep.is_dead_or_moving(prototype))
-            || self
-                .prototype_chain_validity
-                .is_some_and(|validity| sweep.is_dead_or_moving(validity))
-    }
 }
 
 // SAFETY: Entries live in the inline caches of executables and of the VM, which the VM sweeps after each collection (see
@@ -212,11 +200,29 @@ impl PropertyLookupCacheEntry {
     }
 
     /// Forgets the whole entry if one of its cells died in this collection, as clear_cache_entry_if_dead does.
+    #[inline]
     fn clear_if_it_has_a_dead_cell(&self, sweep: &Sweep<'_>) {
-        if self.get().has_dead_cell(sweep) {
-            self.set(PropertyLookupCacheEntryData::default());
+        if self.entry_type.get() != PropertyLookupCacheEntryType::Empty {
+            let key = self.key.get();
+            let has_dead = (key != 0 && sweep.is_dead_or_moving(Value::from_bits(key).as_cell()))
+                || self.new_shape.get().is_some_and(|shape| sweep.is_dead_or_moving(shape))
+                || self.shape.get().is_some_and(|shape| sweep.is_dead_or_moving(shape))
+                || self
+                    .prototype
+                    .get()
+                    .is_some_and(|prototype| sweep.is_dead_or_moving(prototype))
+                || self
+                    .prototype_chain_validity
+                    .get()
+                    .is_some_and(|validity| sweep.is_dead_or_moving(validity));
+            if has_dead {
+                self.set(PropertyLookupCacheEntryData::default());
+                return;
+            }
         }
-        if self.getter.get().is_some_and(|getter| sweep.is_dead_or_moving(getter)) {
+        if let Some(getter) = self.getter.get()
+            && sweep.is_dead_or_moving(getter)
+        {
             self.getter.set(None);
         }
     }
@@ -1844,7 +1850,7 @@ impl Executable {
         let (line, column) = if entry.source_offset == SourceOffset::NONE {
             (0, 0)
         } else {
-            let position = self.code.position_source.lines.position(entry.source_offset.0);
+            let position = self.code.position_source.position(entry.source_offset.0);
             (position.line, position.column)
         };
         Some(SourceRange {
@@ -1953,7 +1959,7 @@ impl Executable {
             return None;
         }
         let position = |offset: SourceOffset| {
-            let position = self.code.position_source.lines.position(offset.0);
+            let position = self.code.position_source.position(offset.0);
             Position {
                 line: position.line,
                 column: position.column,

@@ -8,7 +8,7 @@
 //! stopped on an error.
 
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, mix_color, surface_glass, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, mix_color, surface_glass, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::{Corners, GlassTokens, use_provide_glass_tokens};
 use crate::ui::theme::{ResolvedTheme, ThemeRole, use_provide_theme_state, use_theme};
 use freya::prelude::*;
@@ -195,7 +195,7 @@ impl StartupNoticeCard {
 
 impl Component for StartupNoticeCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let button = |label: &str, is_primary: bool, answer: bool| NoticeButton {
             label: label.to_string(),
             is_primary,

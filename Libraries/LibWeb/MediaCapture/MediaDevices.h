@@ -18,6 +18,8 @@
 #include <LibGC/Root.h>
 #include <LibGC/Weak.h>
 #include <LibWeb/DOM/EventTarget.h>
+#include <LibWeb/Export.h>
+#include <LibWeb/MediaCapture/KeptMicrophone.h>
 #include <LibWeb/MediaCapture/MediaStreamTrack.h>
 #include <LibWeb/WebIDL/CallbackType.h>
 #include <LibWeb/WebIDL/Promise.h>
@@ -67,6 +69,32 @@ public:
     // Whether a track of the camera or the microphone is live.
     bool is_capturing() const;
 
+    // Zendia: The browser listens for the page from the moment the user begins to speak, if the page may use the
+    // microphone: the page gets what was said since then when it asks for the microphone itself.
+    enum class KeptFor : u8 {
+        // The next time the page asks.
+        NextRequest,
+        // The time after that, for what the user already says while the page is busy with what was said before.
+        RequestAfterNext,
+    };
+    void keep_microphone(KeptFor = KeptFor::NextRequest);
+    // For an empty page of the browser's own, which hears the user while the page of a site loads. The browser process
+    // knows the site, and has the AudioServer refuse if the user has not allowed that one the microphone.
+    WEB_API void keep_microphone_for_browser();
+    // What is captured from the given time on is not for the page any more.
+    void close_kept_microphone(MonotonicTime, KeptFor = KeptFor::NextRequest);
+    // The page stopped by itself. What it had not read by then, and what is heard from now on, is for the request after
+    // next.
+    void split_kept_microphone();
+    // Is done with the one for the next request, whose place the one after it takes, and ends the page's own tracks.
+    void advance_kept_microphone();
+    void end_microphone_tracks();
+    void let_go_of_kept_microphones();
+    KeptMicrophone const* kept_microphone() const { return m_kept_microphone.ptr(); }
+    // How many of the page's own microphone tracks are live.
+    size_t live_microphone_track_count() const;
+    ErrorOr<void> add_microphone_samples_of_another_page(ReadonlyBytes, Optional<MonotonicTime> captured_until);
+
     [[nodiscard]] static GC::Ref<MediaDevices> create(HTML::Window&);
     void stop_all_sources();
 
@@ -104,6 +132,7 @@ private:
 
     bool microphone_information_can_be_exposed();
     bool can_use_microphone_feature() const;
+    bool may_keep_microphone() const;
     bool can_use_camera_feature() const;
     bool device_information_can_be_exposed();
     bool device_enumeration_can_proceed();
@@ -137,6 +166,8 @@ private:
     // Runs the callback once the process has a device list fetched from now on, or at once where no list ever comes.
     void run_with_fresh_audio_device_list(GC::Ref<GC::Function<void()>>);
     void end_tracks_of_removed_devices();
+    void open_kept_microphone(KeptMicrophone&, Utf16String const& device_id);
+    RefPtr<KeptMicrophone> kept_microphone_with_id(u64) const;
     // Whether the document holds the permission for the device the track is of.
     bool may_capture_for(MediaStreamTrack const&) const;
     void end_tracks(GC::RootVector<GC::Ref<MediaStreamTrack>>);
@@ -168,6 +199,9 @@ private:
     Vector<GC::Ref<GC::Function<void()>>> m_awaiting_fresh_audio_device_list;
     Vector<GC::Ref<GC::Function<void()>>> m_awaiting_camera_device_list;
     GC::Ptr<WebIDL::CallbackType> m_pending_request_state_change_listener;
+    RefPtr<KeptMicrophone> m_kept_microphone;
+    RefPtr<KeptMicrophone> m_kept_microphone_after_next;
+    bool m_keeps_microphone_for_browser { false };
     Optional<u64> m_audio_device_cache_listener_id;
     Optional<u64> m_camera_device_list_listener_id;
 };

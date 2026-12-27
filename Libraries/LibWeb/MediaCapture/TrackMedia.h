@@ -36,6 +36,9 @@ class RecordStream;
 
 namespace Web::MediaCapture {
 
+class KeptAudio;
+class KeptMicrophone;
+
 // Receives interleaved float32 PCM on the producing thread, with the time its first frame was captured at.
 // Implementations must hand it off without blocking or touching GC-managed objects.
 struct AudioFrameSink final : public AtomicRefCounted<AudioFrameSink> {
@@ -50,13 +53,24 @@ struct AudioFrameSink final : public AtomicRefCounted<AudioFrameSink> {
         MutexLocker locker(m_mutex);
         on_frames = nullptr;
     }
+    // Zendia: Whether as many frames would be taken, if the sink can tell.
+    Optional<bool> has_room_for(size_t frames, u32 rate) const
+    {
+        if (!on_ask_for_room)
+            return {};
+        return on_ask_for_room(frames, rate);
+    }
     mutable Mutex m_mutex;
     mutable Function<void(float const* samples, size_t frame_count, u8 channel_count, u32 sample_rate, MonotonicTime captured_at)> on_frames;
+    // Set before the sink is added, and never after.
+    Function<bool(size_t frame_count, u32 sample_rate)> on_ask_for_room;
 };
 
 // Atomically ref-counted because backend callbacks may outlive the GC-managed track.
 class AudioFrameFanout final : public AtomicRefCounted<AudioFrameFanout> {
 public:
+    ~AudioFrameFanout();
+
     void add_sink(NonnullRefPtr<AudioFrameSink>);
     void remove_sink(AudioFrameSink const&);
 
@@ -64,12 +78,17 @@ public:
     // consumers keep observing the track's timing and format.
     // https://w3c.github.io/mediacapture-main/#dfn-enabled
     void set_silenced(bool silenced) { m_silenced.store(silenced, AK::MemoryOrder::memory_order_relaxed); }
+    bool is_silenced() const { return m_silenced.load(AK::MemoryOrder::memory_order_relaxed); }
+
+    // Zendia: The sinks read what a microphone heard since before the page asked for it, in place of what is delivered.
+    void read_from(RefPtr<KeptAudio>);
 
     void deliver(float const* samples, size_t frame_count, u8 channel_count, u32 sample_rate, MonotonicTime captured_at);
 
 private:
     Mutex m_mutex;
     Vector<NonnullRefPtr<AudioFrameSink>> m_sinks;
+    RefPtr<KeptAudio> m_kept_audio;
     Atomic<bool> m_silenced { false };
 
     Vector<float> m_scratch;
@@ -121,6 +140,10 @@ public:
     // A device-backed track captures from its device from here until it ends, whether or not anything consumes it.
     // Without on_started, a device that won't open ends the track.
     void start_audio_capture(GC::Ptr<GC::Function<void(ErrorOr<void>)>> on_started = {});
+
+    // Zendia: The same, from a microphone that was opened before the page asked for it.
+    void start_audio_capture_from(KeptMicrophone&, GC::Ptr<GC::Function<void(ErrorOr<void>)>> on_started = {});
+    KeptMicrophone const* kept_microphone() const { return m_kept_microphone.ptr(); }
 
     // Ties a device-backed track to the MediaDevices that made it, which ends the track, and any clone of it, with the
     // permission.
@@ -193,6 +216,7 @@ private:
     NonnullRefPtr<AudioFrameFanout> m_audio_fanout;
     WeakPtr<AudioTrackSource> m_audio_source;
     RefPtr<Audio::RecordStream> m_audio_capture_stream;
+    RefPtr<KeptMicrophone> m_kept_microphone;
     bool m_audio_capture_start_pending { false };
     u64 m_audio_capture_request_id { 0 };
 };

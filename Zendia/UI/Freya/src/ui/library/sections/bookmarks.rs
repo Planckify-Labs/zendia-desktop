@@ -24,7 +24,7 @@ use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::text_field::TextField;
 use crate::ui::kit::{
     DEFAULT_OVERSCAN_PX, Icon, IconSize, KitChip, PopupContent, PopupPresence, PressWrap, SelectionPlate,
-    compute_fixed_window, surface_glass,
+    compute_fixed_window, surface_glass, use_surface_theme,
 };
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
@@ -1680,7 +1680,7 @@ struct EditorCard {
 impl Component for EditorCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let text = theme.color(ThemeRole::Text);
         let (tree, all_spaces, url) = {
             let model = core.model().read();

@@ -7,21 +7,30 @@
 //! [`MorphPopup`]: a panel that morphs out of the button that opened it and back into it, as the gallery's menu does
 //! (LiquidGlassMotion.md §6.5, SwiftUI's `glassEffectID`).
 
-use crate::ui::liquid_glass::{GlassGroup, GroupShape, use_glass_appearance};
-use crate::ui::theme::POPUP_OVERLAY_LEVEL;
+use super::popup_presence::use_closing_press;
+use crate::ui::chrome::menus::AnchorRect;
+use crate::ui::liquid_glass::spring::{EASE, use_transition};
+use crate::ui::liquid_glass::{GlassGroup, GlassLanding, GroupShape, use_glass_appearance, use_provide_glass_landing};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, motion};
 use freya::prelude::*;
+use std::time::Duration;
 
 /// How long a morph between the button and the panel takes to land (`MORPH_OPEN`, slowed with glass's motion).
 const MORPH_SETTLE_SECS: f32 = 0.42;
+
+/// When the panel's content begins to show. The shape is most of its size by then, and it is all there before it lands.
+const CONTENT_DELAY_SECS: f32 = 0.12;
+/// How long the content takes to show.
+const CONTENT_IN_SECS: f32 = 0.2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Stage {
     Closed,
     /// A glass shape on the button, the frame before it grows.
     Seed,
-    /// The panel's shape growing out of the button.
+    /// The panel's shape growing out of the button, its content fading in.
     Growing,
-    /// The panel itself, with its content.
+    /// The panel itself.
     Settled,
     /// The panel's shape without its content, the frame before it goes back.
     Unsettled,
@@ -30,12 +39,13 @@ enum Stage {
 }
 
 /// A popup anchored to a button that morphs out of it: a glass shape on the button grows into the panel's shape on
-/// glass's morph spring, then the panel lands on it with its content; closing, the content goes and the shape shrinks
-/// back into the button. With Reduce Motion it just appears and goes.
+/// glass's morph spring while the panel's content fades in, then the panel's own glass takes over from the shape;
+/// closing, the content goes and the shape shrinks back into the button. With Reduce Motion it just appears and goes.
 ///
 /// The content is the panel as it rests, with its own glass not popping in (it lands from the morph): give it
-/// `.pops_in(false)` (or `surface_glass(..).pops_in(false)`). Its `size` should be the panel's laid-out size, so the
-/// shape lands on it; measure the panel and pass what it measured. Coordinates are the window's.
+/// `.pops_in(false)` (or `surface_glass(..).pops_in(false)`), and no fade of its own: glass in an element that fades has
+/// nothing behind it to frost. Its `size` should be the panel's laid-out size, so the shape lands on it; measure the
+/// panel, which is laid out from the first frame on, and pass what it measured. Coordinates are the window's.
 #[derive(Clone, PartialEq)]
 pub struct MorphPopup {
     open: bool,
@@ -45,6 +55,9 @@ pub struct MorphPopup {
     radius: f32,
     animate_on_mount: bool,
     content: Option<Element>,
+    content_seq: u64,
+    on_content_in: Option<EventHandler<()>>,
+    other_buttons: Vec<AnchorRect>,
     on_dismiss: Option<EventHandler<()>>,
     on_escape: Option<EventHandler<()>>,
     key: DiffKey,
@@ -67,6 +80,9 @@ impl MorphPopup {
             radius: 16.0,
             animate_on_mount: false,
             content: None,
+            content_seq: 0,
+            on_content_in: None,
+            other_buttons: Vec::new(),
             on_dismiss: None,
             on_escape: None,
             key: DiffKey::None,
@@ -85,9 +101,32 @@ impl MorphPopup {
         self
     }
 
-    /// The panel at rest (shown once the morph lands).
-    pub fn content(mut self, content: impl IntoElement) -> Self {
-        self.content = Some(content.into_element());
+    /// The panel at rest.
+    pub fn content(self, content: impl IntoElement) -> Self {
+        self.maybe_content(Some(content))
+    }
+
+    /// The panel at rest, if there's anything to show.
+    pub fn maybe_content(mut self, content: Option<impl IntoElement>) -> Self {
+        self.content = content.map(IntoElement::into_element);
+        self
+    }
+
+    /// What the panel shows, by number: while it's open, another number fades the new content in.
+    pub fn content_seq(mut self, seq: u64) -> Self {
+        self.content_seq = seq;
+        self
+    }
+
+    /// Called when the content begins to show, for what moves in along with it.
+    pub fn on_content_in(mut self, handler: impl Into<EventHandler<()>>) -> Self {
+        self.on_content_in = Some(handler.into());
+        self
+    }
+
+    /// Buttons besides `anchor` that open and close it.
+    pub fn other_buttons(mut self, buttons: Vec<AnchorRect>) -> Self {
+        self.other_buttons = buttons;
         self
     }
 
@@ -106,42 +145,75 @@ impl MorphPopup {
 
 impl Component for MorphPopup {
     fn render(&self) -> impl IntoElement {
-        let reduce_motion = use_glass_appearance().reduce_motion;
+        let appearance = use_glass_appearance();
+        let reduce_motion = appearance.reduce_motion;
         let open = self.open;
         let starts_open = open && !self.animate_on_mount;
         let mut stage = use_state(|| if starts_open { Stage::Settled } else { Stage::Closed });
         let mut was_open = use_state(|| starts_open || !open);
         let mut generation = use_state(|| 0u64);
+        let mut content_in = use_state(|| starts_open);
+        let mut content = use_transition(if starts_open { 1.0 } else { 0.0 });
+        let mut content_seq = use_state(|| self.content_seq);
+        let mut seen = use_state(|| None);
+        let closing = use_closing_press();
+        if !appearance.window_focused && closing.lasts() {
+            closing.end();
+        }
         if *was_open.peek() != open {
             was_open.set(open);
             let next = generation.peek().wrapping_add(1);
             generation.set(next);
             let scale = crate::ui::liquid_glass::motion::time_scale().max(0.01);
-            let settle = std::time::Duration::from_secs_f32(MORPH_SETTLE_SECS / scale);
-            if reduce_motion {
-                stage.set(if open { Stage::Settled } else { Stage::Closed });
+            let seconds = move |seconds: f32| Duration::from_secs_f32(seconds / scale);
+            let on_content_in = self.on_content_in.clone();
+            let mut show_content = move || {
+                content_in.set(true);
+                if let Some(handler) = &on_content_in {
+                    handler.call(());
+                }
+            };
+            content_in.set(false);
+            content.set(0.0, 0.0, EASE);
+            if !open {
+                seen.set_if_modified(None);
+            }
+            if open && reduce_motion {
+                stage.set(Stage::Settled);
+                spawn(async move {
+                    if *generation.peek() == next {
+                        show_content();
+                    }
+                });
             } else if open {
                 stage.set(Stage::Seed);
                 spawn(async move {
-                    timer(std::time::Duration::from_millis(16)).await;
+                    timer(Duration::from_millis(16)).await;
                     if *generation.peek() != next {
                         return;
                     }
                     stage.set(Stage::Growing);
-                    timer(settle).await;
+                    timer(seconds(CONTENT_DELAY_SECS)).await;
+                    if *generation.peek() != next {
+                        return;
+                    }
+                    show_content();
+                    timer(seconds(MORPH_SETTLE_SECS - CONTENT_DELAY_SECS)).await;
                     if *generation.peek() == next {
                         stage.set(Stage::Settled);
                     }
                 });
+            } else if reduce_motion {
+                stage.set(Stage::Closed);
             } else {
                 stage.set(Stage::Unsettled);
                 spawn(async move {
-                    timer(std::time::Duration::from_millis(16)).await;
+                    timer(Duration::from_millis(16)).await;
                     if *generation.peek() != next {
                         return;
                     }
                     stage.set(Stage::Shrinking);
-                    timer(settle).await;
+                    timer(seconds(MORPH_SETTLE_SECS)).await;
                     if *generation.peek() == next {
                         stage.set(Stage::Closed);
                     }
@@ -150,20 +222,31 @@ impl Component for MorphPopup {
         }
 
         let current = *stage.read();
-        if current == Stage::Closed {
+        let dismissing = closing.lasts();
+        if current == Stage::Closed && !dismissing {
             return rect().into_element();
         }
+        if *content_seq.peek() != self.content_seq {
+            content_seq.set(self.content_seq);
+            content.set(0.0, 0.0, EASE);
+        }
+        if *content_in.read() {
+            content.set(1.0, CONTENT_IN_SECS, EASE);
+        }
+        let shown = content.value();
 
         let (ox, oy) = self.origin;
         let (pw, ph) = self.size;
-        let body: Element = if current == Stage::Settled {
+        let landed = current == Stage::Settled;
+        let panel = matches!(current, Stage::Seed | Stage::Growing | Stage::Settled).then(|| {
             rect()
                 .position(Position::new_global().left(ox).top(oy))
+                .offset_y(motion::CONTENT_IN_Y * (1.0 - shown))
                 // Presses on the panel stay on it; the backdrop closes it.
                 .on_mouse_down(|e: Event<MouseEventData>| e.stop_propagation())
                 .maybe_child(self.content.clone())
-                .into_element()
-        } else {
+        });
+        let shape = (!landed && current != Stage::Closed).then(|| {
             let (ax, ay, aw, ah) = self.anchor;
             let (aw, ah) = (aw.max(1.0), ah.max(1.0));
             let left = ax.min(ox);
@@ -184,23 +267,37 @@ impl Component for MorphPopup {
                 .child(
                     GlassGroup::new(right - left, bottom - top)
                         .surface(true)
+                        .spacing(0.0)
+                        .notes(seen)
                         .shape(shape)
                         .key("morph-popup-group"),
                 )
-                .into_element()
-        };
+        });
 
+        let (x, y, width, height) = self.anchor;
+        let button = AnchorRect { x, y, width, height };
+        let others = self.other_buttons.clone();
         let on_dismiss = self.on_dismiss.clone();
         let on_escape = self.on_escape.clone();
-        rect()
+        let backdrop = closing.held_by(rect());
+        backdrop
             .position(Position::new_global().left(0.0).top(0.0))
             .width(Size::window_percent(100.0))
             .height(Size::window_percent(100.0))
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             // Only an open panel takes clicks outside it; while it goes, clicks go through.
-            .interactive(if open { Interactive::Yes } else { Interactive::No })
+            .interactive(if open || dismissing {
+                Interactive::Yes
+            } else {
+                Interactive::No
+            })
             .on_mouse_down(move |e: Event<MouseEventData>| {
                 e.stop_propagation();
+                if !open {
+                    closing.end();
+                    return;
+                }
+                closing.begin(others.iter().copied().chain([button]), &e);
                 if let Some(cb) = &on_dismiss {
                     cb.call(());
                 }
@@ -213,11 +310,44 @@ impl Component for MorphPopup {
                     cb.call(());
                 }
             })
-            .child(body)
+            // Each in a place that stays, so that the panel isn't built anew as it lands.
+            .child(rect().key("morph-shape").maybe_child(shape))
+            .child(LandingPanel {
+                landed,
+                content: shown,
+                seen,
+                panel: panel.map(IntoElement::into_element),
+            })
             .into_element()
     }
 
     fn render_key(&self) -> DiffKey {
         self.key.clone().or(self.default_key())
+    }
+}
+
+/// The panel, told how far it has landed. Reading `seen` here (only while `!landed`) avoids re-rendering the
+/// parent `MorphPopup` and `GlassGroup` on every adaptation ease frame.
+#[derive(Clone, PartialEq)]
+struct LandingPanel {
+    landed: bool,
+    content: f32,
+    seen: State<Option<crate::ui::liquid_glass::adapt::Underneath>>,
+    panel: Option<Element>,
+}
+
+impl Component for LandingPanel {
+    fn render(&self) -> impl IntoElement {
+        let seen = if self.landed { None } else { *self.seen.read() };
+        use_provide_glass_landing(GlassLanding {
+            landed: self.landed,
+            content: self.content,
+            seen,
+        });
+        rect().maybe_child(self.panel.clone())
+    }
+
+    fn render_key(&self) -> DiffKey {
+        DiffKey::from(&"morph-panel")
     }
 }

@@ -14,7 +14,7 @@ use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::text_field::TextField;
-use crate::ui::kit::{Icon, IconSize, PopupContent, mix_color, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, mix_color, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::animation::*;
@@ -105,7 +105,8 @@ impl Component for PasskeyPromptOverlay {
         .animate_on_mount(true)
         .on_escape(move |_| leave_on_escape())
         .on_dismiss(move |_| on_outside())
-        .content(PopupContent::new(seq).animate_on_mount(true).maybe_child(card))
+        .maybe_content(card)
+        .content_seq(seq)
         .into_element()
     }
 }
@@ -122,7 +123,7 @@ struct PasskeyPromptCard {
 impl Component for PasskeyPromptCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let prompt = self.prompt.clone();
         let tab_id = Some(prompt.tab_id);
         let answer = move |action: PasskeyPromptAction| {

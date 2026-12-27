@@ -740,6 +740,7 @@ impl Component for SettingsDropdownRow {
                     // NB: Above the dialog or panel it opens in, which can be on the popup level itself.
                     .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 1))
                     .on_escape(move |_| open.set(false))
+                    .button(area_val.map(AnchorRect::from_area))
                     .on_backdrop_mouse_down(move |_| open.set(false))
                     .on_global_key_down(on_popup_key_down)
                     .child(

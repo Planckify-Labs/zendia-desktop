@@ -354,14 +354,15 @@ struct NativeAccessorRecord {
     shared_accessors: [NullableMember<NativeAccessor>; 2],
 }
 
-/// What a record is found by: its key and the addresses and payload of its functions.
-type RecordIdentity = (PropertyKey, usize, usize, u32);
+/// What a record is found by: the interned string key's raw bits and the addresses and payload of its functions.
+/// Every inserted record keeps its `PropertyKey` alive in `NativeAccessorRecords::records` for the VM's lifetime.
+type RecordIdentity = (usize, usize, usize, u32);
 
 /// The records of the native accessors of a VM. A property defined in many realms has one record.
 #[derive(Default)]
 pub struct NativeAccessorRecords {
     records: RefCell<Vec<NativeAccessorRecord>>,
-    /// The index of each record, by its key and the addresses and payload of its functions.
+    /// The index of each record, by its key identity and the addresses and payload of its functions.
     /// NB: Functions that share an address run the same code, so one record serves them, and a function that has
     ///     more than one address only gets a record for each.
     indices: RefCell<HashMap<RecordIdentity, u32, foldhash::fast::RandomState>>,
@@ -391,30 +392,32 @@ impl NativeAccessorRecords {
     fn index_of_source(&self, key: &PropertyKey, source: RecordSource) -> u32 {
         assert!(key.is_string());
         let address = |function: RawNativeFunctionPointer| function.map_or(0, |function| function as usize);
+        let key_bits = key.raw_bits();
         let identity = match source {
             RecordSource::Accessor(NativeAccessorFunctions::Raw { getter, setter }) => {
-                (key.clone(), address(getter), address(setter), 0)
+                (key_bits, address(getter), address(setter), 0)
             }
             RecordSource::Accessor(NativeAccessorFunctions::Direct { getter, setter }) => {
-                (key.clone(), getter as usize, address(setter), 1)
+                (key_bits, getter as usize, address(setter), 1)
             }
             RecordSource::Accessor(NativeAccessorFunctions::Made { maker, payload }) => {
-                (key.clone(), maker as usize, usize::MAX, payload)
+                (key_bits, maker as usize, usize::MAX, payload)
             }
-            RecordSource::Method { function, length } => {
-                (key.clone(), address(function), usize::MAX - 1, length as u32)
-            }
+            RecordSource::Method { function, length } => (key_bits, address(function), usize::MAX - 1, length as u32),
         };
-        *self.indices.borrow_mut().entry(identity).or_insert_with(|| {
-            let mut records = self.records.borrow_mut();
-            let index = u32::try_from(records.len()).expect("the native accessor record count fits in u32");
-            records.push(NativeAccessorRecord {
-                key: key.clone(),
-                source,
-                shared_accessors: [NullableMember::new(None), NullableMember::new(None)],
-            });
-            index
-        })
+        if let Some(&index) = self.indices.borrow().get(&identity) {
+            return index;
+        }
+        let mut records = self.records.borrow_mut();
+        let index = u32::try_from(records.len()).expect("the native accessor record count fits in u32");
+        records.push(NativeAccessorRecord {
+            key: key.clone(),
+            source,
+            shared_accessors: [NullableMember::new(None), NullableMember::new(None)],
+        });
+        drop(records);
+        self.indices.borrow_mut().insert(identity, index);
+        index
     }
 
     /// The flags of the parts that an accessor of the record has, none of which is made yet.

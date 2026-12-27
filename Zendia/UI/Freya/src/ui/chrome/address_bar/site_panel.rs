@@ -16,8 +16,8 @@ use crate::ui::chrome::menus::state::clamp_popup_origin;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::Pressable;
 use crate::ui::kit::{
-    AnimatedIcon, Icon, IconSize, KitTooltip, PopupContent, PopupHorizontalAlign, PopupPresence, StaggeredRow,
-    anchor_popup_origin, focus_ring_border, use_last_some,
+    AnimatedIcon, Icon, IconSize, KitSwitch, KitTooltip, PopupHorizontalAlign, PopupPresence, StaggeredRow,
+    anchor_popup_origin, focus_ring_border, use_last_some, use_surface_theme,
 };
 use crate::ui::kit::{MorphPopup, SelectionPlate, surface_glass};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
@@ -71,6 +71,8 @@ impl Component for SiteDataPanelOverlay {
         let state = use_address_bar_state();
         let is_open = *state.site_panel_open.read();
         let mut open_seq = use_state(|| 0u64);
+        // Another number each time the panel's content comes in, and the extension tiles with it.
+        let mut cascade = use_state(|| 1u64);
         let mut was_open = use_state(|| is_open);
         let mut ever_opened = use_state(|| is_open);
         // The card's height as last laid out, so the morph lands on it.
@@ -130,25 +132,31 @@ impl Component for SiteDataPanelOverlay {
         )
         .radius(16.0)
         .animate_on_mount(true)
+        .other_buttons(
+            [*state.site_panel_lock.read(), *state.site_panel_shield.read()]
+                .into_iter()
+                .flatten()
+                .collect(),
+        )
         .on_dismiss(move |_| state.close_site_panel())
         .on_escape(move |_| {
             if !*menu_open.peek() {
                 state.close_site_panel();
             }
         })
+        .content_seq(seq)
+        .on_content_in(move |_| cascade.set(seq + 1))
         .content(
-            PopupContent::new(seq).animate_on_mount(true).child(
-                SiteDataPanelCard::new(site_info, extensions)
-                    .pops_in(reduce_motion)
-                    .stagger_trigger(seq)
-                    .on_height(move |h: f32| {
-                        if *card_height.peek() != Some(h) {
-                            card_height.set(Some(h));
-                        }
-                    })
-                    .on_menu_open_changed(move |open: bool| menu_open.set_if_modified(open))
-                    .on_close(move |_| state.close_site_panel()),
-            ),
+            SiteDataPanelCard::new(site_info, extensions)
+                .pops_in(reduce_motion)
+                .stagger_trigger(*cascade.read())
+                .on_height(move |h: f32| {
+                    if *card_height.peek() != Some(h) {
+                        card_height.set(Some(h));
+                    }
+                })
+                .on_menu_open_changed(move |open: bool| menu_open.set_if_modified(open))
+                .on_close(move |_| state.close_site_panel()),
         )
         .into_element()
     }
@@ -252,7 +260,7 @@ fn extension_icon_color(ext: &SiteExtension, theme: &crate::ui::theme::ResolvedT
 impl Component for SiteDataPanelCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut more_open = use_state(|| false);
         let mut blocked_list_open = use_state(|| false);
         let mut more_hovered = use_state(|| false);
@@ -652,17 +660,13 @@ impl Component for SiteDataPanelCard {
                 .as_ref()
                 .map(|cb| cb.blocked_resources.len())
                 .unwrap_or(0);
-            let subtitle = match &content_blocking {
-                Some(cb) if !cb.status.is_enabled() => cb.status.label().to_string(),
-                Some(_) if blocked_count > 0 => format!("Enabled · {blocked_count} blocked"),
-                Some(cb) if cb.status == ContentBlockingStatus::NoRules => cb.status.label().to_string(),
-                _ => {
-                    if enabled {
-                        "Enabled".to_string()
-                    } else {
-                        "Disabled".to_string()
-                    }
-                }
+            let subtitle = match content_blocking.as_ref().map(|cb| cb.status) {
+                Some(ContentBlockingStatus::Disabled) => "Off on every site".to_string(),
+                Some(ContentBlockingStatus::Unavailable) => ContentBlockingStatus::Unavailable.label().to_string(),
+                Some(ContentBlockingStatus::NoRules) if blocked_count == 0 => "On · no rules yet".to_string(),
+                _ if enabled && blocked_count > 0 => format!("On · {blocked_count} blocked"),
+                _ if enabled => "On".to_string(),
+                _ => "Off on this site".to_string(),
             };
             SiteSettingRow {
                 icon: if enabled {
@@ -673,6 +677,7 @@ impl Component for SiteDataPanelCard {
                 title: "Tracking Protection".to_string(),
                 subtitle,
                 active: enabled,
+                has_switch: true,
                 on_press: EventHandler::new(move |_| {
                     tp_core.invoke_or_log(Command::SiteTrackingProtectionToggle {
                         origin: Some(tp_origin.clone()),
@@ -795,6 +800,7 @@ impl Component for SiteDataPanelCard {
                     title: kind.label().to_string(),
                     subtitle: current.label().to_string(),
                     active: current.is_allowing(),
+                    has_switch: false,
                     on_press: EventHandler::new(move |_| {
                         // The fork leaves states other than allow and block (cookies for the session) as they are.
                         if next_state != current {
@@ -1772,7 +1778,7 @@ struct RemoveExtensionDialog {
 
 impl Component for RemoveExtensionDialog {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let dark = theme.scheme.is_dark();
         let (_bg, border, text, button_bg, primary_bg, primary_text) = if dark {
             (
@@ -1930,7 +1936,7 @@ struct SiteMenuCard {
 
 impl Component for SiteMenuCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut hovered = use_state(|| None::<usize>);
         let (bg, border, separator, text, disabled_text, hover_bg) = match theme.scheme {
             ResolvedScheme::Dark => (
@@ -2566,6 +2572,8 @@ struct SiteSettingRow {
     title: String,
     subtitle: String,
     active: bool,
+    /// Whether a switch at its end shows `active`.
+    has_switch: bool,
     on_press: EventHandler<()>,
     key: DiffKey,
 }
@@ -2619,8 +2627,8 @@ impl Component for SiteSettingRow {
             ResolvedScheme::Light => Color::from_argb(228, 22, 24, 34),
         };
         let sub_color = match theme.scheme {
-            ResolvedScheme::Dark => Color::from_argb(153, 255, 255, 255),
-            ResolvedScheme::Light => Color::from_argb(153, 22, 24, 34),
+            ResolvedScheme::Dark => Color::from_argb(190, 255, 255, 255),
+            ResolvedScheme::Light => Color::from_argb(190, 22, 24, 34),
         };
 
         // A permission changing to blocked draws its slash on (IconGuide.md, section 6).
@@ -2708,6 +2716,12 @@ impl Component for SiteSettingRow {
                             .text_overflow(TextOverflow::Ellipsis),
                     ),
             )
+            .maybe_child(self.has_switch.then(|| {
+                let on_toggle = self.on_press.clone();
+                KitSwitch::new(self.active)
+                    .named(self.title.clone())
+                    .on_toggle(move |_| on_toggle.call(()))
+            }))
     }
 
     fn render_key(&self) -> DiffKey {

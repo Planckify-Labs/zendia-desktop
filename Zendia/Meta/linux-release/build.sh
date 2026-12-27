@@ -4,6 +4,11 @@
 # Zendia's extension host is the cgx-webext checkout next to this repository, so that is mounted too.
 #
 #   build.sh [deps|engine|zendia|package|appimage|all]
+#   build.sh instrumented      (an engine that records which code runs, for ../record_engine_profile.py)
+#
+# The engine is optimized at link time and with the newest profile in Build/linux-release/profiles, when there is one. That
+# of ARM is not: it can't be tested here.
+# ENGINE_BUILD is a folder to build the engine in instead of Build/linux-release/release, such as one on another disk.
 #
 # The tarball and the AppImage end up in Build/linux-release/dist. JOBS limits what runs at once (default 8).
 # ARCH=aarch64 builds for 64-bit ARM on this same computer, in Build/linux-release-arm64 (see arm64/Dockerfile). It uses
@@ -35,11 +40,24 @@ if [ ! -f /.dockerenv ]; then
     mkdir -p "$OUT/vcpkg-release"
     VCPKG=(-v "$ROOT/Build/linux-release/vcpkg-release:/src/Build/vcpkg-release")
   fi
+  IMAGE="zendia-jammy$SUFFIX"
+  if [ "$STAGE" = instrumented ]; then
+    ENGINE_BUILD="${ENGINE_BUILD:-$OUT/instrumented}"
+    IMAGE=zendia-jammy-instrumented
+    docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -t "$IMAGE" "$(dirname "$0")/instrumented"
+  fi
+  # Every build sees the same paths, by which a profile tells functions of the same name apart.
+  ENGINE=()
+  if [ -n "${ENGINE_BUILD:-}" ]; then
+    [ -d "$OUT/release/vcpkg_installed" ] || { echo "run '$0 deps' first" >&2; exit 1; }
+    mkdir -p "$ENGINE_BUILD/vcpkg_installed"
+    ENGINE=(-v "$ENGINE_BUILD:/src/Build/release" -v "$OUT/release/vcpkg_installed:/src/Build/release/vcpkg_installed:ro")
+  fi
   exec docker run --rm --init --name "zendia-linux-release$SUFFIX-$STAGE" --cpu-shares 512 --user "$(id -u):$(id -g)" \
-    -v "$ROOT:/src:ro" -v "$OUT:/src/Build" ${VCPKG[@]+"${VCPKG[@]}"} -v "$ROOT/../cgx-webext:/cgx-webext:ro" \
+    -v "$ROOT:/src:ro" -v "$OUT:/src/Build" ${VCPKG[@]+"${VCPKG[@]}"} ${ENGINE[@]+"${ENGINE[@]}"} -v "$ROOT/../cgx-webext:/cgx-webext:ro" \
     -v "$RUST:/rust:ro" -v "$CARGO/registry:/src/Build/cargo-home/registry" -v "$CARGO/git:/src/Build/cargo-home/git" \
     -e HOME=/src/Build/home -e CARGO_HOME=/src/Build/cargo-home -e CARGO_INCREMENTAL=0 -e JOBS="$JOBS" -e ARCH="$ARCH" -e VCPKG_FLAGS="${VCPKG_FLAGS:-}" -e NINJA_FLAGS="${NINJA_FLAGS:-}" \
-    "zendia-jammy$SUFFIX" bash /src/Zendia/Meta/linux-release/build.sh "$STAGE"
+    "$IMAGE" bash /src/Zendia/Meta/linux-release/build.sh "$STAGE"
 fi
 
 export PATH="/rust/bin:$PATH"
@@ -86,11 +104,20 @@ deps() {
 
 engine() {
   cd /src
+  local OPTIMIZE=() PROFILE
+  if [ "${1:-}" = instrumented ]; then
+    OPTIMIZE=(-DLADYBIRD_PGO_GENERATE=ON -DBUILD_SHARED_LIBS=OFF)
+  elif [ "$ARCH" != aarch64 ]; then
+    PROFILE="$(ls -t /src/Build/profiles/*.profdata 2>/dev/null | head -n 1 || true)"
+    [ -n "$PROFILE" ] || echo "no profile in Build/linux-release/profiles: the engine will be slower" >&2
+    OPTIMIZE=(-DLADYBIRD_ENABLE_LTO=ON -DLAGOM_LINK_POOL_SIZE=2 -DLADYBIRD_PGO_PROFILE="$PROFILE")
+  fi
   LADYBIRD_SOURCE_DIR=/src VCPKG_ROOT=/src/Build/vcpkg-release cmake --preset Release -S /src -B "$B" \
     -DCMAKE_BUILD_TYPE=Release $([ "$ARCH" = aarch64 ] || echo "-DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22") \
     ${CROSS[@]+"${CROSS[@]}"} -DVCPKG_MANIFEST_INSTALL=OFF -DVCPKG_TARGET_TRIPLET="$TRIPLET" -DVCPKG_HOST_TRIPLET=x64-linux-dynamic \
     -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF -DLADYBIRD_ENABLE_CCACHE=OFF \
-    -DLADYBIRD_BUILD_QT=OFF -DENABLE_GUI_TARGETS=ON -DZENDIA_WIDEVINE=ON -DBUILD_TESTING=OFF -DQt6_DIR=/src/Zendia/Meta/linux-release/qt6-stand-in
+    -DLADYBIRD_BUILD_QT=OFF -DENABLE_GUI_TARGETS=ON -DZENDIA_WIDEVINE=ON -DBUILD_TESTING=OFF -DQt6_DIR=/src/Zendia/Meta/linux-release/qt6-stand-in \
+    ${OPTIMIZE[@]+"${OPTIMIZE[@]}"}
   ninja -C "$B" -j "$JOBS" ${NINJA_FLAGS:-} AudioServer CameraServer CdmServer Compositor Hub ImageDecoder MediaServer RequestServer \
     SystemProbe VideoDecoderServer WebContent WebRTCClient UI/Qt/ladybird_build_resource_files
 }
@@ -125,6 +152,7 @@ appimage() {
 
 case "$STAGE" in
   all) deps; engine; zendia; package; appimage ;;
+  instrumented) engine instrumented ;;
   deps|engine|zendia|package|appimage) "$STAGE" ;;
   *) echo "unknown stage: $STAGE" >&2; exit 2 ;;
 esac

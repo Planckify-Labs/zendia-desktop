@@ -342,6 +342,10 @@ if (LADYBIRD_ENABLE_LTO)
     check_ipo_supported(RESULT IPO_AVAILABLE OUTPUT output)
     if(IPO_AVAILABLE)
         set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
+        # Clang may let a function write the object it returns straight into an object of another class, like a GC::Ref
+        # into a GC::Ptr. Once the function is inlined from another file, type-based alias analysis takes the read of that
+        # object for one of memory nothing wrote, and drops the code after it. Every page crashed on Windows that way.
+        add_cxx_compile_options(-fno-strict-aliasing)
     else()
         message(WARNING "Not enabling IPO as it is not supported: ${output}")
     endif()

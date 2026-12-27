@@ -568,6 +568,7 @@ impl Multi {
             return;
         };
 
+        let mut closed_spins: u8 = 0;
         loop {
             let Ok(readiness) = watched_socket.ready(interest).await else {
                 return;
@@ -593,10 +594,21 @@ impl Multi {
             drop(multi);
 
             // NB: The runtime reports readiness once per change, but libcurl expects to be called for as long as the
-            //     socket is ready, so the readiness is only cleared once the socket really is not ready anymore.
+            //     socket is ready, so the readiness is only cleared once the socket really is not ready anymore. Only
+            //     treat closed flags matching the watched `interest` (or error flags, e.g. failed non-blocking
+            //     connect on pre-2004 Windows 10) as persistent readiness, and cap consecutive closed-without-removal
+            //     spins so a half-closed or paused transfer never busy-loops at 100% CPU.
+            let closed_for_interest = (interest.is_readable() && ready.is_read_closed())
+                || (interest.is_writable() && ready.is_write_closed())
+                || ready.is_error();
             if socket::is_ready(&watched_socket.socket(), interest) {
+                closed_spins = 0;
+                tokio::task::yield_now().await;
+            } else if closed_for_interest && closed_spins < 8 {
+                closed_spins += 1;
                 tokio::task::yield_now().await;
             } else {
+                closed_spins = 0;
                 readiness.clear();
             }
         }

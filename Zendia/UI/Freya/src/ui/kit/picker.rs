@@ -787,7 +787,6 @@ impl Component for PickerRow {
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
                     .spacing(8.0)
-                    .opacity(chip_opacity)
                     .scale(0.93)
                     .child(
                         label()
@@ -798,6 +797,8 @@ impl Component for PickerRow {
                     )
                     .child(
                         rect()
+                            // The label is muted by its colour, which is solved for the glass; faded, it couldn't be read.
+                            .opacity(chip_opacity)
                             .width(Size::px(22.0))
                             .height(Size::px(22.0))
                             .corner_radius(CornerRadius::new_all(5.0))

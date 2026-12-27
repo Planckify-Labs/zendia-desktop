@@ -11,7 +11,9 @@
 use crate::ui::core_view::use_core;
 use crate::ui::devtools::{GlassActionButton, GlassActionTone};
 use crate::ui::kit::Pressable;
-use crate::ui::kit::{Icon, IconSize, KeyLabel, KitCheckbox, PopupPresence, TextField, surface_glass};
+use crate::ui::kit::{
+    Icon, IconSize, KeyLabel, KitCheckbox, PopupPresence, TextField, surface_glass, use_surface_theme,
+};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
@@ -586,7 +588,7 @@ impl CrashReportsCard {
 impl Component for CrashReportsCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut selected_idx = use_state(|| 0usize);
 
         let reports = if let Some(list) = &self.reports_override {
@@ -776,7 +778,7 @@ impl WebCompatReportCard {
 impl Component for WebCompatReportCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
 
         let draft = if let Some(d) = &self.draft_override {
             d.clone()
@@ -1065,7 +1067,7 @@ fn shortcut_category(command: &str) -> &'static str {
 
 impl Component for ShortcutsCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let key_table = KeyTable::standard_shared();
         let divider = match theme.scheme {
             ResolvedScheme::Dark => Color::from_argb(28, 255, 255, 255),

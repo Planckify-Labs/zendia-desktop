@@ -14,9 +14,9 @@
 
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::{focus_ring_border, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::{Corners, SOFT_EDGE};
-use crate::ui::theme::{ThemeRole, motion, use_theme};
+use crate::ui::theme::{ThemeRole, motion};
 use freya::animation::*;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
@@ -432,7 +432,7 @@ impl JumpToLatest {
 
 impl Component for JumpToLatest {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut shown = use_state(|| false);
         let mut pending_seq = use_state(|| 0u64);
         let mut mounted = use_state(|| false);

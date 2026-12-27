@@ -19,6 +19,7 @@
 #include <LibIPC/Encoder.h>
 #include <LibRequests/Request.h>
 #include <LibRequests/RequestClient.h>
+#include <LibURL/Parser.h>
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/AuthenticatorManager.h>
 #include <LibWebView/BrowsingSession.h>
@@ -1268,6 +1269,13 @@ void hub_zendia_set_capture_muted(u64 view_id, bool is_camera, bool muted)
 {
     if (auto* view = find_zendia_view(view_id))
         view->zendia_set_capture_muted(is_camera, muted);
+}
+
+void hub_zendia_listen_for_site(u64 view_id, Arguments::ZendiaListenForSite& arguments)
+{
+    auto url = URL::Parser::basic_parse(arguments.url);
+    if (auto* view = find_zendia_view(view_id); view && url.has_value())
+        view->zendia_listen_for_site(url->origin());
 }
 
 void hub_zendia_answer_service_worker_request(u64 answer_id, Arguments::ZendiaAnswerServiceWorkerRequest& arguments)

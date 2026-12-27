@@ -51,38 +51,115 @@ pub struct Underneath {
     pub light: f32,
     /// How busy it is, 0 plain to 1 dense text or detail.
     pub busy: f32,
+    /// How light its darkest and its lightest part are, as they show through the glass's frost: a page can be light
+    /// beside a dark video.
+    pub darkest: f32,
+    pub lightest: f32,
+}
+
+/// How many pixels in a row are taken together for the darkest and the lightest part: about what the frost blends, so
+/// that lines of text don't count.
+const PATCH: usize = 32;
+/// How much of what's behind may be darker than its darkest part, and lighter than its lightest.
+const PATCHES_LEFT_OUT: f32 = 0.12;
+
+/// Which patch-lightness extreme affects a piece of glass's appearance.
+///
+/// Tracking only the extreme that `GlassMaterial::adapted` actually reads avoids triggering phantom 250 ms
+/// adaptation animations when an unused extreme oscillates on 1 px text/scanline shifts (e.g. `darkest` on dark
+/// glass or either extreme on small/Clear glass).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackExtremes {
+    None,
+    Darkest,
+    Lightest,
 }
 
 impl Underneath {
     /// What a probe reads from rows of RGBA pixels (premultiplied over an opaque window, so taken as they are).
     pub fn of_rows(rows: &[Vec<u8>]) -> Option<Self> {
-        let mut sum = 0.0f64;
-        let mut count = 0usize;
-        let mut edges = 0usize;
-        let mut pairs = 0usize;
-        for row in rows {
-            let mut last: Option<f32> = None;
-            for pixel in row.as_chunks::<4>().0 {
-                let light = lightness(pixel[0], pixel[1], pixel[2]);
-                sum += light as f64;
-                count += 1;
-                if let Some(last) = last {
-                    pairs += 1;
-                    if (light - last).abs() > 0.16 {
-                        edges += 1;
+        Self::of_row_slices(rows.iter().map(|row| (row.as_slice(), 1usize)))
+    }
+
+    fn of_row_slices<'a>(rows: impl Iterator<Item = (&'a [u8], usize)>) -> Option<Self> {
+        PATCH_SCRATCH.with(|scratch| {
+            let mut patches = scratch.borrow_mut();
+            patches.clear();
+            let mut sum = 0.0f64;
+            let mut count = 0usize;
+            let mut edges = 0usize;
+            let mut pairs = 0usize;
+            let mut row_count = 0usize;
+            let mut patches_per_row = 0usize;
+            let mut uniform_rows = true;
+            for (row, step) in rows {
+                let step = step.max(1);
+                let mut last: Option<f32> = None;
+                let mut patch = (0.0f32, 0usize);
+                let mut row_samples = 0usize;
+                let row_patch_start = patches.len();
+                for pixel in row.as_chunks::<4>().0.iter().step_by(step) {
+                    let light = lightness(pixel[0], pixel[1], pixel[2]);
+                    sum += light as f64;
+                    count += 1;
+                    row_samples += 1;
+                    patch = (patch.0 + light, patch.1 + 1);
+                    if patch.1 == PATCH {
+                        patches.push(patch.0 / PATCH as f32);
+                        patch = (0.0, 0);
+                    }
+                    if let Some(last) = last {
+                        pairs += 1;
+                        if (light - last).abs() > 0.16 {
+                            edges += 1;
+                        }
+                    }
+                    last = Some(light);
+                }
+                if patch.1 > PATCH / 2 || (patch.1 > 0 && row_samples < PATCH) {
+                    patches.push(patch.0 / patch.1 as f32);
+                }
+                let row_patches = patches.len() - row_patch_start;
+                if row_count == 0 {
+                    patches_per_row = row_patches;
+                } else if row_patches != patches_per_row {
+                    uniform_rows = false;
+                }
+                row_count += 1;
+            }
+            if count == 0 || patches.is_empty() {
+                return None;
+            }
+            // Frost blurs in 2D (~10 px radius), not just along a 1 px horizontal scanline. Smoothing each 32 px
+            // horizontal patch vertically across adjacent sampled rows (~6 px apart) prevents single horizontal text
+            // strokes from aliasing into phantom dark patches when a popup settles by 1 px, while leaving genuine
+            // dark/light regions intact.
+            if uniform_rows && row_count >= 3 && patches_per_row > 0 {
+                let total = row_count * patches_per_row;
+                // Store smoothed values in the second half of `patches` to keep zero heap allocations.
+                patches.reserve(total);
+                for r in 0..row_count {
+                    let prev_r = r.saturating_sub(1);
+                    let next_r = (r + 1).min(row_count - 1);
+                    for c in 0..patches_per_row {
+                        let v = 0.25 * patches[prev_r * patches_per_row + c]
+                            + 0.5 * patches[r * patches_per_row + c]
+                            + 0.25 * patches[next_r * patches_per_row + c];
+                        patches.push(v);
                     }
                 }
-                last = Some(light);
+                patches.drain(..total);
             }
-        }
-        if count == 0 {
-            return None;
-        }
-        let edge_share = if pairs > 0 { edges as f32 / pairs as f32 } else { 0.0 };
-        Some(Self {
-            light: (sum / count as f64) as f32,
-            // A line of body text crosses a sharp edge about every tenth pixel along a row through it.
-            busy: (edge_share / 0.06).clamp(0.0, 1.0),
+            patches.sort_by(f32::total_cmp);
+            let left_out = (patches.len() as f32 * PATCHES_LEFT_OUT) as usize;
+            let edge_share = if pairs > 0 { edges as f32 / pairs as f32 } else { 0.0 };
+            Some(Self {
+                light: (sum / count as f64) as f32,
+                // A line of body text crosses a sharp edge about every tenth pixel along a row through it.
+                busy: (edge_share / 0.06).clamp(0.0, 1.0),
+                darkest: patches[left_out],
+                lightest: patches[patches.len() - 1 - left_out],
+            })
         })
     }
 }
@@ -98,11 +175,18 @@ thread_local! {
     static CATCH_UPS: Cell<u64> = const { Cell::new(0) };
     /// Reusable CPU staging buffer for `canvas.read_pixels()` so probes never allocate megabytes per read.
     static READ_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// Reusable scratch buffer for 32 px patch lightness medians during `Underneath::of_row_slices`.
+    static PATCH_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Drops the reusable GPU readback scratch buffer when the window goes idle or loses focus.
 pub fn purge_caches() {
     READ_SCRATCH.with(|buf| {
+        let mut buf = buf.borrow_mut();
+        buf.clear();
+        buf.shrink_to_fit();
+    });
+    PATCH_SCRATCH.with(|buf| {
         let mut buf = buf.borrow_mut();
         buf.clear();
         buf.shrink_to_fit();
@@ -142,7 +226,16 @@ impl ProbeState {
                 }
                 return false;
             };
-            let stationary = self.read_where == Some(device);
+            // A probe seeded by handoff (`MorphPopup` -> `Glass`) adopts its landed device rect on first paint.
+            if self.read_where.is_none() {
+                self.read_where = Some(device);
+            }
+            let stationary = self.read_where.is_some_and(|prev| {
+                (prev.left - device.left).abs() <= 2.0
+                    && (prev.top - device.top).abs() <= 2.0
+                    && (prev.right - device.right).abs() <= 2.0
+                    && (prev.bottom - device.bottom).abs() <= 2.0
+            });
             let resuming_from_idle = prev_seen.is_none_or(|seen| now.duration_since(seen) >= PROBE_INTERVAL);
             if resuming_from_idle {
                 if stationary {
@@ -219,6 +312,19 @@ impl Probe {
         }
     }
 
+    /// Seeds the probe with a freshly handed-off reading (e.g. from `MorphPopup`'s `GlassGroup` at landing) so
+    /// the newly settled `Glass` does not trigger a redundant 80 ms catch-up GPU readback on its very first frame.
+    pub fn seed(&self, found: Underneath) {
+        let now = Instant::now();
+        let mut state = self.0.borrow_mut();
+        if state.read_at.is_none() {
+            state.read_at = Some(now);
+            state.last_seen_at = Some(now);
+            state.measured = Some(found);
+            state.unread_since = None;
+        }
+    }
+
     /// The latest reading.
     pub fn measured(&self) -> Option<Underneath> {
         self.0.borrow().measured
@@ -263,12 +369,13 @@ impl Future for Next<'_> {
 const MOST_PIXELS_AT_ONCE: usize = 4 * 1024 * 1024;
 
 /// Rows of pixels across `device`, read from the canvas's surface: as many as one every 6px, from 3 to 9, each as wide
-/// as the glass (up to 1024 px, the rest skipped evenly).
+/// as the glass (up to 1024 px, the rest skipped evenly), analyzed directly out of `READ_SCRATCH` with zero heap
+/// allocations per probe.
 fn read_behind(canvas: &Canvas, device: SkRect) -> Option<Underneath> {
-    Underneath::of_rows(&rows_behind(canvas, device, MOST_PIXELS_AT_ONCE)?)
+    read_behind_with_limit(canvas, device, MOST_PIXELS_AT_ONCE)
 }
 
-fn rows_behind(canvas: &Canvas, device: SkRect, most_at_once: usize) -> Option<Vec<Vec<u8>>> {
+fn read_behind_with_limit(canvas: &Canvas, device: SkRect, most_at_once: usize) -> Option<Underneath> {
     let size = canvas.base_layer_size();
     let bounds = SkRect::from_wh(size.width as f32, size.height as f32);
     let mut area = device;
@@ -281,13 +388,6 @@ fn rows_behind(canvas: &Canvas, device: SkRect, most_at_once: usize) -> Option<V
     let step = (width as usize).div_ceil(1024).max(1);
     let row_bytes = width as usize * 4;
     let at = |index: i32| (area.top + area.height() * (index as f32 + 0.5) / rows as f32).floor() as i32;
-    let thin = |row: &[u8]| -> Vec<u8> {
-        if step > 1 {
-            row.as_chunks::<4>().0.iter().step_by(step).flatten().copied().collect()
-        } else {
-            row.to_vec()
-        }
-    };
 
     let (first, last) = (at(0), at(rows - 1));
     READ_SCRATCH.with(|scratch| {
@@ -302,43 +402,72 @@ fn rows_behind(canvas: &Canvas, device: SkRect, most_at_once: usize) -> Option<V
             if !canvas.read_pixels(&info, &mut pixels[..needed], row_bytes, IPoint::new(left, first)) {
                 return None;
             }
-            let row = |index| &pixels[(at(index) - first) as usize * row_bytes..][..row_bytes];
-            return Some((0..rows).map(|index| thin(row(index))).collect());
+            return Underneath::of_row_slices((0..rows).map(|index| {
+                let offset = (at(index) - first) as usize * row_bytes;
+                (&pixels[offset..offset + row_bytes], step)
+            }));
         }
-        if pixels.len() < row_bytes {
-            pixels.resize(row_bytes, 0);
+        let needed = row_bytes * rows as usize;
+        if pixels.len() < needed {
+            pixels.resize(needed, 0);
         }
         let info = ImageInfo::new(ISize::new(width, 1), ColorType::RGBA8888, AlphaType::Premul, None);
-        let mut out = Vec::with_capacity(rows as usize);
         for index in 0..rows {
-            if !canvas.read_pixels(&info, &mut pixels[..row_bytes], row_bytes, IPoint::new(left, at(index))) {
+            let offset = index as usize * row_bytes;
+            if !canvas.read_pixels(
+                &info,
+                &mut pixels[offset..offset + row_bytes],
+                row_bytes,
+                IPoint::new(left, at(index)),
+            ) {
                 return None;
             }
-            out.push(thin(&pixels[..row_bytes]));
         }
-        Some(out)
+        Underneath::of_row_slices((0..rows).map(|index| {
+            let offset = index as usize * row_bytes;
+            (&pixels[offset..offset + row_bytes], step)
+        }))
     })
 }
 
 /// A probe and the reading it last gave, kept in the component; a task takes each new reading into state, and asks
 /// for the frame a skipped read owes.
 pub fn use_probe(active: bool) -> (Probe, Option<Underneath>) {
+    use_probe_tracking(active, TrackExtremes::None, None)
+}
+
+pub fn use_probe_tracking(
+    active: bool,
+    extremes: TrackExtremes,
+    initial: Option<Underneath>,
+) -> (Probe, Option<Underneath>) {
     let probe = use_hook(Probe::default);
-    let mut seen = use_state(|| None::<Underneath>);
+    let tracked = use_hook(|| Rc::new(Cell::new(extremes)));
+    tracked.set(extremes);
+    let mut seen = use_state(|| initial);
+    if initial.is_some() && seen.peek().is_none() {
+        seen.set(initial);
+    }
     let mut started = use_state(|| false);
     if active && !*started.peek() {
         started.set(true);
         let probe = probe.clone();
+        let tracked = tracked.clone();
         let window = Platform::get().current_window();
         spawn(async move {
             loop {
                 match probe.next().await {
                     ProbeNews::Reading => {
                         let found = probe.measured();
-                        // Small changes aren't worth a render.
+                        let extremes = tracked.get();
+                        // Small changes aren't worth a render; ignore extremes that this glass does not read.
                         let worth = match (*seen.peek(), found) {
                             (Some(was), Some(now)) => {
-                                (was.light - now.light).abs() > 0.02 || (was.busy - now.busy).abs() > 0.05
+                                (was.light - now.light).abs() > 0.02
+                                    || (was.busy - now.busy).abs() > 0.05
+                                    || (extremes == TrackExtremes::Darkest && (was.darkest - now.darkest).abs() > 0.05)
+                                    || (extremes == TrackExtremes::Lightest
+                                        && (was.lightest - now.lightest).abs() > 0.05)
                             }
                             (was, now) => was != now,
                         };
@@ -370,6 +499,9 @@ pub struct Adaptation {
     pub busy: f32,
     /// How light what's behind it is, eased.
     pub light: f32,
+    /// How light the darkest and the lightest part of it are, eased.
+    pub darkest: f32,
+    pub lightest: f32,
     /// Whether it adapts at all.
     pub active: bool,
     /// Whether it flips between light and dark (small glass does; large glass and Clear glass don't).
@@ -383,9 +515,21 @@ impl Adaptation {
             dark: if scheme == GlassScheme::Dark { 1.0 } else { 0.0 },
             busy: 0.0,
             light: 0.5,
+            darkest: 0.5,
+            lightest: 0.5,
             active: false,
             flips: false,
         }
+    }
+
+    /// What it has adapted to so far, if it adapts.
+    pub fn seen(&self) -> Option<Underneath> {
+        self.active.then_some(Underneath {
+            light: self.light,
+            busy: self.busy,
+            darkest: self.darkest,
+            lightest: self.lightest,
+        })
     }
 
     /// The tokens for this much dark.
@@ -409,11 +553,44 @@ pub fn use_adaptation(
     given: GlassScheme,
     appearance: &GlassAppearance,
 ) -> (Probe, Adaptation) {
+    let extremes = if small {
+        TrackExtremes::None
+    } else if given == GlassScheme::Light {
+        TrackExtremes::Darkest
+    } else {
+        TrackExtremes::Lightest
+    };
+    use_adaptation_after(None, enabled, small, given, appearance, extremes)
+}
+
+/// [`use_adaptation`] for glass that takes over from other glass in its place: while that one still shows, this follows
+/// what `before` it saw, so nothing changes in the moment it takes over.
+pub fn use_adaptation_after(
+    before: Option<Underneath>,
+    enabled: bool,
+    small: bool,
+    given: GlassScheme,
+    appearance: &GlassAppearance,
+    extremes: TrackExtremes,
+) -> (Probe, Adaptation) {
     let active = enabled && appearance.adaptive;
-    let (probe, reading) = use_probe(active);
+    let extremes = if active && !small {
+        extremes
+    } else {
+        TrackExtremes::None
+    };
+    let (probe, reading) = use_probe_tracking(active, extremes, before);
+    let last_before = use_hook(|| Cell::new(None::<Underneath>));
+    if before.is_some() {
+        last_before.set(before);
+    } else if let Some(handed_off) = last_before.take() {
+        probe.seed(handed_off);
+    }
     let mut dark: Transition = use_transition(if given == GlassScheme::Dark { 1.0 } else { 0.0 });
     let mut busy: Transition = use_transition(0.0);
     let mut light: Transition = use_transition(0.5);
+    let mut darkest: Transition = use_transition(0.5);
+    let mut lightest: Transition = use_transition(0.5);
     // A flip eases over 0.3s; with Reduce Motion it's a plain cross-fade of the same length.
     let flip = if appearance.reduce_motion { 0.2 } else { 0.3 };
 
@@ -437,9 +614,19 @@ pub fn use_adaptation(
         }
     };
     set_eased(&mut dark, target_dark, flip, EASE_IN_OUT);
-    if let Some(reading) = reading {
-        set_eased(&mut busy, reading.busy, 0.25, EASE);
-        set_eased(&mut light, reading.light, 0.25, EASE);
+    let (seen, seconds) = match before {
+        Some(before) => (Some(before), 0.0),
+        None => (reading, 0.25),
+    };
+    if let Some(seen) = seen {
+        set_eased(&mut busy, seen.busy, seconds, EASE);
+        set_eased(&mut light, seen.light, seconds, EASE);
+        if extremes == TrackExtremes::Darkest {
+            set_eased(&mut darkest, seen.darkest, seconds, EASE);
+        }
+        if extremes == TrackExtremes::Lightest {
+            set_eased(&mut lightest, seen.lightest, seconds, EASE);
+        }
     }
     (
         probe,
@@ -447,6 +634,16 @@ pub fn use_adaptation(
             dark: dark.value(),
             busy: if active { busy.value() } else { 0.0 },
             light: if active { light.value() } else { 0.5 },
+            darkest: if extremes == TrackExtremes::Darkest {
+                darkest.value()
+            } else {
+                0.5
+            },
+            lightest: if extremes == TrackExtremes::Lightest {
+                lightest.value()
+            } else {
+                0.5
+            },
             active,
             flips: active && small,
         },
@@ -548,8 +745,8 @@ mod tests {
             (1299.6, 259.5, 9.0, 9.0),
         ] {
             let device = SkRect::from_xywh(x, y, w, h);
-            let at_once = rows_behind(surface.canvas(), device, usize::MAX);
-            let one_by_one = rows_behind(surface.canvas(), device, 0);
+            let at_once = read_behind_with_limit(surface.canvas(), device, usize::MAX);
+            let one_by_one = read_behind_with_limit(surface.canvas(), device, 0);
             assert!(at_once.is_some(), "{device:?}");
             assert!(at_once == one_by_one, "{device:?}");
         }
@@ -602,6 +799,23 @@ mod tests {
             );
         }
         assert!(reads <= 2, "expected <= 2 in-place reads over 6 blinks, got {reads}");
+    }
+
+    #[test]
+    fn a_dark_picture_on_a_light_page_leaves_both_ends() {
+        let mut half = [250u8; 256];
+        half[..128].fill(20);
+        let found = Underneath::of_rows(&[row(&half), row(&half)]).unwrap();
+        assert!((0.4..0.65).contains(&found.light), "{found:?}");
+        assert!(found.darkest < 0.1 && found.lightest > 0.95, "{found:?}");
+
+        // Lines of light text don't make a dark page light.
+        let mut text = [25u8; 256];
+        for x in (0..256).step_by(8) {
+            text[x] = 240;
+        }
+        let found = Underneath::of_rows(&[row(&text)]).unwrap();
+        assert!(found.lightest < 0.3, "{found:?}");
     }
 
     #[test]

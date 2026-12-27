@@ -98,7 +98,9 @@ ARGS=()
 for arg in "\$@"; do case "\$arg" in -clang:*) continue ;; *) ARGS+=("\$arg") ;; esac; done
 exec /usr/bin/llvm-rc /I "$INC" /I "$KI/ucrt" /I "$KI/um" /I "$KI/shared" "\${ARGS[@]}"
 EOF
-CLANG_ARGS="--target=$TARGET -fms-runtime-lib=dll -fuse-ld=lld -isystem \"$INC\" -isystem \"$KI/ucrt\" -isystem \"$KI/um\" -isystem \"$KI/shared\" -L\"$VL\" -L\"$KL/ucrt/$VC_ARCH\" -L\"$KL/um/$VC_ARCH\" -D_CRT_SECURE_NO_WARNINGS -Wno-unused-command-line-argument"
+# The compiler's own headers come first, as they do on Windows. Microsoft's have the processor's instructions for its own
+# compiler, and Clang would call them as functions, which no library has: FFmpeg then leaves out what uses them.
+CLANG_ARGS="--target=$TARGET -fms-runtime-lib=dll -fuse-ld=lld -isystem \"$(clang -print-resource-dir)/include\" -isystem \"$INC\" -isystem \"$KI/ucrt\" -isystem \"$KI/um\" -isystem \"$KI/shared\" -L\"$VL\" -L\"$KL/ucrt/$VC_ARCH\" -L\"$KL/um/$VC_ARCH\" -D_CRT_SECURE_NO_WARNINGS -Wno-unused-command-line-argument"
 cat > "$WRAP/win-clang" <<EOF
 #!/usr/bin/env bash
 args=(); libdirs=(".")

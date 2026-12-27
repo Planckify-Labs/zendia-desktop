@@ -40,6 +40,7 @@ default = [
 gpu = [
     "dep:freya-engine",
     "dep:gl",
+    "dep:skia-bindings",
     "dep:glutin",
     "dep:glutin-winit",
     "dep:ash",
@@ -148,6 +149,14 @@ optional = true
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies.ash-window]
 version = "0.13.0"
 optional = true
+
+# The same crate `freya-engine` draws with, for `skia_shaders.rs`. No features: others than its own make it compile all
+# of Skia.
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies.skia-bindings]
+package = "freya-skia-bindings"
+version = "0.104.0"
+optional = true
+default-features = false
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies.gl]
 version = "0.14.0"

@@ -15,7 +15,7 @@
 use crate::ui::chrome::layout::PAGE_CARD_RADIUS;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize};
+use crate::ui::kit::{Icon, IconSize, use_surface_theme};
 use crate::ui::page::glance_motion::{
     self as gm, ArcSequence, Box2, CardFrame, Direction as ArcDirection, Spring, ease, ease_in_out,
 };
@@ -467,7 +467,7 @@ struct GlanceButton {
 impl Component for GlanceButton {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut hovered = use_state(|| false);
         let mut pressed = use_state(|| false);
         let a11y_id = use_hook(AccessibilityId::new_unique);

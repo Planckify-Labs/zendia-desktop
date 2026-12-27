@@ -1016,6 +1016,8 @@ void ViewImplementation::set_pinned(bool pinned)
 
 URL::Origin ViewImplementation::permission_origin() const
 {
+    if (m_zendia_listens_for.has_value() && url() == URL::about_blank())
+        return *m_zendia_listens_for;
     if (m_top_level_traversable) {
         if (auto origin = traversable().active_document().top_level_origin(); origin.has_value())
             return origin.release_value();
@@ -1854,6 +1856,15 @@ void ViewImplementation::zendia_clear_display_source()
     });
     for (auto* client : clients)
         client->zendia_clear_display_source();
+}
+
+void ViewImplementation::zendia_listen_for_site(URL::Origin site)
+{
+    m_zendia_listens_for = move(site);
+    traversable().for_each_hosting_page([](WebContentPage& page) {
+        page.client().update_capture_permissions();
+    });
+    page().async_zendia_keep_microphone();
 }
 
 void ViewImplementation::zendia_set_capture_muted(bool is_camera, bool muted)

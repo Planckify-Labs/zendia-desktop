@@ -20,7 +20,7 @@ use crate::ui::kit::surface_glass;
 use crate::ui::kit::tile::{Plate, plate_color, plate_edge};
 use crate::ui::kit::{
     Icon, IconSize, KitTooltip, ListNavAction, ListNavConfig, TILE_GAP, classify_list_key, focus_ring_border,
-    mix_color, scroll_item_into_view, use_interactive_feedback, use_vivid,
+    mix_color, scroll_item_into_view, use_interactive_feedback, use_surface_theme, use_vivid,
 };
 use crate::ui::liquid_glass::{Corners, SOFT_EDGE, SoftScroll};
 use crate::ui::panels::{
@@ -972,7 +972,7 @@ impl KeyExt for NewAgentPopover {
 
 impl Component for NewAgentPopover {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let a11y_id = use_a11y();
         let mut highlighted = use_state(|| 0usize);
 

@@ -12,14 +12,14 @@
 //! glisse does in Chromium: frosted, bent at the rim, brightened and saturated, then tinted. Either way its rim is
 //! painted over it, lit from the top left.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 
 use freya::prelude::*;
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::runtime_effect::RuntimeShaderBuilder;
-use skia_safe::{Canvas, ImageFilter, Paint, Rect as SkRect, RuntimeEffect, image_filters};
+use skia_safe::{Canvas, ImageFilter, Paint, Rect as SkRect, image_filters};
 
-use super::adapt::{Adaptation, SMALL_GLASS, use_adaptation};
+use super::adapt::{Adaptation, SMALL_GLASS, TrackExtremes, use_adaptation_after};
 use super::appearance::{GlassAppearance, use_glass_appearance};
 use super::corners::{ContainerCorner, Corners, use_container_corner, use_provide_glass_corners};
 use super::filters::{self, FitInput, LensOver, Placed};
@@ -28,7 +28,7 @@ use super::maps::{GLASS, along_rim_map, depth_of, rim_map};
 use super::optics::{OpticLayer, Optics, draw_optics};
 use super::picture::{GlassBackdrop, GlassPicture, try_use_glass_backdrop};
 use super::press::{PressState, use_press};
-use super::skia::{cached_image, draw_stretched, image_from_rgba};
+use super::skia::{SharedShader, cached_image, draw_stretched, image_from_rgba};
 use super::spring::{Transition, use_transition};
 use super::tokens::{GlassTokens, Rgba, TRANSPARENT, rgb, use_glass_tokens, use_provide_glass_tokens};
 
@@ -184,6 +184,14 @@ impl GlassMaterial {
 
     /// What's behind it: over busy content (text, detailed pictures) it frosts and tints a little more, so what's on it
     /// stays legible while as much of the content as possible still shows.
+    /// How opaque the tint gets over content of the other lightness: enough to keep text legible, not so much that the
+    /// glass turns into a solid card. Dark glass needs more, as white text on grey has less contrast than black text on
+    /// a grey as far from white.
+    fn thickest(&self) -> f32 {
+        let thick = if self.lens_shine < 0.0 { 0.66 } else { 0.76 };
+        self.tint.a.max(thick)
+    }
+
     pub fn adapted(mut self, adaptation: &Adaptation) -> Self {
         if !adaptation.active {
             return self;
@@ -194,16 +202,16 @@ impl GlassMaterial {
         if !adaptation.flips {
             // Glass that keeps its light or dark over content of the other (a light menu over a dark page): its
             // tint thickens so what's on it keeps its contrast, Apple's "tint and dynamic range shift" for large glass.
+            // One bright part is enough, as a dark menu half over a video has to read on the white page beside it too.
             let glass_light = self.lens_shine < 0.0;
             let against = if glass_light {
-                1.0 - adaptation.light
+                1.0 - adaptation.darkest
             } else {
-                adaptation.light
+                adaptation.lightest
             };
             let t = ((against - 0.45) / 0.4).clamp(0.0, 1.0);
             let t = t * t * (3.0 - 2.0 * t);
-            // Enough to keep text legible, not so much that the glass turns into a solid card.
-            self.tint.a += (0.66f32.max(self.tint.a) - self.tint.a) * t;
+            self.tint.a += (self.thickest() - self.tint.a) * t;
         }
         self
     }
@@ -462,20 +470,27 @@ half4 main(float2 coord) {
 }
 "#;
 
+static RIM_SHADER: SharedShader = SharedShader::new("rim", || RIM_SKSL.to_owned());
+static BEZEL_LENS_SHADER: SharedShader = SharedShader::new("bezel lens", || BEZEL_LENS_SKSL.to_owned());
+
 thread_local! {
-    static RIM_EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
-    static BEZEL_LENS_EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
     static BACKDROP_FILTERS: RefCell<Vec<(BackdropFilterKey, Option<ImageFilter>)>> = const { RefCell::new(Vec::new()) };
 }
 
 const BACKDROP_FILTERS_KEPT: usize = 48;
 
-/// Eagerly compiles Liquid Glass SkSL runtime shaders so the first overlay open (palette, menu, compact sidebar)
-/// never pays first-use SkSL compilation latency on the UI thread.
+/// Compiles the core shaders of Liquid Glass on a thread of its own while the browser starts, so that neither the
+/// first frame nor the first menu waits for that. Rarely used shaders (`bowl`, `optics`) stay lazy.
 pub fn prewarm_shaders() {
-    let _ = bezel_inv_max();
-    let _ = rim_effect();
-    let _ = bezel_lens_effect();
+    let _ = std::thread::Builder::new()
+        .name("zendia-shader-prewarm".to_owned())
+        .spawn(|| {
+            let _ = RIM_SHADER.effect();
+            let _ = BEZEL_LENS_SHADER.effect();
+            super::group::prewarm_shader();
+            super::scroll_edge::prewarm_shader();
+            let _ = bezel_inv_max();
+        });
 }
 
 /// Drops cached backdrop filter graphs (keeping compiled runtime shaders) when the window goes idle or loses focus.
@@ -521,32 +536,6 @@ fn bezel_inv_max() -> f32 {
     })
 }
 
-fn rim_effect() -> Option<RuntimeEffect> {
-    RIM_EFFECT.with(|cell| {
-        cell.get_or_init(|| match RuntimeEffect::make_for_shader(RIM_SKSL, None) {
-            Ok(effect) => Some(effect),
-            Err(error) => {
-                eprintln!("liquid glass: rim shader failed to compile: {error}");
-                None
-            }
-        })
-        .clone()
-    })
-}
-
-fn bezel_lens_effect() -> Option<RuntimeEffect> {
-    BEZEL_LENS_EFFECT.with(|cell| {
-        cell.get_or_init(|| match RuntimeEffect::make_for_shader(BEZEL_LENS_SKSL, None) {
-            Ok(effect) => Some(effect),
-            Err(error) => {
-                eprintln!("liquid glass: bezel lens shader failed to compile: {error}");
-                None
-            }
-        })
-        .clone()
-    })
-}
-
 /// Paints the rim directly on the GPU via an analytical SkSL shader, eliminating multi-megabyte CPU RGBA bitmap
 /// allocations and GPU texture uploads on window resize and dynamic panel height changes. Falls back to [`rim_image`]
 /// if the runtime shader is unavailable.
@@ -579,7 +568,7 @@ pub fn paint_rim(
         }
     };
     let density = (scale_factor as f32).clamp(1.0, 3.0);
-    if let Some(effect) = rim_effect() {
+    if let Some(effect) = RIM_SHADER.effect().cloned() {
         let mut uniforms = super::skia::Uniforms::new(&effect);
         uniforms
             .floats("drawn", &[drawn.0, drawn.1])
@@ -874,7 +863,7 @@ fn gpu_bezel_lens(
     finish_sat: f32,
     source: Option<ImageFilter>,
 ) -> Option<ImageFilter> {
-    let effect = bezel_lens_effect()?;
+    let effect = BEZEL_LENS_SHADER.effect().cloned()?;
     let mut builder = RuntimeShaderBuilder::new(effect);
     builder.set_uniform_float("drawn", &[drawn.0, drawn.1]).ok()?;
     builder.set_uniform_float("shape", &[shape.width, shape.height]).ok()?;
@@ -1093,7 +1082,11 @@ pub fn paint_backdrop_filtered(
         return;
     };
     let bounds = SkRect::from_wh(drawn.0, drawn.1);
-    let rec = SaveLayerRec::default().bounds(&bounds).backdrop(&filter);
+    // It takes the place of what it frosts. Laid over it, the sharp text of the window's own glass showed through, as
+    // the window is see-through there and so is its frosted copy.
+    let mut paint = Paint::default();
+    paint.set_blend_mode(skia_safe::BlendMode::Src);
+    let rec = SaveLayerRec::default().bounds(&bounds).paint(&paint).backdrop(&filter);
     canvas.save_layer(&rec);
     canvas.restore();
 }
@@ -1183,6 +1176,7 @@ pub struct Glass {
     padding: Gaps,
     press: Option<super::press::Press>,
     presence: f32,
+    rests_at: f32,
     flips: bool,
     elevated: bool,
     clarity: f32,
@@ -1277,6 +1271,7 @@ impl Glass {
             padding: Gaps::new_all(0.0),
             press: None,
             presence: 1.0,
+            rests_at: 1.0,
             flips: true,
             elevated: false,
             clarity: 1.0,
@@ -1436,6 +1431,13 @@ impl Glass {
         self.presence = presence.clamp(0.0, 1.0);
         self
     }
+
+    /// The presence this glass has while nothing moves, for glass that never fully appears. It takes the light or dark
+    /// look of what is behind it from then on, not while it is still arriving.
+    pub fn rests_at(mut self, presence: f32) -> Self {
+        self.rests_at = presence.clamp(0.0, 1.0);
+        self
+    }
 }
 
 /// How far the container glass stands in has materialized, 0 to 1: a popup, a menu or a sheet that comes and goes
@@ -1458,6 +1460,42 @@ pub fn use_inherited_presence() -> f32 {
     try_consume_context::<State<GlassPresence>>()
         .map(|state| state.read().0)
         .unwrap_or(1.0)
+}
+
+/// How a panel takes over from the glass that morphs into its shape (`kit::MorphPopup`). The panel is laid out from the
+/// first frame of the morph on, and what's on it shows while the shape still grows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassLanding {
+    /// Whether the panel's own glass shows. Before that the morphing shape is the glass.
+    pub landed: bool,
+    /// How much of what's on the glass shows.
+    pub content: f32,
+    /// What the morphing shape sees behind it, until the panel's glass has looked itself.
+    pub seen: Option<super::adapt::Underneath>,
+}
+
+impl GlassLanding {
+    const DONE: Self = Self {
+        landed: true,
+        content: 1.0,
+        seen: None,
+    };
+}
+
+/// Provides `landing` to the outermost glass inside; glass on that glass isn't part of the morph.
+pub fn use_provide_glass_landing(landing: GlassLanding) {
+    use_provide_context(|| InsideGlass(false));
+    let mut state = use_provide_context(|| State::create(landing));
+    if *state.peek() != landing {
+        state.set(landing);
+    }
+}
+
+fn use_landing() -> GlassLanding {
+    match try_consume_context::<State<GlassLanding>>() {
+        Some(state) if !use_inside_glass() => *state.read(),
+        _ => GlassLanding::DONE,
+    }
 }
 
 /// How far glass has materialized, 0 to 1: in over 0.38s, out over 0.26s.
@@ -1527,13 +1565,67 @@ fn glass_shadow(
 /// The ink context of glass with this resting tint: its coat over anything at all, dark ink on light glass.
 fn glass_ink(tint: Rgba, tokens: &GlassTokens, increase_contrast: bool) -> super::content::InkContext {
     let [r, g, b, a] = tint.unit();
-    let backdrop = super::ink::Backdrop::coat(&[super::ink::Rgb::new(r, g, b)], a);
+    ink_over(
+        super::ink::Backdrop::coat(&[super::ink::Rgb::new(r, g, b)], a),
+        tokens,
+        increase_contrast,
+    )
+}
+
+fn ink_over(
+    backdrop: super::ink::Backdrop,
+    tokens: &GlassTokens,
+    increase_contrast: bool,
+) -> super::content::InkContext {
     let preferred = if tokens.is_light() {
         super::ink::Polarity::Dark
     } else {
         super::ink::Polarity::Light
     };
     super::content::InkContext::new(backdrop, preferred, increase_contrast)
+}
+
+impl Glass {
+    /// What it is made of in a theme, before the person's settings and what's behind it.
+    fn own_material(&self, tokens: &GlassTokens) -> GlassMaterial {
+        let mut material = self
+            .material
+            .unwrap_or_else(|| GlassMaterial::of(tokens, self.variant, self.tint));
+        material.tint.a *= self.clarity;
+        self.tune.apply(material)
+    }
+
+    /// What it is made of before it has looked at what's behind it.
+    pub fn resting_material(&self, tokens: &GlassTokens, appearance: &GlassAppearance) -> GlassMaterial {
+        self.own_material(tokens)
+            .with_appearance(appearance, tokens, self.variant, self.optical)
+    }
+
+    /// The ink of what stands on it, for glass that never flips. It allows for anything behind the glass, so it is the
+    /// same before the glass has looked, and for a parent that builds what goes on the glass.
+    pub fn steady_ink(&self, tokens: &GlassTokens, appearance: &GlassAppearance) -> super::content::InkContext {
+        let material = self.resting_material(tokens, appearance);
+        if !self.adaptive || self.optical || !appearance.adaptive {
+            return glass_ink(material.tint, tokens, appearance.increase_contrast);
+        }
+        // Over content of the other lightness it is thicker, so that end never shows through a thin tint.
+        let [r, g, b, thin] = material.tint.unit();
+        let thick = material.thickest();
+        let (over_black, over_white) = if tokens.is_light() {
+            (thick, thin)
+        } else {
+            (thin, thick)
+        };
+        let tint = super::ink::Rgb::new(r, g, b);
+        ink_over(
+            super::ink::Backdrop::of(&[
+                super::ink::BLACK.under(tint, over_black),
+                super::ink::WHITE.under(tint, over_white),
+            ]),
+            tokens,
+            appearance.increase_contrast,
+        )
+    }
 }
 
 impl Component for Glass {
@@ -1563,6 +1655,7 @@ impl Component for Glass {
         }
         let popped = pop.value();
         let presence = use_presence(self.shown) * use_inherited_presence() * self.presence * popped.clamp(0.0, 1.0);
+        let landing = use_landing();
         let mut measured = use_state(|| (0.0f32, 0.0f32));
 
         let width = px_of(&self.width).unwrap_or(measured.read().0);
@@ -1571,12 +1664,23 @@ impl Component for Glass {
         // Not yet measured, it's taken as small.
         let small = shorter <= SMALL_GLASS;
         let clear = self.variant == GlassVariant::Clear && !appearance.reduces_transparency();
+        let flips = small && !clear && self.flips;
+        // Only non-flipping, non-Clear glass reads an extreme, and only the one opposite its own scheme.
+        let extremes = if flips || clear {
+            TrackExtremes::None
+        } else if given.is_light() {
+            TrackExtremes::Darkest
+        } else {
+            TrackExtremes::Lightest
+        };
         // Clear glass doesn't flip: what's on it is always bold and bright, over its dimming layer.
-        let (probe, adaptation) = use_adaptation(
+        let (probe, adaptation) = use_adaptation_after(
+            landing.seen.filter(|_| !landing.landed),
             self.adaptive && !self.optical,
-            small && !clear && self.flips,
+            flips,
             given.scheme,
             &appearance,
+            extremes,
         );
         let mut tokens = adaptation.tokens(&given);
         // What's on Clear glass is always bold and bright, over its dimming layer.
@@ -1587,23 +1691,22 @@ impl Component for Glass {
             tokens = tokens.contrasted();
         }
 
-        let mut material = self
-            .material
-            .unwrap_or_else(|| GlassMaterial::of(&tokens, self.variant, self.tint));
-        material.tint.a *= self.clarity;
-        material = self.tune.apply(material);
+        let mut material = self.own_material(&tokens);
         // What's on the glass reads ink solved against its resting coat (InkSystem.md section 6), over anything at all
         // behind it; the press's tint is left out so a press doesn't re-solve every frame.
-        let resting = material
-            .with_appearance(&appearance, &tokens, self.variant, self.optical)
-            .adapted(&Adaptation {
-                flips: adaptation.flips || clear,
-                ..adaptation
-            })
-            .tint;
-        super::content::use_provide_ink(
-            super::ink::ink_enabled().then(|| glass_ink(resting, &tokens, appearance.increase_contrast)),
-        );
+        super::content::use_provide_ink(super::ink::ink_enabled().then(|| {
+            if !adaptation.flips && !clear {
+                return self.steady_ink(&tokens, &appearance);
+            }
+            let resting = material
+                .with_appearance(&appearance, &tokens, self.variant, self.optical)
+                .adapted(&Adaptation {
+                    flips: true,
+                    ..adaptation
+                })
+                .tint;
+            glass_ink(resting, &tokens, appearance.increase_contrast)
+        }));
         // Glass frosting the window's own UI only frosts it: bent along the rim, that UI's text would read sharp there.
         if self.frosts_ui {
             material.refraction = false;
@@ -1632,7 +1735,11 @@ impl Component for Glass {
             material.tint = material.tint.over(rgb(0.0, 0.0, 0.0).with_alpha(CLEAR_DIMMING * dim));
         }
         // With Reduce Motion it fades instead of materializing.
-        material.presence = if motion { presence } else { 1.0 };
+        material.presence = match (landing.landed, motion) {
+            (false, _) => 0.0,
+            (true, true) => presence,
+            (true, false) => 1.0,
+        };
         let faded = if motion { 1.0 } else { presence };
 
         let edge = if appearance.increase_contrast || self.optical || !adaptation.active {
@@ -1655,7 +1762,7 @@ impl Component for Glass {
         let face = {
             let backdrop = backdrop.clone();
             let probe = probe.clone();
-            let adapts = adaptation.active && presence >= 0.98;
+            let adapts = adaptation.active && landing.landed && presence >= self.rests_at - 0.02;
             RenderCallback::new(move |ctx| {
                 let scale_factor = ctx.scale_factor;
                 let shape = shape_of(ctx.size.width, ctx.size.height);
@@ -1749,9 +1856,9 @@ impl Component for Glass {
                 inset: self.padding.top(),
             },
             content: if motion {
-                ((presence - 0.35) / 0.65).clamp(0.0, 1.0)
+                ((presence - 0.35) / 0.65).clamp(0.0, 1.0) * landing.content
             } else {
-                1.0
+                landing.content
             },
             children: if gone { Vec::new() } else { self.children.clone() },
         };
@@ -1955,8 +2062,11 @@ mod tests {
 
     #[test]
     fn rim_and_bezel_shaders_compile_and_match() {
-        assert!(rim_effect().is_some(), "RIM_SKSL should compile");
-        assert!(bezel_lens_effect().is_some(), "BEZEL_LENS_SKSL should compile");
+        assert!(RIM_SHADER.effect().cloned().is_some(), "RIM_SKSL should compile");
+        assert!(
+            BEZEL_LENS_SHADER.effect().cloned().is_some(),
+            "BEZEL_LENS_SKSL should compile"
+        );
 
         let shape = Shape::new(120.0, 64.0, 16.0);
         let edge = super::super::tokens::rgba(255.0, 255.0, 255.0, 0.08);

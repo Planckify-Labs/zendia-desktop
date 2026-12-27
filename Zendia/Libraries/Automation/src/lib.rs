@@ -520,8 +520,12 @@ pub enum AutomationRequest {
     /// Clears the site's composer, begins watching for dictated text, and locates the site's dictation mic button to press.
     DictationStart {
         site: String,
+        /// Presses the button from the page itself, where a click from outside did nothing.
+        #[serde(default)]
+        by_script: bool,
     },
-    /// Checks after pressing the dictation button whether the site navigated to a login host or showed a login dialog.
+    /// Checks after pressing the dictation button whether the press reached it, whether the site wants an account, and
+    /// how its microphone does.
     DictationCheckLogin {
         site: String,
     },
@@ -538,6 +542,13 @@ pub enum AutomationRequest {
     /// Flushes any final dictated text, stops DOM watching, and clears the site's composer box.
     DictationFinish {
         site: String,
+    },
+    /// Opens, closes or asks about the microphone that the browser keeps for the page from the moment the user begins to
+    /// speak (the engine's `run_kept_microphone_command` has the commands).
+    DictationMicrophone {
+        command: String,
+        #[serde(default)]
+        value: String,
     },
     /// Stops all live MediaCapture microphone tracks on the page (exact equivalent of `webrtc:StopSharing`).
     DictationRevoke,
@@ -1590,7 +1601,6 @@ mod tests {
         assert!(probe_script.contains("DICTATION_SITES"));
         assert!(probe_script.contains("speech-dictation-mic-button button"));
         assert!(probe_script.contains("textarea#mobile-composer-prompt"));
-        assert!(probe_script.contains("dictationEnsureMediaRecorder"));
 
         let cancel = AutomationRequest::DictationCancel {
             site: "chatgpt".to_string(),
@@ -1598,6 +1608,13 @@ mod tests {
         };
         let cancel_script = build_eval_script(&cancel, false).unwrap();
         assert!(cancel_script.contains("dictation_cancel"));
+
+        let microphone = AutomationRequest::DictationMicrophone {
+            command: "close".to_string(),
+            value: "250".to_string(),
+        };
+        let microphone_script = build_eval_script(&microphone, false).unwrap();
+        assert!(microphone_script.contains("dictation_microphone"));
 
         let revoke_script = build_eval_script(&AutomationRequest::DictationRevoke, false).unwrap();
         assert!(revoke_script.contains("dictation_revoke"));

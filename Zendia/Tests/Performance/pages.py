@@ -84,7 +84,7 @@ addEventListener('error', e => report('error', {{text: String(e.message)}}));</s
 class Server:
     def __init__(self, speedometer: Path | None = None):
         self.reports: queue.Queue[dict] = queue.Queue()
-        cache = {path: make().encode() for path, make in PAGES.items()}
+        cache = self.pages = {path: make().encode() for path, make in PAGES.items()}
         reports = self.reports
 
         class Handler(BaseHTTPRequestHandler):

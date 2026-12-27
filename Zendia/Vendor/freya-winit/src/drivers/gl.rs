@@ -194,18 +194,19 @@ impl OpenGLDriver {
             }
         };
 
-        let renderer = unsafe { GetString(RENDERER) };
-        let gpu_name = (!renderer.is_null()).then(|| {
-            unsafe { CStr::from_ptr(renderer.cast()) }
-                .to_string_lossy()
-                .into_owned()
-        });
+        let describe = |name| {
+            let ptr = unsafe { GetString(name) };
+            (!ptr.is_null()).then(|| unsafe { CStr::from_ptr(ptr.cast()) }.to_bytes())
+        };
+        let device = [VENDOR, RENDERER, VERSION].map(|name| describe(name).unwrap_or_default());
+        let gpu_name = (!device[1].is_empty()).then(|| String::from_utf8_lossy(device[1]).into_owned());
 
         let num_samples = gl_config.num_samples() as usize;
         let stencil_size = gl_config.stencil_size() as usize;
 
+        let options = crate::drivers::skia_shaders::context_options(&device);
         let mut gr_context =
-            direct_contexts::make_gl(interface, None).ok_or("could not create OpenGL direct context")?;
+            direct_contexts::make_gl(interface, &options).ok_or("could not create OpenGL direct context")?;
 
         gr_context.set_resource_cache_limit(gpu_resource_cache_limit);
 

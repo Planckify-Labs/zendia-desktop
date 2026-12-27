@@ -36,6 +36,7 @@ use std::collections::HashMap;
 
 use ak::Utf16FlyString;
 use ak::Utf16StringUnits;
+use foldhash::fast::RandomState;
 use indexmap::IndexMap;
 use libgc_api::Trace;
 use libgc_api::Visitor;
@@ -375,11 +376,13 @@ pub struct CollectionNames {
     pub class_names: Box<[Utf16FlyString]>,
 }
 
+type FastIndexMap<K, V> = IndexMap<K, V, RandomState>;
+
 /// The first element with each of the supported property names of a collection, in the order of the names. The elements
 /// are in the list of the collection or in its tree, see the module, while the versions are current.
 /// https://dom.spec.whatwg.org/#ref-for-dfn-supported-property-names
 struct NamedElements {
-    elements: IndexMap<Utf16FlyString, NodeMember>,
+    elements: FastIndexMap<Utf16FlyString, NodeMember>,
     tree_version: u64,
     attribute_version: u64,
     /// The stamp of the last change to an id or name attribute in the document.
@@ -1168,7 +1171,7 @@ fn remember_nodes(main_thread: &mut MainThread<'_>, collection: &Collection) {
 fn with_named_elements<T>(
     main_thread: &mut MainThread<'_>,
     collection: &Collection,
-    callback: impl FnOnce(&IndexMap<Utf16FlyString, NodeMember>) -> T,
+    callback: impl FnOnce(&FastIndexMap<Utf16FlyString, NodeMember>) -> T,
 ) -> T {
     let length = length(main_thread, collection);
     let core = &collection.core;
@@ -1200,9 +1203,9 @@ fn find_named_elements(
     main_thread: &mut MainThread<'_>,
     collection: &Collection,
     length: u32,
-) -> IndexMap<Utf16FlyString, NodeMember> {
+) -> FastIndexMap<Utf16FlyString, NodeMember> {
     // 1. Let result be an empty list.
-    let mut result = IndexMap::new();
+    let mut result = FastIndexMap::default();
 
     // 2. For each element represented by the collection, in tree order:
     for index in 0..length {
@@ -1545,7 +1548,7 @@ pub(crate) fn child_collection(
 /// the root's node document stays the same, so that type is kept with each. The node keeps them weakly.
 #[derive(Default)]
 pub(crate) struct CollectionsByTagName {
-    map: RefCell<HashMap<Utf16FlyString, CollectionByTagName>>,
+    map: RefCell<HashMap<Utf16FlyString, CollectionByTagName, RandomState>>,
     /// The size the map grows to before the entries of collected collections are swept from it.
     sweep_size: Cell<usize>,
 }

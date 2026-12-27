@@ -11,6 +11,7 @@
 #include <AK/Time.h>
 #include <AK/kmalloc.h>
 #include <Compositor/PaintingSurface.h>
+#include <LibCore/Platform/MemoryPressure.h>
 #include <LibGfx/Bitmap.h>
 #ifdef USE_DIRECTX
 #    include <LibGfx/Direct3DContext.h>
@@ -204,10 +205,18 @@ void SkiaBackendContext::purge_unused_resources_once_idle()
 
     if (!m_idle_cleanup_timer) {
         m_idle_cleanup_timer = Core::Timer::create_single_shot(skia_idle_cleanup_delay, [this] {
-            auto& context = *sk_context();
-            context.checkAsyncWorkCompletion();
-            context.purgeUnlockedResources(GrPurgeResourceOptions::kAllResources);
+            auto* context = sk_context();
+            if (!context)
+                return;
+            context->checkAsyncWorkCompletion();
+            context->purgeUnlockedResources(GrPurgeResourceOptions::kAllResources);
             ak_kmalloc_collect();
+#ifdef AK_OS_LINUX
+            // NB: AMD's driver brings LLVM along and runs its set-up code, but compiles shaders with another compiler.
+            static Atomic<bool> released_compiler { false };
+            if (!released_compiler.exchange(true))
+                Core::Platform::release_program_pages("libLLVM"sv);
+#endif
         });
     }
     m_idle_cleanup_timer->restart();

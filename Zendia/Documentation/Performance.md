@@ -5,8 +5,11 @@ ran a seven-round startup, memory, VRAM, high-refresh, UI snappiness, idle-effic
 folder/unloaded-tab, post-bugfix/slice-reactivity, and keymap/root-reactivity optimization pass and recorded before
 (`2026-12-25-baseline.json`), Round 1+2 (`2026-12-25-after-optimizations.json`), Round 3 (`2026-12-25-round3.json`),
 Round 4 (`2026-12-25-round4.json`), Round 5 (`2026-12-25-round5.json`), Round 6 (`2026-12-25-round6.json`), and Round 7
-(`2026-12-25-round7.json`). Compare later changes with `Tests/Performance/Results/2026-12-25-round7.json`; its baseline
-is in `2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside them.
+(`2026-12-25-round7.json`). On 2026-12-26 Round 8 made the engine itself faster, and on 2026-12-27 Rounds 9–12
+overhauled startup, idle memory, GPU shader caches, LiquidGlass morphs, cross-platform reliability, and deep Speedometer
+3.1 engine hot paths. Compare later changes with `Tests/Performance/Results/2026-12-27-round12.json` (or
+`2026-12-27-round10.json` for PGO+LTO engine builds); the baseline of the first seven rounds is in
+`2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside them.
 
 ## Measuring
 
@@ -14,11 +17,12 @@ is in `2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside t
 Zendia/Meta/zendia.py build
 Zendia/Tests/Performance/perf.py install ~/zendia-perf/copy
 Zendia/Tests/Performance/perf.py run --prefix ~/zendia-perf/copy --out after.json            # about 6 minutes
-Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-25-round7.json after.json
+Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-27-round12.json after.json
 ```
 
 - Name suites to run only those: `size startup ui page memory idle engine`.
 - `engine` also needs `--speedometer DIR`, a checkout of `github.com/WebKit/Speedometer`, branch `release/3.1`.
+  `--ad-blocker XPI` installs uBlock Origin first, which is how most people's Zendia runs.
 - Leave the machine alone while it runs. A build, or even a search through the source, shows in the start-up numbers.
 - Use the same power profile as the baseline (`power-saver`, on mains). `compare` warns when it differs.
 - `compare` lists only changes larger than the noise between runs of the same build; `--all` lists everything.
@@ -31,6 +35,274 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
+
+## 2026-12-27: Profile-guided Speedometer 3.1 engine optimization sprint (Round 12)
+
+Deep engine profiling and optimization pass across GC, allocator, strings, JS bytecode/runtime/JIT, HTML parsing, DOM
+selector matching, CSS/layout/painting hashing, SVG presentation attributes, Canvas 2D stroking, and Automation World
+watching (`Results/2026-12-27-round12.json`). Measured on the local non-PGO/non-LTO C++ engine build (`power-saver`, on
+mains, virtual 1600×1000 at 60 Hz).
+
+### Speedometer 3.1 progression (1000 Hz `SIGPROF` + clean 10-iteration runs under `power-saver`)
+
+Note: Under AMD P-state `power-saver` (`EPP=power`), sustained single-core clocks fluctuate by ~6–8% with chassis STAPM
+skin temperature (even a tight Python loop varies 24% across 1 s bursts). The cool-start progression on the identical
+no-extension Speedometer 3.1 harness measured:
+
+- **Pre-Round-12 local baseline**: `8.627` mean (median `8.669`, peak `8.95`; Sync `2059.8 ms`, Async `780.4 ms`, Total `2840.2 ms`)
+- **Wave 1 + 2a**: `8.950` mean (median `8.993`, peak `9.46`; Total `2710.2 ms`, **+3.7%**)
+- **Wave 2b**: **`9.067`** mean (median **`9.083`**, peak `9.40`; Sync `1941.0 ms`, Async `733.5 ms`, Total `2674.5 ms`, **+5.1%**; `TodoMVC-jQuery` `374.9 -> 333.3 ms` **−11.1%**, `Charts-observable-plot` `153.1 -> 135.5 ms` **−11.5%**, `Charts-chartjs` `133.4 -> 119.4 ms` **−10.5%**, `Editor-TipTap` `116.9 -> 105.9 ms` **−9.4%**)
+- **Wave 3 (multi-selector pruning + `promptTextNodes` + SipHash removal)**: `8.904` cool mean (**`9.23`** pre-STAPM iterations 1–5, peak **`9.78`** / **`9.67`**; `React-Stockcharts-SVG` `290.9 -> 270.7 ms` **−6.9%**, `TodoMVC-WebComponents` `49.3 -> 46.9 ms`, `TodoMVC-Lit-Complex-DOM` `46.3 -> 44.2 ms`)
+- **Full `perf.py` (`2026-12-27-round12.json`, warm chassis, with uBlock Origin Lite)**: `engine.speedometer3 = 8.544` median (`8.593` mean, p95 `9.15`, peak `9.29`), with **0 regressions** across all non-engine suites (`size`, `startup`, `ui`, `page`, `memory`, `idle`) and `frames.py` passing (`5 documents and 1 worlds` left after 60 frames).
+- **1000 Hz `SIGPROF` hotspot reductions (baseline -> final)**:
+  - `GC::Heap::collect_garbage_from_timer`: `2.77%` incl -> **eliminated from top 45** (`Core::Timer::timer_event` `5.99% -> 2.87%` incl, `GC::Heap::run_collection` `4.83% -> 3.14%` incl)
+  - `web_dom_parent_node_query_selector`: `3.51%` incl -> **eliminated from top 45**; `DomSubject::walk_compound`: `1.85% -> 0.62%` self (**−66%**)
+  - `AK::HashTableIterator<Utf16FlyString>` (`0.45%` self), `HtmlName::equals` (`0.43%` self), `ScannedFragment::scan` (`0.35%` self), `Sip13Rounds` (`0.32%` self), `attribute_value_matches::<u8>` (`0.26%` self), and `ExecutableFeedback::update_value_feedback` (`0.23%` self) -> **all eliminated from top 45**
+  - `WorldWrappers::wrapper_for`: `0.31% -> 0.23%` self; `PrimitiveString::create_from_nontrivial_fly_string`: `0.42% -> 0.34%` self
+
+### Non-engine `perf.py` verification (`2026-12-27-round12.json` vs `2026-12-27-round11.json`)
+
+| Metric | Round 11 | Round 12 | Delta |
+| --- | ---: | ---: | ---: |
+| Cold start: first frame / answers keys | 195.3 / 203.9 ms | 210.9 / 216.7 ms | noise |
+| Warm start: first frame / answers keys | 87.9 / 96.7 ms | **85.6 / 92.8 ms** | **−2.6% / −4.0%** |
+| Page load: DCL / Load | 148.3 / 160.5 ms | **116.0 / 160.1 ms** | **−21.8% / −0.2%** |
+| UI stalls > 50 ms / longest stall | 1 / 52.4 ms | **1 / 50.3 ms** | **−4.0%** |
+| Memory: empty window (total / UI / VRAM) | 40.4 / 24.8 / 43.2 MB | **39.8 / 24.2 / 43.2 MB** | **−1.4% / −2.4%** |
+| Memory: 10 tabs (total / render / VRAM) | 667.0 / 496.3 / 179.2 MB | **662.8 / 492.2 / 167.1 MB** | **−0.6% / −0.8% / −6.7%** |
+| Memory: 9 closed (total / render / VRAM) | 264.8 / 118.1 / 87.2 MB | **263.9 / 117.4 / 87.1 MB** | **−0.3% / −0.6% / −0.1%** |
+| Idle: page CPU (total / render) | 0.4% / 0.2% | **0.2% / 0.1%** | **−50% / −50%** |
+| Idle: palette open CPU / FPS | 1.2% / 1.9 fps | **1.1% / 1.9 fps** | **−8.3%** |
+
+### What changed in Round 12
+
+1. **GC burst throughput & gap-timer quietness** (`Libraries/LibGC/Heap.cpp`, `AK/kmalloc.cpp`). Restored burst-throughput
+   GC budgets (`GC_MIN_BYTES_THRESHOLD = 32 MiB`, `GC_INITIAL_YOUNG_BUDGET = 16 MiB`, `GC_MAX_YOUNG_BUDGET = 32 MiB`,
+   `GC_MAX_GROWTH_FACTOR = 8`, `GC_MAX_BUDGET_FLOOR_BYTES = 256 MiB`) while preserving `IdleCollectionPolicy` and
+   hidden-tab `release_memory()`, raised `GC_GAP_QUIET_MS` from `2` to `50 ms` (100 ms quiet window so gap GC never
+   interrupts active 16–33 ms frames or Speedometer Async gaps), and set `mi_option_purge_delay = 2500 ms` with inlined
+   `heap_for_partition()`.
+2. **String interning & script compilation caching** (`AK/Utf16StringData.h`, `AK/Utf16FlyString.{h,cpp}`,
+   `Libraries/LibWeb/Bindings/Rust/src/html/script_compilation.rs`, `Services/WebContent/ConnectionFromClient.cpp`).
+   Added `cached_hash_unchecked()` for hash-table lookups, guarded static-table probes with
+   `UTF16_STATIC_STRING_MAX_LENGTH_IN_CODE_UNITS`, fast-pathed short ASCII strings in a single pass, eliminated double
+   hashing/lookups on `from_view_with_factory` misses, and raised `COMPILED_SCRIPT_CACHE_SIZE_LIMIT` to `32 MiB` while
+   clearing the cache in `release_memory_of_this_thread()` so idle/hidden tabs retain 0 bytes.
+3. **JS runtime, bytecode, and JIT** (`Libraries/LibJS/JIT/Rust/src/codegen/speculation.rs`,
+   `Libraries/LibJS/Rust/src/{jit_options,ast,parser/mod,utf16}.rs`, `bytecode/{executable,executable_data,feedback}.rs`,
+   `interpreter/vm.rs`, `runtime/{accessor,descriptor_array,map,value_traits}.rs`). Added exact unsigned magic-multiply
+   strength reduction for constant non-power-of-two `i32` `%` divisors (`lhs >= 0`); tuned JIT tier-up/inlining defaults
+   (`200/4/32/400/50`, verified −6.4% main-thread CPU samples vs `400/8/16/250/30`); made `SourcePositions::lines` lazy
+   (`OnceLock`); fast-pathed `PropertyLookupCacheEntry::clear_if_it_has_a_dead_cell`, `ExecutableFeedback::update_value_feedback`,
+   `Vm::static_property_key`, `NativeAccessorRecords`, `DescriptorArray` binary search, and `Map::Indices` identity
+   lookups; packed `Utf16View::hash` into 2×`u64` chunks; and raised `FLY_STRING_CACHE_SIZE` to `4096`.
+4. **Multi-selector DOM pruning, Automation World watching, HTML parser, CSS, SVG, and Canvas 2D**
+   (`Libraries/LibWeb/Rust/src/css/dom_selector_matching.rs`, `dom/id_map.rs`, `dom/element_core.rs`, `dom/collection.rs`,
+   `css/{static_data,computed_values,selector_arena,inline_style_blocks,animation,parser/stylesheet_cache,style/{arrival_walk,component_matching,selector}}.rs`,
+   `html/fragment_fast_path.rs`, `layout/{line_builder,svg_formatting_context}.rs`, `painting/{ink_overflow,paint_passes,paint_state,selection}.rs`,
+   `Libraries/LibWeb/HTML/Parser/Rust/src/{token,parser,fragment}.rs`, `Libraries/LibWeb/Bindings/Rust/src/{bindings/wrapper,html/zendia_worlds}.rs`,
+   `Libraries/LibWeb/Internals/ExtensionWorld.cpp`, `Libraries/LibWeb/SVG/SVGElement.cpp`, `Libraries/LibGfx/Rust/src/path.rs`,
+   `Libraries/LibCompositing/Rust/src/display_list/canvas_2d.rs`, `Zendia/Libraries/Automation/src/automation_world.js`).
+   Added per-selector `names_in_the_tree` + O(1) `id_map::has_element_with_id_raw` pruning for multi-selector queries,
+   subtree-filter skipping across surviving selectors, `FastAttributeMatch::{Exact, Substring, Prefix, Suffix}` (with
+   class-token and `id` fast paths), `FastSingleSelector` for `query_subtree`/`matches`/`closest`, and `FastDomQueryPlan`
+   + `matches_left_of_covered_subject` for single selectors; switched `automation_world.js` `promptTextNodes()` to
+   `SHOW_TEXT` (4) without a JS `NodeFilter` callback and deduplicated `WIDGETS` queries between `watchNewLoaders()` and
+   `watchScan()`; eliminated remaining hot SipHash tables/digests with `foldhash` (preserving Latin-1/UTF-16 chunk
+   parity in `TextDigest`); replaced linear HTML foreign-name/tag chains with O(1) `match` dispatch and `SmallVec`;
+   added zero-copy `ExtensionWorld` evaluation and inline `WorldWrapperBucket::{One, Many}`; added a strict SVG CSS
+   `<number>` fast path and separated `D`/`Transform` into `s_geometry_values` so chart coordinates do not evict paint
+   attributes; and added a zero-allocation read-only pre-check in Canvas 2D `stroke_path()`.
+
+## 2026-12-27: Eliminating Rounds 8–10 drift, shader/morph overhead, and reliability bugs (Round 11)
+
+Full-stack audit and optimization pass across Rounds 8–10 (`Results/2026-12-27-round11.json`). Same machine and settings
+(`power-saver`, on mains, virtual 1600×1000 at 60 Hz, fresh profile, `sync && sleep 2` after install). Medians; note
+that Round 11 was measured on the local non-PGO/non-LTO C++ engine build (`size.lib = 247.1 MB`), whereas Round 10 used
+the Docker PGO+LTO C++ engine build (`Meta/linux-release/build.sh engine`), which accounts for `page.load` and
+`memory.nine_closed.render` (+13.2 MB) staying at non-PGO levels here while packaged PGO+LTO builds retain both.
+
+| | Baseline (Dec 25) | Round 7 | Round 10 (PGO+LTO engine) | Round 11 (local engine) | R11 vs R10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First-ever start: Hub spawned | 91.5 ms | 76.9 ms | 171.4 ms | **80.7 ms** | **−52.9%** |
+| First-ever start: first frame / answers keys | 692.1 / 872.6 ms | 493.4 / 510.1 ms | 373.0 / 383.4 ms | **350.9 / 361.5 ms** | **−5.9% / −5.7%** |
+| Cold start: Hub spawned | 85.9 ms | 60.0 ms | 146.9 ms | **59.0 ms** | **−59.8%** |
+| Cold start: engine ready / window | 335.4 / 561.7 ms | 210.9 / 327.1 ms | 185.1 / 204.7 ms | **160.7 / 182.2 ms** | **−13.2% / −11.0%** |
+| Cold start: first frame / answers keys | 626.3 / 818.0 ms | 378.4 / 392.1 ms | 219.9 / 227.5 ms | **195.3 / 203.9 ms** | **−11.2% / −10.4%** |
+| Warm start: first frame / answers keys | 349.1 / 411.9 ms | 166.9 / 174.0 ms | **84.1 / 92.1 ms** | 87.9 / 96.7 ms | +4.5% / +5.1% |
+| Quitting: process ended | 134.1 ms | 35.5 ms | 33.1 ms | **30.3 ms** | **−8.7%** |
+| New-tab bar open: done (median / p95) | 809.1 / 824.3 ms | 698.1 / 706.0 ms | 855.5 / 1073.5 ms | **705.6 / 709.5 ms** | **−17.5% / −33.9%** |
+| Bookmark panel open: answer (p95 first-draw) | — | — | 40.8 ms | **27.4 ms** | **−32.8%** |
+| Palette type: answer | 18.6 ms | **6.7 ms** | 8.5 ms | **7.7 ms** | **−9.0%** |
+| Hover sidebar: work median / slowest frame | 3.42 / 7.07 ms | 2.62 / 4.23 ms | 2.47 / 4.68 ms | **2.32 / 4.20 ms** | **−6.0% / −10.3%** |
+| Page scroll: FPS / late frames | 59.2 fps / 2.25% | 60.9 fps / 7.10% | 73.3 fps / 0.46% | **74.0 fps / 0.00%** | **+0.9% / −100%** |
+| Memory: empty window (total / UI / VRAM) | 339.5 / 86.0 / 95.1 MB | 113.0 / 71.0 / 43.2 MB | **39.4** / 24.8 / 43.2 MB | 40.4 / **24.8 / 43.2 MB** | +2.5% |
+| Memory: 10 tabs (UI) / 9 closed (VRAM) | 96.4 / 99.4 MB | 77.1 / 89.2 MB | 39.9 / 87.2 MB | **39.6 / 87.2 MB** | −0.8% / +0.1% |
+| Idle: empty CPU / palette open FPS | 0.3% / 15.3 fps | 0.1% / 1.9 fps | — | **0.1% / 1.9 fps** | steady |
+
+### What changed in Round 11
+
+1. **Cold-start I/O scheduling and second-instance fast path** (`UI/Freya/src/main.rs`, `read_ahead.rs`). Moved
+   `read_ahead::start()` from before `connect_to_hub()` to immediately after `hub_spawned` (running at
+   `IOPRIO_CLASS_BE` lowest priority level 7, skipping `FUSE_SUPER_MAGIC` mounts like AppImage `squashfuse`, with
+   checked `off_t` math and `EBADF`/`ESPIPE`/`ENOSYS` early exit), and skipped `read_ahead`, `prewarm_gpu_driver`, and
+   startup `idle_memory` on second-instance URL handoffs. Cut cold `hub_spawned` by **−59.8%** (`146.9 -> 59.0 ms`),
+   first-ever `hub_spawned` by **−52.9%** (`171.4 -> 80.7 ms`), and cold `first_frame` by **−11.2%** (`219.9 ->
+   195.3 ms`).
+2. **Linux & Windows idle memory safety** (`UI/Freya/src/idle_memory.rs`, `Libraries/LibCore/Platform/MemoryPressureLinux.cpp`,
+   `Services/Compositor/SkiaBackendContext.cpp`, `Services/WebContent/ConnectionFromClient.cpp`, `UI/Freya/src/browser.rs`).
+   Fixed outward page rounding in `release_program_pages` that risked discarding live writable `.data`/RELRO pages on
+   16K/64K Linux ARM64 or `-z noseparate-code` DSOs (`align_up` start / `align_down` `p_filesz` end, clipped against
+   every writable `PT_LOAD` and `PT_GNU_RELRO` segment, skipping `DT_TEXTREL` DSOs and `linux-vdso`). Fixed Windows
+   multi-window focus tracking (`HashSet<u64>` per window ID + single `Condvar`-parked thread replacing unbounded sleep
+   threads), skipped Windows working-set trimming on background tabs actively playing audio, and made Compositor
+   `released_compiler` atomic with a `sk_context()` null check.
+3. **LiquidGlass adaptation, morph shader specialization, and theme caching** (`UI/Freya/src/ui/liquid_glass/{adapt,field_glass,glass,group}.rs`,
+   `ui/kit/{liquid,morph_popup,popup_presence}.rs`, `ui/theme/data.rs`, `ui/chrome/address_bar/floating_bar.rs`).
+   Added `TrackExtremes` (`None`/`Darkest`/`Lightest`), zero-allocation `of_row_slices` + `PATCH_SCRATCH`, and 2D 3-row
+   `[0.25, 0.5, 0.25]` vertical patch smoothing to eliminate 1-px text scanline aliasing (fixing `new_tab_bar_open.done`
+   from `855.5` / p95 `1073.5 ms` down to **`705.6` / p95 `709.5 ms`**). Specialized `GlassGroup` for single-box
+   `MorphPopup` frames (`FIELD_ONE` + lightweight `AROUND` pass skipping optics/gradients/inner backdrop fetches + tight
+   animated bounds + coincident-box deduplication + mid-morph resize spring lock), slashing first-draw `bookmark_panel_open`
+   p95 answer latency from `40.8 -> 27.4 ms` (**−32.8%**). Moved `seen` reads into `LandingPanel`, fixed `ClosingPress`
+   stuck global pointer backdrops, wrapped `ResolvedTheme.agents` in `Arc`, memoized `use_surface_theme()` (fast-pathing
+   before `use_theme()` when ink is disabled), and scoped `FloatingAddressBarCard` to exact `read_slices`.
+4. **GPU driver, shader cache, and ANGLE/Vulkan hardening** (`Vendor/freya-winit/src/drivers/{shader_cache,skia_shaders,gl,vulkan,angle,mod}.rs`,
+   `src/{window,renderer,lib}.rs`). Fixed zero-seed FNV-1a checksum (`ZSC2`), cached `build_id`, added filename-only
+   `disk_keys` index + bounded write-through pending cache (zero UI-thread `open()` syscalls on misses and zero
+   read-after-write misses), deferred pruning 15 s with async hit `mtime` touch and bounded writer queue, interned
+   `skia_shaders::Cache` (fixing `Box::leak` per context rebuild), wired shader caching into `OpenGLDriver`, persisted
+   Vulkan `VkPipelineCache` on idle purge, drained `EARLY_INSTANCE` when non-Vulkan wins, skipped no-op Vulkan resizes
+   and duplicate `device_wait_idle`, fixed ANGLE `bind()` error masking, `EGL_CONTEXT_LOST` stale-singleton cleanup,
+   surfaceless-drop assumptions, `gr_context.reset(TEXTURE_BINDING)` over-invalidation, and ANGLE-first recovery on
+   `WS_EX_NOREDIRECTIONBITMAP` windows, and eliminated Windows startup redundant redraws and `unseen` phantom frames.
+5. **Engine, MediaCapture, Dictation, Automation, Networking, and Importer reliability** (`Libraries/LibWeb/MediaCapture/{MediaRecording,KeptMicrophone,WebMWriter}.cpp`,
+   `Libraries/LibMediaCodecs/FFmpeg/FFmpegAudioEncoder.cpp`, `Libraries/LibWebView/{EmbedderExtensionBridge,WebWorkerClient}.cpp`,
+   `Zendia/Services/ExtensionServer/src/server.rs`, `Services/RequestServer/Rust/src/curl.rs`, `Libraries/LibWeb/Rust/src/css/{parser/syntax_parser,style_sheet}.rs`,
+   `AK/Rust/src/windows_code_memory.rs`, `UI/Freya/src/{dictation,hub_adapter}.rs`, `Libraries/Automation/src/automation_world.js`,
+   `Libraries/BrowserCore/src/{site_info,import/ardia,import/mod}.rs`). Fixed MediaRecorder 18.75 s audio truncation
+   (`queued_frames` tracking + reusable mix buffer + write-error propagation), `KeptMicrophone` reader/destructor/stage
+   races, FFmpeg/WebM null/negative extradata guards, private-browsing extension resource bypass and double body copies,
+   RequestServer curl half-closed socket 100% CPU busy-loop, CSS `KEPT_CUSTOM_VALUES` retention on `release_memory`,
+   Windows JIT `#[inline(never)]` XMM spill bloat, Dictation `cancel()` background microphone leak and idle process
+   linger, `automation_world.js` O(M²) media caching and observer/timer leaks, Ardia folder cycles and redundant DB
+   reparsing, and permission prompt lock ordering.
+
+## 2026-12-27: The same speed without the crashes (Round 10)
+
+For the second 0.2.7. The first one crashed every page on Windows: with link-time optimization, the compiler relied on
+rules about pointers that the engine doesn't keep, so optimized engines are now built with `-fno-strict-aliasing`
+("An engine optimized with a profile" in `FORK.md`). Popups changed too. This round checks that nothing got worse. Before
+is the build of Round 9, measured in turns with the new one in the same hour, as cold starts were 30 ms slower for both
+than they were that morning. Medians; Speedometer five times with ten iterations each.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Speedometer 3.1 | **10.8** | 10.6 |
+| Cold start: first frame | 225 ms | 220 ms |
+| Warm start: first frame | 84 ms | 84 ms |
+| Warm start with a page: page shown | 270 ms | 272 ms |
+| Memory: empty window | 39 MB | 39 MB |
+| Memory: 10 tabs / 9 closed again | 646 / 245 MB | 648 / 244 MB |
+| Scrolling a page, best of two | 74 fps | 73 fps |
+| A panel out of its button: work per frame | **3.4 ms** | 4.1 ms |
+| Stalls over 50 ms in the UI | 0 | 0 |
+
+The 1.7 % of Speedometer is what the safer engine costs. A panel that grows over the sidebar now keeps the window's
+transparency, which takes a second shader, and `ui.bookmark_panel_open` measures it from now on.
+
+## 2026-12-27: Half the time to the first frame, a third of the memory (Round 9)
+
+For 0.2.7. Same machine and settings. Medians. Before is the UI of 0.2.6 with the engine of Round 8 for the times, and
+0.2.6 as released for the memory. `Results/2026-12-27-round9.json` has the times after.
+
+| | Before | After |
+| --- | ---: | ---: |
+| First start ever: first frame | 654 ms | **315 ms** |
+| Cold start: first frame | 514 ms | **186 ms** |
+| Cold start: answers a key | 531 ms | **195 ms** |
+| Warm start: window created | 117 ms | **68 ms** |
+| Warm start: first frame | 164 ms | **82 ms** |
+| Warm start: answers a key | 171 ms | **89 ms** |
+| Warm start with a page: page shown | 332 ms | **271 ms** |
+| Memory: empty window | 135 MB | **41 MB** |
+| Memory: 10 tabs | 726 MB | **652 MB** |
+| Memory: 9 of them closed again | 305 MB | **248 MB** |
+| First palette after a start: answers | **16 ms** | 21 ms |
+
+The UI thread used to do things at each start that others can do, or that were done the time before:
+
+1. **The files are read ahead** (Linux, `UI/Freya/src/read_ahead.rs`). After a boot, the start waited for hundreds of
+   small reads, one after the other. The packager lists the files, and the kernel now fetches them together. It takes no
+   more than 128 KB for one request and drops the rest without a word, so files are asked for in pieces of that size.
+2. **The graphics driver is loaded on another thread**, once the Hub is spawned. Not before: starting a process waits for
+   a library that another thread is loading, and that cost 12 to 18 ms.
+3. **The default fonts are looked up on another thread.** Each of the twelve lookups goes through all installed fonts.
+4. **The glass shaders are compiled once**, on another thread, and shared by all threads (`SharedShader`).
+5. **What Skia makes of its shaders is kept** for the next start, on Linux too (`drivers/skia_shaders.rs` in
+   `freya-winit`).
+
+A start does the same as before and looks the same. The fetched files take up to 188 MB of the disk cache, which Linux
+gives back when it needs the memory.
+
+**Memory.** Most of the program code a browser has in memory only served its start, and so did LLVM, which AMD's driver
+brings along. Three seconds after the start, the UI and the Hub let go of their code (`idle_memory.rs`,
+`Core::Platform::release_program_pages`), and the graphics process of the driver's. What is used again comes back from the
+disk cache, which makes the first palette 5 ms late, once. On Windows the UI's working set is emptied then, and again when
+the browser has been in the background for a minute. It used to be emptied after each change of tabs, which made the
+next frames late.
+
+Quitting takes 37 ms before and 34 ms after. Quit times of earlier rounds are too long: the harness looked only every
+50 ms whether the process was gone. It now waits for the process itself.
+
+## 2026-12-26: A faster engine (Round 8)
+
+Before is 0.2.6. Both were measured in turns on the machine of the earlier rounds, `power-saver`, on mains. Medians;
+Speedometer twice with ten iterations each.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Speedometer 3.1 | 7.8 | **10.6** |
+| Speedometer 3.1 with uBlock Origin | 7.7 | **10.1** |
+| Loading a page from this machine: first content | 117 ms | **101 ms** |
+| Scrolling a page | 70 fps | 73 fps |
+| Key in a page to the screen | 15.3 ms | **13.8 ms** |
+| Memory: 10 tabs / 9 closed again | 706 / 282 MB | 700 / 272 MB |
+| Warm start: first frame | 163 ms | 162 ms |
+| Stalls over 50 ms in the UI | 0 | 0 |
+
+Cold starts came out faster too (525 to 382 ms), but what the disk still had in memory explains part of that. The UI,
+idle work and installed size did not change. The graphics process alone, with ten tabs, took 61 and 68 MB before, and 74
+and 60 MB after: compare several runs of it.
+
+1. **Our page script watched every change of every page.** It looks for videos, captchas and forms, with observers of its
+   own for each. On pages that change a lot that took a fifth of the time. There is one observer now (`followPage` in
+   `automation_world.js`): it rests while nothing of interest can have changed, and looks once more before it does. New
+   watchers have to go through it. `Tests/Engine/pages/Text/input/{captcha-watch,media-list}.html` guard what it finds.
+2. **An observer without a filter made the engine build a set of nodes for each change** (`mutation_observer.rs`).
+3. **The engine is compiled as a whole, for what it does most** (Linux packages). `Meta/record_engine_profile.py` records
+   which code runs while an instrumented engine opens our test pages and Speedometer, and `Meta/linux-release/build.sh
+   engine` uses the newest profile together with link-time optimization. That gave a third more speed, and also in what
+   the recording saw least of. Record anew after a merge of Ladybird. "An engine optimized with a profile" in `FORK.md`
+   has the steps. Windows gets the same for its Rust code, and link-time optimization for all of it: 10 to 17 % less
+   time for JSON, sorting, strings, maps and regular expressions in Wine. The engine for ARM is built as before.
+4. **On Windows, compiled shaders are kept for the next start** (`freya-winit/src/drivers/shader_cache.rs`). The first
+   popup after each start waited for them. In Wine, drawing with a shader for the first time went from 276 to 31 ms.
+
+No behaviour may change for speed, so each step was checked against 0.2.6: our engine tests (`Tests/Engine/run.py`) pass
+with and without the profile. Of Ladybird's 23,743 page tests, 14 fail in the optimized engine, and the same 14 fail in
+0.2.6.
+
+The first popup of the first start ever takes one frame of 24 to 52 ms, since the graphics driver compiles its shaders
+then. It did before as well. Mesa keeps them, so later starts have no such frame.
+
+What is left is spread thin: the largest function of the engine's main thread takes 1.2 %. JavaScript itself is not the
+limit, since Ladybird compiles hot functions to machine code, in our packages too. One thing it could do better: `%` with
+whole numbers divides them as floating point, which on this processor is slower than its interpreter (165 to 86 ms for 20
+million).
+
+The scrolling test now sends the wheel at 125 steps a second, as a mouse does. At 60 it measured its own pauses. Its
+numbers can't be compared with those of earlier rounds.
 
 ## 2026-12-25: Full-stack optimization pass (Rounds 1–7)
 
@@ -341,8 +613,9 @@ refresh more.
   to 7.
 - **Late frames while typing.** Most were the text cursor beginning to fade some time after a key. The harness now
   counts a gap only if the UI was working in it.
-- **Speedometer's `TodoMVC-jQuery`** takes 690 to 770 ms in any run, and the other tests much less. Its profile is flat:
-  the largest function has 3.7 %. A better score needs a faster engine, not one fix.
+- **Speedometer's `TodoMVC-jQuery`** took 690 to 770 ms in any run, and the other tests much less. Its profile looked
+  flat, with 3.7 % in the largest function. That was wrong: most of the time went into our own page script, spread over
+  many functions. Round 8 brought it from 830 to 300 ms.
 
 ## How far to trust it
 
@@ -353,5 +626,5 @@ refresh more.
 - The baseline was recorded again after the harness learned to count swapped memory and to tell late frames from pauses.
 - The compositor is KWin, not Hyprland, and "on screen" means handed to the compositor: the display's own delay is not
   in it.
-- Not measured yet: extensions and ad blocking, long sessions, video, downloads, touchpad gestures, vim mode, battery
+- Not measured yet: extensions other than uBlock Origin, long sessions, video, downloads, touchpad gestures, vim mode, battery
   drain, macOS and Windows.

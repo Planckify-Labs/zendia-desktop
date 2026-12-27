@@ -7,17 +7,19 @@
 //! Browser data import: discovery, profile/file migration, bookmark-to-pinned-folder conversion, and core state.
 //!
 //! Supports Firefox, Zen (with spaces, folders, pinned tabs, and essentials), Chrome, Chromium, Brave, Edge,
-//! Opera, Vivaldi, Arc (with `StorableSidebar.json` spaces & favorites), Dia, Netscape Bookmark HTML / Firefox
+//! Opera, Vivaldi, Arc (with `StorableSidebar.json` spaces & favorites), Dia, Ardia (with its spaces & tiles), Netscape Bookmark HTML / Firefox
 //! JSON bookmark files, and Password CSV files (reusing [`crate::passwords::import_csv`]).
 //!
 //! Matches the old Zendia (`ZenMigrationUtils.sys.mjs`, `ZenProfileMigrators.sys.mjs`, `prefs/zen/migration.yaml`)
 //! and Firefox (`MigrationUtils.sys.mjs`, `ChromeProfileMigrator.sys.mjs`, `FirefoxProfileMigrator.sys.mjs`).
 
+pub mod ardia;
 pub mod browsers;
 pub mod crypto;
 pub mod sqlite;
 
 use crate::commands::{ArgumentSchema, ArgumentType, CommandDescriptor};
+use crate::import::ardia::{discover_ardia_profiles_with_session, parse_ardia_session, read_ardia_session};
 use crate::import::browsers::{
     arc_sidebar_path, discover_chromium_profiles, discover_mozilla_profiles, has_chromium_bookmarks,
     has_chromium_history, has_chromium_passwords, has_firefox_bookmarks, has_firefox_history, has_firefox_passwords,
@@ -346,7 +348,7 @@ pub struct ImportedLogin {
     pub times_used: u32,
 }
 
-/// Space gradient theme imported from Zen or Arc.
+/// Space gradient theme imported from Zen, Arc or Ardia.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedSpaceTheme {
     pub colors: Vec<[u8; 3]>,
@@ -354,7 +356,7 @@ pub struct ImportedSpaceTheme {
     pub texture: f32,
 }
 
-/// One sidebar pinned tab or folder imported from Zen, Arc, or bookmark folders.
+/// One sidebar pinned tab or folder imported from Zen, Arc, Ardia, or bookmark folders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportedSidebarItem {
     Tab {
@@ -368,7 +370,7 @@ pub enum ImportedSidebarItem {
     },
 }
 
-/// One imported Zen or Arc space along with its sidebar pinned items.
+/// One imported Zen, Arc or Ardia space along with its sidebar pinned items.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedSpacePlan {
     pub name: String,
@@ -528,8 +530,38 @@ pub fn bookmark_tree_to_pinned_folders_with_limits(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowserFamily {
     Mozilla { with_zen_spaces: bool },
-    Chromium { with_arc_sidebar: bool },
+    Chromium { sidebar: Option<ChromiumSidebar> },
 }
+
+/// The spaces and pinned tabs that a Chromium-family browser keeps in files of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChromiumSidebar {
+    Arc,
+    Ardia,
+}
+
+impl ChromiumSidebar {
+    /// The favorites and spaces of the profile `profile_id`, or nothing when the browser has no such file.
+    fn read(self, user_data_dir: &Path, profile_id: &str) -> Result<Option<ImportedSidebar>, String> {
+        match self {
+            Self::Arc => {
+                let Some(path) = arc_sidebar_path(user_data_dir) else {
+                    return Ok(None);
+                };
+                let raw = std::fs::read_to_string(&path).map_err(|e| format!("read StorableSidebar.json: {e}"))?;
+                let json = serde_json::from_str::<serde_json::Value>(&raw)
+                    .map_err(|e| format!("parse StorableSidebar.json: {e}"))?;
+                Ok(Some(parse_arc_sidebar(&json, Some(profile_id))))
+            }
+            Self::Ardia => {
+                Ok(read_ardia_session(user_data_dir).map(|session| parse_ardia_session(&session, Some(profile_id))))
+            }
+        }
+    }
+}
+
+/// `(title, url)` of each favorite, and the spaces.
+type ImportedSidebar = (Vec<(String, String)>, Vec<ImportedSpacePlan>);
 
 struct BrowserSpec {
     key: &'static str,
@@ -551,55 +583,50 @@ const BROWSER_SPECS: &[BrowserSpec] = &[
     BrowserSpec {
         key: "chrome",
         name: "Google Chrome",
-        family: BrowserFamily::Chromium {
-            with_arc_sidebar: false,
-        },
+        family: BrowserFamily::Chromium { sidebar: None },
     },
     BrowserSpec {
         key: "chromium",
         name: "Chromium",
-        family: BrowserFamily::Chromium {
-            with_arc_sidebar: false,
-        },
+        family: BrowserFamily::Chromium { sidebar: None },
     },
     BrowserSpec {
         key: "brave",
         name: "Brave",
-        family: BrowserFamily::Chromium {
-            with_arc_sidebar: false,
-        },
+        family: BrowserFamily::Chromium { sidebar: None },
     },
     BrowserSpec {
         key: "chromium-edge",
         name: "Microsoft Edge",
-        family: BrowserFamily::Chromium {
-            with_arc_sidebar: false,
-        },
+        family: BrowserFamily::Chromium { sidebar: None },
     },
     BrowserSpec {
         key: "opera",
         name: "Opera",
-        family: BrowserFamily::Chromium {
-            with_arc_sidebar: false,
-        },
+        family: BrowserFamily::Chromium { sidebar: None },
     },
     BrowserSpec {
         key: "vivaldi",
         name: "Vivaldi",
-        family: BrowserFamily::Chromium {
-            with_arc_sidebar: false,
-        },
+        family: BrowserFamily::Chromium { sidebar: None },
     },
     BrowserSpec {
         key: "arc",
         name: "Arc",
-        family: BrowserFamily::Chromium { with_arc_sidebar: true },
+        family: BrowserFamily::Chromium {
+            sidebar: Some(ChromiumSidebar::Arc),
+        },
     },
     BrowserSpec {
         key: "dia",
         name: "Dia",
+        family: BrowserFamily::Chromium { sidebar: None },
+    },
+    BrowserSpec {
+        key: "ardia",
+        name: "Ardia",
         family: BrowserFamily::Chromium {
-            with_arc_sidebar: false,
+            sidebar: Some(ChromiumSidebar::Ardia),
         },
     },
 ];
@@ -693,6 +720,7 @@ impl ImportEnvironment {
                 "vivaldi" => push_unique(app_support.join("Vivaldi")),
                 "arc" => push_unique(app_support.join("Arc/User Data")),
                 "dia" => push_unique(app_support.join("Dia/User Data")),
+                "ardia" => push_unique(app_support.join("com.ardia.browser/Chromium")),
                 _ => {}
             }
         }
@@ -771,6 +799,10 @@ impl ImportEnvironment {
                         &mut push_unique,
                     );
                 }
+                "ardia" => {
+                    push_unique(local.join("Ardia/User Data"));
+                    push_unique(local.join("Ardia WebUI/Chromium"));
+                }
                 _ => {}
             }
         }
@@ -845,6 +877,13 @@ impl ImportEnvironment {
                 push_unique(home.join(".config/Dia/User Data"));
                 push_unique(home.join(".config/Dia"));
             }
+            "ardia" => {
+                push_unique(cfg.join("ardia"));
+                push_unique(home.join(".config/ardia"));
+                push_unique(home.join(".local/share/ardia-gpui/Chromium"));
+                push_unique(home.join(".var/app/dev.ardia.Ardia/config/ardia"));
+                push_unique(home.join(".var/app/dev.ardia.Ardia/data/ardia-gpui/Chromium"));
+            }
             _ => {}
         }
 
@@ -863,6 +902,7 @@ fn detect_profile_resources(
     user_data_dir: &Path,
     profile_dir: &Path,
     profile_id: &str,
+    cached_ardia_session: Option<&serde_json::Value>,
 ) -> Vec<ImportResourceKind> {
     let mut resources = Vec::new();
     match family {
@@ -883,7 +923,7 @@ fn detect_profile_resources(
                 push_resource(&mut resources, ImportResourceKind::Cookies);
             }
         }
-        BrowserFamily::Chromium { with_arc_sidebar } => {
+        BrowserFamily::Chromium { sidebar } => {
             if has_chromium_bookmarks(profile_dir) {
                 push_resource(&mut resources, ImportResourceKind::Bookmarks);
             }
@@ -893,13 +933,18 @@ fn detect_profile_resources(
             if has_chromium_passwords(profile_dir) {
                 push_resource(&mut resources, ImportResourceKind::Passwords);
             }
-            if with_arc_sidebar
-                && let Some(sidebar_path) = arc_sidebar_path(user_data_dir)
-                && let Ok(raw) = std::fs::read_to_string(&sidebar_path)
-                && let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw)
-            {
-                let (favs, spaces) = parse_arc_sidebar(&json, Some(profile_id));
-                if !favs.is_empty() || !spaces.is_empty() {
+            if let Some(sidebar) = sidebar {
+                let has_spaces = match sidebar {
+                    ChromiumSidebar::Ardia => cached_ardia_session
+                        .map(|session| parse_ardia_session(session, Some(profile_id)))
+                        .is_some_and(|(favorites, spaces)| !(favorites.is_empty() && spaces.is_empty())),
+                    ChromiumSidebar::Arc => sidebar
+                        .read(user_data_dir, profile_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|(favorites, spaces)| !(favorites.is_empty() && spaces.is_empty())),
+                };
+                if has_spaces {
                     push_resource(&mut resources, ImportResourceKind::Spaces);
                 }
             }
@@ -920,8 +965,19 @@ pub fn discover_import_sources(env: &ImportEnvironment) -> Vec<ImportSourceInfo>
             if !root.is_dir() {
                 continue;
             }
+            let cached_ardia_session = matches!(
+                spec.family,
+                BrowserFamily::Chromium {
+                    sidebar: Some(ChromiumSidebar::Ardia)
+                }
+            )
+            .then(|| read_ardia_session(&root))
+            .flatten();
             let raw_profiles = match spec.family {
                 BrowserFamily::Mozilla { .. } => discover_mozilla_profiles(&root),
+                BrowserFamily::Chromium {
+                    sidebar: Some(ChromiumSidebar::Ardia),
+                } => discover_ardia_profiles_with_session(&root, cached_ardia_session.as_ref()),
                 BrowserFamily::Chromium { .. } => discover_chromium_profiles(&root),
             };
             for (id, name, path) in raw_profiles {
@@ -929,7 +985,8 @@ pub fn discover_import_sources(env: &ImportEnvironment) -> Vec<ImportSourceInfo>
                 if seen_paths.contains(&canonical) {
                     continue;
                 }
-                let available = detect_profile_resources(spec.family, &root, &path, &id);
+                let available =
+                    detect_profile_resources(spec.family, &root, &path, &id, cached_ardia_session.as_ref());
                 if available.is_empty() {
                     continue;
                 }
@@ -1085,7 +1142,7 @@ pub fn run_profile_import(
                     }
                 }
             }
-            BrowserFamily::Chromium { with_arc_sidebar } => {
+            BrowserFamily::Chromium { sidebar } => {
                 if want(ImportResourceKind::Bookmarks)
                     && prof.available_resources.contains(&ImportResourceKind::Bookmarks)
                 {
@@ -1112,23 +1169,19 @@ pub fn run_profile_import(
                         Err(e) => payload.warnings.push(format!("Passwords ({}): {e}", prof.name)),
                     }
                 }
-                if with_arc_sidebar
+                if let Some(sidebar) = sidebar
                     && want(ImportResourceKind::Spaces)
                     && prof.available_resources.contains(&ImportResourceKind::Spaces)
-                    && let Some(sidebar_path) = arc_sidebar_path(user_data_dir)
                 {
-                    match std::fs::read_to_string(&sidebar_path)
-                        .map_err(|e| format!("read StorableSidebar.json: {e}"))
-                        .and_then(|s| {
-                            serde_json::from_str::<serde_json::Value>(&s)
-                                .map_err(|e| format!("parse StorableSidebar.json: {e}"))
-                        }) {
-                        Ok(json) => {
-                            let (favs, spaces) = parse_arc_sidebar(&json, Some(&prof.id));
-                            payload.essentials.extend(favs);
+                    match sidebar.read(user_data_dir, &prof.id) {
+                        Ok(found) => {
+                            let (favorites, spaces) = found.unwrap_or_default();
+                            payload.essentials.extend(favorites);
                             payload.spaces.extend(spaces);
                         }
-                        Err(e) => payload.warnings.push(format!("Arc spaces ({}): {e}", prof.name)),
+                        Err(e) => payload
+                            .warnings
+                            .push(format!("{} spaces ({}): {e}", spec.name, prof.name)),
                     }
                 }
             }
@@ -1224,7 +1277,7 @@ pub fn import_command_descriptors() -> Vec<CommandDescriptor> {
                 "source_key",
                 ArgumentType::String,
                 false,
-                "Optional browser key to preselect (firefox, zen, chrome, chromium, brave, chromium-edge, opera, vivaldi, arc, dia).",
+                "Optional browser key to preselect (firefox, zen, chrome, chromium, brave, chromium-edge, opera, vivaldi, arc, dia, ardia).",
             )],
         },
         CommandDescriptor {
@@ -1692,6 +1745,175 @@ mod tests {
         assert_eq!(payload.spaces.len(), 1);
         assert_eq!(payload.spaces[0].name, "Design");
         assert_eq!(payload.spaces[0].items.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arc_brings_names_folders_colors_and_both_forms_of_pins() {
+        let root = temp_root("arc-forms");
+        let arc = root.join(".config/Arc");
+        for profile in ["Default", "Profile 1"] {
+            let profile = arc.join("User Data").join(profile);
+            std::fs::create_dir_all(&profile).unwrap();
+            std::fs::write(profile.join("Bookmarks"), r#"{"roots":{}}"#).unwrap();
+        }
+        std::fs::write(
+            arc.join("User Data/Local State"),
+            r#"{"profile":{"info_cache":{"Default":{"name":"Me"},"Profile 1":{"name":"Work"}}}}"#,
+        )
+        .unwrap();
+        let tab = |id: &str, parent: &str, renamed: Option<&str>, title: &str| {
+            serde_json::json!({
+                "id": id, "parentID": parent, "childrenIds": [], "title": renamed,
+                "data": { "tab": { "savedURL": format!("https://{id}.example/"), "savedTitle": title } }
+            })
+        };
+        let work = serde_json::json!({ "custom": { "_0": { "directoryBasename": "Profile 1", "machineID": "m" } } });
+        let sidebar = serde_json::json!({ "sidebar": { "containers": [
+            { "global": {} },
+            {
+                "topAppsContainerIDs": [{ "default": true }, "top", work, "top-work"],
+                "spaces": [
+                    "home", {
+                        "id": "home", "title": "Home", "profile": { "default": true },
+                        // Only the newer form.
+                        "newContainerIDs": [{ "unpinned": { "_0": { "shared": {} } } }, "today", { "pinned": {} }, "pins"],
+                        "customInfo": {
+                            "iconType": { "emoji_v2": "🏡", "emoji": 127969 },
+                            "windowTheme": { "background": { "single": { "_0": { "style": { "color": { "_0": {
+                                "blendedGradient": { "_0": {
+                                    "baseColors": [
+                                        { "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 },
+                                        { "red": 0.0, "green": 0.0, "blue": 1.0, "alpha": 1.0 }
+                                    ],
+                                    "modifiers": { "intensityFactor": 1.0, "noiseFactor": 0.5 }
+                                } }
+                            } } } } } } }
+                        }
+                    },
+                    "job", {
+                        "id": "job", "title": "Job", "profile": work,
+                        // Only the older form.
+                        "containerIDs": ["unpinned", "today", "pinned", "job-pins"]
+                    }
+                ],
+                "items": [
+                    "top", { "id": "top", "childrenIds": ["mail"] },
+                    "mail", tab("mail", "top", None, "Mail"),
+                    "top-work", { "id": "top-work", "childrenIds": ["desk"] },
+                    "desk", tab("desk", "top-work", None, "Desk"),
+                    "pins", { "id": "pins", "childrenIds": ["news", "folder", "split"] },
+                    "news", tab("news", "pins", Some("My news"), "Example news, the newest"),
+                    "folder", { "id": "folder", "parentID": "pins", "title": "Read", "childrenIds": ["inner", "a"], "data": { "list": {} } },
+                    "inner", { "id": "inner", "parentID": "folder", "title": "Later", "childrenIds": ["b"], "data": { "list": {} } },
+                    "a", tab("a", "folder", Some(""), "A"),
+                    "b", tab("b", "inner", None, "B"),
+                    "split", { "id": "split", "parentID": "pins", "childrenIds": ["left", "right"], "data": { "splitView": {} } },
+                    "left", tab("left", "split", None, "Left"),
+                    "right", tab("right", "split", None, "Right"),
+                    "today", { "id": "today", "childrenIds": ["open"] },
+                    "open", tab("open", "today", None, "Not pinned"),
+                    // Without a list of its children, which are then in the order of the file.
+                    "job-pins", { "id": "job-pins", "childrenIds": [] },
+                    "one", tab("one", "job-pins", None, "One"),
+                    "two", tab("two", "job-pins", None, "Two"),
+                    "three", tab("three", "job-pins", None, "Three"),
+                    "four", tab("four", "job-pins", None, "Four")
+                ]
+            }
+        ] } });
+        std::fs::write(arc.join("StorableSidebar.json"), sidebar.to_string()).unwrap();
+
+        let env = ImportEnvironment::from_root(&root);
+        let import = |profile: &str| {
+            run_profile_import(&env, "arc", Some(profile), &[ImportResourceKind::Spaces], false, None).unwrap()
+        };
+        let page = |title: &str, host: &str| ImportedSidebarItem::Tab {
+            title: title.to_string(),
+            url: format!("https://{host}.example/"),
+        };
+        let folder = |title: &str, items: Vec<ImportedSidebarItem>| ImportedSidebarItem::Folder {
+            title: title.to_string(),
+            collapsed: true,
+            items,
+        };
+
+        let home = import("Default");
+        assert_eq!(
+            home.essentials,
+            [("Mail".to_string(), "https://mail.example/".to_string())]
+        );
+        assert_eq!(home.spaces.len(), 1);
+        assert_eq!(home.spaces[0].name, "Home");
+        assert_eq!(home.spaces[0].icon.as_deref(), Some("🏡"));
+        let theme = home.spaces[0].theme.as_ref().unwrap();
+        assert_eq!(theme.colors, [[255, 0, 0], [0, 0, 255]]);
+        assert_eq!(theme.texture, 0.5);
+        assert_eq!(
+            home.spaces[0].items,
+            [
+                page("My news", "news"),
+                folder("Read", vec![folder("Later", vec![page("B", "b")]), page("A", "a")]),
+                page("Left", "left"),
+                page("Right", "right"),
+            ]
+        );
+
+        let job = import("Profile 1");
+        assert_eq!(job.essentials.len(), 1);
+        assert_eq!(job.spaces.len(), 1);
+        assert_eq!(
+            job.spaces[0].items,
+            [
+                page("One", "one"),
+                page("Two", "two"),
+                page("Three", "three"),
+                page("Four", "four")
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ardia_brings_its_bookmarks_tiles_and_spaces() {
+        let root = temp_root("ardia");
+        // The two places on Linux: Chromium's data in the config folder, the session in the data folder.
+        let profile = root.join(".config/ardia/Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(
+            profile.join("Bookmarks"),
+            r#"{"roots":{"bookmark_bar":{"children":[{"type":"url","name":"Ardia","url":"https://ardia.dev/"}]}}}"#,
+        )
+        .unwrap();
+        let session = root.join(".local/share/ardia-gpui");
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(
+            session.join("session.json"),
+            r##"{"profiles":{"default":{"id":"default","name":"Home","color":"blue"}},"profileOrder":["default"],
+                "windows":[{"id":"w","tabIds":["a","b"]}],"windowOrder":["w"],"groups":[],"tabs":[
+                {"id":"a","profileId":"default","url":"https://mail.example.com/","title":"Mail","pin":{"as":"tile"}},
+                {"id":"b","profileId":"default","url":"https://docs.example.com/","title":"Docs","pin":{"as":"row"}}]}"##,
+        )
+        .unwrap();
+
+        let env = ImportEnvironment::from_root(&root);
+        let sources = discover_import_sources(&env);
+        assert_eq!(sources.len(), 1);
+        assert_eq!((sources[0].key.as_str(), sources[0].name.as_str()), ("ardia", "Ardia"));
+        assert_eq!(sources[0].profiles[0].name, "Home");
+        assert_eq!(
+            sources[0].available_resources,
+            [ImportResourceKind::Bookmarks, ImportResourceKind::Spaces]
+        );
+
+        let payload = run_profile_import(&env, "ardia", None, &[], false, None).unwrap();
+        assert_eq!(payload.bookmarks.toolbar.len(), 1);
+        assert_eq!(payload.essentials[0].1, "https://mail.example.com/");
+        assert_eq!(payload.spaces.len(), 1);
+        assert_eq!(payload.spaces[0].items.len(), 1);
+        assert!(payload.warnings.is_empty(), "{:?}", payload.warnings);
 
         let _ = std::fs::remove_dir_all(&root);
     }

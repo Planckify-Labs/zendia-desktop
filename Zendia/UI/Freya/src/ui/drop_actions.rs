@@ -17,9 +17,9 @@ use crate::ui::dnd::{
     webchat_drop_hint,
 };
 use crate::ui::kit::selection_plate::SelectionPlate;
-use crate::ui::kit::{Icon, IconSize, surface_glass};
+use crate::ui::kit::{Icon, IconSize, surface_glass, use_surface_theme};
 use crate::ui::liquid_glass::GlassVariant;
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::theme::ThemeRole;
 use freya::prelude::*;
 use zendia_browser_core::dnd::{DragPayload, drop_ask_kind, drop_quick_actions};
 use zendia_browser_core::webchat::{AskKind, find_prompt, language_name};
@@ -123,7 +123,7 @@ impl DropActionsOverlay {
 
 impl Component for DropActionsOverlay {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let core = use_core();
         let drag_ctx = try_use_drag_context();
         let panel = self.panel;

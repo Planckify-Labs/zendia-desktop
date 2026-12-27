@@ -11,7 +11,7 @@ use crate::css::css_tokenizer::TokenizerInput;
 use crate::css::declaration_block::{DeclarationBlock, SharedDeclarationBlock};
 use crate::css::ffi_support::{FfiUtf16View, OwnedBox, ascii_lowercase};
 use crate::css::style_value::RetainedString;
-use std::collections::HashMap;
+use crate::fast_hash::FastMap;
 use std::hash::BuildHasher;
 
 struct InlineStyleEntry {
@@ -24,25 +24,27 @@ struct InlineStyleEntry {
 /// A document's style attribute blocks, by their text and the quirks mode they were parsed in.
 pub struct InlineStyleBlocks {
     /// The entries by the hash of their text and quirks mode, one per hash.
-    blocks: HashMap<u64, InlineStyleEntry>,
+    blocks: FastMap<u64, InlineStyleEntry>,
     /// The entries whose hash an entry of `blocks` already has, which a 64-bit hash makes rare.
     collisions: Vec<InlineStyleEntry>,
     /// How many entries the cache holds before it drops those only it still holds: twice as many
     /// as the last drop kept, so dropping costs a constant per entry inserted.
     sweep_threshold: usize,
     /// Keyed at random, so that a page cannot make many texts fall into one bucket.
-    hasher: std::collections::hash_map::RandomState,
+    hasher: foldhash::fast::RandomState,
 }
 
 /// How many entries the cache holds before it first drops those only it still holds.
 const MINIMUM_SWEEP_THRESHOLD: usize = 256;
 
-fn units(text: TokenizerInput<'_>) -> impl Iterator<Item = u16> + '_ {
-    let (ascii, utf16): (&[u8], &[u16]) = match text {
-        TokenizerInput::Latin1(bytes) => (bytes, &[]),
-        TokenizerInput::Utf16(units) => (&[], units),
-    };
-    ascii.iter().map(|&byte| u16::from(byte)).chain(utf16.iter().copied())
+#[inline]
+fn contains_ascii_case_insensitive_slice<T: Copy + Into<u16>>(units: &[T], needle: &[u8]) -> bool {
+    units.windows(needle.len()).any(|window| {
+        window
+            .iter()
+            .zip(needle.iter())
+            .all(|(&unit, &byte)| ascii_lowercase(unit.into()) == u16::from(byte))
+    })
 }
 
 /// Whether a block parsed from `text` may be shared by every element of the document that writes
@@ -50,27 +52,51 @@ fn units(text: TokenizerInput<'_>) -> impl Iterator<Item = u16> + '_ {
 /// escape could spell the name of such a function.
 fn is_cacheable(text: TokenizerInput<'_>) -> bool {
     const FUNCTIONS: [&[u8]; 5] = [b"url(", b"image-set(", b"src(", b"attr(", b"random("];
-    let lowered: Vec<u16> = units(text).map(ascii_lowercase).collect();
-    if lowered.contains(&u16::from(b'\\')) {
-        return false;
-    }
-    !FUNCTIONS.iter().any(|function| {
-        lowered.windows(function.len()).any(|window| {
-            window
+    match text {
+        TokenizerInput::Latin1(bytes) => {
+            let mut has_paren = false;
+            for &b in bytes {
+                if b == b'\\' {
+                    return false;
+                }
+                if b == b'(' {
+                    has_paren = true;
+                }
+            }
+            if !has_paren {
+                return true;
+            }
+            !FUNCTIONS
                 .iter()
-                .zip(function.iter())
-                .all(|(&unit, &byte)| unit == u16::from(byte))
-        })
-    })
+                .any(|function| contains_ascii_case_insensitive_slice(bytes, function))
+        }
+        TokenizerInput::Utf16(units) => {
+            let mut has_paren = false;
+            for &u in units {
+                if u == u16::from(b'\\') {
+                    return false;
+                }
+                if u == u16::from(b'(') {
+                    has_paren = true;
+                }
+            }
+            if !has_paren {
+                return true;
+            }
+            !FUNCTIONS
+                .iter()
+                .any(|function| contains_ascii_case_insensitive_slice(units, function))
+        }
+    }
 }
 
 impl InlineStyleBlocks {
     pub(crate) fn new() -> Self {
         Self {
-            blocks: HashMap::new(),
+            blocks: FastMap::default(),
             collisions: Vec::new(),
             sweep_threshold: MINIMUM_SWEEP_THRESHOLD,
-            hasher: std::collections::hash_map::RandomState::new(),
+            hasher: foldhash::fast::RandomState::default(),
         }
     }
 

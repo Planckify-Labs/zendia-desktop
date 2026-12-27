@@ -225,6 +225,14 @@ def command_package_macos(args: argparse.Namespace) -> None:
 def command_package_windows(args: argparse.Namespace) -> None:
     version = args.version or read_zendia_version(ZENDIA_ROOT)
     arch = args.arch or normalize_arch()
+    # Everything that only reads a program let two setups through on which every page crashed.
+    must_open_pages = args.build_setup and arch == "x86_64" and not args.untested
+    wine = args.test_wine or os.environ.get("ZENDIA_TEST_WINE")
+    if must_open_pages and not (wine and Path(wine).is_file()):
+        sys.exit(
+            "A setup is only for others once pages opened in it: name a Wine that can show windows with --test-wine or "
+            "ZENDIA_TEST_WINE (see Tests/README.md), or pass --untested to build one that nobody else gets."
+        )
     paths = PackagePaths(
         source_root=SOURCE_ROOT,
         zendia_root=ZENDIA_ROOT,
@@ -244,6 +252,17 @@ def command_package_windows(args: argparse.Namespace) -> None:
     if result["setup"] is not None:
         print(f"  setup:        {result['setup']}")
         print(f"  SHA-256:      {result['sha256']}")
+        if must_open_pages:
+            print("Opening pages in it:", flush=True)
+            test = [sys.executable, str(ZENDIA_ROOT / "Tests/Windows/run.py"), "--app", str(result["stage_dir"]), "--wine", wine]
+            if subprocess.run(test).returncode:
+                # So that nobody takes it for a good one.
+                broken = result["setup"].with_name(f"BROKEN-{result['setup'].name}")
+                result["setup"].replace(broken)
+                result["sha256"].unlink()
+                sys.exit(f"Pages don't work in this setup, which is now {broken}")
+        else:
+            print("  NOT TESTED:   no page was opened in this setup")
     else:
         print("Note: pass --build-setup to build the setup people download.")
 
@@ -402,6 +421,8 @@ def main() -> int:
         help="Build the one file people download, with WiX Toolset v4 or `wixl` (see Documentation/WindowsSetup.md)",
     )
     pkg_windows.add_argument("--sign-cert", help="Authenticode certificate (.pfx) for signtool signing")
+    pkg_windows.add_argument("--test-wine", metavar="WINE", help="Wine to open pages in the setup for x86_64 with (default: $ZENDIA_TEST_WINE)")
+    pkg_windows.add_argument("--untested", action="store_true", help="Build the setup for x86_64 without opening pages in it")
     pkg_windows.set_defaults(handler=command_package_windows)
 
     feed = commands.add_parser("release-feed", help="Write update-feed.json for a release's packages (the updater's feed)")

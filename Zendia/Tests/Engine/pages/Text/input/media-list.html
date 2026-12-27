@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<div id="list"><p></p></div>
+<script src="include.js"></script>
+<script>
+    __zendiaPost = () => {};
+</script>
+<script src="../../../../../Libraries/Automation/src/automation_world.js"></script>
+<script>
+    // The browser keeps a list of the page's videos, and it has to know at once when one comes, wherever it is.
+    async function videos() {
+        const answer = JSON.parse(await __zendiaAutomation(JSON.stringify({ op: "media_snapshot" })));
+        return answer.eligible_pip_count;
+    }
+
+    asyncTest(async () => {
+        const loaded = document.createElement("video");
+        loaded.src = "../../../../../../Tests/LibWeb/Assets/blue-with-second-in-gray-64x36.webm";
+        loaded.style = "width: 320px; height: 180px";
+        loaded.preload = "auto";
+        println(`The video loads: ${await waitFor(() => loaded.readyState >= 2, 5000)}`);
+        println(`Before it is in the page: ${await videos()}`);
+        list.append(loaded);
+        println(`In the page: ${await videos()}`);
+        loaded.remove();
+        println(`Gone: ${await videos()}`);
+        list.firstChild.replaceWith(loaded);
+        println(`In the place of another element: ${await videos()}`);
+        loaded.remove();
+        println(`Gone: ${await videos()}`);
+        const host = document.createElement("div");
+        host.attachShadow({ mode: "open" }).append(loaded);
+        list.append(host);
+        println(`In a shadow tree: ${await videos()}`);
+    });
+</script>

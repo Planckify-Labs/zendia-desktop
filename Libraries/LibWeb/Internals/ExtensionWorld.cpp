@@ -22,18 +22,18 @@
 
 // Defined in LibWeb's Rust bindings, Bindings/Rust/src/html/zendia_worlds.rs.
 extern "C" void* web_zendia_realm_of_world(GC::Cell* execution_context);
-extern "C" bool web_zendia_evaluate_in_world(GC::Cell* execution_context, char16_t const* source, size_t length, u64* result);
+extern "C" bool web_zendia_evaluate_in_world(GC::Cell* execution_context, u8 const* latin1, char16_t const* utf16, size_t length, u64* result);
 extern "C" u64 web_zendia_wrap_in_realm(JS::Realm* realm, Web::Bindings::Wrappable* wrappable);
 extern "C" Web::Bindings::Wrappable* web_zendia_wrappable_of(u64 value);
 extern "C" void* web_zendia_realm_of_settings_object(Web::HTML::EnvironmentSettingsObject* settings_object);
-extern "C" bool web_zendia_evaluate_in_settings_object_realm(Web::HTML::EnvironmentSettingsObject* settings_object, char16_t const* source, size_t length, u64* result);
-extern "C" void web_zendia_invoke_callback_with_string(Web::WebIDL::CallbackType& callback, char16_t const* message, size_t length);
+extern "C" bool web_zendia_evaluate_in_settings_object_realm(Web::HTML::EnvironmentSettingsObject* settings_object, u8 const* latin1, char16_t const* utf16, size_t length, u64* result);
+extern "C" void web_zendia_invoke_callback_with_string(Web::WebIDL::CallbackType& callback, u8 const* latin1, char16_t const* utf16, size_t length);
 extern "C" bool web_zendia_is_extension_realm(JS::Realm const* realm);
 extern "C" JS::Object* web_zendia_global_this_value(JS::Realm const* realm);
-extern "C" u64 web_zendia_make_string(char16_t const* data, size_t length);
+extern "C" u64 web_zendia_make_string(u8 const* latin1, char16_t const* utf16, size_t length);
 extern "C" bool web_zendia_value_is_function(u64 value);
 extern "C" bool web_zendia_call(u64 function, u64 this_value, u64 const* args, size_t arg_count, u64* result);
-extern "C" bool web_zendia_delete_property(JS::Object* object, char16_t const* key, size_t length);
+extern "C" bool web_zendia_delete_property(JS::Object* object, u8 const* latin1, char16_t const* utf16, size_t length);
 extern "C" bool web_zendia_promise_inspect(u64 value, u8* state_out, u64* result_out);
 extern "C" void web_zendia_promise_perform_then(u64 promise_value, u64 on_fulfilled, u64 on_rejected);
 extern "C" void web_zendia_install_firefox_helpers(JS::Realm* world_realm, JS::Object* page_window_proxy);
@@ -135,25 +135,31 @@ JS::Object& ExtensionWorld::window_proxy_object() const
     return *web_zendia_global_this_value(&realm());
 }
 
-static Vector<char16_t> code_units_of(Utf16View source)
+struct RawUtf16Slice {
+    u8 const* latin1 { nullptr };
+    char16_t const* utf16 { nullptr };
+    size_t length { 0 };
+};
+
+static RawUtf16Slice raw_slice_of(Utf16View source)
 {
-    // NB: The view may hold ASCII or Latin-1 storage, so it is widened to code units.
-    Vector<char16_t> units;
-    units.ensure_capacity(source.length_in_code_units());
-    for (size_t i = 0; i < source.length_in_code_units(); ++i)
-        units.unchecked_append(source.code_unit_at(i));
-    return units;
+    if (source.has_latin1_storage()) {
+        auto span = source.latin1_span();
+        return { reinterpret_cast<u8 const*>(span.data()), nullptr, span.size() };
+    }
+    auto span = source.utf16_span();
+    return { nullptr, span.data(), span.size() };
 }
 
 JS::ThrowCompletionOr<JS::Value> ExtensionWorld::evaluate(Utf16View source) const
 {
-    auto units = code_units_of(source);
+    auto slice = raw_slice_of(source);
     u64 result = 0;
     bool ok = false;
     {
         // NB: As for running any script: the microtasks it queues run once it is done, before the result is read.
         HTML::TemporaryExecutionContext execution_context { settings(), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-        ok = web_zendia_evaluate_in_world(m_execution_context.ptr(), units.data(), units.size(), &result);
+        ok = web_zendia_evaluate_in_world(m_execution_context.ptr(), slice.latin1, slice.utf16, slice.length, &result);
     }
     auto value = bit_cast<JS::Value>(result);
     if (!ok)
@@ -168,12 +174,12 @@ JS::Realm& ExtensionWorld::main_realm_of(HTML::EnvironmentSettingsObject& settin
 
 JS::ThrowCompletionOr<JS::Value> ExtensionWorld::evaluate_in_main_world(HTML::EnvironmentSettingsObject& settings, Utf16View source)
 {
-    auto units = code_units_of(source);
+    auto slice = raw_slice_of(source);
     u64 result = 0;
     bool ok = false;
     {
         HTML::TemporaryExecutionContext execution_context { settings, HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-        ok = web_zendia_evaluate_in_settings_object_realm(&settings, units.data(), units.size(), &result);
+        ok = web_zendia_evaluate_in_settings_object_realm(&settings, slice.latin1, slice.utf16, slice.length, &result);
     }
     auto value = bit_cast<JS::Value>(result);
     if (!ok)
@@ -188,14 +194,14 @@ JS::Value ExtensionWorld::wrap_in_realm(JS::Realm& realm, Bindings::Wrappable& w
 
 void ExtensionWorld::invoke_with_string(WebIDL::CallbackType& callback, Utf16View message)
 {
-    auto units = code_units_of(message);
-    web_zendia_invoke_callback_with_string(callback, units.data(), units.size());
+    auto slice = raw_slice_of(message);
+    web_zendia_invoke_callback_with_string(callback, slice.latin1, slice.utf16, slice.length);
 }
 
 JS::Value ExtensionWorld::make_string(Utf16View string)
 {
-    auto units = code_units_of(string);
-    return bit_cast<JS::Value>(web_zendia_make_string(units.data(), units.size()));
+    auto slice = raw_slice_of(string);
+    return bit_cast<JS::Value>(web_zendia_make_string(slice.latin1, slice.utf16, slice.length));
 }
 
 bool ExtensionWorld::is_function(JS::Value value)
@@ -219,8 +225,8 @@ JS::ThrowCompletionOr<JS::Value> ExtensionWorld::call(JS::Value function, JS::Va
 
 void ExtensionWorld::delete_property(JS::Object& object, Utf16View key)
 {
-    auto units = code_units_of(key);
-    (void)web_zendia_delete_property(&object, units.data(), units.size());
+    auto slice = raw_slice_of(key);
+    (void)web_zendia_delete_property(&object, slice.latin1, slice.utf16, slice.length);
 }
 
 Optional<ExtensionWorld::PromiseState> ExtensionWorld::inspect_promise(JS::Value value, JS::Value& result_out)

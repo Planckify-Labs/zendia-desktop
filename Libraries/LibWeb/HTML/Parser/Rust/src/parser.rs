@@ -266,13 +266,39 @@ fn requires_element_popped_callback(node: &StackNode) -> bool {
         || node.may_be_indicated
 }
 
+#[inline(always)]
+fn attribute_name_is_id(name: &HtmlName) -> bool {
+    #[cfg(not(test))]
+    {
+        const ID_RAW: usize = ak::utf16_short_string_raw("id").unwrap();
+        name.raw_identity() == ID_RAW
+    }
+    #[cfg(test)]
+    {
+        name.equals("id")
+    }
+}
+
+#[inline(always)]
+fn attribute_name_is_name(name: &HtmlName) -> bool {
+    #[cfg(not(test))]
+    {
+        const NAME_RAW: usize = ak::utf16_short_string_raw("name").unwrap();
+        name.raw_identity() == NAME_RAW
+    }
+    #[cfg(test)]
+    {
+        name.equals("name")
+    }
+}
+
 /// Whether an element made again of a formatting element whose attributes are `attributes` may be what a URL's fragment
 /// indicates, see may_be_an_indicated_element().
 fn owned_attributes_may_be_indicated(local_name: &HtmlName, attributes: &OwnedAttributes) -> bool {
     let is_a = tag_name_is_one_of!(local_name, "a");
-    attributes
-        .iter()
-        .any(|attribute| attribute.local_name.equals("id") || (is_a && attribute.local_name.equals("name")))
+    attributes.iter().any(|attribute| {
+        attribute_name_is_id(&attribute.local_name) || (is_a && attribute_name_is_name(&attribute.local_name))
+    })
 }
 
 /// Whether an element made of `token` may be what a URL's fragment indicates, by its ID or, for an a element, by its
@@ -283,9 +309,9 @@ fn may_be_an_indicated_element(token: &Token, namespace_: RustFfiHtmlNamespace, 
         return false;
     };
     let is_a = namespace_ == RustFfiHtmlNamespace::Html && tag_name_is_one_of!(local_name, "a");
-    attributes
-        .iter()
-        .any(|attribute| attribute.local_name.equals("id") || (is_a && attribute.local_name.equals("name")))
+    attributes.iter().any(|attribute| {
+        attribute_name_is_id(&attribute.local_name) || (is_a && attribute_name_is_name(&attribute.local_name))
+    })
 }
 
 trait HtmlNameMatcher {
@@ -5316,49 +5342,47 @@ fn adjusted_foreign_tag_name(tag_name: &HtmlName, namespace_: RustFfiHtmlNamespa
     // If the adjusted current node is an element in the SVG namespace, and the token's tag name is one of the ones in
     // the first column of the following table, change the tag name to the name given in the corresponding cell in the
     // second column.
-    static ADJUSTMENTS: &[(&str, &str)] = &[
-        ("altglyph", "altGlyph"),
-        ("altglyphdef", "altGlyphDef"),
-        ("altglyphitem", "altGlyphItem"),
-        ("animatecolor", "animateColor"),
-        ("animatemotion", "animateMotion"),
-        ("animatetransform", "animateTransform"),
-        ("clippath", "clipPath"),
-        ("feblend", "feBlend"),
-        ("fecolormatrix", "feColorMatrix"),
-        ("fecomponenttransfer", "feComponentTransfer"),
-        ("fecomposite", "feComposite"),
-        ("feconvolvematrix", "feConvolveMatrix"),
-        ("fediffuselighting", "feDiffuseLighting"),
-        ("fedisplacementmap", "feDisplacementMap"),
-        ("fedistantlight", "feDistantLight"),
-        ("fedropshadow", "feDropShadow"),
-        ("feflood", "feFlood"),
-        ("fefunca", "feFuncA"),
-        ("fefuncb", "feFuncB"),
-        ("fefuncg", "feFuncG"),
-        ("fefuncr", "feFuncR"),
-        ("fegaussianblur", "feGaussianBlur"),
-        ("feimage", "feImage"),
-        ("femerge", "feMerge"),
-        ("femergenode", "feMergeNode"),
-        ("femorphology", "feMorphology"),
-        ("feoffset", "feOffset"),
-        ("fepointlight", "fePointLight"),
-        ("fespecularlighting", "feSpecularLighting"),
-        ("fespotlight", "feSpotLight"),
-        ("fetile", "feTile"),
-        ("feturbulence", "feTurbulence"),
-        ("foreignobject", "foreignObject"),
-        ("glyphref", "glyphRef"),
-        ("lineargradient", "linearGradient"),
-        ("radialgradient", "radialGradient"),
-        ("textpath", "textPath"),
-    ];
-    ADJUSTMENTS
-        .iter()
-        .find_map(|(name, adjusted_name)| tag_name.equals(name).then(|| HtmlName::from_utf8(adjusted_name)))
-        .unwrap_or_else(|| tag_name.clone())
+    let adjusted = match tag_name.as_ascii_bytes() {
+        Some(b"altglyph") => Some("altGlyph"),
+        Some(b"altglyphdef") => Some("altGlyphDef"),
+        Some(b"altglyphitem") => Some("altGlyphItem"),
+        Some(b"animatecolor") => Some("animateColor"),
+        Some(b"animatemotion") => Some("animateMotion"),
+        Some(b"animatetransform") => Some("animateTransform"),
+        Some(b"clippath") => Some("clipPath"),
+        Some(b"feblend") => Some("feBlend"),
+        Some(b"fecolormatrix") => Some("feColorMatrix"),
+        Some(b"fecomponenttransfer") => Some("feComponentTransfer"),
+        Some(b"fecomposite") => Some("feComposite"),
+        Some(b"feconvolvematrix") => Some("feConvolveMatrix"),
+        Some(b"fediffuselighting") => Some("feDiffuseLighting"),
+        Some(b"fedisplacementmap") => Some("feDisplacementMap"),
+        Some(b"fedistantlight") => Some("feDistantLight"),
+        Some(b"fedropshadow") => Some("feDropShadow"),
+        Some(b"feflood") => Some("feFlood"),
+        Some(b"fefunca") => Some("feFuncA"),
+        Some(b"fefuncb") => Some("feFuncB"),
+        Some(b"fefuncg") => Some("feFuncG"),
+        Some(b"fefuncr") => Some("feFuncR"),
+        Some(b"fegaussianblur") => Some("feGaussianBlur"),
+        Some(b"feimage") => Some("feImage"),
+        Some(b"femerge") => Some("feMerge"),
+        Some(b"femergenode") => Some("feMergeNode"),
+        Some(b"femorphology") => Some("feMorphology"),
+        Some(b"feoffset") => Some("feOffset"),
+        Some(b"fepointlight") => Some("fePointLight"),
+        Some(b"fespecularlighting") => Some("feSpecularLighting"),
+        Some(b"fespotlight") => Some("feSpotLight"),
+        Some(b"fetile") => Some("feTile"),
+        Some(b"feturbulence") => Some("feTurbulence"),
+        Some(b"foreignobject") => Some("foreignObject"),
+        Some(b"glyphref") => Some("glyphRef"),
+        Some(b"lineargradient") => Some("linearGradient"),
+        Some(b"radialgradient") => Some("radialGradient"),
+        Some(b"textpath") => Some("textPath"),
+        _ => None,
+    };
+    adjusted.map_or_else(|| tag_name.clone(), HtmlName::from_utf8)
 }
 
 fn adjusted_foreign_attribute_name(
@@ -5373,73 +5397,75 @@ fn adjusted_foreign_attribute_name(
         };
     }
 
-    let adjusted_name = if namespace_ == RustFfiHtmlNamespace::MathMl && attribute_name.equals("definitionurl") {
-        HtmlName::from_utf8("definitionURL")
+    let adjusted_name = if namespace_ == RustFfiHtmlNamespace::MathMl {
+        if attribute_name.as_ascii_bytes() == Some(b"definitionurl") {
+            HtmlName::from_utf8("definitionURL")
+        } else {
+            attribute_name.clone()
+        }
     } else if namespace_ == RustFfiHtmlNamespace::Svg {
-        static ADJUSTMENTS: &[(&str, &str)] = &[
-            ("attributename", "attributeName"),
-            ("attributetype", "attributeType"),
-            ("basefrequency", "baseFrequency"),
-            ("baseprofile", "baseProfile"),
-            ("calcmode", "calcMode"),
-            ("clippathunits", "clipPathUnits"),
-            ("diffuseconstant", "diffuseConstant"),
-            ("edgemode", "edgeMode"),
-            ("filterunits", "filterUnits"),
-            ("glyphref", "glyphRef"),
-            ("gradienttransform", "gradientTransform"),
-            ("gradientunits", "gradientUnits"),
-            ("kernelmatrix", "kernelMatrix"),
-            ("kernelunitlength", "kernelUnitLength"),
-            ("keypoints", "keyPoints"),
-            ("keysplines", "keySplines"),
-            ("keytimes", "keyTimes"),
-            ("lengthadjust", "lengthAdjust"),
-            ("limitingconeangle", "limitingConeAngle"),
-            ("markerheight", "markerHeight"),
-            ("markerunits", "markerUnits"),
-            ("markerwidth", "markerWidth"),
-            ("maskcontentunits", "maskContentUnits"),
-            ("maskunits", "maskUnits"),
-            ("numoctaves", "numOctaves"),
-            ("pathlength", "pathLength"),
-            ("patterncontentunits", "patternContentUnits"),
-            ("patterntransform", "patternTransform"),
-            ("patternunits", "patternUnits"),
-            ("pointsatx", "pointsAtX"),
-            ("pointsaty", "pointsAtY"),
-            ("pointsatz", "pointsAtZ"),
-            ("preservealpha", "preserveAlpha"),
-            ("preserveaspectratio", "preserveAspectRatio"),
-            ("primitiveunits", "primitiveUnits"),
-            ("refx", "refX"),
-            ("refy", "refY"),
-            ("repeatcount", "repeatCount"),
-            ("repeatdur", "repeatDur"),
-            ("requiredextensions", "requiredExtensions"),
-            ("requiredfeatures", "requiredFeatures"),
-            ("specularconstant", "specularConstant"),
-            ("specularexponent", "specularExponent"),
-            ("spreadmethod", "spreadMethod"),
-            ("startoffset", "startOffset"),
-            ("stddeviation", "stdDeviation"),
-            ("stitchtiles", "stitchTiles"),
-            ("surfacescale", "surfaceScale"),
-            ("systemlanguage", "systemLanguage"),
-            ("tablevalues", "tableValues"),
-            ("targetx", "targetX"),
-            ("targety", "targetY"),
-            ("textlength", "textLength"),
-            ("viewbox", "viewBox"),
-            ("viewtarget", "viewTarget"),
-            ("xchannelselector", "xChannelSelector"),
-            ("ychannelselector", "yChannelSelector"),
-            ("zoomandpan", "zoomAndPan"),
-        ];
-        ADJUSTMENTS
-            .iter()
-            .find_map(|(name, adjusted_name)| attribute_name.equals(name).then(|| HtmlName::from_utf8(adjusted_name)))
-            .unwrap_or_else(|| attribute_name.clone())
+        let adjusted = match attribute_name.as_ascii_bytes() {
+            Some(b"attributename") => Some("attributeName"),
+            Some(b"attributetype") => Some("attributeType"),
+            Some(b"basefrequency") => Some("baseFrequency"),
+            Some(b"baseprofile") => Some("baseProfile"),
+            Some(b"calcmode") => Some("calcMode"),
+            Some(b"clippathunits") => Some("clipPathUnits"),
+            Some(b"diffuseconstant") => Some("diffuseConstant"),
+            Some(b"edgemode") => Some("edgeMode"),
+            Some(b"filterunits") => Some("filterUnits"),
+            Some(b"glyphref") => Some("glyphRef"),
+            Some(b"gradienttransform") => Some("gradientTransform"),
+            Some(b"gradientunits") => Some("gradientUnits"),
+            Some(b"kernelmatrix") => Some("kernelMatrix"),
+            Some(b"kernelunitlength") => Some("kernelUnitLength"),
+            Some(b"keypoints") => Some("keyPoints"),
+            Some(b"keysplines") => Some("keySplines"),
+            Some(b"keytimes") => Some("keyTimes"),
+            Some(b"lengthadjust") => Some("lengthAdjust"),
+            Some(b"limitingconeangle") => Some("limitingConeAngle"),
+            Some(b"markerheight") => Some("markerHeight"),
+            Some(b"markerunits") => Some("markerUnits"),
+            Some(b"markerwidth") => Some("markerWidth"),
+            Some(b"maskcontentunits") => Some("maskContentUnits"),
+            Some(b"maskunits") => Some("maskUnits"),
+            Some(b"numoctaves") => Some("numOctaves"),
+            Some(b"pathlength") => Some("pathLength"),
+            Some(b"patterncontentunits") => Some("patternContentUnits"),
+            Some(b"patterntransform") => Some("patternTransform"),
+            Some(b"patternunits") => Some("patternUnits"),
+            Some(b"pointsatx") => Some("pointsAtX"),
+            Some(b"pointsaty") => Some("pointsAtY"),
+            Some(b"pointsatz") => Some("pointsAtZ"),
+            Some(b"preservealpha") => Some("preserveAlpha"),
+            Some(b"preserveaspectratio") => Some("preserveAspectRatio"),
+            Some(b"primitiveunits") => Some("primitiveUnits"),
+            Some(b"refx") => Some("refX"),
+            Some(b"refy") => Some("refY"),
+            Some(b"repeatcount") => Some("repeatCount"),
+            Some(b"repeatdur") => Some("repeatDur"),
+            Some(b"requiredextensions") => Some("requiredExtensions"),
+            Some(b"requiredfeatures") => Some("requiredFeatures"),
+            Some(b"specularconstant") => Some("specularConstant"),
+            Some(b"specularexponent") => Some("specularExponent"),
+            Some(b"spreadmethod") => Some("spreadMethod"),
+            Some(b"startoffset") => Some("startOffset"),
+            Some(b"stddeviation") => Some("stdDeviation"),
+            Some(b"stitchtiles") => Some("stitchTiles"),
+            Some(b"surfacescale") => Some("surfaceScale"),
+            Some(b"systemlanguage") => Some("systemLanguage"),
+            Some(b"tablevalues") => Some("tableValues"),
+            Some(b"targetx") => Some("targetX"),
+            Some(b"targety") => Some("targetY"),
+            Some(b"textlength") => Some("textLength"),
+            Some(b"viewbox") => Some("viewBox"),
+            Some(b"viewtarget") => Some("viewTarget"),
+            Some(b"xchannelselector") => Some("xChannelSelector"),
+            Some(b"ychannelselector") => Some("yChannelSelector"),
+            Some(b"zoomandpan") => Some("zoomAndPan"),
+            _ => None,
+        };
+        adjusted.map_or_else(|| attribute_name.clone(), HtmlName::from_utf8)
     } else {
         attribute_name.clone()
     };
@@ -5450,65 +5476,23 @@ fn adjusted_foreign_attribute_name(
     // a namespaced attribute, with the prefix being the string given in the corresponding cell in the second column,
     // the local name being the string given in the corresponding cell in the third column, and the namespace being the
     // namespace given in the corresponding cell in the fourth column.
-    let namespaced_adjustments = [
-        (
-            "xlink:actuate",
-            "actuate",
-            Some("xlink"),
-            RustFfiHtmlAttributeNamespace::XLink,
-        ),
-        (
-            "xlink:arcrole",
-            "arcrole",
-            Some("xlink"),
-            RustFfiHtmlAttributeNamespace::XLink,
-        ),
-        (
-            "xlink:href",
-            "href",
-            Some("xlink"),
-            RustFfiHtmlAttributeNamespace::XLink,
-        ),
-        (
-            "xlink:role",
-            "role",
-            Some("xlink"),
-            RustFfiHtmlAttributeNamespace::XLink,
-        ),
-        (
-            "xlink:show",
-            "show",
-            Some("xlink"),
-            RustFfiHtmlAttributeNamespace::XLink,
-        ),
-        (
-            "xlink:title",
-            "title",
-            Some("xlink"),
-            RustFfiHtmlAttributeNamespace::XLink,
-        ),
-        (
-            "xlink:type",
-            "type",
-            Some("xlink"),
-            RustFfiHtmlAttributeNamespace::XLink,
-        ),
-        ("xml:lang", "lang", Some("xml"), RustFfiHtmlAttributeNamespace::Xml),
-        ("xml:space", "space", Some("xml"), RustFfiHtmlAttributeNamespace::Xml),
-        ("xmlns", "xmlns", None, RustFfiHtmlAttributeNamespace::Xmlns),
-        (
-            "xmlns:xlink",
-            "xlink",
-            Some("xmlns"),
-            RustFfiHtmlAttributeNamespace::Xmlns,
-        ),
-    ];
-    let adjusted_namespace = namespaced_adjustments
-        .iter()
-        .find(|(name, ..)| adjusted_name.equals(name));
+    let adjusted_namespace = match adjusted_name.as_ascii_bytes() {
+        Some(b"xlink:actuate") => Some(("actuate", Some("xlink"), RustFfiHtmlAttributeNamespace::XLink)),
+        Some(b"xlink:arcrole") => Some(("arcrole", Some("xlink"), RustFfiHtmlAttributeNamespace::XLink)),
+        Some(b"xlink:href") => Some(("href", Some("xlink"), RustFfiHtmlAttributeNamespace::XLink)),
+        Some(b"xlink:role") => Some(("role", Some("xlink"), RustFfiHtmlAttributeNamespace::XLink)),
+        Some(b"xlink:show") => Some(("show", Some("xlink"), RustFfiHtmlAttributeNamespace::XLink)),
+        Some(b"xlink:title") => Some(("title", Some("xlink"), RustFfiHtmlAttributeNamespace::XLink)),
+        Some(b"xlink:type") => Some(("type", Some("xlink"), RustFfiHtmlAttributeNamespace::XLink)),
+        Some(b"xml:lang") => Some(("lang", Some("xml"), RustFfiHtmlAttributeNamespace::Xml)),
+        Some(b"xml:space") => Some(("space", Some("xml"), RustFfiHtmlAttributeNamespace::Xml)),
+        Some(b"xmlns") => Some(("xmlns", None, RustFfiHtmlAttributeNamespace::Xmlns)),
+        Some(b"xmlns:xlink") => Some(("xlink", Some("xmlns"), RustFfiHtmlAttributeNamespace::Xmlns)),
+        _ => None,
+    };
     let (local_name, prefix, namespace_) = adjusted_namespace.map_or_else(
         || (adjusted_name, None, RustFfiHtmlAttributeNamespace::None),
-        |(_, local_name, prefix, namespace_)| (HtmlName::from_utf8(local_name), *prefix, *namespace_),
+        |(local_name, prefix, namespace_)| (HtmlName::from_utf8(local_name), prefix, namespace_),
     );
 
     AdjustedAttributeName {

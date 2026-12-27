@@ -22,6 +22,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
+#include <LibCore/Platform/MemoryPressure.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/StatsLog.h>
 #include <LibCore/System.h>
@@ -3854,6 +3855,14 @@ void Application::ensure_deferred_helpers_launched()
         })) {
         (void)m_request_server_manager->browser_instance(*m_default_session);
     }
+
+#ifdef AK_OS_LINUX
+    // NB: Most of the code that this process has mapped by now only serves its start, and this process draws nothing.
+    static auto& release_start_code = Core::Timer::create_single_shot(AK::Duration::from_seconds(3), [] {
+        Core::Platform::release_program_pages();
+    }).leak_ref();
+    release_start_code.start();
+#endif
 }
 
 // A request of script of an extension's page or worker to a host that the extension has a host permission for uses the

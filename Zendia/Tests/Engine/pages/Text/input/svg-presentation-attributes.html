@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<svg width="200" height="120" viewBox="0 0 200 120">
+    <defs>
+        <linearGradient id="grad">
+            <stop id="stop1" offset="0%" stop-color="#112233" stop-opacity="0.25" />
+            <stop id="stop2" offset="100%" stop-color="#445566" stop-opacity="50%" />
+        </linearGradient>
+        <filter id="flt">
+            <feFlood id="flood1" flood-color="#778899" flood-opacity="0.4" />
+        </filter>
+    </defs>
+    <g id="grp" opacity="0.85" transform="translate(10, 20)">
+        <rect id="rect1" x="12.5" y="-4" width="60" height="30" rx="5" ry="2.5" fill="url(#grad)" fill-opacity="0.6" stroke="#000" stroke-width="2" stroke-opacity="0.5" stroke-dashoffset="4" stroke-miterlimit="6" />
+        <rect id="rectInvalid" x="1." width="-5" height="auto" rx="auto" stroke-width="-2" stroke-miterlimit="-1" />
+        <circle id="circ1" cx="50" cy="40" r="15" />
+        <path id="path1" d="M 0 0 L 20 20" stroke-width="1.5" />
+    </g>
+</svg>
+<script src="include.js"></script>
+<script>
+    asyncTest(async () => {
+        const cs = id => getComputedStyle(document.getElementById(id));
+        // Force style & SVG reset/inherited group resolution across all SVG presentation attributes, including all
+        // opacity properties (which must produce StyleValueData::OpacityValue rather than bare NumberStyleValue).
+        const stop1 = cs("stop1");
+        const stop2 = cs("stop2");
+        const flood1 = cs("flood1");
+        const grp = cs("grp");
+        const rect1 = cs("rect1");
+        const rectInvalid = cs("rectInvalid");
+        const circ1 = cs("circ1");
+        const path1 = cs("path1");
+
+        println(`stop1.stopOpacity: ${stop1.stopOpacity}`);
+        println(`stop2.stopOpacity: ${stop2.stopOpacity}`);
+        println(`flood1.floodOpacity: ${flood1.floodOpacity}`);
+        println(`grp.opacity: ${grp.opacity}`);
+        println(`rect1.fillOpacity: ${rect1.fillOpacity}`);
+        println(`rect1.strokeOpacity: ${rect1.strokeOpacity}`);
+        println(`rect1.x/y/w/h: ${rect1.x} ${rect1.y} ${rect1.width} ${rect1.height}`);
+        println(`rect1.rx/ry: ${rect1.rx} ${rect1.ry}`);
+        println(`rect1.stroke: ${rect1.strokeWidth} ${rect1.strokeDashoffset} ${rect1.strokeMiterlimit}`);
+        println(`rectInvalid: ${rectInvalid.x} ${rectInvalid.rx} ${rectInvalid.strokeWidth} ${rectInvalid.strokeMiterlimit}`);
+        println(`circ1.cx/cy/r: ${circ1.cx} ${circ1.cy} ${circ1.r}`);
+        println(`path1.strokeWidth: ${path1.strokeWidth}`);
+
+        // Exercise dynamic update_presentation_attribute_style() mutations as well.
+        document.getElementById("stop1").setAttribute("stop-opacity", "0.9");
+        document.getElementById("flood1").setAttribute("flood-opacity", "0.1");
+        document.getElementById("rect1").setAttribute("stroke-width", "3.5");
+        document.getElementById("rect1").setAttribute("x", "25");
+        println(`updated stop1.stopOpacity: ${cs("stop1").stopOpacity}`);
+        println(`updated flood1.floodOpacity: ${cs("flood1").floodOpacity}`);
+        println(`updated rect1.strokeWidth: ${cs("rect1").strokeWidth}`);
+        println(`updated rect1.x: ${cs("rect1").x}`);
+    });
+</script>

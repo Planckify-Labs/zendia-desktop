@@ -13,7 +13,7 @@ use crate::ui::chrome::menus::try_use_menu_state;
 use crate::ui::chrome::sidebar::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::extensions::try_use_extension_popup_state;
-use crate::ui::kit::surface_glass;
+use crate::ui::kit::{surface_glass, use_surface_theme};
 use crate::ui::page::find_bar::FindBarState;
 use crate::ui::page::gestures::{gesture_phase_from_touch, try_use_page_gestures};
 use crate::ui::page::keymap_context::use_keymap;
@@ -85,7 +85,7 @@ struct PageHoveredLinkPill {
 impl Component for PageHoveredLinkPill {
     fn render(&self) -> impl IntoElement {
         let page_ctx = use_page_surfaces();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let hovered_link = self
             .view_id
             .and_then(|id| page_ctx.surfaces().read().get(&id).and_then(|s| s.hovered_link.clone()));

@@ -999,8 +999,14 @@ impl ServerState {
                     .get("initiator")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty());
+                let incognito = frame.json.get("incognito").and_then(Value::as_bool).unwrap_or(false);
                 let reply = match self.dispatcher.serve(url, initiator) {
-                    Some(served) if !self.disabled_ids.contains(&served.extension_id) => {
+                    Some(served)
+                        if !self.disabled_ids.contains(&served.extension_id)
+                            && (!incognito
+                                || served.extension_id == webext::store::STORE_BRIDGE_KEY
+                                || self.dispatcher.private_allowed(&served.extension_id)) =>
+                    {
                         Frame::response_ok_with_binary(
                             frame.id,
                             json!({

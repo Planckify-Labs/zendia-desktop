@@ -67,7 +67,7 @@ pub(crate) type HighlightStyleRecords = [u64; 4];
 pub(crate) struct SelectionRange {
     pub start_offset: usize,
     pub end_offset: usize,
-    pub text_states: std::collections::HashMap<NodeSlotId, u8>,
+    pub text_states: crate::fast_hash::FastMap<NodeSlotId, u8>,
     pub boxes_with_selection_state: Vec<NodeSlotId>,
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn apply(
     end_offset: usize,
 ) -> SelectionRange {
     clear(layout_arena);
-    let mut text_states = std::collections::HashMap::new();
+    let mut text_states = crate::fast_hash::FastMap::default();
     let mut boxes_with_selection_state = Vec::new();
     for entry in entries {
         if entry.is_text_node_entry {
@@ -155,7 +155,7 @@ pub(crate) struct SearchTextHighlights {
     pub matches: Vec<SearchTextMatch>,
     /// For each node, the matches touching it with their selection states there, in the order they start in the
     /// node. Find-in-page matches do not overlap, so they also end in that order.
-    pub by_node: std::collections::HashMap<NodeSlotId, Vec<(u32, u8)>>,
+    pub by_node: crate::fast_hash::FastMap<NodeSlotId, Vec<(u32, u8)>>,
     pub current_match_is_painted_over_dim: bool,
 }
 
@@ -236,7 +236,7 @@ pub(crate) fn apply_search_text(
 #[derive(Debug, Default)]
 pub(crate) struct SpellingErrorHighlights {
     /// For each text fragment row, the misspelled runs of its DOM text, as start and end offsets in order.
-    pub by_node: std::collections::HashMap<NodeSlotId, Vec<(usize, usize)>>,
+    pub by_node: crate::fast_hash::FastMap<NodeSlotId, Vec<(usize, usize)>>,
 }
 
 pub(crate) fn clear_spelling_errors(layout_arena: &mut PaintableRowsMut<'_>) {
@@ -274,9 +274,9 @@ pub(crate) struct CustomHighlights {
     /// The custom highlight name of each layer, from bottom to top.
     pub layers: Vec<StyleAtomID>,
     /// For each text fragment row, the runs of its DOM text each layer covers, as layer and start and end offsets.
-    pub text_runs: std::collections::HashMap<NodeSlotId, Vec<(u32, usize, usize)>>,
+    pub text_runs: crate::fast_hash::FastMap<NodeSlotId, Vec<(u32, usize, usize)>>,
     /// For each replaced row, the layers whose ranges contain its element, from bottom to top.
-    pub replaced: std::collections::HashMap<NodeSlotId, Vec<u32>>,
+    pub replaced: crate::fast_hash::FastMap<NodeSlotId, Vec<u32>>,
 }
 
 impl CustomHighlights {

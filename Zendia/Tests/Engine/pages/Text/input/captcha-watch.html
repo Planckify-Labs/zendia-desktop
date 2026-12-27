@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<style>
+    #widget,
+    #own {
+        width: 300px;
+        height: 90px;
+    }
+    iframe {
+        width: 304px;
+        height: 78px;
+    }
+</style>
+<div id="list"></div>
+<div id="widget"></div>
+<form id="own" style="display: none">
+    <p>Type the characters you see in the picture</p>
+    <img width="120" height="40" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" />
+    <input name="answer" />
+</form>
+<script src="include.js"></script>
+<script>
+    // The Automation World looks for captchas on every page, so what it does while a page works has to cost next to
+    // nothing, and it must still notice a captcha however it comes.
+    let callbacks = 0;
+    const NativeObserver = MutationObserver;
+    MutationObserver = class extends NativeObserver {
+        constructor(callback) {
+            super((...args) => {
+                callbacks++;
+                callback(...args);
+            });
+        }
+    };
+    let reports = [];
+    __zendiaPost = json => {
+        const event = JSON.parse(json);
+        if (event.kind === "captcha_watch_report") reports.push(event.detections.map(found => found.signal).join(" "));
+    };
+    const last = () => reports.at(-1) ?? "";
+    // Put together, so that this script is not one that names a captcha itself.
+    const captcha = "https://www.google.com" + "/recaptcha/api2/anchor?k=1";
+</script>
+<script src="../../../../../Libraries/Automation/src/automation_world.js"></script>
+<script>
+    asyncTest(async () => {
+        // Past the looks that every page gets after it loads.
+        await timeout(4300);
+        println(`A page without a captcha: ${reports.length} reports`);
+
+        callbacks = 0;
+        const begin = performance.now();
+        while (performance.now() - begin < 700) {
+            for (let i = 0; i < 50; i++) list.append(document.createElement("p"));
+            list.replaceChildren();
+            list.className = String(callbacks);
+            await timeout(0);
+        }
+        println(`While the page works: ${callbacks <= 1 ? "a look now and then" : `${callbacks} looks`}`);
+        await timeout(600);
+
+        // The first change starts a look, and the frame comes between the two.
+        list.append("text");
+        await timeout(150);
+        const frame = document.createElement("iframe");
+        frame.src = captcha;
+        list.append(frame);
+        println(`A frame that comes right after another change: ${await waitFor(() => last() === "frame", 3000)}`);
+        frame.remove();
+        list.append("text");
+        println(`Gone again: ${await waitFor(() => last() === "", 3000)}`);
+
+        widget.className = "g-recaptcha";
+        println(`An element that becomes a widget: ${await waitFor(() => last() === "widget", 3000)}`);
+        widget.className = "";
+        println(`Gone again: ${await waitFor(() => last() === "", 6000)}`);
+
+        own.style.display = "";
+        println(`The site's own captcha that opens: ${await waitFor(() => last() === "own", 6000)}`);
+        const form = own.innerHTML;
+        own.remove();
+        list.innerHTML = "<div><p></p><p></p><p></p></div>";
+        println(`Gone again: ${await waitFor(() => last() === "", 6000)}`);
+
+        // The first change starts a look, and the captcha takes the place of as many elements after it.
+        await timeout(3000);
+        list.className = "changed";
+        await timeout(500);
+        list.innerHTML = `<form style="width: 300px; height: 90px">${form}</form>`;
+        println(`One in the place of as many elements: ${await waitFor(() => last() === "own", 9000)}`);
+    });
+</script>

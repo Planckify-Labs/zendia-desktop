@@ -13,7 +13,7 @@ use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::chrome::sidebar::tab_row::DropIndicatorBar;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, SpaceIcon};
+use crate::ui::kit::{Icon, IconSize, SpaceIcon, use_surface_theme};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
@@ -1840,7 +1840,7 @@ struct SpaceIconPickerPopover {
 impl Component for SpaceIconPickerPopover {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let palette = ChromePalette::for_theme(&theme);
         let spaces_state = self.spaces_state;
         let space_id = self.space_id;

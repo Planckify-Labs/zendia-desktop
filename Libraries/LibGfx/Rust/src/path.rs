@@ -336,6 +336,38 @@ impl Path {
         ))
     }
 
+    /// Returns true if the path contains any degenerate segment or an empty subpath that
+    /// [`Self::without_zero_length_segments`] would prune.
+    pub fn has_zero_length_segments_or_empty_subpaths(&self) -> bool {
+        let mut saw_move = false;
+        let mut subpath_has_lines = false;
+        for element in self.geometry.elements() {
+            match element {
+                PathElement::MoveTo(_) => {
+                    if saw_move && !subpath_has_lines {
+                        return true;
+                    }
+                    saw_move = true;
+                    subpath_has_lines = false;
+                }
+                PathElement::Close(_) => {
+                    if saw_move && !subpath_has_lines {
+                        return true;
+                    }
+                    saw_move = false;
+                    subpath_has_lines = false;
+                }
+                PathElement::Segment(segment) => {
+                    if segment.is_degenerate() {
+                        return true;
+                    }
+                    subpath_has_lines = true;
+                }
+            }
+        }
+        saw_move && !subpath_has_lines
+    }
+
     // https://html.spec.whatwg.org/multipage/canvas.html#trace-a-path
     // 2. Prune all zero-length line segments from path.
     // 3. Remove from path any subpaths containing no lines (i.e. subpaths with just one point).

@@ -133,6 +133,8 @@ pub struct ViewMediaState {
     pub is_capturing_audio: bool,
     pub uses_microphone_indicator: bool,
     pub microphone_blocked: bool,
+    /// The user said no when the page last asked for the microphone, or closed the question.
+    pub microphone_refused: bool,
     pub permission_origin: Option<URL_Origin>,
     pub crashed: bool,
 }
@@ -1125,6 +1127,7 @@ impl HubTabAdapter {
             is_private,
             is_dictation,
         );
+        let is_microphone = request.name == Web_Permissions_PermissionName::Microphone;
         let snapshot = {
             let mut list = self
                 .pending_permission_prompts
@@ -1139,6 +1142,15 @@ impl HubTabAdapter {
             });
             list.clone()
         };
+        if is_microphone
+            && let Some(media) = self
+                .view_media
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_mut(&view_id)
+        {
+            media.microphone_refused = false;
+        }
         self.core.feed_permission_prompt(core_prompt);
         self.notify_permission_prompts_with(snapshot);
     }
@@ -1235,18 +1247,30 @@ impl HubTabAdapter {
 
     /// Sends the user's permission prompt answer to Hub (`ViewAnswerPermissionRequest`) and removes the prompt.
     pub fn answer_permission_prompt(&self, view_id: u64, answer_id: u64, outcome: Web_Permissions_PromptOutcome) {
-        let snapshot = {
+        let (snapshot, was_microphone) = {
             let mut list = self
                 .pending_permission_prompts
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let before = list.len();
-            list.retain(|p| !(p.view_id == view_id && p.answer_id == answer_id));
-            if list.len() == before {
+            let Some(index) = list
+                .iter()
+                .position(|p| p.view_id == view_id && p.answer_id == answer_id)
+            else {
                 return;
-            }
-            list.clone()
+            };
+            let removed = list.remove(index);
+            (
+                list.clone(),
+                removed.request.name == Web_Permissions_PermissionName::Microphone,
+            )
         };
+        if was_microphone {
+            let mut media = self.view_media.lock().unwrap_or_else(|error| error.into_inner());
+            media.entry(view_id).or_default().microphone_refused = !matches!(
+                outcome,
+                Web_Permissions_PromptOutcome::AllowAlways | Web_Permissions_PromptOutcome::AllowOnce
+            );
+        }
         // Keep hidden dictation views visible and focused when microphone access is granted so `getUserMedia()`
         // passes Ladybird's `is_in_view() && document.has_focus()` check immediately after the prompt settles.
         if self.is_dictation_view(view_id)
@@ -1487,6 +1511,43 @@ impl HubTabAdapter {
         self.record_capabilities(view_id, &created.state);
         load_in_hub(view_id, URL_URL::from_serialization(url.to_string()));
         Some(view_id)
+    }
+
+    /// Creates a hidden view with nothing in it, which hears the user for the site at `url` while its page loads. That
+    /// takes the user's permission for the site.
+    pub fn create_listening_view(&self, url: &str) -> Option<u64> {
+        let hub = hub::connection();
+        let created = match hub.send_sync(server::CreateView {
+            request: Hub_NewViewRequest {
+                is_private: WebView_IsPrivate::No,
+                device_pixel_ratio: 1.0,
+                maximum_frames_per_second: page_frame_rate(),
+                display_id: page_display_id(),
+                high_dynamic_range_headroom: None,
+                system_theme: crate::page_style::system_theme(),
+                screen_rects: None,
+                owner_view_id: None,
+                page_host_id: None,
+                websites_prefer_dark: false,
+                is_tab: false,
+            },
+        }) {
+            Ok(created) => created,
+            Err(error) => {
+                eprintln!("zendia: Unable to create the page that listens: {error}");
+                return None;
+            }
+        };
+        self.auxiliary_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(created.view_id);
+        self.set_up_view(created.view_id, false);
+        hub.post_or_log(server::ZendiaListenForSite {
+            view_id: created.view_id,
+            url: url.to_string().into(),
+        });
+        Some(created.view_id)
     }
 
     /// Creates a hidden view that loads `html` at `width_css` × `height_css` CSS pixels and `dpr` device pixels each:

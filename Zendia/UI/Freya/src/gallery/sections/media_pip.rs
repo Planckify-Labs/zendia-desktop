@@ -403,7 +403,6 @@ impl Component for MediaPipSection {
                                                 tab_id: DOCS,
                                                 video_ref: 1,
                                                 video: (0.0, 0.0, 580.0, 184.0),
-                                                page_dark: Some(true),
                                                 hovered: toggle_compact_hovered,
                                                 force_expanded: false,
                                             }),
@@ -431,12 +430,34 @@ impl Component for MediaPipSection {
                                                 tab_id: DOCS,
                                                 video_ref: 1,
                                                 video: (0.0, 0.0, 580.0, 184.0),
-                                                page_dark: Some(true),
                                                 hovered: toggle_expanded_hovered,
                                                 force_expanded: true,
                                             }),
                                     ),
                             ),
+                    )
+                    .child(state_caption(
+                        "HOVERED OVER LIGHT VIDEO (GLASS, ICON AND LABEL FOLLOW THE VIDEO, NOT THE THEME)",
+                    ))
+                    .child(
+                        rect()
+                            .width(Size::px(580.0))
+                            .height(Size::px(120.0))
+                            .corner_radius(CornerRadius::new_all(10.0))
+                            .overflow(Overflow::Clip)
+                            .background(
+                                LinearGradient::new()
+                                    .angle(140.0)
+                                    .stop((Color::from_rgb(214, 226, 240), 0.0))
+                                    .stop((Color::from_rgb(246, 240, 228), 100.0)),
+                            )
+                            .child(PipVideoToggle {
+                                tab_id: DOCS,
+                                video_ref: 1,
+                                video: (0.0, 0.0, 580.0, 120.0),
+                                hovered: toggle_expanded_hovered,
+                                force_expanded: true,
+                            }),
                     )
                     .child(state_caption(
                         "BROWSER WINDOW WITH ADDRESS BAR PIP BUTTON + VIDEO HOVER TOGGLE",

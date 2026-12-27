@@ -77,6 +77,7 @@
 #include <LibWeb/HTML/RemoteNavigable.h>
 #include <LibWeb/HTML/Scripting/DevToolsConsole.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/ScriptCompilation.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/Storage.h>
@@ -85,6 +86,7 @@
 #include <LibWeb/Layout/Node.h>
 #include <LibWeb/Loader/ResourceLoader.h>
 #include <LibWeb/Loader/SourceHighlighter.h>
+#include <LibWeb/MediaCapture/MediaDevices.h>
 #include <LibWeb/Namespace.h>
 #include <LibWeb/Page/EventHandler.h>
 #include <LibWeb/Page/RenderingStats.h>
@@ -124,6 +126,10 @@
 #include <WebContent/WebContentCompositorHost.h>
 #include <WebContent/WebDriverBiDi.h>
 #include <WebContent/Worker/WorkerThread.h>
+
+#ifdef AK_OS_WINDOWS
+#    include <AK/Windows.h>
+#endif
 
 namespace WebContent {
 
@@ -187,11 +193,33 @@ void ConnectionFromClient::die()
 static void release_memory_of_this_thread()
 {
     Web::Fetch::Fetching::clear_http_memory_cache();
+    Web::HTML::ScriptCompilation::clear_cache();
     // Release per-thread Rust scratch pools before GC/allocator collection returns freed pages to the OS.
     ak_release_idle_thread_memory();
     // NB: This comes last, so that what the steps before it let go of goes back to the system as well.
     GC::Heap::the().collect_garbage_and_return_memory_to_system();
 }
+
+#ifdef AK_OS_WINDOWS
+// Takes the memory of a process that shows nothing out of the working set, until something uses it again.
+// Never trims while a hidden tab is actively playing audio so background audio playback does not glitch.
+static void empty_working_set_if_hidden(PageHost& page_host)
+{
+    bool keep_resident = false;
+    page_host.for_each_page([&](auto& page) {
+        if (page.page().system_visibility_state() == Web::HTML::VisibilityState::Visible) {
+            keep_resident = true;
+            return;
+        }
+        if (auto* document = page.page().top_level_browsing_context().active_document();
+            document && page.page().has_media_element_playing_audio(*document)) {
+            keep_resident = true;
+        }
+    });
+    if (!keep_resident)
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+#endif
 
 // The browser asks for this when the process is near its memory limit, or when its tabs were hidden for a while. The
 // process gives up everything it can work without. What it gives up may cost time to make again.
@@ -214,6 +242,11 @@ void ConnectionFromClient::release_memory()
         is_pending = false;
         release_memory_of_this_thread();
     });
+#ifdef AK_OS_WINDOWS
+    Core::deferred_invoke([self = NonnullRefPtr { *this }] {
+        empty_working_set_if_hidden(*self->m_page_host);
+    });
+#endif
 }
 
 void ConnectionFromClient::set_font_service(IPC::TransportHandle handle, IPC::File catalog, u64 catalog_size, u64 generation)
@@ -1624,7 +1657,7 @@ void ConnectionFromClient::debug_request(Web::PageId page_id, ByteString request
 
 void ConnectionFromClient::get_source(Web::PageId page_id)
 {
-    if (auto page = this->page(page_id); page.has_value()) {
+    if (auto page = this->page(page_id); page.has_value() && page->page().has_local_traversable()) {
         if (auto doc = page->page().local_traversable()->active_document()) {
             auto html = Web::highlight_source(doc->url(), doc->base_url(), doc->source().to_utf8(), Syntax::Language::HTML);
             async_did_get_highlighted_source(page_id, move(html));
@@ -2943,6 +2976,17 @@ void ConnectionFromClient::zendia_capture_page(Web::PageId page_id, Compositing:
         as_document ? Web::maximum_vector_screenshot_dimension : Web::maximum_screenshot_dimension);
 }
 
+void ConnectionFromClient::zendia_keep_microphone(Web::PageId page_id)
+{
+    auto page = this->page(page_id);
+    if (!page.has_value() || !page->page().has_local_traversable())
+        return;
+    // NB: No site is there, nor can one reach it.
+    auto document = page->page().local_traversable()->active_document();
+    if (document && document->window() && document->url() == URL::about_blank())
+        document->window()->media_devices()->keep_microphone_for_browser();
+}
+
 void ConnectionFromClient::screenshot_finished(Web::PageId page_id, Compositing::ScreenshotRequestId request_id)
 {
     if (auto page = this->page(page_id); page.has_value())
@@ -4043,7 +4087,7 @@ void ConnectionFromClient::update_visibility_state(Web::PageId page_id, Web::HTM
 
 void ConnectionFromClient::reset_zoom(Web::PageId page_id)
 {
-    if (auto page = this->page(page_id); page.has_value())
+    if (auto page = this->page(page_id); page.has_value() && page->page().has_local_traversable())
         page->page().local_traversable()->reset_zoom();
 }
 
@@ -4546,9 +4590,13 @@ void ConnectionFromClient::force_close(Web::PageId page_id)
 
 void ConnectionFromClient::exit_fullscreen(Web::PageId page_id)
 {
-    if (auto page = this->page(page_id); page.has_value()) {
-        Web::HTML::TemporaryExecutionContext context(page->page().local_traversable()->active_document()->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
-        page->page().local_traversable()->active_document()->fully_exit_fullscreen();
+    // NB: The page may have moved to another process, or lost its document, while this message was on its way here.
+    if (auto page = this->page(page_id); page.has_value() && page->page().has_local_traversable()) {
+        auto document = page->page().local_traversable()->active_document();
+        if (!document)
+            return;
+        Web::HTML::TemporaryExecutionContext context(document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes);
+        document->fully_exit_fullscreen();
     }
 }
 

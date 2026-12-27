@@ -99,6 +99,34 @@ TEST_CASE(known_hsts_host_lookups_answer_that_the_host_is_known_after_request_se
     EXPECT_EQ(events, (Vector<StringView> { "died"sv, "known"sv }));
 }
 
+TEST_CASE(exporting_a_request_after_request_server_dies_fails)
+{
+    Core::EventLoop event_loop;
+
+    auto connected = connect_client(1);
+    bool has_died = false;
+    connected.client->on_request_server_died = [&] { has_died = true; };
+    auto request = start_request(*connected.client);
+
+    (void)MUST(connected.request_server.create_transport());
+
+    event_loop.spin_until([&] { return has_died; });
+    EXPECT(connected.client->export_request(*request).is_error());
+}
+
+TEST_CASE(exporting_a_request_while_request_server_dies_fails)
+{
+    Core::EventLoop event_loop;
+
+    auto connected = connect_client(1);
+    auto request = start_request(*connected.client);
+
+    // NB: The client only hears that its peer is gone while it waits for the response.
+    (void)MUST(connected.request_server.create_transport());
+
+    EXPECT(connected.client->export_request(*request).is_error());
+}
+
 TEST_CASE(known_hsts_host_lookups_made_after_request_server_dies_answer_that_the_host_is_known)
 {
     Core::EventLoop event_loop;

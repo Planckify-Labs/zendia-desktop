@@ -2196,6 +2196,10 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
 
     let mut prev_app_focused = use_state(|| false);
     let app_focused_now = *Platform::get().current_window().is_app_focused.read();
+    #[cfg(target_os = "windows")]
+    if *prev_app_focused.peek() != app_focused_now {
+        crate::idle_memory::app_focus_changed(window_id.0, app_focused_now);
+    }
     if !*prev_app_focused.peek() && app_focused_now {
         core.invoke_or_log(Command::WindowFocus { window_id });
         if stub_core.note_window_used() {
@@ -2204,7 +2208,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         }
     } else if *prev_app_focused.peek() && !app_focused_now {
         let hold_spec = core.model().peek().settings.dictation_hold_key.clone();
-        dictation_ui.release_hold(&hold_spec);
+        dictation_ui.on_window_blur(&hold_spec);
         kb_lock_esc_held.set_if_modified(false);
         let next_gen = kb_lock_esc_gen.peek().wrapping_add(1);
         kb_lock_esc_gen.set(next_gen);

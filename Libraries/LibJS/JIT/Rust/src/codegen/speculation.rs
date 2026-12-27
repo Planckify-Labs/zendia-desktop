@@ -239,10 +239,29 @@ impl<M: PortableMacroAssembler> Codegen<'_, '_, M> {
             }
             InputValue::Constant(bits) => {
                 let divisor = (bits as u32).cast_signed();
-                if divisor > 0 && divisor.cast_unsigned().is_power_of_two() {
-                    self.masm.branch32_imm(Condition::LessThan, lhs, 0, divide);
-                    self.masm.and32_imm(output, lhs, (divisor - 1).cast_unsigned());
-                    self.masm.jump(done);
+                if divisor > 0 {
+                    if divisor.cast_unsigned().is_power_of_two() {
+                        self.masm.branch32_imm(Condition::LessThan, lhs, 0, divide);
+                        self.masm.and32_imm(output, lhs, (divisor - 1).cast_unsigned());
+                        self.masm.jump(done);
+                    } else {
+                        // Exact unsigned magic-multiply division for nonnegative `i32` dividends `n in [0, 2^31-1]`
+                        // and any non-power-of-two `divisor d in [3, 2^31-1]`:
+                        //   s = floor(log2(d)), shift = 32 + s (in 33..=62), m = ceil(2^shift / d) < 2^32.
+                        // Since n * m < 2^31 * 2^32 = 2^63 and n * (m*d - 2^shift) < 2^31 * d < 2^shift,
+                        // `q = (n * m) >> shift` equals `floor(n / d)` identically for every `n >= 0`.
+                        let d = divisor.cast_unsigned();
+                        let shift = 32 + d.ilog2();
+                        let magic = (((1u128 << shift) + u128::from(d) - 1) / u128::from(d)) as u64;
+                        self.masm.branch32_imm(Condition::LessThan, lhs, 0, divide);
+                        self.masm.move_imm64(quotient, magic);
+                        self.masm.sign_extend32_to_64(scratch, lhs);
+                        self.masm.mul64(quotient, scratch, quotient);
+                        self.masm.shr64_imm(quotient, quotient, shift as u8);
+                        self.masm.mul32_imm(quotient, quotient, d);
+                        self.masm.sub32(output, lhs, quotient);
+                        self.masm.jump(done);
+                    }
                 }
             }
         }

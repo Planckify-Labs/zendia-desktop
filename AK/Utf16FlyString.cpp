@@ -15,7 +15,7 @@
 namespace AK {
 
 struct Utf16FlyStringTableHashTraits : public Traits<Detail::Utf16StringData const*> {
-    static u32 hash(Detail::Utf16StringData const* string) { return string->hash(); }
+    static u32 hash(Detail::Utf16StringData const* string) { return string->cached_hash_unchecked(); }
     static bool equals(Detail::Utf16StringData const* a, Detail::Utf16StringData const* b) { return *a == *b; }
     static constexpr bool may_have_slow_equality_check() { return true; }
 };
@@ -87,68 +87,105 @@ static Optional<u32> find_static_string_offset(ViewType const& string, u32 hash)
     }
 }
 
-template<typename ViewType>
-Optional<Utf16FlyString> Utf16FlyString::create_fly_string_from_cache(ViewType const& string)
+template<bool KnownAscii, typename ViewType, typename Factory>
+Utf16FlyString Utf16FlyString::from_view_with_factory(ViewType const& string, Factory&& make_string)
 {
     if (string.is_empty())
-        return {};
+        return Utf16FlyString {};
 
     size_t length_in_code_units = 0;
     if constexpr (IsSame<ViewType, StringView>) {
-        if (string.length() <= Detail::MAX_SHORT_STRING_BYTE_COUNT && string.is_ascii())
-            return Utf16String::from_utf8_without_validation(string);
+        auto const len = string.length();
+        if (len <= Detail::MAX_SHORT_STRING_BYTE_COUNT) {
+            auto const* chars = string.characters_without_null_termination();
+            if constexpr (KnownAscii) {
+                return Utf16FlyString::from_ascii_short_string_without_validation(chars, len);
+            } else {
+                u8 or_bits = 0;
+                for (size_t i = 0; i < len; ++i)
+                    or_bits |= static_cast<u8>(chars[i]);
+                if ((or_bits & 0x80) == 0)
+                    return Utf16FlyString::from_ascii_short_string_without_validation(chars, len);
+            }
+        }
         // NB: This is the string's length in code units only if it is ASCII, as all but a few static strings are. The
         //     length is a filter here, and a string that is not ASCII is longer in bytes than in code units.
-        length_in_code_units = string.length();
+        length_in_code_units = len;
     } else {
         if (string.length_in_code_units() <= Detail::MAX_SHORT_STRING_BYTE_COUNT && string.is_ascii())
-            return Utf16String::from_utf16(string);
+            return Utf16FlyString { Utf16String::from_utf16(string) };
         length_in_code_units = string.length_in_code_units();
     }
 
     auto const hash = string.hash();
 
-    if (length_in_code_units >= Detail::UTF16_STATIC_STRING_MIN_LENGTH_IN_CODE_UNITS) {
+    if (length_in_code_units >= Detail::UTF16_STATIC_STRING_MIN_LENGTH_IN_CODE_UNITS
+        && length_in_code_units <= Detail::UTF16_STATIC_STRING_MAX_LENGTH_IN_CODE_UNITS) {
         if (auto offset = find_static_string_offset(string, hash); offset.has_value())
             return Utf16FlyString::from_static_string_offset(*offset);
     }
 
     auto& shard = utf16_fly_string_shard(hash);
-    MutexLocker locker { shard.mutex };
+    {
+        MutexLocker locker { shard.mutex };
+        auto it = shard.strings.find(hash, [&](auto const& entry) { return *entry == string; });
+        if (it != shard.strings.end() && (*it)->try_ref())
+            return Utf16FlyString { Detail::Utf16StringBase(adopt_ref(**it)) };
+    }
 
-    auto it = shard.strings.find(hash, [&](auto const& entry) { return *entry == string; });
-    if (it != shard.strings.end() && (*it)->try_ref())
-        return Utf16FlyString { Detail::Utf16StringBase(adopt_ref(**it)) };
+    // Allocate outside the shard mutex to avoid holding the lock during heap allocation.
+    Utf16String created = make_string();
+    if (!created.has_long_storage())
+        return Utf16FlyString { created };
 
-    return {};
+    auto const* data = created.data({});
+    if (data->length_in_code_units() == 0)
+        return Utf16FlyString {};
+    if (data->is_fly_string())
+        return Utf16FlyString { created };
+
+    // For Utf16View and ASCII StringView, `hash` is identical to `data->hash()` and the static-string check above was
+    // already exact, so reuse `hash` and skip re-hashing and re-probing the static string table.
+    if constexpr (IsSame<ViewType, Utf16View> || KnownAscii) {
+        data->set_cached_hash({}, hash);
+        MutexLocker locker { shard.mutex };
+        if (auto it = shard.strings.find(hash, [&](auto const& entry) { return *entry == *data; }); it != shard.strings.end() && (*it)->try_ref())
+            return Utf16FlyString { Detail::Utf16StringBase(adopt_ref(**it)) };
+        shard.strings.set(data);
+        data->mark_as_fly_string({});
+        return Utf16FlyString { created };
+    } else if (data->has_ascii_storage()) {
+        data->set_cached_hash({}, hash);
+        MutexLocker locker { shard.mutex };
+        if (auto it = shard.strings.find(hash, [&](auto const& entry) { return *entry == *data; }); it != shard.strings.end() && (*it)->try_ref())
+            return Utf16FlyString { Detail::Utf16StringBase(adopt_ref(**it)) };
+        shard.strings.set(data);
+        data->mark_as_fly_string({});
+        return Utf16FlyString { created };
+    }
+
+    // Non-ASCII UTF-8 StringView: its UTF-8 byte hash differs from its UTF-16/Latin-1 code unit hash.
+    return Utf16FlyString { created };
 }
 
 Utf16FlyString Utf16FlyString::from_utf8(StringView string)
 {
-    if (auto result = create_fly_string_from_cache(string); result.has_value())
-        return result.release_value();
-    return Utf16String::from_utf8(string);
+    return from_view_with_factory<false>(string, [&] { return Utf16String::from_utf8(string); });
 }
 
 Utf16FlyString Utf16FlyString::from_ascii_without_validation(StringView string)
 {
-    if (auto result = create_fly_string_from_cache(string); result.has_value())
-        return result.release_value();
-    return Utf16String::from_ascii_without_validation(string.bytes());
+    return from_view_with_factory<true>(string, [&] { return Utf16String::from_ascii_without_validation(string.bytes()); });
 }
 
 Utf16FlyString Utf16FlyString::from_utf8_without_validation(StringView string)
 {
-    if (auto result = create_fly_string_from_cache(string); result.has_value())
-        return result.release_value();
-    return Utf16String::from_utf8_without_validation(string);
+    return from_view_with_factory<false>(string, [&] { return Utf16String::from_utf8_without_validation(string); });
 }
 
 Utf16FlyString Utf16FlyString::from_utf16(Utf16View const& string)
 {
-    if (auto result = create_fly_string_from_cache(string); result.has_value())
-        return result.release_value();
-    return Utf16String::from_utf16(string);
+    return from_view_with_factory<false>(string, [&] { return Utf16String::from_utf16(string); });
 }
 
 Utf16FlyString::Utf16FlyString(Utf16String const& string)
@@ -173,10 +210,14 @@ Utf16FlyString::Utf16FlyString(Utf16String const& string)
     }
 
     auto const hash = data->hash();
+    auto const length_in_code_units = data->length_in_code_units();
 
-    if (auto offset = find_static_string_offset(data->utf16_view(), hash); offset.has_value()) {
-        m_data = Detail::Utf16StringBase::from_static_string_offset(*offset);
-        return;
+    if (length_in_code_units >= Detail::UTF16_STATIC_STRING_MIN_LENGTH_IN_CODE_UNITS
+        && length_in_code_units <= Detail::UTF16_STATIC_STRING_MAX_LENGTH_IN_CODE_UNITS) {
+        if (auto offset = find_static_string_offset(data->utf16_view(), hash); offset.has_value()) {
+            m_data = Detail::Utf16StringBase::from_static_string_offset(*offset);
+            return;
+        }
     }
 
     auto& shard = utf16_fly_string_shard(hash);

@@ -931,7 +931,6 @@ impl Component for PageArea {
                         tab_id: h.tab_id,
                         video_ref: h.video_ref,
                         video: (x + vx * w, y + vy * ph, vw * w, vh * ph),
-                        page_dark: h.page_dark,
                         hovered: pip_toggle_hovered,
                         force_expanded: false,
                     }

@@ -432,6 +432,7 @@ pub(super) fn matches_an_plus_b(step: i32, offset: i32, index: i64) -> bool {
     difference % step == 0 && difference / step >= 0
 }
 
+#[inline(always)]
 fn fold(unit: u16) -> u16 {
     if (u16::from(b'A')..=u16::from(b'Z')).contains(&unit) {
         return unit + u16::from(b'a' - b'A');
@@ -439,6 +440,7 @@ fn fold(unit: u16) -> u16 {
     unit
 }
 
+#[inline]
 pub(crate) fn attribute_value_matches<T: Copy + Into<u16>>(
     operator: crate::css::selector::AttributeMatchType,
     value: &[T],
@@ -476,17 +478,21 @@ pub(crate) fn attribute_value_matches<T: Copy + Into<u16>>(
     }
 }
 
+#[inline(always)]
 fn equals<T: Copy + Into<u16>>(value: &[T], literal: &[u16], insensitive: bool) -> bool {
-    if !insensitive {
-        return value.len() == literal.len() && value.iter().zip(literal).all(|(&left, &right)| left.into() == right);
+    if value.len() != literal.len() {
+        return false;
     }
-    value.len() == literal.len()
-        && value
-            .iter()
-            .zip(literal)
-            .all(|(&left, &right)| fold(left.into()) == fold(right))
+    if !insensitive {
+        return value.iter().zip(literal).all(|(&left, &right)| left.into() == right);
+    }
+    value
+        .iter()
+        .zip(literal)
+        .all(|(&left, &right)| fold(left.into()) == fold(right))
 }
 
+#[inline(always)]
 fn starts_with<T: Copy + Into<u16>>(value: &[T], literal: &[u16], insensitive: bool) -> bool {
     value.len() >= literal.len() && equals(&value[..literal.len()], literal, insensitive)
 }

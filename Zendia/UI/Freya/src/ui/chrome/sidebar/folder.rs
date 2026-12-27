@@ -26,7 +26,7 @@ use crate::ui::kit::icon_set::{
 };
 use crate::ui::kit::icons::use_increase_contrast;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KeyLabel, KitTooltip, TextField, scroll_item_into_view};
+use crate::ui::kit::{Icon, IconSize, KeyLabel, KitTooltip, TextField, scroll_item_into_view, use_surface_theme};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{
     apply_explorer_background, apply_explorer_border, is_explorer_active, is_explorer_cursor,
@@ -938,6 +938,7 @@ impl Component for FolderDragGhost {
             .child(
                 surface_glass(10.0)
                     .presence(if self.can_drop { 1.0 } else { 0.7 })
+                    .rests_at(0.7)
                     .child(
                         rect()
                             .height(Size::px(28.0))
@@ -1721,7 +1722,7 @@ struct FolderTabsPopup {
 impl Component for FolderTabsPopup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let palette = ChromePalette::for_theme(&theme);
         let search_a11y = use_hook(AccessibilityId::new_unique);
         let sidebar_state = try_use_sidebar_state();

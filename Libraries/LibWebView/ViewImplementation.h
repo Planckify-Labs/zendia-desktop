@@ -813,6 +813,8 @@ public:
     void zendia_set_display_source_target(ByteString const& target_id);
     void zendia_clear_display_source();
     void zendia_set_capture_muted(bool is_camera, bool muted);
+    // Zendia: while the view shows nothing, it hears the user for this site, and has the site's permissions.
+    void zendia_listen_for_site(URL::Origin);
     // Zendia: a drag started in the page (see Page::page_did_start_drag).
     Function<void(Vector<String> const&, Vector<String> const&)> on_start_drag;
     Function<void()> on_leave_tooltip_area;
@@ -1635,6 +1637,7 @@ protected:
 
     bool m_devtools_connected { false };
     bool m_zendia_network_watch { false };
+    Optional<URL::Origin> m_zendia_listens_for;
     bool m_devtools_takes_console_messages { false };
     bool m_devtools_takes_console_errors { false };
 

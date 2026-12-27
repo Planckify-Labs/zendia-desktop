@@ -20,6 +20,7 @@ import json
 import os
 import platform
 import re
+import select
 import shutil
 import signal
 import statistics
@@ -65,6 +66,8 @@ class Results:
 class Browser:
     """One run of Zendia on the hidden desktop, with its performance log."""
 
+    ad_blocker: str | None = None  # Where profiles get uBlock Origin from. Without one they have no ad blocker.
+
     def __init__(self, desktop: Desktop, prefix: Path, home: Path, urls: list[str]):
         self.desktop = desktop
         self.log_path = desktop.runtime / "perf.jsonl"
@@ -78,7 +81,8 @@ class Browser:
         if not settings.exists():
             settings.mkdir(parents=True)
             (settings / "onboarding.conf").write_text("seen=true\n")
-            (settings / "vim.conf").write_text("vim_enabled=false\nshield_enabled=false\n")
+            shield = "true" if self.ad_blocker else "false"
+            (settings / "vim.conf").write_text(f"vim_enabled=false\nshield_enabled={shield}\n")
         for name in ("session.json", "session.conf", "last-session.conf"):
             (settings / name).unlink(missing_ok=True)  # Every start has the same tabs: those in `urls`.
         dead = "http://127.0.0.1:9/none"
@@ -86,7 +90,7 @@ class Browser:
             "PATH": "/usr/bin", "LANG": "en_US.UTF-8", "HOME": str(home), "SHELL": "/bin/sh",
             "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data"),
             "XDG_CACHE_HOME": str(home / "cache"),
-            "ZENDIA_NO_OS_KEYRING": "1", "ZENDIA_UPDATE_KIND": "source", "ZENDIA_UBLOCK_INSTALL_URL": dead,
+            "ZENDIA_NO_OS_KEYRING": "1", "ZENDIA_UPDATE_KIND": "source", "ZENDIA_UBLOCK_INSTALL_URL": self.ad_blocker or dead,
             "ZENDIA_WIDEVINE_UPDATE_URL": dead, "ZENDIA_PERF_LOG": str(self.log_path),
         } | desktop.environment()  # fmt: skip
         self.output = open(home / "browser.log", "a")
@@ -173,12 +177,14 @@ class Browser:
     def close(self) -> dict[str, float] | None:
         """Closes the window as a person does. Returns how long that took, or None when it had to be killed."""
         sent = self.desktop.input.press("ctrl+shift+w")
-        try:
-            self.process.wait(10)
-        except subprocess.TimeoutExpired:
+        # NB: `Popen.wait` with a time limit looks only now and then, up to 50 ms late.
+        ended_file = os.pidfd_open(self.process.pid)
+        has_ended = select.select([ended_file], [], [], 10)[0]
+        ended = time.monotonic_ns()
+        os.close(ended_file)
+        if not has_ended:
             self.kill()
             return None
-        ended = time.monotonic_ns()
         marks = {r["name"]: r["t"] for r in self.read() if r["e"] == "mark"} | {"process_ended": ended}
         self.kill()
         steps = ("windows_closed", "services_stopped", "hub_stopped", "process_ended")
@@ -203,6 +209,24 @@ class Session:
             browser.kill()
             raise
         return browser
+
+
+def install_ad_blocker(session: Session) -> Path:
+    """A home whose profile has uBlock Origin, which Zendia itself installs at its first start."""
+    home = session.new_home()
+    browser = session.open([], home)
+    try:
+        deadline = time.monotonic() + 40
+        while "installed uBlock Origin" not in (home / "browser.log").read_text():
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"uBlock Origin was not installed; see {home / 'browser.log'}")
+            time.sleep(0.1)
+        time.sleep(6)  # It reads its filter lists now, and keeps the result for the next start.
+        browser.close()
+    except BaseException:
+        browser.kill()
+        raise
+    return home
 
 
 def drop_from_memory(folder: Path) -> None:
@@ -380,6 +404,8 @@ def suite_ui(session: Session, results: Results) -> None:
         wait_for_animation(browser, press("esc"))
         measure("new_tab_bar_open", "ctrl+t", "esc")
         measure("app_menu_open", "f10", "esc")
+        # A panel that grows out of its button, over the see-through sidebar.
+        measure("bookmark_panel_open", "ctrl+d", "esc")
         measure("library_open", "alt+shift+l", "alt+shift+l")
         measure("compact_toggle", "ctrl+s", None, 8)
         measure("tab_switch", "ctrl+tab", None, 8)
@@ -448,9 +474,11 @@ def suite_page(session: Session, results: Results) -> None:
         session.desktop.input.move(*middle)
         time.sleep(0.2)
         begin = time.monotonic_ns()
-        for _ in range(180):
-            session.desktop.input.scroll(15)
-            time.sleep(1 / 60)
+        # NB: As often as a real wheel or touchpad reports. At the display's own rate the two drift past each other, and a
+        #     frame without a new position in time for it counts as late.
+        for step in range(1, 376):
+            session.desktop.input.scroll(7.2)
+            time.sleep(max(0, begin / 1e9 + step / 125 - time.monotonic()))
         end = time.monotonic_ns()
         report = server.wait("scroll", 5)
         if report and report["y"] > 0:
@@ -598,7 +626,8 @@ def suite_engine(session: Session, results: Results) -> None:
     if not session.speedometer:
         sys.exit("the engine suite needs --speedometer DIR (github.com/WebKit/Speedometer, branch release/3.1)")
     url = session.server.url(f"/speedometer/index.html?startAutomatically=true&iterationCount={session.iterations}")
-    browser = session.open([url])
+    home = install_ad_blocker(session) if Browser.ad_blocker else None
+    browser = session.open([url], home)
     try:
         begin = time.monotonic()
         report = session.server.wait("speedometer", 900)
@@ -673,6 +702,11 @@ def command_run(args: argparse.Namespace) -> None:
     data = json.loads(args.out.read_text()) if args.out.exists() else {"runs": {}, "metrics": {}}
     scratch = Path(tempfile.mkdtemp(prefix="zendia-perf-", dir=os.environ.get("TMPDIR")))
     server = Server(args.speedometer)
+    if args.ad_blocker:
+        if args.suites != ["engine"]:
+            sys.exit("--ad-blocker is for the engine suite")
+        server.pages["/ublock.xpi"] = args.ad_blocker.read_bytes()
+        Browser.ad_blocker = server.url("/ublock.xpi")
     failed = []
     try:
         for name in args.suites or [suite for suite in SUITES if suite != "engine" or args.speedometer]:
@@ -787,6 +821,7 @@ def main() -> None:
     run.add_argument("--prefix", type=Path, required=True)
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--speedometer", type=Path)
+    run.add_argument("--ad-blocker", type=Path, metavar="XPI", help="run `engine` with this uBlock Origin installed")
     run.add_argument("--iterations", type=int, default=10)
     run.add_argument("--keep", action="store_true", help="keep the throwaway homes and the browser's output")
     run.add_argument("suites", nargs="*", metavar="suite", help=f"any of: {', '.join(SUITES)} (default: all)")

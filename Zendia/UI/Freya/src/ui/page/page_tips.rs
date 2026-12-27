@@ -11,9 +11,9 @@
 //! when it moves more than 7 px (`kTooltipMouseMoveTolerance`) or leaves the element. A validation bubble stays at
 //! its field until the user acts on the page again.
 
-use crate::ui::kit::{PopupPresence, surface_glass};
+use crate::ui::kit::{PopupPresence, surface_glass, use_surface_theme};
 use crate::ui::page::surface_store::{ValidationBubble, use_page_surfaces};
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::theme::ThemeRole;
 use freya::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -88,7 +88,7 @@ impl KeyExt for PageTips {
 
 impl Component for PageTips {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let page_ctx = use_page_surfaces();
         let (tooltip, validation) = {
             let surfaces = page_ctx.surfaces();

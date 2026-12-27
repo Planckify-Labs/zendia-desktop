@@ -108,7 +108,11 @@ RefPtr<Request> RequestClient::adopt_request(int source_client_id, u64 source_re
 
 ErrorOr<ExportedRequest> RequestClient::export_request(Request& request)
 {
-    auto exported = IPCProxy::export_request(request.id());
+    // NB: The RequestServer can be gone by now, which must not take this process with it.
+    auto response = send_sync_but_allow_failure<Messages::RequestServer::ExportRequest>(request.id());
+    if (!response)
+        return Error::from_string_literal("RequestServer is gone");
+    auto exported = response->take_exported_request();
     if (!exported.has_value())
         return Error::from_string_literal("RequestServer refused to export the request");
     m_requests.remove(request.id());

@@ -1219,29 +1219,31 @@ impl ElementDataField {
         if list.is_null() {
             return;
         }
-        // NB: A list that others hold too lives on with them.
-        if self.is_shared() {
-            // SAFETY: The list is live, only the main thread counts, and the field is not read as it is written.
-            unsafe {
-                let count = &(*list).reference_count;
-                count.set(count.get() - 1);
-                *self.0.get() = core::ptr::null_mut();
-            }
-            return;
-        }
-        let (capacity, has_prefix) = (self.capacity(), self.has_prefix());
-        // SAFETY: Guaranteed by the caller. The list holds a reference to the name and value of each of its attributes,
-        //         and is not read again once the field is null.
+        // SAFETY: The list is live, only the main thread counts, and the field is not read as it is written.
         unsafe {
-            let size = *(*list).size.get() as usize;
-            let attributes = list.add(1).cast::<Attribute>();
-            for index in 0..size {
-                let attribute = attributes.add(index);
-                let name = attribute.cast::<NonNull<QualifiedNameImpl>>().read();
-                drop(ak::Utf16String::from_raw_owned(attribute.cast::<usize>().add(1).read()));
-                qualified_name::release(main_thread, name);
+            let count = &(*list).reference_count;
+            let refs = count.get();
+            if refs > 1 {
+                count.set(refs - 1);
+                *self.0.get() = core::ptr::null_mut();
+                return;
             }
-            drop((*list).id.replace(None));
+            let capacity_word = *(*list).capacity.get();
+            let capacity = (capacity_word & !ELEMENT_DATA_HAS_ATTRIBUTE_MAP) as usize;
+            let has_prefix = capacity_word & ELEMENT_DATA_HAS_ATTRIBUTE_MAP != 0;
+            let size = *(*list).size.get() as usize;
+            if size != 0 {
+                let attributes = list.add(1).cast::<Attribute>();
+                for index in 0..size {
+                    let attribute = attributes.add(index);
+                    let name = attribute.cast::<NonNull<QualifiedNameImpl>>().read();
+                    drop(ak::Utf16String::from_raw_owned(attribute.cast::<usize>().add(1).read()));
+                    qualified_name::release(main_thread, name);
+                }
+            }
+            if (*list).id.get().is_some() {
+                drop((*list).id.replace(None));
+            }
             (*list).classes.clear(main_thread);
             // NB: The destroy paths all run on the main thread, which the block's state asks for, see
             //     ElementDataHeader.
@@ -1298,6 +1300,9 @@ impl SharedElementData {
 /// thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_dom_element_data_destroy(list: &ElementDataField) {
+    if list.header().is_null() {
+        return;
+    }
     // SAFETY: Guaranteed by the caller.
     let mut main_thread = unsafe { main_thread() };
     // SAFETY: Nothing borrows the attributes of an element that is being destroyed.

@@ -7,6 +7,8 @@
 //! Overlay and prompt components: [`Toast`], [`AnchoredPopover`] (through Freya's [`Portal`]), and
 //! [`ConfirmationCard`].
 
+use super::liquid::use_surface_theme;
+use crate::ui::chrome::menus::AnchorRect;
 use crate::ui::kit::IconSize;
 use crate::ui::kit::controls::IconButton;
 use crate::ui::kit::focus_trap::focus_ring_border;
@@ -66,7 +68,7 @@ impl Toast {
 
 impl Component for Toast {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let accent_role = match self.tone {
             UiTone::Neutral => ThemeRole::Accent,
             _ => ThemeRole::from_tone(self.tone),
@@ -284,7 +286,9 @@ impl Component for AnchoredPopover {
             presence = presence.on_escape(cb);
         }
         if let Some(cb) = on_dismiss_bg {
-            presence = presence.on_backdrop_mouse_down(move |_| cb.call(()));
+            presence = presence
+                .button((*anchor_area.read()).map(AnchorRect::from_area))
+                .on_backdrop_mouse_down(move |_| cb.call(()));
         }
 
         let panel = rect()

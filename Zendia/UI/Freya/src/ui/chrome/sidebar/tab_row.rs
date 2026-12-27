@@ -1532,7 +1532,7 @@ impl Component for DragGhostOverlay {
                 )
         });
 
-        let pill = surface_glass(TAB_ROW_RADIUS).presence(0.94).child(
+        let pill = surface_glass(TAB_ROW_RADIUS).presence(0.94).rests_at(0.94).child(
             rect()
                 .width(Size::px(ghost_width))
                 .height(Size::px(TAB_ROW_HEIGHT))

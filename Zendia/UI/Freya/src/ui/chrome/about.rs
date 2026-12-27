@@ -14,7 +14,7 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
     Icon, IconSize, KitTooltip, PopupPresence, Spinner, focus_ring_border, handle_modal_tab_key,
-    use_interactive_feedback,
+    use_interactive_feedback, use_surface_theme,
 };
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
@@ -161,7 +161,7 @@ impl Default for AboutDialogCard {
 
 impl Component for AboutDialogCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let core = use_core();
         let info: AboutInfo = about_info();
         let mut copied = use_state(|| false);

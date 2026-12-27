@@ -1304,19 +1304,19 @@ pub(super) struct SvgFormattingContext<'pass> {
     /// How far 'text-anchor' moved the chunk in user units, independent of its glyph scale.
     text_anchor_shift: f32,
     /// Each explicitly sized text content element's adjustment and the extent and advance of its adjusted subtree.
-    text_length_adjustments: RefCell<std::collections::HashMap<Node, SvgResolvedTextLength>>,
-    text_positions: RefCell<std::collections::HashMap<Node, Vec<SvgTextPosition>>>,
-    text_chunks: RefCell<std::collections::HashMap<(Node, usize), SvgTextChunkMeasurement>>,
-    first_text_runs: RefCell<std::collections::HashMap<Node, Option<Node>>>,
+    text_length_adjustments: RefCell<crate::fast_hash::FastMap<Node, SvgResolvedTextLength>>,
+    text_positions: RefCell<crate::fast_hash::FastMap<Node, Vec<SvgTextPosition>>>,
+    text_chunks: RefCell<crate::fast_hash::FastMap<(Node, usize), SvgTextChunkMeasurement>>,
+    first_text_runs: RefCell<crate::fast_hash::FastMap<Node, Option<Node>>>,
     /// The characters each text node of the text content elements laid out so far renders.
-    processed_svg_text: RefCell<std::collections::HashMap<Node, std::sync::Arc<[u16]>>>,
+    processed_svg_text: RefCell<crate::fast_hash::FastMap<Node, std::sync::Arc<[u16]>>>,
     /// Where text-transform changed the characters of a text node in `processed_svg_text`, how its characters map to
     /// those it had before the transform.
-    svg_text_transform_edits: RefCell<std::collections::HashMap<Node, Vec<super::rendered_text::RenderedTextEdit>>>,
+    svg_text_transform_edits: RefCell<crate::fast_hash::FastMap<Node, Vec<super::rendered_text::RenderedTextEdit>>>,
     /// The glyph outlines, laid along the path, and the character cells of each text content element inside the
     /// <textPath> laid out last, which that element paints in its own style.
     text_on_path_glyphs:
-        RefCell<std::collections::HashMap<Node, (libgfx_rust::path::Path, Vec<FfiSvgTextCharacterCell>)>>,
+        RefCell<crate::fast_hash::FastMap<Node, (libgfx_rust::path::Path, Vec<FfiSvgTextCharacterCell>)>>,
     /// The glyph cells of the text content element laid out last: those of its whole subtree, in document order.
     last_text_subtree_cells: Option<std::sync::Arc<Vec<FfiSvgTextCharacterCell>>>,
     /// The stretches of text in the subtree of the <text>, <tspan>, or <a> laid out last, in document order.
@@ -1359,13 +1359,13 @@ impl<'pass> SvgFormattingContext<'pass> {
             percentage_block_insets_of_run_root_children_have_definite_basis,
             current_text_position: FfiFloatPoint::default(),
             text_anchor_shift: 0.0,
-            text_length_adjustments: RefCell::new(std::collections::HashMap::new()),
-            text_positions: RefCell::new(std::collections::HashMap::new()),
-            text_chunks: RefCell::new(std::collections::HashMap::new()),
-            first_text_runs: RefCell::new(std::collections::HashMap::new()),
-            processed_svg_text: RefCell::new(std::collections::HashMap::new()),
-            svg_text_transform_edits: RefCell::new(std::collections::HashMap::new()),
-            text_on_path_glyphs: RefCell::new(std::collections::HashMap::new()),
+            text_length_adjustments: RefCell::new(crate::fast_hash::FastMap::default()),
+            text_positions: RefCell::new(crate::fast_hash::FastMap::default()),
+            text_chunks: RefCell::new(crate::fast_hash::FastMap::default()),
+            first_text_runs: RefCell::new(crate::fast_hash::FastMap::default()),
+            processed_svg_text: RefCell::new(crate::fast_hash::FastMap::default()),
+            svg_text_transform_edits: RefCell::new(crate::fast_hash::FastMap::default()),
+            text_on_path_glyphs: RefCell::new(crate::fast_hash::FastMap::default()),
             last_text_subtree_cells: None,
             last_text_subtree_spans: Vec::new(),
             root_payload: RefCell::new(fragment_tree::PendingPayload::default()),

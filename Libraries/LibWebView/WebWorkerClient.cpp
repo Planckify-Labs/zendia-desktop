@@ -11,6 +11,7 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalEnvironmentSettingsObject.h>
 #include <LibWebView/CookieJar.h>
+#include <LibWebView/EmbedderExtensionBridge.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionWebRequests.h>
 #include <LibWebView/FileSystemStore.h>
@@ -276,6 +277,17 @@ void WebWorkerClient::did_request_extension_resource(URL::URL url, ByteString me
         return;
 
     auto extension = Application::extension_registry().extension_for_url(url);
+    // AD-HOC (Zendia): The extensions of Zendia's own host aren't in the registry. A URL that redirected here can only
+    //                  narrow what the worker may load, as below.
+    if (auto* bridge = Application::extension_bridge(); !extension && bridge && HTTP::is_method(method)) {
+        auto initiator_origin = url_that_redirected.has_value() ? url_that_redirected->origin() : m_inside_settings->origin();
+        auto resource = bridge->serve_resource_to_worker(url, initiator_origin, is_private());
+        if (resource.has_value())
+            async_handle_extension_resource_return(request_id, move(resource->body), move(resource->response_headers));
+        else
+            async_handle_extension_resource_return(request_id, {}, {});
+        return;
+    }
     // NB: A worker of a private session loads only the files of extensions that run in private sessions.
     if (!extension || !HTTP::is_method(method) || !extension->may_run_in(is_private())) {
         async_handle_extension_resource_return(request_id, {}, {});

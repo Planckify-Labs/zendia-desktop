@@ -1,0 +1,7 @@
+The video loads: true
+Before it is in the page: 0
+In the page: 1
+Gone: 0
+In the place of another element: 1
+Gone: 0
+In a shadow tree: 1

@@ -850,6 +850,7 @@ pub extern "C" fn rust_style_prune_kept_data() {
 /// Lets go of all the parsed sheets and sheet segments only the process keeps, for a process short of memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn rust_style_release_kept_data() {
+    crate::css::parser::syntax_parser::clear_kept_custom_values();
     crate::render_state::process_style().release_kept_past_release();
 }
 

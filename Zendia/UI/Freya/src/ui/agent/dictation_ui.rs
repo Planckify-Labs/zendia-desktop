@@ -15,7 +15,7 @@ use crate::hub_adapter::{HubTabAdapter, PendingPermissionPrompt};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconButton, IconSize, mix_color, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconButton, IconSize, mix_color, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::page::PageSurface;
 use crate::ui::panels::{DictationState, DockHostState};
@@ -47,6 +47,8 @@ pub struct DictationUiContext {
     /// Active hold-to-dictate key session (`#hold` in `ZendiaAgentDock.sys.mjs`).
     pub hold: State<Option<DictationHold>>,
     pub hold_seq: State<u64>,
+    /// The hold key is still down after its modifier was let go of: what it repeats is not typed anywhere.
+    let_go_key: State<Option<Code>>,
     /// Key was released while the microphone prompt was up: cancel once allowed and tell the user to hold again.
     pub end_when_listening: State<bool>,
     /// Enter / Send was pressed while listening or finishing: auto-send once dictation writes down what was heard.
@@ -61,7 +63,6 @@ pub struct DictationUiContext {
     pub notice: State<Option<(String, bool)>>,
     /// Sequence bumped whenever dictation completes with `send_after_dictation && dictation_heard`, observed by `AgentPanel`.
     pub auto_send_seq: State<u64>,
-    pub warmed_up: State<bool>,
 }
 
 impl PartialEq for DictationUiContext {
@@ -101,10 +102,6 @@ impl DictationUiContext {
     }
 
     pub fn warm_up(&mut self) {
-        if *self.warmed_up.peek() {
-            return;
-        }
-        self.warmed_up.set(true);
         if let Some(ctrl) = self.controller.peek().as_ref() {
             ctrl.warm_up();
         }
@@ -112,6 +109,13 @@ impl DictationUiContext {
 
     /// Snapshots `(before, after)` around the composer's current selection/cursor and prepares per-run flags.
     fn snapshot_anchor(&mut self, composer_text: &str) {
+        self.anchor_at_cursor(composer_text);
+        self.notice.set_if_modified(None);
+        self.send_after_dictation.set_if_modified(false);
+        self.dictation_heard.set_if_modified(false);
+    }
+
+    fn anchor_at_cursor(&mut self, composer_text: &str) {
         let (raw_start, raw_end) = *self.composer_selection.peek();
         let len = composer_text.len();
         let start = clamp_char_boundary(composer_text, raw_start.min(len));
@@ -123,9 +127,6 @@ impl DictationUiContext {
             (composer_text[..start].to_string(), composer_text[end..].to_string())
         };
         self.dictated_anchor.set(Some((before, after)));
-        self.notice.set_if_modified(None);
-        self.send_after_dictation.set_if_modified(false);
-        self.dictation_heard.set_if_modified(false);
     }
 
     /// Toggles dictation from the composer's microphone button (`#toggleDictation`).
@@ -170,6 +171,11 @@ impl DictationUiContext {
         };
         match ctrl.phase() {
             DictationPhase::Idle => false,
+            DictationPhase::Connecting if ctrl.hears() => {
+                self.send_after_dictation.set(true);
+                ctrl.stop();
+                true
+            }
             DictationPhase::Connecting => {
                 // Nothing said yet: cancel connecting and send whatever is already in the box.
                 ctrl.cancel();
@@ -217,8 +223,9 @@ impl DictationUiContext {
             return true;
         }
         if !crate::ui::agent::panel::matches_dictation_hold_key(e, hold_key_spec) {
-            return false;
+            return *self.let_go_key.peek() == Some(e.code);
         }
+        self.let_go_key.set_if_modified(None);
         let seq = self.hold_seq.peek().wrapping_add(1);
         self.hold_seq.set(seq);
         let hold_mods = hold_modifiers_from_spec(hold_key_spec);
@@ -230,8 +237,14 @@ impl DictationUiContext {
         };
         self.hold.set(Some(hold));
 
-        // Already dictating from the mic button: letting go of the hold key does not end it.
-        if self.is_active_peek() {
+        let running = self.controller.peek().clone().filter(|ctrl| ctrl.is_active());
+        if let Some(ctrl) = running {
+            // The user speaks on while what they said before is written down. The text goes after that.
+            if ctrl.phase() == DictationPhase::Finishing {
+                self.mark_hold_started(seq);
+                ctrl.start(true);
+            }
+            // Already dictating from the mic button: letting go of the hold key does not end it.
             return true;
         }
 
@@ -245,7 +258,9 @@ impl DictationUiContext {
 
         let has_agent = {
             let model = core.model().peek();
-            model.agents.iter().any(|a| a.available)
+            // NB: Which agents there are is only known a while after the start. Until then nobody is refused.
+            model.agents.is_empty()
+                || model.agents.iter().any(|a| a.available)
                 || model
                     .active_tab
                     .and_then(|tid| model.active_conversation_for_tab(tid))
@@ -259,22 +274,30 @@ impl DictationUiContext {
         let Some(ctrl) = self.controller.peek().clone() else {
             return true;
         };
-        let current_hold = self.hold.peek().clone();
-        if let Some(mut cur) = current_hold
-            && cur.seq == seq
-        {
-            cur.started = true;
-            self.hold.set(Some(cur));
-        }
+        self.mark_hold_started(seq);
         self.end_when_listening.set_if_modified(false);
         let current_text = dock_state.composer_text.peek().clone();
         self.snapshot_anchor(&current_text);
-        ctrl.start();
+        ctrl.start(true);
         true
+    }
+
+    fn mark_hold_started(&mut self, seq: u64) {
+        let current_hold = self.hold.peek().clone();
+        if let Some(mut hold) = current_hold
+            && hold.seq == seq
+        {
+            hold.started = true;
+            self.hold.set(Some(hold));
+        }
     }
 
     /// Window-wide hold-to-dictate `keyup` handler (`#onHoldKeyUp`).
     pub fn on_hold_key_up(&mut self, e: &KeyboardEventData, hold_key_spec: &str) -> bool {
+        if *self.let_go_key.peek() == Some(e.code) {
+            self.let_go_key.set(None);
+            return true;
+        }
         let Some(hold) = self.hold.peek().clone() else {
             return false;
         };
@@ -290,11 +313,20 @@ impl DictationUiContext {
             return false;
         }
         self.release_hold(hold_key_spec);
+        if !is_hold_code {
+            self.let_go_key.set(Some(hold.code));
+        }
         is_hold_code
     }
 
-    /// Releases an active hold-to-dictate session (also called on window blur so dictation never stays stuck).
-    pub fn release_hold(&mut self, hold_key_spec: &str) {
+    /// The window has lost the keyboard, so it will not hear of the key any more: dictation must not stay stuck.
+    pub fn on_window_blur(&mut self, hold_key_spec: &str) {
+        self.let_go_key.set_if_modified(None);
+        self.release_hold(hold_key_spec);
+    }
+
+    /// Releases an active hold-to-dictate session.
+    fn release_hold(&mut self, hold_key_spec: &str) {
         let Some(hold) = self.hold.peek().clone() else {
             return;
         };
@@ -305,21 +337,18 @@ impl DictationUiContext {
         if !hold.started || !ctrl.is_active() {
             return;
         }
-        let key_label = hold_key_label(hold_key_spec);
-        match ctrl.phase() {
-            DictationPhase::Listening => ctrl.stop(),
-            DictationPhase::Connecting if ctrl.is_prompting() => {
-                // Keep the permission prompt up for the user to answer; once allowed, cancel and notify.
-                self.end_when_listening.set(true);
-            }
-            DictationPhase::Connecting => {
-                ctrl.cancel();
-                self.notice.set(Some((
-                    format!("Hold {key_label} until it says \u{201c}Speak now\u{201d}."),
-                    true,
-                )));
-            }
-            DictationPhase::Idle | DictationPhase::Finishing => {}
+        if ctrl.is_prompting() && !ctrl.hears() {
+            // Keep the permission prompt up for the user to answer; once allowed, cancel and notify.
+            self.end_when_listening.set(true);
+            return;
+        }
+        // Whatever was said so far is written down, also when the site is not there yet.
+        if !ctrl.stop() {
+            let key_label = hold_key_label(hold_key_spec);
+            self.notice.set(Some((
+                format!("Hold {key_label} until it says \u{201c}Speak now\u{201d}."),
+                true,
+            )));
         }
     }
 
@@ -444,6 +473,7 @@ pub fn use_provide_dictation_ui(
         pending_prompts: use_state(Vec::<PendingPermissionPrompt>::new),
         hold: use_state(|| None::<DictationHold>),
         hold_seq: use_state(|| 0u64),
+        let_go_key: use_state(|| None::<Code>),
         end_when_listening: use_state(|| false),
         send_after_dictation: use_state(|| false),
         dictation_heard: use_state(|| false),
@@ -451,7 +481,6 @@ pub fn use_provide_dictation_ui(
         composer_selection: use_state(|| (0usize, 0usize)),
         notice: use_state(|| None::<(String, bool)>),
         auto_send_seq: use_state(|| 0u64),
-        warmed_up: use_state(|| false),
     };
     use_provide_context(move || ctx);
 
@@ -507,6 +536,10 @@ pub fn use_provide_dictation_ui(
                             } else {
                                 ctx.status.set(snap);
                             }
+                        }
+                        DictationUiEvent::GoesOn => {
+                            let text = dock_state.composer_text.peek().clone();
+                            ctx.anchor_at_cursor(&text);
                         }
                         DictationUiEvent::Text(text) => {
                             let Some((before, after)) = ctx.dictated_anchor.peek().clone() else {
@@ -586,7 +619,7 @@ impl Component for PermissionPromptOverlay {
             return rect().into_element();
         };
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let prompts = dict_ctx.pending_prompts.read().clone();
         if prompts.is_empty() {
             return rect().into_element();

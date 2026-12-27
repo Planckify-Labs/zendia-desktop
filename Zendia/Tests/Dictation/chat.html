@@ -1,0 +1,185 @@
+<!doctype html>
+<!-- A chat site that writes down what it hears, as Gemini and ChatGPT do. Every word of the test is a tone of its own, so
+     that the text tells which words reached the site. `run.py` puts in how the site behaves. -->
+<title>Chat</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; }
+  .ql-editor, #prompt-textarea { border: 1px solid; min-height: 60px; padding: 8px; }
+  button { width: 48px; height: 48px; margin: 8px; }
+</style>
+<div id="chat"></div>
+<script nonce="chat">
+  const SITE = "%(site)s";
+  let behaviour = %(behaviour)s;
+  const FIRST_TONE = 500, TONE_STEP = 100, TONES = 26;
+  const later = (ms, what) => (ms > 0 ? setTimeout(what, ms) : what());
+  const tell = (what, more = {}) =>
+    fetch("/event", { method: "POST", body: JSON.stringify({ site: SITE, what, at: Date.now(), ...more }) });
+  tell("loaded");
+
+  // Hears the words in what it is fed: a tone that lasts for 60 ms.
+  class Listener {
+    constructor(onWord) { this.rest = []; this.tone = -1; this.frames = 0; this.onWord = onWord; this.quiet = 0; }
+    feed(samples, rate) {
+      this.rest.push(...samples);
+      const size = Math.round(rate / 50);
+      while (this.rest.length >= size) this.frame(this.rest.splice(0, size), rate);
+    }
+    frame(frame, rate) {
+      let sum = 0;
+      for (const sample of frame) sum += sample * sample;
+      if (Math.sqrt(sum / frame.length) < 0.02) { this.tone = -1; this.frames = 0; this.quiet++; return; }
+      this.quiet = 0;
+      let best = -1, most = 0;
+      for (let tone = 0; tone < TONES; tone++) {
+        const step = (2 * Math.PI * (FIRST_TONE + TONE_STEP * tone)) / rate, by = 2 * Math.cos(step);
+        let a = 0, b = 0;
+        for (const sample of frame) { const c = sample + by * a - b; b = a; a = c; }
+        const power = a * a + b * b - by * a * b;
+        if (power > most) { most = power; best = tone; }
+      }
+      this.frames = best === this.tone ? this.frames + 1 : 1;
+      this.tone = best;
+      if (this.frames === 3) this.onWord(`w${best}`);
+    }
+  }
+
+  let box, mic, stream, context, listening = false, busy = false, ignored = 0, words = [];
+  const write = word => {
+    if (box.localName === "textarea") box.value += (box.value ? " " : "") + word;
+    else { const text = box.innerText.trim(); box.innerHTML = "<p></p>"; box.firstChild.textContent = (text ? text + " " : "") + word; }
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const askBehaviour = () => {
+    const request = new XMLHttpRequest();
+    request.open("GET", "/behaviour?" + SITE, false);
+    request.send();
+    behaviour = JSON.parse(request.responseText);
+  };
+
+  // --- Gemini: the microphone button starts and stops, and the text comes while the user speaks.
+  const setMic = on => {
+    mic.setAttribute("aria-label", on ? "Stop microphone" : "Microphone");
+    mic.innerHTML = `<mat-icon fonticon="${on ? "stop" : "mic"}">${on ? "stop" : "mic"}</mat-icon>`;
+  };
+  async function geminiPressed() {
+    if (busy) return;
+    if (listening) return geminiStops();
+    askBehaviour();
+    if (ignored < (behaviour.ignore_presses ?? 0)) { ignored++; tell("ignored"); return; }
+    busy = true;
+    setMic(true);
+    try {
+      let audio = { echoCancellation: true };
+      if (behaviour.device) {
+        const devices = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === "audioinput");
+        audio = { deviceId: { exact: devices.find(device => device.label.includes(behaviour.device) || !device.label.includes("voice")).deviceId } };
+        tell("asks for", { word: devices.map(device => device.label).join(", ") });
+      }
+      stream = await navigator.mediaDevices.getUserMedia({ audio });
+    } catch (error) {
+      tell("refused", { error: String(error) }); busy = false; setMic(false); return;
+    }
+    tell("listens");
+    await new Promise(done => setTimeout(done, behaviour.audio_start_ms ?? 50));
+    context = new AudioContext();
+    const source = context.createMediaStreamSource(stream);
+    const processor = context.createScriptProcessor(1024, 1, 1);
+    const session = { over: false };
+    const listener = new Listener(word => {
+      tell("heard", { word });
+      setTimeout(() => { if (!session.over || !behaviour.drops_unfinished) write(word); else tell("dropped", { word }); }, behaviour.write_ms ?? 250);
+    });
+    processor.onaudioprocess = event => {
+      if (!listening) return;
+      listener.feed(event.inputBuffer.getChannelData(0), context.sampleRate);
+      const limit = behaviour.stops_after_quiet_ms;
+      if (limit && listener.quiet * 20 > limit && words !== null) { tell("stops by itself"); geminiStops(); }
+    };
+    source.connect(processor); processor.connect(context.destination);
+    window.session = session;
+    listening = true; busy = false;
+  }
+  function geminiStops() {
+    listening = false;
+    tell("stopped");
+    window.session.over = true;
+    for (const track of stream.getTracks()) track.stop();
+    context.close();
+    setMic(false);
+  }
+  function gemini() {
+    const chat = document.getElementById("chat");
+    chat.innerHTML = `<div class="row"><rich-textarea><div class="ql-editor" contenteditable="true" role="textbox"><p><br></p></div></rich-textarea>
+      <button aria-label="Upload">+</button><speech-dictation-mic-button></speech-dictation-mic-button></div>`;
+    box = chat.querySelector(".ql-editor");
+    const put = attach => {
+      mic = document.createElement("button");
+      setMic(listening);
+      if (attach) mic.addEventListener("click", geminiPressed);
+      chat.querySelector("speech-dictation-mic-button").replaceChildren(mic);
+    };
+    // The page draws its button anew for a while, and only the last one works.
+    const until = Date.now() + (behaviour.redraws_ms ?? 0);
+    const redraw = () => { if (Date.now() >= until) return put(true); put(false); setTimeout(redraw, 40); };
+    if (behaviour.redraws_ms) redraw();
+    else { put(false); later(behaviour.handler_ms ?? 0, () => { mic.addEventListener("click", geminiPressed); tell("works"); }); }
+  }
+
+  // --- ChatGPT: a recording that is written down once it is sent off with a button of its own.
+  async function chatgptPressed() {
+    askBehaviour();
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) { return tell("refused", { error: String(error) }); }
+    tell("listens");
+    const recorder = new MediaRecorder(stream);
+    const buttons = document.createElement("span");
+    buttons.innerHTML = `<button type="button" aria-label="Cancel dictation">x</button><button type="button" aria-label="Submit dictation">v</button>`;
+    mic.replaceWith(buttons);
+    const end = send => {
+      recorder.ondataavailable = async event => {
+        for (const track of stream.getTracks()) track.stop();
+        if (send) {
+          // The site's server decodes what was recorded.
+          const decoder = new OfflineAudioContext(1, 1, 48000);
+          const sound = await decoder.decodeAudioData(await event.data.arrayBuffer());
+          const samples = sound.getChannelData(0), rate = sound.sampleRate;
+          const heard = [];
+          new Listener(word => heard.push(word)).feed(samples, rate);
+          tell("recorded", { ms: Math.round((1000 * samples.length) / rate), heard: heard.join(" ") });
+          await new Promise(done => setTimeout(done, behaviour.write_ms ?? 400));
+          if (heard.length) write(heard.join(" "));
+        }
+        buttons.replaceWith(mic);
+      };
+      recorder.stop();
+      tell("stopped");
+    };
+    buttons.children[0].onclick = () => end(false);
+    buttons.children[1].onclick = () => end(true);
+    recorder.start();
+  }
+  function chatgpt() {
+    const chat = document.getElementById("chat");
+    chat.innerHTML = `<form><textarea id="prompt-textarea" name="prompt"></textarea>
+      <button type="button" aria-label="Attach">+</button><button type="button" aria-label="Dictate button">m</button></form>`;
+    box = chat.querySelector("textarea");
+    mic = chat.querySelectorAll("button")[1];
+    mic.addEventListener("click", chatgptPressed);
+    tell("works");
+  }
+
+  if (behaviour.reloads && !sessionStorage.reloaded) {
+    sessionStorage.reloaded = "yes";
+    setTimeout(() => { tell("reloads"); location.reload(); }, behaviour.reloads);
+  }
+  later(behaviour.button_ms ?? 0, () => {
+    if (behaviour.login) {
+      document.getElementById("chat").innerHTML = SITE === "gemini"
+        ? `<a href="/ServiceLogin">Sign in</a>` : `<button data-testid="login-button">Log in</button>`;
+      return;
+    }
+    if (SITE === "gemini") gemini(); else chatgpt();
+  });
+</script>

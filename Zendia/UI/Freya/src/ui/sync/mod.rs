@@ -16,7 +16,7 @@ use crate::ui::kit::Pressable;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{
     AnimatedIcon, Icon, IconSize, KitCheckbox, KitTooltip, PopupPresence, mix_color, surface_glass,
-    use_interactive_feedback, use_last_some,
+    use_interactive_feedback, use_last_some, use_surface_theme,
 };
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
@@ -802,7 +802,7 @@ impl AccountMenuPopoverCard {
 impl Component for AccountMenuPopoverCard {
     fn render(&self) -> impl IntoElement {
         let core = try_use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut send_tab_expanded = use_state(|| false);
 
         let text_color = theme.color(ThemeRole::Text);

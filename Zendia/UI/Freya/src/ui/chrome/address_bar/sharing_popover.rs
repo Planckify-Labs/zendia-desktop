@@ -11,7 +11,7 @@ use crate::ui::chrome::address_bar::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{AnimatedIcon, Icon, IconSize, PopupContent, surface_glass, use_interactive_feedback};
+use crate::ui::kit::{AnimatedIcon, Icon, IconSize, surface_glass, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -114,11 +114,8 @@ impl Component for SharingPopoverOverlay {
         .animate_on_mount(true)
         .on_escape(move |_| close_escape())
         .on_dismiss(move |_| close())
-        .content(
-            PopupContent::new(*open_seq.read())
-                .animate_on_mount(true)
-                .maybe_child(card),
-        )
+        .maybe_content(card)
+        .content_seq(*open_seq.read())
         .into_element()
     }
 }
@@ -139,7 +136,7 @@ pub struct SharingPopoverCard {
 impl Component for SharingPopoverCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let tab_id = self.tab_id;
         let sharing = &self.sharing;
         let is_live = sharing.is_live_capture();

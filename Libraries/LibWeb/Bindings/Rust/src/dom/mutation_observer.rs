@@ -421,7 +421,7 @@ pub extern "C" fn web_mutation_observer_enqueue_records(
 }
 
 /// Step 6 of adding transient registered observers: appends a weak reference to the node to the observer's transient
-/// node set, unless it holds one already.
+/// node set.
 /// https://dom.spec.whatwg.org/#add-transient-registered-observers
 #[unsafe(no_mangle)]
 pub extern "C" fn web_mutation_observer_append_to_transient_node_set(observer: &InterfaceCell, node: *mut c_void) {
@@ -429,13 +429,10 @@ pub extern "C" fn web_mutation_observer_append_to_transient_node_set(observer: &
     // SAFETY: C++ passes a live node.
     let node = unsafe { CppCell::from_raw(node) };
     let observer = observer.implementation::<MutationObserver>();
-    let mut transient_node_set = observer.transient_node_set.borrow_mut();
-    if transient_node_set.iter().any(|transient_node| {
-        transient_node
-            .get()
-            .is_some_and(|transient_node| transient_node.as_ptr() == node.as_ptr())
-    }) {
-        return;
-    }
-    transient_node_set.push(WeakCppCell::new(vm, &node));
+    // OPTIMIZATION: The set may hold a node more than once, as removing its transient registered observers again does
+    //               nothing. Searching the set for each node made removing many nodes take quadratic time.
+    observer
+        .transient_node_set
+        .borrow_mut()
+        .push(WeakCppCell::new(vm, &node));
 }

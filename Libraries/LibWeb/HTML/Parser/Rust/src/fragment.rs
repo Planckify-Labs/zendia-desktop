@@ -160,6 +160,104 @@ impl Drop for ScannedFragment {
     }
 }
 
+#[inline(always)]
+fn match_tag_name<T: CodeUnit>(input: &[T], expected: &[u8]) -> bool {
+    let len = expected.len();
+    if let Some(&next) = input.get(len) {
+        let next = next.into();
+        (matches!(next, 0x2F | 0x3E) || is_tag_whitespace(next)) && equals_ascii(&input[..len], expected)
+    } else {
+        false
+    }
+}
+
+/// Recognize a supported name and its delimiter in one pass using a first-byte jump table.
+/// Each tag name in this list has to be followed by whitespace, '/' or '>'.
+#[inline(always)]
+fn supported_tag<T: CodeUnit>(input: &[T]) -> Option<(TagId, usize)> {
+    let first = (*input.first()?).into();
+    match first {
+        0x64 => match_tag_name(input, b"div").then_some((tag_id!("div"), 3)),
+        0x73 => {
+            if match_tag_name(input, b"span") {
+                Some((tag_id!("span"), 4))
+            } else if match_tag_name(input, b"section") {
+                Some((tag_id!("section"), 7))
+            } else if match_tag_name(input, b"strong") {
+                Some((tag_id!("strong"), 6))
+            } else if match_tag_name(input, b"small") {
+                Some((tag_id!("small"), 5))
+            } else if match_tag_name(input, b"strike") {
+                Some((tag_id!("strike"), 6))
+            } else if match_tag_name(input, b"s") {
+                Some((tag_id!("s"), 1))
+            } else {
+                None
+            }
+        }
+        0x6C => {
+            if match_tag_name(input, b"li") {
+                Some((tag_id!("li"), 2))
+            } else if match_tag_name(input, b"label") {
+                Some((tag_id!("label"), 5))
+            } else {
+                None
+            }
+        }
+        0x69 => {
+            if match_tag_name(input, b"input") {
+                Some((tag_id!("input"), 5))
+            } else if match_tag_name(input, b"i") {
+                Some((tag_id!("i"), 1))
+            } else {
+                None
+            }
+        }
+        0x62 => {
+            if match_tag_name(input, b"button") {
+                Some((tag_id!("button"), 6))
+            } else if match_tag_name(input, b"br") {
+                Some((tag_id!("br"), 2))
+            } else if match_tag_name(input, b"b") {
+                Some((tag_id!("b"), 1))
+            } else if match_tag_name(input, b"big") {
+                Some((tag_id!("big"), 3))
+            } else {
+                None
+            }
+        }
+        0x61 => {
+            if match_tag_name(input, b"a") {
+                Some((tag_id!("a"), 1))
+            } else if match_tag_name(input, b"article") {
+                Some((tag_id!("article"), 7))
+            } else if match_tag_name(input, b"aside") {
+                Some((tag_id!("aside"), 5))
+            } else {
+                None
+            }
+        }
+        0x75 => {
+            if match_tag_name(input, b"ul") {
+                Some((tag_id!("ul"), 2))
+            } else if match_tag_name(input, b"u") {
+                Some((tag_id!("u"), 1))
+            } else {
+                None
+            }
+        }
+        0x63 => match_tag_name(input, b"code").then_some((tag_id!("code"), 4)),
+        0x65 => match_tag_name(input, b"em").then_some((tag_id!("em"), 2)),
+        0x66 => match_tag_name(input, b"footer").then_some((tag_id!("footer"), 6)),
+        0x68 => match_tag_name(input, b"header").then_some((tag_id!("header"), 6)),
+        0x6D => match_tag_name(input, b"main").then_some((tag_id!("main"), 4)),
+        0x6E => match_tag_name(input, b"nav").then_some((tag_id!("nav"), 3)),
+        0x6F => match_tag_name(input, b"ol").then_some((tag_id!("ol"), 2)),
+        0x74 => match_tag_name(input, b"tt").then_some((tag_id!("tt"), 2)),
+        _ => None,
+    }
+}
+
 /// Defines the tags the fast path takes, and the fly string of each.
 ///
 /// Keep this subset deliberately small. Adding a tag requires checking its in-body tree-builder rules, its insertion
@@ -167,22 +265,6 @@ impl Drop for ScannedFragment {
 /// since the host links children below a new element without running them.
 macro_rules! supported_tags {
     ($($name:tt),+ $(,)?) => {
-        /// Recognize a supported name and its delimiter in one pass. Each tag name
-        /// in this list has to be followed by whitespace, '/' or '>'.
-        fn supported_tag<T: CodeUnit>(input: &[T]) -> Option<(TagId, usize)> {
-            let first = (*input.first()?).into();
-            $(
-                if first == u16::from($name.as_bytes()[0])
-                    && let Some(&next) = input.get($name.len())
-                    && (matches!(next.into(), 0x2F | 0x3E) || is_tag_whitespace(next.into()))
-                    && equals_ascii(&input[..$name.len()], $name.as_bytes())
-                {
-                    return Some((tag_id!($name), $name.len()));
-                }
-            )+
-            None
-        }
-
         /// The identity of the `Utf16FlyString` of every supported tag, by tag id.
         #[cfg(not(test))]
         fn tag_names() -> &'static [usize; TAG_ID_COUNT] {
@@ -209,11 +291,16 @@ const _: () = assert!(size_of::<RustFfiHtmlFragmentOperation>() == 12);
 const MAX_ATTRIBUTES: usize = 64;
 
 /// The whitespace between the parts of a tag.
+#[inline(always)]
 fn is_tag_whitespace(code_unit: u16) -> bool {
     matches!(code_unit, 0x09 | 0x0A | 0x0C | 0x20)
 }
 
+#[inline(always)]
 fn equals_ascii<T: CodeUnit>(code_units: &[T], ascii: &[u8]) -> bool {
+    if let Utf16View::Latin1(bytes) = T::view(code_units) {
+        return bytes == ascii;
+    }
     code_units.len() == ascii.len()
         && code_units
             .iter()
@@ -572,13 +659,19 @@ impl<'a, T: CodeUnit> Scanner<'a, T> {
     }
 
     /// Scans an attribute name of lowercase ASCII letters, digits and hyphens. Leave other names to the general parser.
+    #[inline(always)]
     fn scan_attribute_name(&mut self) -> &'a [T] {
         let input = self.input;
         let start = self.offset;
-        while matches!(self.peek(), 0x61..=0x7A | 0x30..=0x39 | 0x2D) {
-            self.offset += 1;
+        let mut end = start;
+        for &unit in &input[start..] {
+            if !matches!(unit.into(), 0x61..=0x7A | 0x30..=0x39 | 0x2D) {
+                break;
+            }
+            end += 1;
         }
-        &input[start..self.offset]
+        self.offset = end;
+        &input[start..end]
     }
 
     fn tag_name(&self, tag: TagId) -> usize {
@@ -612,10 +705,12 @@ impl<'a, T: CodeUnit> Scanner<'a, T> {
     }
 
     /// The code unit at the offset, or U+0000 NULL at the end of the input. Nothing the scanner takes has a NULL in it.
+    #[inline(always)]
     fn peek(&self) -> u16 {
         self.input.get(self.offset).map_or(0, |&code_unit| code_unit.into())
     }
 
+    #[inline(always)]
     fn consume(&mut self, byte: u8) -> bool {
         if self
             .input
@@ -628,10 +723,16 @@ impl<'a, T: CodeUnit> Scanner<'a, T> {
         true
     }
 
+    #[inline(always)]
     fn skip_whitespace(&mut self) {
-        while is_tag_whitespace(self.peek()) {
-            self.offset += 1;
+        let mut offset = self.offset;
+        for &unit in &self.input[offset..] {
+            if !is_tag_whitespace(unit.into()) {
+                break;
+            }
+            offset += 1;
         }
+        self.offset = offset;
     }
 }
 

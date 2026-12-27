@@ -18,7 +18,6 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::rc::Rc;
 
 use freya::prelude::*;
@@ -29,11 +28,11 @@ use freya_core::layers::Layer;
 use freya_core::tree::DiffModifies;
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::runtime_effect::RuntimeShaderBuilder;
-use skia_safe::{ClipOp, Color4f, ImageFilter, Paint, Point, Rect as SkRect, RuntimeEffect, TileMode, image_filters};
+use skia_safe::{ClipOp, Color4f, ImageFilter, Paint, Point, Rect as SkRect, TileMode, image_filters};
 
 use super::adapt::{Probe, use_probe};
 use super::glass::Visual;
-use super::skia::linear;
+use super::skia::{SharedShader, linear};
 use super::spring::{EASE, Transition, use_transition};
 use super::tokens::{Rgba, rgb};
 
@@ -242,8 +241,10 @@ half4 main(float2 p) {
 }
 "#;
 
-thread_local! {
-    static SOFT_EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
+static SOFT_SHADER: SharedShader = SharedShader::new("scroll edge", || SOFT.to_owned());
+
+pub(super) fn prewarm_shader() {
+    let _ = SOFT_SHADER.effect();
 }
 
 /// Builds a vertical alpha-mask gradient shader over `[top_y, bottom_y]` (physical px) that smoothly dissolves
@@ -555,10 +556,7 @@ mod tests {
 
     #[test]
     fn scroll_edge_shaders_compile() {
-        assert!(
-            RuntimeEffect::make_for_shader(SOFT, None).is_ok(),
-            "SOFT scroll edge shader must compile"
-        );
+        assert!(SOFT_SHADER.effect().is_some(), "SOFT scroll edge shader must compile");
         assert!(soft_clip_alpha_shader(0.0, 200.0, 0.0, 0.0).is_none());
         assert!(soft_clip_alpha_shader(0.0, 200.0, 28.0, 28.0).is_some());
     }
@@ -566,22 +564,11 @@ mod tests {
 
 /// The soft edge as a backdrop filter over `blurred` content, fading from `near` (the bar's side) to `far`, local px.
 fn soft_filter(edge: &EdgePaint, near: f32, far: f32, blurred: Option<ImageFilter>) -> Option<ImageFilter> {
-    SOFT_EFFECT.with(|cell| {
-        let effect = cell
-            .get_or_init(|| match RuntimeEffect::make_for_shader(SOFT, None) {
-                Ok(effect) => Some(effect),
-                Err(error) => {
-                    eprintln!("liquid glass: scroll edge shader failed to compile: {error}");
-                    None
-                }
-            })
-            .clone()?;
-        let mut builder = RuntimeShaderBuilder::new(effect);
-        let [r, g, b, _] = edge.background.unit();
-        builder.set_uniform_float("background", &[r, g, b]).ok()?;
-        builder.set_uniform_float("near", &[near]).ok()?;
-        builder.set_uniform_float("far", &[far]).ok()?;
-        builder.set_uniform_float("amount", &[edge.amount]).ok()?;
-        image_filters::runtime_shader(&builder, "content", blurred)
-    })
+    let mut builder = RuntimeShaderBuilder::new(SOFT_SHADER.effect()?.clone());
+    let [r, g, b, _] = edge.background.unit();
+    builder.set_uniform_float("background", &[r, g, b]).ok()?;
+    builder.set_uniform_float("near", &[near]).ok()?;
+    builder.set_uniform_float("far", &[far]).ok()?;
+    builder.set_uniform_float("amount", &[edge.amount]).ok()?;
+    image_filters::runtime_shader(&builder, "content", blurred)
 }

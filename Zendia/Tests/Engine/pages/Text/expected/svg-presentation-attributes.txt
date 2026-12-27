@@ -1,0 +1,16 @@
+stop1.stopOpacity: 0.25
+stop2.stopOpacity: 0.5
+flood1.floodOpacity: 0.4
+grp.opacity: 0.85
+rect1.fillOpacity: 0.6
+rect1.strokeOpacity: 0.5
+rect1.x/y/w/h: 12.5px -4px 62px 32px
+rect1.rx/ry: 5px 2.5px
+rect1.stroke: 2px 4px 6
+rectInvalid: 0px auto 1px 4
+circ1.cx/cy/r: 50px 40px 15px
+path1.strokeWidth: 1.5px
+updated stop1.stopOpacity: 0.9
+updated flood1.floodOpacity: 0.1
+updated rect1.strokeWidth: 3.5px
+updated rect1.x: 25px

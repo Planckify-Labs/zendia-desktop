@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<canvas id="canvas" width="64" height="48"></canvas>
+<script>
+    asyncTest(async done => {
+        const next = (target, name) => new Promise(resolve => target.addEventListener(name, resolve, { once: true }));
+        const context = canvas.getContext("2d");
+        const draw = () => {
+            context.fillStyle = "rgb(0, 200, 0)";
+            context.fillRect(0, 0, 64, 48);
+        };
+        draw();
+        const drawing = setInterval(draw, 30);
+
+        const recorder = new MediaRecorder(canvas.captureStream(), { mimeType: "video/webm" });
+        const parts = [];
+        recorder.ondataavailable = event => parts.push(event.data);
+        recorder.onerror = () => println("FAIL: the recording failed");
+        recorder.start(100);
+        await timeout(1500);
+        println(`Hands over parts: ${parts.length > 2}`);
+        recorder.stop();
+        await next(recorder, "stop");
+        clearInterval(drawing);
+        println(recorder.mimeType);
+
+        const video = document.createElement("video");
+        document.body.append(video);
+        video.muted = true;
+        video.src = URL.createObjectURL(new Blob(parts, { type: recorder.mimeType }));
+        await next(video, "loadeddata");
+        println(`${video.videoWidth}x${video.videoHeight}`);
+        const copy = new OffscreenCanvas(64, 48).getContext("2d");
+        copy.drawImage(video, 0, 0);
+        const [red, green, blue] = copy.getImageData(32, 24, 1, 1).data;
+        println(`Is green: ${red < 40 && green > 160 && blue < 40}`);
+        video.remove();
+        canvas.remove();
+        done();
+    });
+</script>

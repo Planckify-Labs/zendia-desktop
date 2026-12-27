@@ -11,7 +11,7 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, focus_ring_border};
+use crate::ui::kit::{Icon, IconSize, focus_ring_border, use_surface_theme};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -75,7 +75,7 @@ pub struct ShareReceiveCard {
 impl Component for ShareReceiveCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut importing = use_state(|| false);
         let mut add_hovered = use_state(|| false);
         let add_a11y = use_a11y();

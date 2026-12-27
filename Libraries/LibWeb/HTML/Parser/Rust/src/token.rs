@@ -329,6 +329,7 @@ impl HtmlName {
         }
     }
 
+    #[inline(always)]
     pub fn raw_identity(&self) -> usize {
         #[cfg(not(test))]
         {
@@ -340,6 +341,22 @@ impl HtmlName {
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn as_ascii_bytes(&self) -> Option<&[u8]> {
+        #[cfg(not(test))]
+        {
+            match self.0.as_units() {
+                Utf16StringUnits::Ascii(units) => Some(units),
+                _ => None,
+            }
+        }
+        #[cfg(test)]
+        {
+            self.0.is_ascii().then_some(self.0.as_bytes())
+        }
+    }
+
+    #[inline]
     pub fn equals(&self, other: &str) -> bool {
         #[cfg(test)]
         return self.0 == other;

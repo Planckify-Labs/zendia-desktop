@@ -177,6 +177,20 @@ public:
         return atomic_load(&m_header.hash, memory_order_relaxed);
     }
 
+    // Callers that know the hash has already been computed (such as the fly-string table, which always hashes before
+    // insertion) can read it without re-checking the HasHash flag on every probe step.
+    [[nodiscard]] ALWAYS_INLINE u32 cached_hash_unchecked() const
+    {
+        ASSERT(has_flag(HasHash));
+        return atomic_load(&m_header.hash, memory_order_relaxed);
+    }
+
+    ALWAYS_INLINE void set_cached_hash(Badge<Utf16FlyString>, u32 hash) const
+    {
+        atomic_store(&m_header.hash, hash, memory_order_relaxed);
+        atomic_fetch_or(&m_header.flags, static_cast<u32>(HasHash), memory_order_release);
+    }
+
     [[nodiscard]] ALWAYS_INLINE size_t length_in_code_units() const { return m_header.length_in_code_units; }
     [[nodiscard]] ALWAYS_INLINE size_t length_in_code_points() const
     {

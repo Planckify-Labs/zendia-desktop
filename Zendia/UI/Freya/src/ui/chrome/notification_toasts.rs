@@ -14,9 +14,9 @@ use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::use_interactive_feedback;
 use crate::ui::kit::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, KitChip, surface_glass, use_glass_linger_list};
+use crate::ui::kit::{Icon, IconSize, KitChip, surface_glass, use_glass_linger_list, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::theme::ThemeRole;
 use freya::prelude::*;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
@@ -103,7 +103,7 @@ impl KeyExt for WebNotificationCard {
 impl Component for WebNotificationCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut hovered = use_state(|| false);
         let close_hovered_fb = use_interactive_feedback(true);
         let close_hovered_lp = use_liquid_press(true);

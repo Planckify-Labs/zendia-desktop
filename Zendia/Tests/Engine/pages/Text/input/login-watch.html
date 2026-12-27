@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<div id="list"></div>
+<script src="include.js"></script>
+<script>
+    // Forms that a page adds later are found without a look at each change the page makes.
+    let callbacks = 0;
+    const NativeObserver = MutationObserver;
+    MutationObserver = class extends NativeObserver {
+        constructor(callback) {
+            super((...args) => {
+                callbacks++;
+                callback(...args);
+            });
+        }
+    };
+    let forms = 0;
+    __zendiaPost = json => {
+        const event = JSON.parse(json);
+        if (event.kind === "login_forms") forms += event.forms.length;
+    };
+</script>
+<script src="../../../../../Libraries/Automation/src/automation_world.js"></script>
+<script>
+    asyncTest(async () => {
+        const answer = JSON.parse(await __zendiaAutomation(JSON.stringify({ op: "login_watch" })));
+        println(`Forms at first: ${answer.forms.length}`);
+        await timeout(700);
+        callbacks = 0;
+        const begin = performance.now();
+        while (performance.now() - begin < 600) {
+            for (let i = 0; i < 50; i++) list.append(document.createElement("p"));
+            list.replaceChildren();
+            await timeout(0);
+        }
+        println(`While the page works: ${callbacks <= 1 ? "a look now and then" : `${callbacks} looks`}`);
+        await timeout(400);
+
+        const add = () => {
+            list.innerHTML = '<form><input name="user" autocomplete="username"><input type="password" name="pass"></form>';
+        };
+        add();
+        println(`A form that comes later: ${await waitFor(() => forms === 1, 2000)}`);
+        list.replaceChildren();
+        await timeout(700);
+        add();
+        println(`Another one: ${await waitFor(() => forms === 2, 2000)}`);
+    });
+</script>

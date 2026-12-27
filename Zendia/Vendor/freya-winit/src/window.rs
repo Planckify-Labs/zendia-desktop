@@ -87,6 +87,10 @@ pub struct AppWindow {
     /// When the window last drew a frame, and when a frame held back by the frame rate cap is due.
     pub(crate) last_present: Option<Instant>,
     pub(crate) deferred_redraw: Option<Instant>,
+    /// When the window last went through a frame without drawing it, as it does while it is in the taskbar.
+    pub(crate) last_unseen_frame: Option<Instant>,
+    /// The size the window last had, not counting the 0 by 0 of a window in the taskbar.
+    pub(crate) last_size: winit::dpi::PhysicalSize<u32>,
     /// Last time Skia deferred GPU resource cleanup ran for this window.
     pub(crate) last_gpu_cleanup: Option<Instant>,
     /// Whether unlocked GPU resources have already been purged while this window is idle/unfocused.
@@ -109,6 +113,10 @@ pub struct AppWindow {
     pub(crate) on_close: Option<OnCloseHook>,
 
     pub(crate) window_attributes: WindowAttributes,
+
+    /// What `show` gives the window, until it did.
+    #[cfg(target_os = "windows")]
+    pub(crate) unshown_backdrop: Option<crate::backdrop::WindowBackdrop>,
 
     pub(crate) renderer: RendererPreference,
 
@@ -275,6 +283,8 @@ impl AppWindow {
             }
         );
 
+        crate::take_prewarmed_fonts(font_collection, font_manager);
+
         crate::backdrop::configure_windows_frameless(&window, !window_config.decorations);
 
         let backdrop_outcome =
@@ -409,16 +419,9 @@ impl AppWindow {
         let accessibility_adapter =
             Adapter::with_event_loop_proxy(active_event_loop, &window, event_loop_proxy.clone());
 
+        // On Windows `show` does it, once the first frame is drawn.
+        #[cfg(not(target_os = "windows"))]
         window.set_visible(true);
-
-        // On Windows, `window.set_visible(true)` updates Win32 window styles and calls
-        // `SetWindowPos(..., SWP_FRAMECHANGED)`, which can reset DWM's extended frame margins and
-        // system backdrop applied while hidden. Re-apply immediately after showing.
-        #[cfg(target_os = "windows")]
-        {
-            let _ =
-                crate::backdrop::apply_window_backdrop(&window, window_config.backdrop, window_attributes.transparent);
-        }
 
         struct TreeHandle(EventLoopProxy<NativeEvent>, WindowId);
 
@@ -461,6 +464,7 @@ impl AppWindow {
         );
 
         let initial_display = query_display_metadata(&window);
+        let initial_size = window.inner_size();
         let input_interval = input_coalesce_interval(&window);
         // `tree.measure_layout(...)` already ran above; only re-measure on frame 1 if dirty.
         let process_layout_on_next_render = !tree.layout.dirty.is_empty();
@@ -506,6 +510,8 @@ impl AppWindow {
             display_metadata: initial_display,
             last_present: None,
             deferred_redraw: None,
+            last_unseen_frame: None,
+            last_size: initial_size,
             last_gpu_cleanup: None,
             gpu_cache_purged_idle: false,
 
@@ -526,6 +532,8 @@ impl AppWindow {
             on_close,
 
             window_attributes,
+            #[cfg(target_os = "windows")]
+            unshown_backdrop: Some(window_config.backdrop),
 
             renderer: window_config.renderer,
 
@@ -630,7 +638,7 @@ impl AppWindow {
     /// Syncs the effective scale factor on [`PlatformWindow`] and invalidates layout.
     pub fn scale_factor_changed(&mut self) {
         let scale_factor = self.effective_scale_factor();
-        let size = self.window.inner_size().to_logical::<f32>(scale_factor);
+        let size = self.size().to_logical::<f32>(scale_factor);
         self.platform.scale_factor.set(scale_factor);
         self.platform
             .root_size
@@ -642,8 +650,40 @@ impl AppWindow {
         self.window.request_redraw();
     }
 
+    /// Shows the window, which has its first frame by now. Shown any earlier, it opened as an empty pane, and the
+    /// opening animation of Windows moved that instead of the browser.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn show(&mut self) {
+        let Some(backdrop) = self.unshown_backdrop.take() else {
+            return;
+        };
+        self.window.set_visible(true);
+        // This changed the styles of the window, which can reset the frame margins and the backdrop it had while hidden.
+        let _ = crate::backdrop::apply_window_backdrop(&self.window, backdrop, self.window_attributes.transparent);
+    }
+
+    /// Whether nothing of the window can be seen, as Windows tells of a window in the taskbar: it has no size there.
+    pub(crate) fn has_no_area(&self) -> bool {
+        let size = self.window.inner_size();
+        size.width == 0 || size.height == 0
+    }
+
+    /// The size to lay out and draw at. A window in the taskbar keeps the one it had, and will have again. With the
+    /// 0 by 0 it has there, web pages were laid out anew twice, and stayed blank until they had drawn themselves again.
+    pub(crate) fn size(&self) -> winit::dpi::PhysicalSize<u32> {
+        if self.has_no_area() {
+            self.last_size
+        } else {
+            self.window.inner_size()
+        }
+    }
+
     /// Draws at `size` from now on, the size the window got.
     pub(crate) fn take_size(&mut self, size: winit::dpi::PhysicalSize<u32>) -> Result<(), crate::drivers::DriverError> {
+        if size.width == 0 || size.height == 0 || size == self.last_size {
+            return Ok(());
+        }
+        self.last_size = size;
         let resized = self.driver.resize(size);
         self.window.request_redraw();
         self.process_layout_on_next_render = true;
@@ -752,11 +792,8 @@ impl AppWindow {
             },
             handle.clone(),
         );
-        let size: Size2D = (
-            self.window.inner_size().width as f32,
-            self.window.inner_size().height as f32,
-        )
-            .into();
+        let size = self.size();
+        let size = Size2D::new(size.width as f32, size.height as f32);
         let scale_factor = self.effective_scale_factor();
         self.tree.measure_layout(
             size,

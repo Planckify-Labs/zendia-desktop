@@ -153,14 +153,17 @@ impl<'a> Utf16View<'a> {
         }
     }
 
+    #[inline(always)]
     pub fn of_string(string: &'a Utf16String) -> Self {
         Self::from_units(string.as_units())
     }
 
+    #[inline(always)]
     pub fn of_fly_string(string: &'a Utf16FlyString) -> Self {
         Self::from_units(string.as_units())
     }
 
+    #[inline(always)]
     pub fn length_in_code_units(self) -> usize {
         match self {
             Self::Ascii(units) | Self::Latin1(units) => units.len(),
@@ -168,10 +171,12 @@ impl<'a> Utf16View<'a> {
         }
     }
 
+    #[inline(always)]
     pub fn is_empty(self) -> bool {
         self.length_in_code_units() == 0
     }
 
+    #[inline(always)]
     pub fn has_ascii_storage(self) -> bool {
         matches!(self, Self::Ascii(_))
     }
@@ -1061,7 +1066,16 @@ impl Hash for Utf16View<'_> {
             state.write_u128(last | (1 << 127));
             state.write_usize(chunks.len());
             for chunk in chunks {
-                u16::hash_slice(&chunk.map(Into::into), state);
+                let lo = u64::from(chunk[0].into())
+                    | (u64::from(chunk[1].into()) << 16)
+                    | (u64::from(chunk[2].into()) << 32)
+                    | (u64::from(chunk[3].into()) << 48);
+                let hi = u64::from(chunk[4].into())
+                    | (u64::from(chunk[5].into()) << 16)
+                    | (u64::from(chunk[6].into()) << 32)
+                    | (u64::from(chunk[7].into()) << 48);
+                state.write_u64(lo);
+                state.write_u64(hi);
             }
         }
         match self {

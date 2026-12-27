@@ -23,7 +23,7 @@ pub const HISTORY_MAX_AGE_SECS: i64 = 180 * 24 * 60 * 60;
 /// Maximum Chrome history rows imported (Firefox `browser.migrate.chrome.history.limit = 2000`).
 pub const CHROME_HISTORY_LIMIT: usize = 2000;
 /// Maximum nesting depth when walking bookmark or sidebar trees (matches `ZenMigrationUtils.kMaxTreeDepth`).
-const MAX_TREE_DEPTH: usize = 32;
+pub(super) const MAX_TREE_DEPTH: usize = 32;
 
 const ARC_DEFAULT_SPACE_ID: &str = "thebrowser.company.defaultPersonalSpaceID";
 const ARC_DEFAULT_PROFILE: &str = "Default";
@@ -192,7 +192,7 @@ pub fn compress_mozlz4_literals(plain: &[u8]) -> Vec<u8> {
 }
 
 // =====================================================================================================================
-// Chromium readers (Chrome, Chromium, Brave, Edge, Opera, Vivaldi, Arc, Dia)
+// Chromium readers (Chrome, Chromium, Brave, Edge, Opera, Vivaldi, Arc, Dia, Ardia)
 
 /// Reads Chromium `Local State` and returns `(profile_dir_id, display_name)` entries.
 pub fn discover_chromium_profiles(user_data_dir: &Path) -> Vec<(String, String, PathBuf)> {
@@ -648,21 +648,23 @@ fn arc_space_theme(space: &Value) -> Option<ImportedSpaceTheme> {
         return None;
     }
     let intensity = modifiers.and_then(|m| m.get("intensityFactor")).and_then(Value::as_f64);
+    let noise = modifiers.and_then(|m| m.get("noiseFactor")).and_then(Value::as_f64);
+    Some(imported_theme(colors, intensity, noise))
+}
+
+/// A space's theme here, from the strength and the grain (both 0 to 1) that Arc and Ardia give theirs.
+pub(super) fn imported_theme(colors: Vec<[u8; 3]>, intensity: Option<f64>, grain: Option<f64>) -> ImportedSpaceTheme {
     let min_op = if cfg!(target_os = "macos") { 0.3 } else { 0.25 };
-    let opacity = match intensity {
-        Some(v) => (min_op + v.clamp(0.0, 1.0) * (0.8 - min_op)) as f32,
-        None => 0.5,
-    };
-    let texture = modifiers
-        .and_then(|m| m.get("noiseFactor"))
-        .and_then(Value::as_f64)
-        .map(|n| ((n.clamp(0.0, 1.0) * 16.0).round() / 16.0).min(15.0 / 16.0) as f32)
-        .unwrap_or(0.0);
-    Some(ImportedSpaceTheme {
+    ImportedSpaceTheme {
         colors,
-        opacity,
-        texture,
-    })
+        opacity: match intensity {
+            Some(v) => (min_op + v.clamp(0.0, 1.0) * (0.8 - min_op)) as f32,
+            None => 0.5,
+        },
+        texture: grain
+            .map(|n| ((n.clamp(0.0, 1.0) * 16.0).round() / 16.0).min(15.0 / 16.0) as f32)
+            .unwrap_or(0.0),
+    }
 }
 
 fn flatten_sidebar_tabs(items: &[ImportedSidebarItem], out: &mut Vec<(String, String)>) {
@@ -684,14 +686,21 @@ pub fn parse_arc_sidebar(sidebar: &Value, profile_id: Option<&str>) -> (Vec<(Str
         if kind.get("global").is_none() {
             continue;
         }
-        let mut items_map: HashMap<String, &Value> = HashMap::new();
-        for (_, item) in swift_pairs(container.get("items")) {
-            if let Some(id) = item.get("id").and_then(Value::as_str) {
-                items_map.insert(id.to_string(), item);
-            }
-        }
+        let items_in_order: Vec<&Value> = swift_pairs(container.get("items"))
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect();
+        let items_map: HashMap<&str, &Value> = items_in_order
+            .iter()
+            .filter_map(|item| Some((item.get("id")?.as_str()?, *item)))
+            .collect();
 
-        fn convert(items_map: &HashMap<String, &Value>, parent_id: &str, depth: usize) -> Vec<ImportedSidebarItem> {
+        fn convert(
+            items_map: &HashMap<&str, &Value>,
+            items_in_order: &[&Value],
+            parent_id: &str,
+            depth: usize,
+        ) -> Vec<ImportedSidebarItem> {
             if depth > MAX_TREE_DEPTH {
                 return Vec::new();
             }
@@ -707,8 +716,8 @@ pub fn parse_arc_sidebar(sidebar: &Value, profile_id: Option<&str>) -> (Vec<(Str
                 })
                 .unwrap_or_default();
             if children.is_empty() {
-                children = items_map
-                    .values()
+                children = items_in_order
+                    .iter()
                     .copied()
                     .filter(|item| item.get("parentID").and_then(Value::as_str) == Some(parent_id))
                     .collect();
@@ -723,18 +732,19 @@ pub fn parse_arc_sidebar(sidebar: &Value, profile_id: Option<&str>) -> (Vec<(Str
                     if let Some(raw_url) = tab.get("savedURL").and_then(Value::as_str)
                         && let Some(url) = normalize_importable_url(raw_url)
                     {
-                        let title = tab
-                            .get("savedTitle")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| item.get("title").and_then(Value::as_str))
+                        // The item has a title of its own only when the user renamed the tab.
+                        let title = [item.get("title"), tab.get("savedTitle")]
+                            .into_iter()
+                            .filter_map(|title| title?.as_str())
+                            .map(str::trim)
+                            .find(|title| !title.is_empty())
                             .unwrap_or_default()
                             .to_string();
                         out.push(ImportedSidebarItem::Tab { title, url });
                     }
                 } else if data.get("list").is_some() {
                     if let Some(id) = item.get("id").and_then(Value::as_str) {
-                        let folder_items = convert(items_map, id, depth + 1);
+                        let folder_items = convert(items_map, items_in_order, id, depth + 1);
                         if !folder_items.is_empty() {
                             let title = item
                                 .get("title")
@@ -751,7 +761,7 @@ pub fn parse_arc_sidebar(sidebar: &Value, profile_id: Option<&str>) -> (Vec<(Str
                 } else if data.get("splitView").is_some()
                     && let Some(id) = item.get("id").and_then(Value::as_str)
                 {
-                    out.extend(convert(items_map, id, depth + 1));
+                    out.extend(convert(items_map, items_in_order, id, depth + 1));
                 }
             }
             out
@@ -761,7 +771,7 @@ pub fn parse_arc_sidebar(sidebar: &Value, profile_id: Option<&str>) -> (Vec<(Str
             if let Some(cid) = container_id.as_str() {
                 let prof = arc_profile_id(Some(marker));
                 let mut flat = Vec::new();
-                flatten_sidebar_tabs(&convert(&items_map, cid, 0), &mut flat);
+                flatten_sidebar_tabs(&convert(&items_map, &items_in_order, cid, 0), &mut flat);
                 for (title, url) in flat {
                     favorites.push((prof.clone(), title, url));
                 }
@@ -772,11 +782,15 @@ pub fn parse_arc_sidebar(sidebar: &Value, profile_id: Option<&str>) -> (Vec<(Str
             if !space.is_object() {
                 continue;
             }
-            let pinned_id = swift_pairs(space.get("containerIDs"))
+            // Arc writes the containers of a space in an older and a newer form, and not always both.
+            let pinned_id = [space.get("newContainerIDs"), space.get("containerIDs")]
                 .into_iter()
-                .find(|(k, _)| k.as_str() == Some("pinned"))
-                .and_then(|(_, v)| v.as_str());
-            let items = pinned_id.map(|pid| convert(&items_map, pid, 0)).unwrap_or_default();
+                .flat_map(swift_pairs)
+                .find(|(kind, _)| kind.as_str() == Some("pinned") || kind.get("pinned").is_some())
+                .and_then(|(_, id)| id.as_str());
+            let items = pinned_id
+                .map(|pinned| convert(&items_map, &items_in_order, pinned, 0))
+                .unwrap_or_default();
             let prof = arc_profile_id(space.get("profile"));
             let idx = spaces.len();
             spaces.push((

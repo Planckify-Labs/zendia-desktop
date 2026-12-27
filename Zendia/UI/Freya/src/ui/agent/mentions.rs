@@ -11,7 +11,7 @@ use crate::ui::agent::agent_badge_emblem;
 use crate::ui::chrome::menus::context_menu::native_menu_hover_bg;
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::kit::selection_plate::SelectionPlate;
-use crate::ui::kit::{Icon, IconSize, KitTooltip, surface_glass};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, surface_glass, use_surface_theme};
 use crate::ui::liquid_glass::GlassVariant;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -128,7 +128,7 @@ pub struct MentionPicker {
 
 impl Component for MentionPicker {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let scroll = use_scroll_controller(ScrollConfig::default);
         let cursor = (*self.cursor.read()).min(self.rows.len().saturating_sub(1));
         let (tops, height) = row_tops(&self.rows, self.sectioned);

@@ -13,8 +13,8 @@ use crate::ui::chrome::address_bar::site_panel::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::{IdentityView, use_address_bar_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, PopupContent, PopupPresence};
-use crate::ui::theme::{ThemeRole, use_theme};
+use crate::ui::kit::{Icon, IconSize, PopupContent, PopupPresence, use_surface_theme};
+use crate::ui::theme::ThemeRole;
 use freya::prelude::*;
 use std::sync::Arc;
 use zendia_browser_core::commands::Command;
@@ -214,6 +214,7 @@ impl Component for IdentityPopupOverlay {
             .animate_on_mount(true)
             .open_seq(seq)
             .on_escape(move |_| state.close_identity_popup())
+            .button(Some(anchor))
             .on_backdrop_mouse_down(move |_| state.close_identity_popup())
             .child(PopupContent::new(seq).child(IdentityPopupCard {
                 view: view.unwrap_or(IdentityView::Main),
@@ -308,7 +309,7 @@ fn subview_button(
 
 impl Component for IdentityPopupCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let core = use_core();
         let state = use_address_bar_state();
         let c = colors(theme.scheme.is_dark());

@@ -422,6 +422,7 @@ impl Component for KitChip {
 #[derive(Clone, PartialEq)]
 pub struct KitSwitch {
     label: Option<String>,
+    named: Option<String>,
     checked: bool,
     disabled: bool,
     on_toggle: Option<EventHandler<bool>>,
@@ -438,6 +439,7 @@ impl KitSwitch {
     pub fn new(checked: bool) -> Self {
         Self {
             label: None,
+            named: None,
             checked,
             disabled: false,
             on_toggle: None,
@@ -445,8 +447,15 @@ impl KitSwitch {
         }
     }
 
+    /// Writes `label` beside the switch.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// What a screen reader calls it, for a switch in a row that already says what it is for.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.named = Some(name.into());
         self
     }
 
@@ -546,7 +555,12 @@ impl Component for KitSwitch {
             .a11y_enabled(enabled)
             .a11y_focusable(enabled)
             .a11y_role(AccessibilityRole::Switch)
-            .a11y_alt(self.label.clone().unwrap_or_else(|| "Toggle switch".to_string()))
+            .a11y_alt(
+                self.named
+                    .clone()
+                    .or_else(|| self.label.clone())
+                    .unwrap_or_else(|| "Toggle switch".to_string()),
+            )
             .width(Size::px(SWITCH_WIDTH))
             .height(Size::px(SWITCH_HEIGHT))
             .corner_radius(CornerRadius::new_all(999.0))

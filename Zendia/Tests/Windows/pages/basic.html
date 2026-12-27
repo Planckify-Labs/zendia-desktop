@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf8><title>Loading</title><body style="background:#1a7f37;color:#fff;font:700 40px sans-serif;margin:50px"><h1 id=h>...</h1><script src=report.js></script><script>
+addEventListener('load',async()=>{
+ ok('window is itself',self===window&&frames===window&&top===window&&parent===window&&window.window===window);
+ await step('timers',async()=>{await wait(5);return true}); await step('frames',()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))));
+ await step('storage',()=>{localStorage.a=1;sessionStorage.b=2;document.cookie='c=3';return localStorage.a=='1'&&document.cookie.includes('c=3')});
+ await step('fetch',async()=>(await (await fetch('worker.js')).text()).includes('onmessage'));
+ await step('worker',()=>new Promise(r=>{const w=new Worker('worker.js');w.onmessage=e=>r(e.data===4999950000);w.postMessage(100000)}));
+ h.textContent=document.title='It works'; await done('basic');
+});
+</script>

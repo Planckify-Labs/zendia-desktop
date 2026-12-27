@@ -3373,6 +3373,7 @@ macro_rules! style_bit_fields {
             }
 
             /// The field holding `property`'s value, where the bits hold it.
+            #[inline(always)]
             pub(crate) const fn of(property: u16) -> Option<Self> {
                 match property {
                     $(crate::css::property_metadata::property_id::$property => Some(Self::$field),)+
@@ -3381,18 +3382,21 @@ macro_rules! style_bit_fields {
             }
 
             /// The longhand the field holds.
+            #[inline(always)]
             const fn property(self) -> u16 {
                 match self {
                     $(Self::$field => crate::css::property_metadata::property_id::$property,)+
                 }
             }
 
+            #[inline(always)]
             const fn shift(self) -> u32 {
                 match self {
                     $(Self::$field => crate::css::computed_value_types::$shift,)+
                 }
             }
 
+            #[inline(always)]
             const fn width(self) -> u32 {
                 match self {
                     $(Self::$field => crate::css::computed_value_types::$width,)+
@@ -3400,6 +3404,7 @@ macro_rules! style_bit_fields {
             }
 
             /// The code of the field's initial value.
+            #[inline(always)]
             const fn initial(self) -> u8 {
                 match self {
                     $(Self::$field => crate::css::css_enums::$enumeration::$initial,)+

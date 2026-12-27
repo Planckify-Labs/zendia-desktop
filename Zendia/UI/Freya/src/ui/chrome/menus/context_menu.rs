@@ -17,12 +17,12 @@ use crate::ui::chrome::menus::state::{
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
     Icon, IconSize, ListNavAction, ListNavConfig, TypeaheadState, classify_list_key, first_selectable,
-    max_popup_height, moved_index, scroll_item_into_view,
+    max_popup_height, moved_index, scroll_item_into_view, use_surface_theme,
 };
 use crate::ui::kit::{SelectionPlate, surface_glass, use_last_some};
 use crate::ui::liquid_glass::GlassTune;
 use crate::ui::page::PageSurfaceContext;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, use_theme};
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole};
 use crate::ui::webchat::chat_site_logo;
 use freya::prelude::*;
 use hub_protocol::{Web_DevicePixelPoint, Web_UIEvents_MouseButton as WebMouseButton};
@@ -763,7 +763,7 @@ impl KeyExt for ContextMenuLevelCard {
 
 impl Component for ContextMenuLevelCard {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let core = use_core();
         let sidebar_state = crate::ui::chrome::sidebar::try_use_sidebar_state();
         let mut scroll = use_scroll_controller(ScrollConfig::default);

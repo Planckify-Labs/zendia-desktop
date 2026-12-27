@@ -388,6 +388,59 @@ void EmbedderExtensionBridge::flush_deferred_frames()
     }
 }
 
+static Optional<Web::Fetch::ExtensionHooks::ExtensionResource> unpack_resource(ReadonlyBytes packed)
+{
+    if (packed.size() < 4)
+        return {};
+    u32 meta_length = 0;
+    __builtin_memcpy(&meta_length, packed.data(), 4);
+    if (meta_length > packed.size() - 4)
+        return {};
+    auto meta = JsonValue::from_string(StringView { packed.slice(4, meta_length) });
+    if (meta.is_error() || !meta.value().is_object())
+        return {};
+    auto const& object = meta.value().as_object();
+    Web::Fetch::ExtensionHooks::ExtensionResource resource;
+    resource.status = object.get_u16("status"sv).value_or(500);
+    resource.mime_type = object.get_string("mime"sv).value_or("application/octet-stream"_string);
+    if (auto csp = object.get_string("csp"sv); csp.has_value())
+        resource.content_security_policy = *csp;
+    auto body = ByteBuffer::copy(packed.slice(4 + meta_length));
+    if (body.is_error())
+        return {};
+    resource.body = body.release_value();
+    return resource;
+}
+
+Optional<EmbedderExtensionBridge::WorkerResource> EmbedderExtensionBridge::serve_resource_to_worker(URL::URL const& url, URL::Origin const& initiator_origin, IsPrivate is_private)
+{
+    if (!is_connected())
+        return {};
+    JsonObject req;
+    req.set("op"sv, "serve"sv);
+    req.set("url"sv, url.serialize());
+    req.set("initiator"sv, initiator_origin.serialize());
+    req.set("incognito"sv, is_private == IsPrivate::Yes);
+
+    auto reply = send_sync(req);
+    if (!reply.has_value() || !reply->json.get_bool("ok"sv).value_or(false))
+        return {};
+    auto data = reply->json.get_object("data"sv);
+    if (!data.has_value() || !data->get_bool("found"sv).value_or(false))
+        return {};
+    // NB: The worker learns nothing of a file that it may not load, as if there were none.
+    if (data->get_integer<u16>("status"sv).value_or(200) != 200)
+        return {};
+
+    auto mime = data->get_string("mime"sv).value_or("application/octet-stream"_string);
+    WorkerResource response { .response_headers = {}, .body = move(reply->binary) };
+    response.response_headers.append(HTTP::Header::isomorphic_encode("Content-Type"sv, mime.bytes_as_string_view()));
+    // The workers that an extension starts run under its Content Security Policy.
+    if (auto csp = data->get_string("csp"sv); csp.has_value())
+        response.response_headers.append(HTTP::Header::isomorphic_encode("Content-Security-Policy"sv, csp->bytes_as_string_view()));
+    return response;
+}
+
 ByteBuffer EmbedderExtensionBridge::serve_resource(URL::URL const& url, StringView initiator_origin)
 {
     if (!is_connected())
@@ -701,24 +754,7 @@ public:
                 .body = {},
             };
         }
-        u32 meta_length = 0;
-        __builtin_memcpy(&meta_length, packed.data(), 4);
-        if (meta_length > packed.size() - 4)
-            return {};
-        auto meta = JsonValue::from_string(StringView { packed.data() + 4, meta_length });
-        if (meta.is_error() || !meta.value().is_object())
-            return {};
-        auto const& object = meta.value().as_object();
-        Web::Fetch::ExtensionHooks::ExtensionResource resource;
-        resource.status = object.get_u16("status"sv).value_or(500);
-        resource.mime_type = object.get_string("mime"sv).value_or("application/octet-stream"_string);
-        if (auto csp = object.get_string("csp"sv); csp.has_value())
-            resource.content_security_policy = *csp;
-        auto body = ByteBuffer::copy(packed.bytes().slice(4 + meta_length));
-        if (body.is_error())
-            return {};
-        resource.body = body.release_value();
-        return resource;
+        return unpack_resource(packed);
     }
 };
 

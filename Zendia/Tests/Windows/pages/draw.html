@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf8><title>draw</title><body><canvas id=c width=200 height=100></canvas><canvas id=g width=100 height=100></canvas><script src=report.js></script><script>
+addEventListener('load',async()=>{
+ await step('canvas',()=>{const x=c.getContext('2d');x.fillStyle='rgb(10,200,30)';x.fillRect(0,0,50,50);x.font='20px serif';x.fillText('hello',60,40);const d=x.getImageData(5,5,1,1).data;return d[0]===10&&d[1]===200&&d[2]===30});
+ await step('image',async()=>{const i=new Image();i.src=c.toDataURL();await i.decode();return i.width===200});
+ await step('blob image',async()=>{const b=await new Promise(r=>c.toBlob(r,'image/jpeg'));return (await createImageBitmap(b)).width===200});
+ await step('webgl',()=>{const l=g.getContext('webgl');if(!l)return false;l.clearColor(1,0,0,1);l.clear(l.COLOR_BUFFER_BIT);const p=new Uint8Array(4);l.readPixels(1,1,1,1,l.RGBA,l.UNSIGNED_BYTE,p);return p[0]===255&&p[1]===0});
+ await step('offscreen',()=>{const o=new OffscreenCanvas(10,10);o.getContext('2d').fillRect(0,0,10,10);return o.transferToImageBitmap().width===10});
+ await done('draw');
+});
+</script>

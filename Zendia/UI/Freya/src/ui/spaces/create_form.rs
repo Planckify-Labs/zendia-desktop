@@ -11,7 +11,7 @@
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField, use_surface_theme};
 use crate::ui::spaces::icon_catalog::{filter_emojis, filter_svg_icons};
 use crate::ui::spaces::state::SpaceEditingState;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
@@ -647,7 +647,7 @@ struct DraftIconPickerPopover {
 
 impl Component for DraftIconPickerPopover {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let palette = ChromePalette::for_theme(&theme);
         let mut active_tab_svg = use_state(|| false);
         let search_query = use_state(String::new);
@@ -959,7 +959,7 @@ impl Component for SpaceIconPickerOverlay {
             return rect().into_element();
         };
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let palette = ChromePalette::for_theme(&theme);
         let current_icon = core
             .model()

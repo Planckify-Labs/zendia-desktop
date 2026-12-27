@@ -617,7 +617,7 @@ pub struct ResolvedTheme {
     pub spacing: Spacing,
     pub font_sizes: FontSizes,
     pub shadows: Shadows,
-    pub agents: BTreeMap<String, Rgba>,
+    pub agents: std::sync::Arc<BTreeMap<String, Rgba>>,
     /// How strongly a duotone icon draws its secondary layer (IconGuide.md, section 3): one strength for every
     /// secondary layer, the same in light and dark.
     pub icon_secondary: f32,
@@ -930,7 +930,7 @@ impl ResolvedTheme {
             spacing: Spacing::default(),
             font_sizes: FontSizes::default(),
             shadows,
-            agents,
+            agents: std::sync::Arc::new(agents),
             icon_secondary: ICON_SECONDARY,
             other_scheme: colors,
             ink: None,

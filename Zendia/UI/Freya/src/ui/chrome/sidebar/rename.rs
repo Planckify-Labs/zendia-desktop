@@ -13,7 +13,8 @@ use crate::ui::chrome::sidebar::state::{SidebarFlyout, SidebarViewState, try_use
 use crate::ui::chrome::sidebar::tab_row::InlineRenameField;
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::surface_glass;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, use_theme};
+use crate::ui::kit::use_surface_theme;
+use crate::ui::theme::POPUP_OVERLAY_LEVEL;
 use freya::prelude::*;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
@@ -123,7 +124,7 @@ impl Component for FloatingRename {
     fn render(&self) -> impl IntoElement {
         use_provide_context(|| InFloatingRename);
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let palette = ChromePalette::for_theme(&theme);
         let state = try_use_sidebar_state();
         let mut shown_for = use_state(|| None::<RenameTarget>);

@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf8><title>dom</title><style>.g{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.g div{background:linear-gradient(red,blue);height:60px;border-radius:12px;box-shadow:0 4px 12px #0006;transition:transform .1s}.g div:nth-child(2n){filter:blur(2px)}@container(min-width:1px){}</style><body><h1>DOM</h1><div class=g id=g></div><form id=f><input name=a value=1><select name=s><option>x<option selected>y</select><textarea name=t>hi</textarea></form><svg width=100 height=50><circle cx=25 cy=25 r=20 fill=green /></svg><script src=report.js></script><script>
+addEventListener('load',async()=>{
+ await step('many nodes',()=>{for(let i=0;i<300;i++){const d=document.createElement('div');d.textContent=i;g.append(d)}return g.children.length===300&&g.getBoundingClientRect().height>1000});
+ await step('observer',()=>new Promise(r=>{new MutationObserver((l,o)=>{o.disconnect();r(l.length>=1)}).observe(g,{childList:true});g.replaceChildren(...[...g.children].slice(0,30))}));
+ await step('resize observer',()=>new Promise(r=>new ResizeObserver(e=>r(e[0].contentRect.width>0)).observe(g)));
+ await step('intersection',()=>new Promise(r=>new IntersectionObserver(e=>r(e[0].isIntersecting)).observe(g)));
+ await step('form',()=>new URLSearchParams(new FormData(f)).toString()==='a=1&s=y&t=hi');
+ await step('custom element',()=>{customElements.define('x-y',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'open'}).innerHTML='<slot></slot><b>s</b>'}});document.body.insertAdjacentHTML('beforeend','<x-y>t</x-y>');return document.querySelector('x-y').shadowRoot.querySelector('b')!==null});
+ await step('events',()=>{let n=0;f.addEventListener('click',()=>n++);f.elements.a.click();f.dispatchEvent(new CustomEvent('click',{detail:1}));return n===2});
+ await step('animation',async()=>{const a=g.children[0].animate([{opacity:0},{opacity:1}],50);await a.finished;return a.playState==='finished'});
+ await step('style',()=>getComputedStyle(g.children[1]).filter==='blur(2px)'&&matchMedia('(min-width:10px)').matches);
+ await step('range',()=>{const r=document.createRange();r.selectNodeContents(document.querySelector('h1'));getSelection().addRange(r);return getSelection().toString()==='DOM'});
+ await step('xml',()=>new DOMParser().parseFromString('<a><b>1</b></a>','text/xml').querySelector('b').textContent==='1'&&document.evaluate('//h1',document,null,9,null).singleNodeValue.tagName==='H1');
+ await done('dom');
+});
+</script>

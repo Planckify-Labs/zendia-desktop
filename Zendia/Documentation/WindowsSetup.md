@@ -28,7 +28,7 @@ Both programs are built for the MSVC target. The launcher has Microsoft's runtim
 
     cargo build --release -p zendia-setup
     cargo rustc --release -p zendia-setup-launcher --bin zendia-setup-launcher -- -C target-feature=+crt-static
-    python3 Meta/zendia.py package windows --output <folder> --build-setup
+    python3 Meta/zendia.py package windows --output <folder> --build-setup --test-wine <wine>
 
 Set `ZENDIA_VC_REDIST_DIR` to the folder with `msvcp140.dll` and `vcruntime140.dll` unless Visual Studio's environment is there. Without them the packager warns, and Zendia does not start on a PC that has no Microsoft runtime.
 

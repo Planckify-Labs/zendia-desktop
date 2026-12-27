@@ -567,7 +567,7 @@ pub const MINIMUM_THREAD_STACK_SIZE: usize = 8 * 1024 * 1024;
 pub const STRING_TO_ATOM_CACHE_SIZE: usize = 256;
 pub const CHARACTERS_TO_ATOM_CACHE_SIZE: usize = 256;
 pub const KEY_CONCATENATION_CACHE_SIZE: usize = 256;
-pub const FLY_STRING_CACHE_SIZE: usize = 1024;
+pub const FLY_STRING_CACHE_SIZE: usize = 4096;
 pub const NUMERIC_STRING_CACHE_SIZE: usize = 1000;
 pub const LARGE_NUMERIC_STRING_CACHE_SIZE: usize = 1024;
 const SINGLE_ASCII_CHARACTER_STRING_COUNT: usize = 128;
@@ -1663,10 +1663,18 @@ impl Vm {
     ///     and never changes: an address and length that are found again hold the same characters. A literal with the
     ///     characters of another at an address of its own only gets an entry of its own.
     pub fn static_property_key(&self, name: &'static str) -> PropertyKey {
+        if let Some(raw) = ak::utf16_short_string_raw(name) {
+            // SAFETY: Short strings own no allocation or reference count.
+            return PropertyKey::from(unsafe { Utf16FlyString::from_raw_owned(raw) });
+        }
+        let key = (name.as_ptr() as usize, name.len());
+        if let Some(existing) = self.static_property_names.borrow().get(&key) {
+            return PropertyKey::from(existing.clone());
+        }
         let name = self
             .static_property_names
             .borrow_mut()
-            .entry((name.as_ptr() as usize, name.len()))
+            .entry(key)
             .or_insert_with(|| Utf16FlyString::from_utf8(name))
             .clone();
         PropertyKey::from(name)

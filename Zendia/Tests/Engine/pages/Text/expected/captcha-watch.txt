@@ -1,0 +1,9 @@
+A page without a captcha: 0 reports
+While the page works: a look now and then
+A frame that comes right after another change: true
+Gone again: true
+An element that becomes a widget: true
+Gone again: true
+The site's own captcha that opens: true
+Gone again: true
+One in the place of as many elements: true

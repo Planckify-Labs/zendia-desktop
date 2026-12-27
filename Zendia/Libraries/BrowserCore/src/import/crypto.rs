@@ -95,6 +95,12 @@ impl ChromiumKeyringSpec {
                 application_id: "dia".to_string(),
                 kwallet_folder: "Dia Keys".to_string(),
             },
+            // Ardia names its key only in the macOS keychain. On Linux it asks for Chromium's.
+            "ardia" => Self {
+                service_name: "Ardia Safe Storage".to_string(),
+                application_id: "chromium".to_string(),
+                kwallet_folder: "Chromium Keys".to_string(),
+            },
             _ => Self {
                 service_name: "Chrome Safe Storage".to_string(),
                 application_id: "chrome".to_string(),

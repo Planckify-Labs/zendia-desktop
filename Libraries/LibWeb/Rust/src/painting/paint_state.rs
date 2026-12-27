@@ -5,13 +5,13 @@
  */
 
 use crate::css::style::index::StyleAtomID;
+use crate::fast_hash::FastMap;
 use crate::layout::node_data::NodeSlotId;
 use crate::painting::paint_read::GeometryRead;
 use crate::painting::record::paint::text::SelectionStyleAnswer;
 use crate::painting::selection::{
     CustomHighlights, HighlightPseudoElement, SearchTextHighlights, SelectionRange, SpellingErrorHighlights,
 };
-use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(crate) struct PendingRecording {
@@ -65,10 +65,10 @@ pub struct PaintState {
 }
 
 /// Each row's committed style for one highlight pseudo-element.
-pub(crate) type SelectionPseudoStyles = HashMap<NodeSlotId, Arc<SelectionStyleAnswer>>;
+pub(crate) type SelectionPseudoStyles = FastMap<NodeSlotId, Arc<SelectionStyleAnswer>>;
 
 /// Each row's committed `::highlight()` style, for each custom highlight name.
-pub(crate) type CustomHighlightPseudoStyles = HashMap<StyleAtomID, Arc<SelectionPseudoStyles>>;
+pub(crate) type CustomHighlightPseudoStyles = FastMap<StyleAtomID, Arc<SelectionPseudoStyles>>;
 
 impl PaintState {
     pub(crate) fn highlight_pseudo_styles_mut(

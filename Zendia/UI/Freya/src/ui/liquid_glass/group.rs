@@ -17,17 +17,17 @@
 //!
 //! The whole group is one piece of [`super::field_glass`], whose shape is the shapes' smooth union.
 
-use std::cell::OnceCell;
 use std::time::Instant;
 
 use freya::prelude::*;
-use skia_safe::{Canvas, RuntimeEffect};
+use skia_safe::Canvas;
 
 use super::adapt::{Probe, SMALL_GLASS, use_adaptation};
 use super::appearance::use_glass_appearance;
-use super::field_glass::{FieldLook, field_glass_effect, paint_field_glass};
+use super::field_glass::{FieldLook, OverDesktop, field_around_source, field_glass_source, paint_field_glass_in};
 use super::glass::{GlassMaterial, GlassVariant, Visual};
 use super::motion::{SpringSpec, smoothstep, time_scale, tokens as feel};
+use super::skia::SharedShader;
 use super::spring::{EASE, EASE_IN_OUT, SpringState, Transition, drive, use_spring_spec, use_transition};
 use super::tokens::{GlassTokens, use_glass_tokens, use_provide_glass_tokens};
 
@@ -72,12 +72,26 @@ float field(float2 p) {
 }
 "#;
 
-thread_local! {
-    static EFFECT: OnceCell<Option<RuntimeEffect>> = const { OnceCell::new() };
-}
+/// Single-box SDF used when a group draws one rounded box (all `MorphPopup` frames). Evaluating one box instead of
+/// eight unrolled smooth-min joins cuts shader IR size ~8x for faster first-draw GPU compilation and lower fragment ALU.
+const FIELD_ONE: &str = r#"
+uniform float4 b0;
+uniform float r0;
 
-fn with_effect(run: impl FnOnce(&RuntimeEffect)) {
-    EFFECT.with(|cell| cell.get_or_init(|| field_glass_effect(FIELD)).as_ref().map(run));
+float field(float2 p) {
+  float2 q = abs(p - b0.xy) - b0.zw + r0;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r0;
+}
+"#;
+
+static SHADER: SharedShader = SharedShader::new("group", || field_glass_source(FIELD));
+static AROUND: SharedShader = SharedShader::new("group around", || field_around_source(FIELD));
+static SHADER_ONE: SharedShader = SharedShader::new("group single", || field_glass_source(FIELD_ONE));
+static AROUND_ONE: SharedShader = SharedShader::new("group single around", || field_around_source(FIELD_ONE));
+
+pub(super) fn prewarm_shader() {
+    let _ = SHADER_ONE.effect();
+    let _ = AROUND_ONE.effect();
 }
 
 /// A shape in a group: its box (logical px from the group's top left), its corner radius (a capsule when `None`),
@@ -259,9 +273,12 @@ impl Morphs {
             if let Some(mut live) = self.find(&shape.key).cloned() {
                 if live.aim() != target || live.leaving {
                     if motion && (animate_layout || live.leaving || live.arriving) {
-                        // Back before it had gone: it morphs out again, what's on it fading in late.
+                        // Back before it had gone, or resized mid-morph: keep using the morph spring so an arriving
+                        // shape stays locked in step with the leaving shape morphing into it.
                         let spec = if live.leaving {
                             live.arriving = true;
+                            morph_spec(live.now(), target)
+                        } else if live.arriving {
                             morph_spec(live.now(), target)
                         } else {
                             feel::MOVE
@@ -359,6 +376,7 @@ pub struct GlassGroup {
     shapes: Vec<GroupShape>,
     animate_layout: bool,
     surface: bool,
+    seen: Option<State<Option<super::adapt::Underneath>>>,
     key: DiffKey,
 }
 
@@ -378,6 +396,7 @@ impl GlassGroup {
             shapes: Vec::new(),
             animate_layout: false,
             surface: false,
+            seen: None,
             key: DiffKey::None,
         }
     }
@@ -386,6 +405,12 @@ impl GlassGroup {
     /// never flipping light and dark (what's on it keeps the theme's colours). For a panel morphing out of a button.
     pub fn surface(mut self, surface: bool) -> Self {
         self.surface = surface;
+        self
+    }
+
+    /// Where to note what it sees behind it, for glass that takes over from it.
+    pub fn notes(mut self, seen: State<Option<super::adapt::Underneath>>) -> Self {
+        self.seen = Some(seen);
         self
     }
 
@@ -422,6 +447,8 @@ struct GroupFrame {
     edge: f32,
     light: (f32, f32, f32),
     reach: f32,
+    /// When all shapes are shrinking/leaving, skip GPU backdrop readbacks so closing morphs never stall.
+    skip_probe: bool,
 }
 
 impl Component for GlassGroup {
@@ -434,6 +461,9 @@ impl Component for GlassGroup {
             .iter()
             .all(|shape| shape.width.min(shape.height) <= SMALL_GLASS);
         let (probe, adaptation) = use_adaptation(true, small && !self.surface, given.scheme, &appearance);
+        if let Some(mut seen) = self.seen {
+            seen.set_if_modified(adaptation.seen());
+        }
         let mut tokens = adaptation.tokens(&given);
         if appearance.increase_contrast {
             tokens = tokens.contrasted();
@@ -507,6 +537,7 @@ impl Component for GlassGroup {
             .collect();
         let (px, py) = *pointer.read();
         let reach = self.shapes.iter().map(|shape| shape.height).fold(0.0f32, f32::max) * 1.4 + 40.0;
+        let skip_probe = standing.iter().all(|live| live.leaving);
         let frame = GroupFrame {
             boxes: boxes.clone(),
             spacing: self.spacing,
@@ -514,6 +545,7 @@ impl Component for GlassGroup {
             edge,
             light: (px, py, lit.value()),
             reach,
+            skip_probe,
         };
         let callback = RenderCallback::new(move |ctx| {
             let scale_factor = ctx.scale_factor;
@@ -652,7 +684,9 @@ fn paint_group(canvas: &Canvas, scale_factor: f64, size: (f32, f32), frame: &Gro
             None => rect,
         })
     });
-    if let Some(bounds) = bounds {
+    if !frame.skip_probe
+        && let Some(bounds) = bounds
+    {
         let device = skia_safe::Rect::from_xywh(
             visual.device.left + bounds.left * visual.scale_factor,
             visual.device.top + bounds.top * visual.scale_factor,
@@ -675,13 +709,52 @@ fn paint_group(canvas: &Canvas, scale_factor: f64, size: (f32, f32), frame: &Gro
         rim_line: 1.0,
         light: (frame.light.0 + ROOM, frame.light.1 + ROOM, frame.light.2),
         reach: frame.reach,
-        over_desktop: false,
+        over_desktop: OverDesktop::Seen,
     };
-    with_effect(|effect| {
-        paint_field_glass(canvas, visual.size(), effect, &look, |builder| {
+    // When `spacing == 0` (such as `MorphPopup`), a leaving shape and its arriving replacement share identical
+    // bounds on every frame (`min(d, d) == d`). Collapse coincident boxes so the shader evaluates one box.
+    let mut drawn_boxes: Vec<[f32; 5]> = Vec::with_capacity(frame.boxes.len());
+    for &b in &frame.boxes {
+        if frame.spacing <= 0.0
+            && drawn_boxes
+                .iter()
+                .any(|prev| prev.iter().zip(b).all(|(a, c)| (a - c).abs() < 0.25))
+        {
+            continue;
+        }
+        drawn_boxes.push(b);
+    }
+    let full = skia_safe::Rect::from_wh(visual.size().0, visual.size().1);
+    let area = match bounds {
+        Some(bounds) => {
+            let pad = frame.spacing * 0.5 + 4.0;
+            let outset = bounds.with_outset((pad, pad));
+            let mut tight = skia_safe::Rect::from_ltrb(
+                outset.left.floor(),
+                outset.top.floor(),
+                outset.right.ceil(),
+                outset.bottom.ceil(),
+            );
+            if tight.intersect(full) { tight } else { full }
+        }
+        None => full,
+    };
+    if drawn_boxes.len() == 1 {
+        if let Some(effect) = SHADER_ONE.effect() {
+            let b = drawn_boxes[0];
+            paint_field_glass_in(canvas, area, effect, AROUND_ONE.effect(), &look, |builder| {
+                builder
+                    .set_uniform_float("b0", &[b[0] + ROOM, b[1] + ROOM, b[2], b[3]])
+                    .ok()?;
+                builder.set_uniform_float("r0", &[b[4]]).ok()?;
+                Some(())
+            });
+        }
+    } else if let Some(effect) = SHADER.effect() {
+        paint_field_glass_in(canvas, area, effect, AROUND.effect(), &look, |builder| {
             let mut radii = [0f32; MAX_SHAPES];
             for (index, radius) in radii.iter_mut().enumerate() {
-                let b = frame.boxes.get(index).copied().unwrap_or([0.0; 5]);
+                let b = drawn_boxes.get(index).copied().unwrap_or([0.0; 5]);
                 builder
                     .set_uniform_float(format!("b{index}"), &[b[0] + ROOM, b[1] + ROOM, b[2], b[3]])
                     .ok()?;
@@ -690,12 +763,12 @@ fn paint_group(canvas: &Canvas, scale_factor: f64, size: (f32, f32), frame: &Gro
             builder.set_uniform_float("r0", &radii[0..4]).ok()?;
             builder.set_uniform_float("r1", &radii[4..8]).ok()?;
             builder
-                .set_uniform_float("count", &[frame.boxes.len().min(MAX_SHAPES) as f32])
+                .set_uniform_float("count", &[drawn_boxes.len().min(MAX_SHAPES) as f32])
                 .ok()?;
             builder.set_uniform_float("k", &[frame.spacing]).ok()?;
             Some(())
         });
-    });
+    }
     canvas.restore_to_count(restore);
 }
 
@@ -802,5 +875,33 @@ mod tests {
         let live = morphs.find("menu").unwrap();
         assert_eq!(live.now(), menu.target());
         assert!(live.faded.is_some() && live.content_alpha() < 0.5);
+    }
+
+    #[test]
+    fn mid_morph_resize_keeps_arriving_and_leaving_locked() {
+        let button = GroupShape::new("morph-button", 12.0, 12.0, 36.0, 36.0);
+        let panel_initial = GroupShape::new("morph-panel", 12.0, 56.0, 320.0, 240.0)
+            .radius(16.0)
+            .out_of("morph-button");
+        let panel_measured = GroupShape::new("morph-panel", 12.0, 56.0, 320.0, 340.0)
+            .radius(16.0)
+            .out_of("morph-button");
+        let mut morphs = Morphs::default();
+        morphs.sync(&[button], true, false);
+        morphs.sync(&[panel_initial], true, false);
+        morphs.step(1.0 / 60.0);
+        // Measured panel size arrives on frame 2: arriving and leaving must stay on identical morph springs.
+        morphs.sync(&[panel_measured], true, false);
+        for _ in 0..20 {
+            morphs.step(1.0 / 60.0);
+            let arriving = morphs.find("morph-panel").unwrap().now();
+            let leaving = morphs.find("morph-button").unwrap().now();
+            for (a, b) in arriving.iter().zip(leaving) {
+                assert!(
+                    (a - b).abs() < 1e-4,
+                    "arriving {arriving:?} diverged from leaving {leaving:?}"
+                );
+            }
+        }
     }
 }

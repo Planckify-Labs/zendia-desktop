@@ -10,8 +10,8 @@
 
 use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::surface_glass;
-use crate::ui::theme::{POPUP_OVERLAY_LEVEL, use_theme};
+use crate::ui::kit::{surface_glass, use_surface_theme};
+use crate::ui::theme::POPUP_OVERLAY_LEVEL;
 use freya::prelude::*;
 use zendia_browser_core::commands::Command;
 
@@ -56,7 +56,7 @@ pub struct ClearSiteDataPrompt {
 
 impl Component for ClearSiteDataPrompt {
     fn render(&self) -> impl IntoElement {
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let dark = theme.scheme.is_dark();
         let (_bg, text, button_bg, button_border) = if dark {
             (

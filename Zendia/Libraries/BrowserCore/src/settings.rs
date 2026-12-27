@@ -1831,7 +1831,7 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             },
         )
         .keywords(&[
-            "import", "migrate", "bookmarks", "history", "passwords", "chrome", "firefox", "zen", "arc", "brave",
+            "import", "migrate", "bookmarks", "history", "passwords", "chrome", "firefox", "zen", "arc", "ardia", "brave",
             "edge",
         ]),
         SettingEntry::new(

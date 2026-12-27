@@ -14,7 +14,7 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::text_field::TextField;
 use crate::ui::kit::{
     GlassPanel, Icon, IconButton, IconSize, KitCheckbox, PopupHorizontalAlign, PopupPresence, Spinner,
-    anchor_popup_origin, focus_ring_border, surface_glass, use_interactive_feedback,
+    anchor_popup_origin, focus_ring_border, surface_glass, use_interactive_feedback, use_surface_theme,
 };
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::SettingsPalette;
@@ -183,7 +183,7 @@ impl KeyExt for ClearDataDialogCard {
 impl Component for ClearDataDialogCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let state = &self.state;
         let is_shutdown_prefs = state.mode == ClearDataDialogMode::ClearOnShutdown;
@@ -767,6 +767,7 @@ impl Component for ClearTimeSpanPicker {
                 PopupPresence::anchored(is_open, origin)
                     .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 5))
                     .on_escape(move |_| open.set(false))
+                    .button(area_val.map(AnchorRect::from_area))
                     .on_backdrop_mouse_down(move |_| open.set(false))
                     .child(
                         GlassPanel::new()
@@ -877,7 +878,7 @@ impl KeyExt for CertificatesDialogCard {
 impl Component for CertificatesDialogCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let palette = SettingsPalette::for_scheme(theme.scheme);
         let search = use_state(String::new);
 

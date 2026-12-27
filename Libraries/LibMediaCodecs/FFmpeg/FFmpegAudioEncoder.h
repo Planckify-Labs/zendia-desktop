@@ -33,6 +33,9 @@ public:
     ~FFmpegAudioEncoder();
 
     int frame_size() const;
+    // What a container keeps for the decoder, and how many frames a decoder gives before the sound begins.
+    ReadonlyBytes codec_private() const LIFETIME_BOUND;
+    int frames_of_delay() const;
 
     DecoderErrorOr<void> receive_pcm_data(AK::Duration timestamp, AudioBlock const& block);
     DecoderErrorOr<bool> write_next_packet(Packet& out);

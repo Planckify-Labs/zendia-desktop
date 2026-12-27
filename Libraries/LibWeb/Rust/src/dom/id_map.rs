@@ -450,6 +450,23 @@ pub(crate) fn element_with_id(root: NodeRef, id: &ak::Utf16FlyString) -> (Option
     element_with_id_units(root, hash, id.as_units())
 }
 
+/// Whether the connected tree whose root is `root` (a document or shadow root) has at least one live element whose ID
+/// is the string with raw word `id`.
+#[inline]
+pub(crate) fn has_element_with_id_raw(root: NodeRef, id: usize) -> bool {
+    let Some(map) = id_map_of(&root).map() else {
+        return false;
+    };
+    // SAFETY: The caller keeps the string live for the call.
+    let units = unsafe { ak::utf16_string_units(&id) };
+    // SAFETY: The caller keeps the string live for the call.
+    let hash = unsafe { string_hash(id) };
+    let Some(entry) = map.find(hash, units) else {
+        return false;
+    };
+    entry.elements.iter().any(|weak| weak.get().is_some())
+}
+
 fn element_with_id_units(root: NodeRef, hash: u32, units: Utf16StringUnits<'_>) -> (Option<NodeRef>, usize) {
     let Some(entry) = id_map_of(&root).map().and_then(|map| map.find(hash, units)) else {
         return (None, 0);

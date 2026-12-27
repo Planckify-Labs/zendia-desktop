@@ -60,7 +60,21 @@ fn enter_from_native_code(vm: &Vm, frame: NonNull<ExecutionContext>, entry: JitE
     frame_ref.runs_jit_code.set(true);
     let trampoline = vm.jit.entry_trampoline();
     // SAFETY: The entry is for the frame's executable, whose frame is fully built and running.
+    #[cfg(not(all(target_arch = "x86_64", windows)))]
     let result = unsafe { trampoline(core::ptr::from_ref(vm), frame.as_ptr(), entry) };
+    // NB: A call through the function pointer could go through Control Flow Guard (see `call_generated_code()`).
+    // SAFETY: As above, and the trampoline takes these arguments and returns a JitResult, in two registers.
+    #[cfg(all(target_arch = "x86_64", windows))]
+    let result = unsafe {
+        ak::windows_code_memory::call_generated_code::<JitResult>(
+            trampoline as *const u8,
+            [
+                core::ptr::from_ref(vm) as usize,
+                frame.as_ptr() as usize,
+                entry as usize,
+            ],
+        )
+    };
     frame_ref.runs_jit_code.set(false);
     result
 }

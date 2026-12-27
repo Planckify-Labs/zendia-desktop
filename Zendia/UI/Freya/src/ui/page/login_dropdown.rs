@@ -11,7 +11,7 @@
 use crate::ui::core_view::use_core;
 use crate::ui::kit::{
     Icon, IconSize, PopupPresence, SelectionPlate, compute_variable_window, scroll_item_into_view, surface_glass,
-    use_interactive_feedback,
+    use_interactive_feedback, use_surface_theme,
 };
 use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -163,7 +163,7 @@ fn row_height(entry: &LoginDropdownEntry) -> f32 {
 impl Component for LoginDropdownLayer {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let mut scroll = use_scroll_controller(ScrollConfig::default);
         let mut last_selected = use_state(|| None::<usize>);
         let mut last_open_key = use_state(|| None::<(TabId, u64)>);

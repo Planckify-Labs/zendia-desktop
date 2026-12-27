@@ -39,13 +39,26 @@ fn text_stroke_reach(style: ComputedValuesView<'_>) -> CssPixels {
     CssPixels::nearest_value_for(style.inherited_text().webkit_text_stroke_width * 2.0)
 }
 
+#[inline(always)]
 fn css_rect_is_saturated(rect: CssPixelRect) -> bool {
-    let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(|value| i64::from(value.raw_value()));
+    let x = i64::from(rect.x.raw_value());
+    let y = i64::from(rect.y.raw_value());
+    let width = i64::from(rect.width.raw_value());
+    let height = i64::from(rect.height.raw_value());
     let minimum = i64::from(i32::MIN);
     let maximum = i64::from(i32::MAX);
-    [x, y, width, height, x + width, y + height]
-        .into_iter()
-        .any(|value| value <= minimum || value >= maximum)
+    x <= minimum
+        || x >= maximum
+        || y <= minimum
+        || y >= maximum
+        || width <= minimum
+        || width >= maximum
+        || height <= minimum
+        || height >= maximum
+        || x + width <= minimum
+        || x + width >= maximum
+        || y + height <= minimum
+        || y + height >= maximum
 }
 
 fn box_decoration_ink(source: &impl PaintRead, node: NodeSlotId, border_box: CssPixelRect) -> InkOverflow {

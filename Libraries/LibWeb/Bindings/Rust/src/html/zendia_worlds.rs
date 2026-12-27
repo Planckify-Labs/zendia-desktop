@@ -16,7 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ak::{Utf16FlyString, Utf16String};
+use ak::{Utf16FlyString, Utf16String, Utf16StringUnits};
 use libjs_rust::api::{
     Array, Attribute, ErrorKind, ForeignCellSlot, FunctionObject, Gc, NAMES, NativeFunction, Object, PrimitiveString,
     ProgramType, Promise, PromiseState, PropertyAttributes, PropertyKey, Realm, Script, ThrowCompletionOr, Trace,
@@ -54,23 +54,119 @@ pub unsafe extern "C" fn web_zendia_realm_of_world(execution_context: NonNull<c_
     realm.as_non_null().cast()
 }
 
+/// A borrowed view of a C++ `AK::Utf16View` crossed as `(latin1, utf16, length)`.
+#[derive(Clone, Copy)]
+enum RawView<'a> {
+    Latin1(&'a [u8]),
+    Utf16(&'a [u16]),
+}
+
+impl<'a> RawView<'a> {
+    /// # Safety
+    /// Either `latin1` or `utf16` (whichever is non-null when `length > 0`) must point to `length` valid code units.
+    #[inline]
+    unsafe fn from_ffi(latin1: *const u8, utf16: *const u16, length: usize) -> Self {
+        if length == 0 {
+            return Self::Latin1(&[]);
+        }
+        if !latin1.is_null() {
+            Self::Latin1(unsafe { core::slice::from_raw_parts(latin1, length) })
+        } else {
+            Self::Utf16(unsafe { core::slice::from_raw_parts(utf16, length) })
+        }
+    }
+
+    #[inline]
+    fn len(self) -> usize {
+        match self {
+            Self::Latin1(s) => s.len(),
+            Self::Utf16(s) => s.len(),
+        }
+    }
+
+    /// Fast sampled + length fingerprint for rejecting non-matching cached scripts in O(1) before full byte comparison.
+    #[inline]
+    fn quick_hash(self) -> u64 {
+        let len = self.len();
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mix = |h: &mut u64, unit: u16| {
+            *h ^= u64::from(unit);
+            *h = h.wrapping_mul(0x100_0000_01b3);
+        };
+        let sample = |index: usize| match self {
+            Self::Latin1(s) => u16::from(s[index]),
+            Self::Utf16(s) => s[index],
+        };
+        if len > 0 {
+            let head = len.min(64);
+            for i in 0..head {
+                mix(&mut h, sample(i));
+            }
+            if len > 64 {
+                let tail_start = len - 64;
+                for i in tail_start..len {
+                    mix(&mut h, sample(i));
+                }
+                let mid = len / 2;
+                for i in mid.saturating_sub(16)..(mid + 16).min(len) {
+                    mix(&mut h, sample(i));
+                }
+            }
+        }
+        h
+    }
+
+    #[inline]
+    fn equals_string(self, other: &Utf16String) -> bool {
+        if self.len() != other.length_in_code_units() {
+            return false;
+        }
+        match (self, other.as_units()) {
+            (Self::Latin1(a), Utf16StringUnits::Ascii(b) | Utf16StringUnits::Latin1(b)) => a == b,
+            (Self::Utf16(a), Utf16StringUnits::Utf16(b)) => a == b,
+            (Self::Latin1(a), Utf16StringUnits::Utf16(b)) => a.iter().zip(b.iter()).all(|(&x, &y)| u16::from(x) == y),
+            (Self::Utf16(a), Utf16StringUnits::Ascii(b) | Utf16StringUnits::Latin1(b)) => {
+                a.iter().zip(b.iter()).all(|(&x, &y)| x == u16::from(y))
+            }
+        }
+    }
+
+    #[inline]
+    fn to_utf16_string(self) -> Utf16String {
+        match self {
+            Self::Latin1(s) => Utf16String::from_latin1(s),
+            Self::Utf16(s) => Utf16String::from_utf16(s),
+        }
+    }
+
+    #[inline]
+    fn to_fly_string(self) -> Utf16FlyString {
+        match self {
+            Self::Latin1(s) => Utf16FlyString::from_utf16_string(&Utf16String::from_latin1(s)),
+            Self::Utf16(s) => Utf16FlyString::from_utf16(s),
+        }
+    }
+}
+
 /// Runs the source as a classic script in the world, and writes its completion value to `result`. Returns false if
 /// it did not parse or threw, and then writes the error's value.
 ///
 /// # Safety
 ///
-/// `execution_context` must be a live RealmExecutionContext cell, and `source` point at `length` code units.
+/// `execution_context` must be a live RealmExecutionContext cell, and `latin1`/`utf16` point at `length` code units.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_zendia_evaluate_in_world(
     execution_context: NonNull<c_void>,
-    source: *const u16,
+    latin1: *const u8,
+    utf16: *const u16,
     length: usize,
     result: &mut u64,
 ) -> bool {
     // SAFETY: Guaranteed by the caller.
     let context = unsafe { realm_execution_context_of_cell(execution_context) };
+    let source = unsafe { RawView::from_ffi(latin1, utf16, length) };
     // SAFETY: Guaranteed by the caller.
-    unsafe { evaluate_in_context(context, source, length, result) }
+    unsafe { evaluate_in_context(context, source, result) }
 }
 
 /// The realm of a settings object, which is that of the main world.
@@ -93,18 +189,20 @@ pub unsafe extern "C" fn web_zendia_realm_of_settings_object(settings_object: No
 ///
 /// # Safety
 ///
-/// `settings_object` must be a live HTML::EnvironmentSettingsObject, and `source` point at `length` code units.
+/// `settings_object` must be a live HTML::EnvironmentSettingsObject, and `latin1`/`utf16` point at `length` code units.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_zendia_evaluate_in_settings_object_realm(
     settings_object: NonNull<c_void>,
-    source: *const u16,
+    latin1: *const u8,
+    utf16: *const u16,
     length: usize,
     result: &mut u64,
 ) -> bool {
     // SAFETY: Guaranteed by the caller.
     let context = unsafe { realm_execution_context_of_raw_settings_object(settings_object.as_ptr()) };
+    let source = unsafe { RawView::from_ffi(latin1, utf16, length) };
     // SAFETY: Guaranteed by the caller.
-    unsafe { evaluate_in_context(context, source, length, result) }
+    unsafe { evaluate_in_context(context, source, result) }
 }
 
 /// The wrapper in the realm of the C++ object (a Bindings::Wrappable), as a value.
@@ -142,17 +240,18 @@ pub unsafe extern "C" fn web_zendia_wrappable_of(value: u64) -> *mut c_void {
 ///
 /// # Safety
 ///
-/// `message` must point at `length` code units.
+/// `latin1`/`utf16` must point at `length` code units.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_zendia_invoke_callback_with_string(
     callback: &LentCppCell<cpp_class::CallbackType>,
-    message: *const u16,
+    latin1: *const u8,
+    utf16: *const u16,
     length: usize,
 ) {
     let vm = Vm::of_this_thread();
     let callback = CallbackFunction::from_lent(callback);
     // SAFETY: Guaranteed by the caller.
-    let message = Utf16String::from_utf16(unsafe { core::slice::from_raw_parts(message, length) });
+    let message = unsafe { RawView::from_ffi(latin1, utf16, length) }.to_utf16_string();
     let Ok(argument) = with_call_context(vm, callback.callback_realm(), |cx| message.to_js(cx)) else {
         return;
     };
@@ -162,14 +261,15 @@ pub unsafe extern "C" fn web_zendia_invoke_callback_with_string(
 /// The code of a large script the embedder ran, for the next document to run without parsing it again: the browser's own
 /// page runtime is over half a megabyte, and every frame of every page runs it.
 struct KeptScript {
+    quick_hash: u64,
     source: Utf16String,
     source_code: Rc<SourceCode>,
     compiled: CompiledScript,
 }
 
 /// Scripts shorter than this, in code units, parse too fast to be worth keeping.
-const SHORTEST_KEPT_SCRIPT: usize = 64 * 1024;
-const MOST_KEPT_SCRIPTS: usize = 4;
+const SHORTEST_KEPT_SCRIPT: usize = 4 * 1024;
+const MOST_KEPT_SCRIPTS: usize = 8;
 
 thread_local! {
     /// The most recently run one is first.
@@ -177,29 +277,37 @@ thread_local! {
 }
 
 /// The Script Record of `source` in `realm`, or `None` if it has a syntax error.
-fn script_in_realm(vm: &Vm, source: Utf16String, realm: Gc<Realm>) -> Option<Gc<Script>> {
-    if source.length_in_code_units() < SHORTEST_KEPT_SCRIPT {
-        return Script::parse(vm, &source, realm).ok();
+fn script_in_realm(vm: &Vm, source: RawView<'_>, realm: Gc<Realm>) -> Option<Gc<Script>> {
+    if source.len() < SHORTEST_KEPT_SCRIPT {
+        let owned = source.to_utf16_string();
+        return Script::parse(vm, &owned, realm).ok();
     }
+    let quick_hash = source.quick_hash();
     let kept = KEPT_SCRIPTS.with_borrow_mut(|scripts| {
-        let found = scripts.iter().position(|script| script.source == source)?;
-        let script = scripts.remove(found)?;
-        scripts.push_front(script);
+        let found = scripts
+            .iter()
+            .position(|script| script.quick_hash == quick_hash && source.equals_string(&script.source))?;
+        if found != 0 {
+            let script = scripts.remove(found)?;
+            scripts.push_front(script);
+        }
         Some((share(&scripts[0].compiled), Rc::clone(&scripts[0].source_code)))
     });
     let (compiled, source_code) = match kept {
         Some(kept) => kept,
         None => {
-            let parsed = parse(&source, ProgramType::Script, 1);
+            let owned = source.to_utf16_string();
+            let parsed = parse(&owned, ProgramType::Script, 1);
             if parsed.has_errors() {
                 return None;
             }
             let compiled = compile_script(parsed);
-            let source_code = SourceCode::create(Utf16String::default(), source.clone());
+            let source_code = SourceCode::create(Utf16String::default(), owned.clone());
             KEPT_SCRIPTS.with_borrow_mut(|scripts| {
                 scripts.truncate(MOST_KEPT_SCRIPTS - 1);
                 scripts.push_front(KeptScript {
-                    source,
+                    quick_hash,
+                    source: owned,
                     source_code: Rc::clone(&source_code),
                     compiled: share(&compiled),
                 });
@@ -229,16 +337,13 @@ fn share(compiled: &CompiledScript) -> CompiledScript {
 ///
 /// # Safety
 ///
-/// The context must be live, and `source` point at `length` code units.
+/// The context must be live.
 unsafe fn evaluate_in_context(
     context: NonNull<libjs_rust::api::ExecutionContext>,
-    source: *const u16,
-    length: usize,
+    source: RawView<'_>,
     result: &mut u64,
 ) -> bool {
     let vm = Vm::of_this_thread();
-    // SAFETY: Guaranteed by the caller.
-    let source = Utf16String::from_utf16(unsafe { core::slice::from_raw_parts(source, length) });
     // SAFETY: The cell keeps the context and its realm alive.
     let realm = unsafe { context.as_ref() }
         .realm()
@@ -286,14 +391,10 @@ pub unsafe extern "C" fn web_zendia_global_this_value(realm: NonNull<c_void>) ->
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_zendia_make_string(data: *const u16, length: usize) -> u64 {
+pub unsafe extern "C" fn web_zendia_make_string(latin1: *const u8, utf16: *const u16, length: usize) -> u64 {
     let vm = Vm::of_this_thread();
-    let units = if length == 0 {
-        &[]
-    } else {
-        unsafe { core::slice::from_raw_parts(data, length) }
-    };
-    Value::from_string(PrimitiveString::create(vm, Utf16String::from_utf16(units))).to_raw()
+    let string = unsafe { RawView::from_ffi(latin1, utf16, length) }.to_utf16_string();
+    Value::from_string(PrimitiveString::create(vm, string)).to_raw()
 }
 
 #[unsafe(no_mangle)]
@@ -335,26 +436,19 @@ pub unsafe extern "C" fn web_zendia_call(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_zendia_delete_property(
     object: NonNull<c_void>,
-    key: *const u16,
+    latin1: *const u8,
+    utf16: *const u16,
     length: usize,
 ) -> bool {
     let vm = Vm::of_this_thread();
     let object = unsafe { Gc::<Object>::from_non_null(object.cast()) };
-    let units = if length == 0 {
-        &[]
-    } else {
-        unsafe { core::slice::from_raw_parts(key, length) }
-    };
-    let property_key = PropertyKey::from(Utf16FlyString::from_utf16(units));
+    let fly = unsafe { RawView::from_ffi(latin1, utf16, length) }.to_fly_string();
+    let property_key = PropertyKey::from(fly);
     object.internal_delete(vm, &property_key).unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_zendia_promise_inspect(
-    value: u64,
-    state_out: &mut u8,
-    result_out: &mut u64,
-) -> bool {
+pub unsafe extern "C" fn web_zendia_promise_inspect(value: u64, state_out: &mut u8, result_out: &mut u64) -> bool {
     let value = unsafe { Value::from_raw(value) };
     if !value.is_object() {
         return false;
@@ -372,11 +466,7 @@ pub unsafe extern "C" fn web_zendia_promise_inspect(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn web_zendia_promise_perform_then(
-    promise_value: u64,
-    on_fulfilled: u64,
-    on_rejected: u64,
-) {
+pub unsafe extern "C" fn web_zendia_promise_perform_then(promise_value: u64, on_fulfilled: u64, on_rejected: u64) {
     let vm = Vm::of_this_thread();
     let promise_value = unsafe { Value::from_raw(promise_value) };
     if !promise_value.is_object() {
@@ -417,11 +507,7 @@ fn is_own_window(capture: &FirefoxWorldCapture, object: Gc<Object>) -> bool {
         || object == capture.world_realm.global_environment().global_this_value()
 }
 
-fn resolve_target_scope(
-    vm: &Vm,
-    capture: &FirefoxWorldCapture,
-    target_scope: Value,
-) -> ThrowCompletionOr<Gc<Object>> {
+fn resolve_target_scope(vm: &Vm, capture: &FirefoxWorldCapture, target_scope: Value) -> ThrowCompletionOr<Gc<Object>> {
     if !target_scope.is_object() {
         return vm.throw_completion_with_utf16_message(
             ErrorKind::TypeError,
@@ -599,7 +685,14 @@ pub unsafe extern "C" fn web_zendia_install_firefox_helpers(
             let scope = resolve_target_scope(vm, capture, vm.argument(1))?;
             let clone_functions = option_flag(vm, vm.argument(2), "cloneFunctions")?;
             let mut seen = HashMap::new();
-            clone_into(vm, capture, scope.shape().realm(), vm.argument(0), clone_functions, &mut seen)
+            clone_into(
+                vm,
+                capture,
+                scope.shape().realm(),
+                vm.argument(0),
+                clone_functions,
+                &mut seen,
+            )
         },
         3,
         &clone_into_name,
@@ -716,7 +809,11 @@ pub unsafe extern "C" fn web_zendia_install_firefox_helpers(
         None,
     );
     let getter_fn: Gc<FunctionObject> = getter.upcast();
-    prototype
-        .as_object()
-        .define_direct_accessor(vm, &wrapped_key, Some(getter_fn), None, PropertyAttributes::new(Attribute::CONFIGURABLE));
+    prototype.as_object().define_direct_accessor(
+        vm,
+        &wrapped_key,
+        Some(getter_fn),
+        None,
+        PropertyAttributes::new(Attribute::CONFIGURABLE),
+    );
 }

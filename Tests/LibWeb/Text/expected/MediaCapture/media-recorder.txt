@@ -1,0 +1,22 @@
+isTypeSupported(""): true
+isTypeSupported("audio/webm"): true
+isTypeSupported("audio/webm;codecs=opus"): true
+isTypeSupported("video/webm;codecs=vp8,opus"): true
+isTypeSupported("audio/mp4"): false
+isTypeSupported("audio/webm;codecs=vp8"): false
+Unsupported type: NotSupportedError
+Empty stream: NotSupportedError
+state: inactive
+pause() while inactive: InvalidStateError
+resume() while inactive: InvalidStateError
+requestData() while inactive: InvalidStateError
+state: recording
+start() while recording: InvalidStateError
+mimeType: audio/webm;codecs=opus
+state: paused
+state: inactive
+events: start dataavailable pause resume dataavailable stop
+Longer than 400 ms: true
+Hears 440 Hz: true
+BlobEvent: dataavailable true 5
+BlobEvent without data: TypeError

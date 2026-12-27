@@ -21,7 +21,7 @@ use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::use_interactive_feedback;
 use crate::ui::kit::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, KitCheckbox, MorphPopup, PopupContent, Spinner, surface_glass};
+use crate::ui::kit::{Icon, IconSize, KitCheckbox, MorphPopup, Spinner, surface_glass, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
@@ -101,7 +101,8 @@ impl Component for TranslationPanelOverlay {
         .animate_on_mount(true)
         .on_dismiss(move |_| state.close_translation_panel())
         .on_escape(move |_| state.close_translation_panel())
-        .content(PopupContent::new(seq).animate_on_mount(true).maybe_child(card))
+        .maybe_content(card)
+        .content_seq(seq)
         .into_element()
     }
 }
@@ -148,7 +149,7 @@ impl TranslationPanelCard {
 impl Component for TranslationPanelCard {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let theme = use_surface_theme();
         let dark = theme.scheme == ResolvedScheme::Dark;
 
         // Unconditional hooks at the top of render.
