@@ -207,14 +207,16 @@ static void empty_working_set_if_hidden(PageHost& page_host)
 {
     bool keep_resident = false;
     page_host.for_each_page([&](auto& page) {
+        if (keep_resident)
+            return;
         if (page.page().system_visibility_state() == Web::HTML::VisibilityState::Visible) {
             keep_resident = true;
             return;
         }
-        if (auto* document = page.page().top_level_browsing_context().active_document();
-            document && page.page().has_media_element_playing_audio(*document)) {
-            keep_resident = true;
-        }
+        page.page().for_each_media_element([&](auto& media_element) {
+            if (media_element.is_playing_audio())
+                keep_resident = true;
+        });
     });
     if (!keep_resident)
         SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
