@@ -28,6 +28,8 @@ pub(super) struct StorageUiState {
     pub add_name: State<String>,
     pub add_val: State<String>,
     pub add_open: State<bool>,
+    pub scroll: ScrollController,
+    pub viewport_height: State<f32>,
 }
 
 pub(super) fn render(
@@ -194,8 +196,8 @@ pub(super) fn render(
         );
     }
 
-    let scroll = use_scroll_controller(ScrollConfig::default);
-    let mut viewport_height = use_state(|| 360.0f32);
+    let scroll = ui.scroll;
+    let mut viewport_height = ui.viewport_height;
 
     if hosts.is_empty() {
         table = table.child(

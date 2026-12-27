@@ -193,6 +193,8 @@ impl Component for DevToolsDockPane {
         let network_filter = use_state(String::new);
         let network_cat = use_state(|| "all".to_string());
         let network_detail_tab = use_state(|| 0u8); // 0=Headers, 1=Request, 2=Response, 3=Timings
+        let network_scroll = use_scroll_controller(ScrollConfig::default);
+        let network_viewport_height = use_state(|| 360.0f32);
 
         // Style Editor
         let style_sheet_filter = use_state(String::new);
@@ -204,6 +206,8 @@ impl Component for DevToolsDockPane {
         let storage_add_name = use_state(String::new);
         let storage_add_val = use_state(String::new);
         let storage_add_open = use_state(|| false);
+        let storage_scroll = use_scroll_controller(ScrollConfig::default);
+        let storage_viewport_height = use_state(|| 360.0f32);
 
         // Resize drag state
         let mut dragging = use_state(|| false);
@@ -343,9 +347,13 @@ impl Component for DevToolsDockPane {
                 &theme,
                 &snapshot,
                 session.clone(),
-                network_filter,
-                network_cat,
-                network_detail_tab,
+                network::NetworkUiState {
+                    filter: network_filter,
+                    category: network_cat,
+                    detail_tab: network_detail_tab,
+                    scroll: network_scroll,
+                    viewport_height: network_viewport_height,
+                },
                 is_narrow,
             ),
             DevToolsPanelTab::StyleEditor => {
@@ -362,6 +370,8 @@ impl Component for DevToolsDockPane {
                     add_name: storage_add_name,
                     add_val: storage_add_val,
                     add_open: storage_add_open,
+                    scroll: storage_scroll,
+                    viewport_height: storage_viewport_height,
                 },
                 is_narrow,
             ),
