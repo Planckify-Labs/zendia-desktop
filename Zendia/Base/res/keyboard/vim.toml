@@ -775,12 +775,6 @@ description = "Go to Lower Window"
 
 [[bindings]]
 mode = "n"
-keys = "<C-k>"
-command = "panes.focus_up"
-description = "Go to Upper Window"
-
-[[bindings]]
-mode = "n"
 keys = "<leader>wk"
 command = "split.focus_up"
 description = "Go to Upper Window"
