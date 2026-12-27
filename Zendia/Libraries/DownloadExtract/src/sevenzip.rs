@@ -267,7 +267,20 @@ pub fn extract(
     for entry in &listing {
         safe_relative(&entry.path)?;
     }
-    let total: u64 = listing.iter().map(|e| e.size).sum();
+    let declared_files = listing.iter().filter(|e| !e.is_dir).count() as u64;
+    if declared_files > writer.max_files() {
+        return Err(ExtractError::TooLarge(format!(
+            "more than {} files",
+            writer.max_files()
+        )));
+    }
+    let total = listing.iter().fold(0u64, |acc, e| acc.saturating_add(e.size));
+    if total > writer.limit() {
+        return Err(ExtractError::TooLarge(format!(
+            "the files would take more than {} bytes",
+            writer.limit()
+        )));
+    }
     let mut c = base_command(program);
     c.arg("x")
         .arg("-y")
@@ -282,8 +295,9 @@ pub fn extract(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let out = run(c, cancel, &mut |pct| {
+        let done = ((u128::from(total) * u128::from(pct)) / 100) as u64;
         progress(Progress {
-            done_bytes: total * u64::from(pct) / 100,
+            done_bytes: done,
             total_bytes: Some(total),
             current: name.clone(),
         })
@@ -292,9 +306,10 @@ pub fn extract(
         return Err(classify_failure(&out.text, password.as_deref()));
     }
     writer.remove_links()?;
+    let (actual_files, actual_bytes) = writer.check_staging_usage()?;
     Ok(ExtractReport {
-        files: listing.iter().filter(|e| !e.is_dir).count() as u64,
-        bytes: total,
+        files: actual_files,
+        bytes: actual_bytes,
         password,
         ..ExtractReport::default()
     })

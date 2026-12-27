@@ -28,6 +28,18 @@ use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::collections::{BTreeMap, BTreeSet};
 use webext::package::Package;
 
+/// Mozilla's official AMO Production Signing Root CA (`CN=root-ca-production-amo`, DER from Firefox
+/// `security/manager/ssl/addons-public.pem`, shared with `Libraries/LibWebView`).
+const AMO_ROOT_CA_DER: &[u8] =
+    include_bytes!("../../../../Libraries/LibWebView/Rust/src/web_extensions/addons-public.der");
+
+/// Mozilla's official long-lived AMO Production Signing Intermediate CAs (`signingca1.addons.mozilla.org` and
+/// `production-signing-ca.addons.mozilla.org`), used as replacement/supplemental intermediates for older AMO packages.
+const AMO_INTERMEDIATE_CA_DERS: &[&[u8]] = &[
+    include_bytes!("../../../../Libraries/LibWebView/Rust/src/web_extensions/addons-public-intermediate.der"),
+    include_bytes!("../../../../Libraries/LibWebView/Rust/src/web_extensions/addons-public-2018-intermediate.der"),
+];
+
 /// Result of verifying a Mozilla-signed `.xpi` package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XpiVerification {
@@ -37,11 +49,25 @@ pub struct XpiVerification {
     pub verified_files: usize,
 }
 
-/// Verifies that `bytes` is a validly signed Mozilla `.xpi` archive.
+/// Verifies that `bytes` is a validly signed Mozilla `.xpi` archive chained to Mozilla's official AMO root CA.
 ///
 /// When `expected_id` is `Some`, the leaf signing certificate's Subject Common Name must match `expected_id`
 /// (or its lowercase SHA-256 hex digest when `expected_id.len() > 64`, matching Firefox's long-ID signing rule).
 pub fn verify_mozilla_xpi(bytes: &[u8], expected_id: Option<&str>) -> Result<XpiVerification, String> {
+    verify_mozilla_xpi_with_roots(bytes, expected_id, &[AMO_ROOT_CA_DER], AMO_INTERMEDIATE_CA_DERS)
+}
+
+/// Verifies that `bytes` is a validly signed Mozilla `.xpi` archive whose PKCS#7 certificate chain terminates at one
+/// of `trusted_roots_der` (using bundled intermediates and/or `extra_intermediates_der`).
+pub fn verify_mozilla_xpi_with_roots(
+    bytes: &[u8],
+    expected_id: Option<&str>,
+    trusted_roots_der: &[&[u8]],
+    extra_intermediates_der: &[&[u8]],
+) -> Result<XpiVerification, String> {
+    if trusted_roots_der.is_empty() {
+        return Err("no trusted root CA configured for XPI verification".to_string());
+    }
     let pkg = Package::open(bytes.to_vec()).map_err(|e| format!("cannot open XPI archive: {e:?}"))?;
 
     // Locate required META-INF signature files and ensure no non-signature payload hides inside META-INF/.
@@ -97,7 +123,7 @@ pub fn verify_mozilla_xpi(bytes: &[u8], expected_id: Option<&str>) -> Result<Xpi
     verify_sf_manifest_digest(&sf_bytes, &manifest_bytes)?;
 
     // 3. Verify PKCS#7 / CMS SignedData signature in META-INF/mozilla.rsa over the .sf bytes.
-    let signer_cn = verify_pkcs7_signature(&rsa_bytes, &sf_bytes)?;
+    let signer_cn = verify_pkcs7_signature(&rsa_bytes, &sf_bytes, trusted_roots_der, extra_intermediates_der)?;
 
     if let Some(expected) = expected_id.map(str::trim).filter(|s| !s.is_empty())
         && !cn_matches_addon_id(&signer_cn, expected)
@@ -294,6 +320,7 @@ const OID_SIGNED_DATA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07,
 const OID_MESSAGE_DIGEST: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x04]; // 1.2.840.113549.1.9.4
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03]; // 2.5.4.3
 const OID_SUBJECT_KEY_ID: &[u8] = &[0x55, 0x1D, 0x0E]; // 2.5.29.14
+const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x13]; // 2.5.29.19
 
 const OID_SHA1: &[u8] = &[0x2B, 0x0E, 0x03, 0x02, 0x1A]; // 1.3.14.3.2.26
 const OID_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]; // 2.16.840.1.101.3.4.2.1
@@ -434,6 +461,8 @@ struct ParsedCert<'a> {
     subject_full: &'a [u8],
     subject_cns: Vec<String>,
     subject_key_id: Option<&'a [u8]>,
+    is_ca: bool,
+    path_len_constraint: Option<usize>,
     pub_key_alg_oid: &'a [u8],
     pub_key_param_oid: Option<&'a [u8]>,
     pub_key_bits: &'a [u8],
@@ -462,7 +491,10 @@ fn parse_certificate(der: &[u8]) -> Result<ParsedCert<'_>, String> {
         let _version = tbs.next_tlv()?;
     }
     let serial = tbs.expect(TAG_INTEGER)?;
-    let _tbs_sig_alg = tbs.expect(TAG_SEQUENCE)?;
+    let (tbs_sig_alg_oid, _) = tbs.read_alg_oid()?;
+    if tbs_sig_alg_oid != sig_alg_oid {
+        return Err("X.509 tbsCertificate.signature does not match outer signatureAlgorithm".to_string());
+    }
     let issuer = tbs.expect(TAG_SEQUENCE)?;
     let _validity = tbs.expect(TAG_SEQUENCE)?;
     let subject = tbs.expect(TAG_SEQUENCE)?;
@@ -473,6 +505,8 @@ fn parse_certificate(der: &[u8]) -> Result<ParsedCert<'_>, String> {
     let pub_key_bits = strip_bit_string_padding(spki_r.expect(TAG_BIT_STRING)?.value)?;
 
     let mut subject_key_id = None;
+    let mut is_ca = false;
+    let mut path_len_constraint = None;
     while !tbs.is_empty() {
         let field = tbs.next_tlv()?;
         if field.tag == 0xA3 {
@@ -482,17 +516,40 @@ fn parse_certificate(der: &[u8]) -> Result<ParsedCert<'_>, String> {
                 while !exts.is_empty() {
                     if let Ok(ext_seq) = exts.expect(TAG_SEQUENCE) {
                         let mut ext = DerReader::new(ext_seq.value);
-                        if let Ok(oid) = ext.expect(TAG_OID)
-                            && oid.value == OID_SUBJECT_KEY_ID
-                        {
-                            // Skip optional critical BOOLEAN
-                            if ext.peek_tag() == Some(0x01) {
-                                let _ = ext.next_tlv();
+                        let Ok(oid) = ext.expect(TAG_OID) else {
+                            continue;
+                        };
+                        // Skip optional critical BOOLEAN
+                        if ext.peek_tag() == Some(0x01) {
+                            let _ = ext.next_tlv();
+                        }
+                        let Ok(oct) = ext.expect(TAG_OCTET_STRING) else {
+                            continue;
+                        };
+                        if oid.value == OID_SUBJECT_KEY_ID {
+                            let mut inner = DerReader::new(oct.value);
+                            if let Ok(ski) = inner.expect(TAG_OCTET_STRING) {
+                                subject_key_id = Some(ski.value);
                             }
-                            if let Ok(oct) = ext.expect(TAG_OCTET_STRING) {
-                                let mut inner = DerReader::new(oct.value);
-                                if let Ok(ski) = inner.expect(TAG_OCTET_STRING) {
-                                    subject_key_id = Some(ski.value);
+                        } else if oid.value == OID_BASIC_CONSTRAINTS {
+                            let mut inner = DerReader::new(oct.value);
+                            if let Ok(bc_seq) = inner.expect(TAG_SEQUENCE) {
+                                let mut bc = DerReader::new(bc_seq.value);
+                                if bc.peek_tag() == Some(0x01)
+                                    && let Ok(ca_bool) = bc.next_tlv()
+                                {
+                                    is_ca = ca_bool.value.first().is_some_and(|&b| b != 0);
+                                }
+                                if bc.peek_tag() == Some(TAG_INTEGER)
+                                    && let Ok(plen) = bc.next_tlv()
+                                    && !plen.value.is_empty()
+                                    && (plen.value[0] & 0x80) == 0
+                                {
+                                    let mut n = 0usize;
+                                    for &b in plen.value {
+                                        n = n.saturating_mul(256).saturating_add(b as usize);
+                                    }
+                                    path_len_constraint = Some(n);
                                 }
                             }
                         }
@@ -513,12 +570,30 @@ fn parse_certificate(der: &[u8]) -> Result<ParsedCert<'_>, String> {
         subject_full: subject.full,
         subject_cns,
         subject_key_id,
+        is_ca,
+        path_len_constraint,
         pub_key_alg_oid,
         pub_key_param_oid,
         pub_key_bits,
         sig_alg_oid,
         sig_bits,
     })
+}
+
+fn decode_asn1_string(tlv: DerTlv<'_>) -> Option<String> {
+    if tlv.tag == 0x1E {
+        // BMPString: big-endian UTF-16 code units.
+        if tlv.value.len() % 2 != 0 {
+            return None;
+        }
+        let units = tlv
+            .value
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]));
+        char::decode_utf16(units).collect::<Result<String, _>>().ok()
+    } else {
+        std::str::from_utf8(tlv.value).ok().map(str::to_string)
+    }
 }
 
 fn extract_common_names(name_seq_value: &[u8]) -> Vec<String> {
@@ -537,9 +612,9 @@ fn extract_common_names(name_seq_value: &[u8]) -> Vec<String> {
             if let Ok(oid) = inner.expect(TAG_OID)
                 && oid.value == OID_COMMON_NAME
                 && let Ok(val) = inner.next_tlv()
-                && let Ok(text) = std::str::from_utf8(val.value)
+                && let Some(text) = decode_asn1_string(val)
             {
-                out.push(text.to_string());
+                out.push(text);
             }
         }
     }
@@ -610,7 +685,21 @@ fn verify_with_cert(
     Err("cryptographic signature verification failed".to_string())
 }
 
-fn verify_pkcs7_signature(pkcs7_der: &[u8], sf_bytes: &[u8]) -> Result<String, String> {
+fn verify_pkcs7_signature(
+    pkcs7_der: &[u8],
+    sf_bytes: &[u8],
+    trusted_roots_der: &[&[u8]],
+    extra_intermediates_der: &[&[u8]],
+) -> Result<String, String> {
+    let mut trusted_roots = Vec::with_capacity(trusted_roots_der.len());
+    for &root_der in trusted_roots_der {
+        trusted_roots.push(parse_certificate(root_der)?);
+    }
+    let mut extra_intermediates = Vec::with_capacity(extra_intermediates_der.len());
+    for &im_der in extra_intermediates_der {
+        extra_intermediates.push(parse_certificate(im_der)?);
+    }
+
     let mut top = DerReader::new(pkcs7_der);
     let content_info = top.expect(TAG_SEQUENCE)?;
     let mut ci = DerReader::new(content_info.value);
@@ -699,8 +788,8 @@ fn verify_pkcs7_signature(pkcs7_der: &[u8], sf_bytes: &[u8]) -> Result<String, S
         let signer_cert = &certs[signer_cert_idx];
         verify_with_cert(signer_cert, sig_alg_oid, Some(digest_alg), message_to_verify, signature)?;
 
-        // Verify bundled certificate chain (leaf -> intermediate(s)) if issuer certs are bundled.
-        verify_bundled_chain(&certs, signer_cert_idx)?;
+        // Verify certificate chain from leaf signer_cert up to a trusted root CA anchor.
+        verify_chain_to_trusted_root(signer_cert, &certs, &extra_intermediates, &trusted_roots)?;
 
         let cn = signer_cert
             .subject_cns
@@ -742,34 +831,81 @@ fn verify_signed_attrs_message_digest(
     Ok(())
 }
 
-fn verify_bundled_chain(certs: &[ParsedCert<'_>], leaf_idx: usize) -> Result<(), String> {
-    let mut current_idx = leaf_idx;
-    let mut visited = BTreeSet::new();
-    visited.insert(current_idx);
-    loop {
-        let cert = &certs[current_idx];
-        if cert.issuer_full == cert.subject_full {
-            // Self-signed certificate: verify self-signature if it's the leaf or bundled root.
-            verify_with_cert(cert, cert.sig_alg_oid, None, cert.tbs_full, cert.sig_bits)
-                .map_err(|e| format!("self-signed certificate signature invalid: {e}"))?;
-            break;
+fn verify_chain_to_trusted_root<'a>(
+    leaf: &'a ParsedCert<'a>,
+    bundled_certs: &'a [ParsedCert<'a>],
+    extra_intermediates: &'a [ParsedCert<'a>],
+    trusted_roots: &'a [ParsedCert<'a>],
+) -> Result<(), String> {
+    const MAX_CHAIN_DEPTH: usize = 8;
+
+    fn walk<'a>(
+        current: &'a ParsedCert<'a>,
+        intermediates_so_far: usize,
+        bundled_certs: &'a [ParsedCert<'a>],
+        extra_intermediates: &'a [ParsedCert<'a>],
+        trusted_roots: &'a [ParsedCert<'a>],
+        visited: &mut Vec<(&'a [u8], &'a [u8], &'a [u8])>,
+    ) -> Result<(), String> {
+        if intermediates_so_far > MAX_CHAIN_DEPTH {
+            return Err("certificate chain exceeds maximum depth".to_string());
         }
-        let Some(issuer_idx) = certs
-            .iter()
-            .enumerate()
-            .position(|(idx, c)| idx != current_idx && c.subject_full == cert.issuer_full)
-        else {
-            break;
-        };
-        let issuer = &certs[issuer_idx];
-        verify_with_cert(issuer, cert.sig_alg_oid, None, cert.tbs_full, cert.sig_bits)
-            .map_err(|e| format!("certificate chain signature verification failed: {e}"))?;
-        if !visited.insert(issuer_idx) {
-            break;
+
+        // 1. Check if `current` is directly signed by any trusted root CA anchor.
+        for root in trusted_roots {
+            if root.subject_full == current.issuer_full
+                && root.path_len_constraint.is_none_or(|max| intermediates_so_far <= max)
+                && verify_with_cert(root, current.sig_alg_oid, None, current.tbs_full, current.sig_bits).is_ok()
+            {
+                return Ok(());
+            }
         }
-        current_idx = issuer_idx;
+
+        if current.issuer_full == current.subject_full {
+            return Err("self-signed certificate is not a trusted Mozilla AMO root CA".to_string());
+        }
+
+        // 2. Try supplemental/replacement intermediates first, then PKCS#7-bundled intermediates.
+        for candidate in extra_intermediates.iter().chain(bundled_certs.iter()) {
+            if candidate.subject_full != current.issuer_full {
+                continue;
+            }
+            if !candidate.is_ca {
+                continue;
+            }
+            if candidate
+                .path_len_constraint
+                .is_some_and(|max| intermediates_so_far > max)
+            {
+                continue;
+            }
+            let id = (candidate.subject_full, candidate.pub_key_bits, candidate.serial_value);
+            if visited.contains(&id) {
+                continue;
+            }
+            if verify_with_cert(candidate, current.sig_alg_oid, None, current.tbs_full, current.sig_bits).is_ok() {
+                visited.push(id);
+                if walk(
+                    candidate,
+                    intermediates_so_far + 1,
+                    bundled_certs,
+                    extra_intermediates,
+                    trusted_roots,
+                    visited,
+                )
+                .is_ok()
+                {
+                    return Ok(());
+                }
+                visited.pop();
+            }
+        }
+
+        Err("certificate chain does not terminate at a trusted Mozilla AMO root CA".to_string())
     }
-    Ok(())
+
+    let mut visited = vec![(leaf.subject_full, leaf.pub_key_bits, leaf.serial_value)];
+    walk(leaf, 0, bundled_certs, extra_intermediates, trusted_roots, &mut visited)
 }
 
 #[cfg(test)]
@@ -832,12 +968,13 @@ mod tests {
         der_seq(&[der_set(&[atv])])
     }
 
-    fn make_ec_cert(
+    fn make_ec_cert_with_ca(
         subject_cn: &str,
         issuer_cn: &str,
         serial: u8,
         subject_key: &EcdsaKeyPair,
         issuer_key: &EcdsaKeyPair,
+        is_ca: bool,
         rng: &SystemRandom,
     ) -> Vec<u8> {
         let alg = der_seq(&[der_oid(OID_ECDSA_WITH_SHA256)]);
@@ -846,7 +983,7 @@ mod tests {
             der_bit_string(subject_key.public_key().as_ref()),
         ]);
         let validity = der_seq(&[der_tlv(0x17, b"250101000000Z"), der_tlv(0x17, b"350101000000Z")]);
-        let tbs = der_seq(&[
+        let mut tbs_parts = vec![
             der_tlv(0xA0, &der_tlv(TAG_INTEGER, &[2])),
             der_tlv(TAG_INTEGER, &[serial]),
             alg.clone(),
@@ -854,7 +991,17 @@ mod tests {
             validity,
             der_name(subject_cn),
             spki,
-        ]);
+        ];
+        if is_ca {
+            let bc_val = der_seq(&[der_tlv(0x01, &[0xFF])]);
+            let bc_ext = der_seq(&[
+                der_oid(OID_BASIC_CONSTRAINTS),
+                der_tlv(0x01, &[0xFF]),
+                der_tlv(TAG_OCTET_STRING, &bc_val),
+            ]);
+            tbs_parts.push(der_tlv(0xA3, &der_seq(&[bc_ext])));
+        }
+        let tbs = der_seq(&tbs_parts);
         let sig = issuer_key.sign(rng, &tbs).unwrap();
         der_seq(&[tbs, alg, der_bit_string(sig.as_ref())])
     }
@@ -987,27 +1134,40 @@ mod tests {
         payloads: &[(&str, &[u8])],
         with_signed_attrs: bool,
         use_chain: bool,
-    ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
         let rng = SystemRandom::new();
+        let root_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let root_key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, root_pkcs8.as_ref(), &rng).unwrap();
+        let root_cert = make_ec_cert_with_ca(
+            "Synthetic AMO Root",
+            "Synthetic AMO Root",
+            1,
+            &root_key,
+            &root_key,
+            true,
+            &rng,
+        );
+
         let leaf_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
         let leaf_key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, leaf_pkcs8.as_ref(), &rng).unwrap();
 
-        let (issuer_cn, certs) = if use_chain {
-            let ca_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-            let ca_key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, ca_pkcs8.as_ref(), &rng).unwrap();
-            let ca_cert = make_ec_cert(
+        let (issuer_cn, leaf_serial, certs) = if use_chain {
+            let im_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            let im_key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, im_pkcs8.as_ref(), &rng).unwrap();
+            let im_cert = make_ec_cert_with_ca(
                 "Mozilla AMO Intermediate",
-                "Mozilla AMO Intermediate",
-                1,
-                &ca_key,
-                &ca_key,
+                "Synthetic AMO Root",
+                2,
+                &im_key,
+                &root_key,
+                true,
                 &rng,
             );
-            let leaf_cert = make_ec_cert(cn, "Mozilla AMO Intermediate", 2, &leaf_key, &ca_key, &rng);
-            ("Mozilla AMO Intermediate", vec![leaf_cert, ca_cert])
+            let leaf_cert = make_ec_cert_with_ca(cn, "Mozilla AMO Intermediate", 3, &leaf_key, &im_key, false, &rng);
+            ("Mozilla AMO Intermediate", 3, vec![leaf_cert, im_cert])
         } else {
-            let leaf_cert = make_ec_cert(cn, cn, 1, &leaf_key, &leaf_key, &rng);
-            (cn, vec![leaf_cert])
+            let leaf_cert = make_ec_cert_with_ca(cn, "Synthetic AMO Root", 2, &leaf_key, &root_key, false, &rng);
+            ("Synthetic AMO Root", 2, vec![leaf_cert])
         };
 
         let mut mf = String::from("Manifest-Version: 1.0\r\n\r\n");
@@ -1025,7 +1185,7 @@ mod tests {
             &sf_bytes,
             &leaf_key,
             issuer_cn,
-            if use_chain { 2 } else { 1 },
+            leaf_serial,
             &certs,
             with_signed_attrs,
             &rng,
@@ -1036,7 +1196,7 @@ mod tests {
         entries.push(("META-INF/mozilla.sf", &sf_bytes));
         entries.push(("META-INF/mozilla.rsa", &rsa_bytes));
         let zip = build_stored_zip(&entries);
-        (zip, mf_bytes, sf_bytes, rsa_bytes)
+        (zip, mf_bytes, sf_bytes, rsa_bytes, root_cert)
     }
 
     #[test]
@@ -1049,17 +1209,129 @@ mod tests {
             ("background.js", b"console.log('ok');"),
         ];
         for (with_attrs, with_chain) in [(true, true), (true, false), (false, true)] {
-            let (zip, _, _, _) = build_signed_xpi("addon@example.com", payloads, with_attrs, with_chain);
-            let res = verify_mozilla_xpi(&zip, Some("addon@example.com")).expect("valid XPI must pass");
+            let (zip, _, _, _, root_der) = build_signed_xpi("addon@example.com", payloads, with_attrs, with_chain);
+            let res = verify_mozilla_xpi_with_roots(&zip, Some("addon@example.com"), &[&root_der], &[])
+                .expect("valid XPI chained to trusted root must pass");
             assert_eq!(res.signer_cn, "addon@example.com");
             assert_eq!(res.verified_files, 2);
+
+            // Production verifier must reject packages signed by a non-AMO synthetic root CA.
+            let untrusted_err = verify_mozilla_xpi(&zip, Some("addon@example.com")).unwrap_err();
+            assert!(
+                untrusted_err.contains("trusted Mozilla AMO root CA"),
+                "unexpected error: {untrusted_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn self_signed_and_non_ca_intermediate_chains_are_rejected() {
+        let rng = SystemRandom::new();
+        let payloads: &[(&str, &[u8])] = &[("manifest.json", b"{}")];
+        let sha256_b64 = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(b"{}"));
+        let mf_bytes =
+            format!("Manifest-Version: 1.0\r\n\r\nName: manifest.json\r\nSHA256-Digest: {sha256_b64}\r\n\r\n")
+                .into_bytes();
+        let mf_sha256 = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&mf_bytes));
+        let sf_bytes = format!("Signature-Version: 1.0\r\nSHA256-Digest-Manifest: {mf_sha256}\r\n\r\n").into_bytes();
+
+        // 1. Self-signed leaf certificate must be rejected by production verify_mozilla_xpi.
+        let self_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let self_key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, self_pkcs8.as_ref(), &rng).unwrap();
+        let self_cert = make_ec_cert_with_ca(
+            "evil@example.com",
+            "evil@example.com",
+            1,
+            &self_key,
+            &self_key,
+            true,
+            &rng,
+        );
+        let self_rsa = make_pkcs7_signed_data(&sf_bytes, &self_key, "evil@example.com", 1, &[self_cert], true, &rng);
+        let self_xpi = build_stored_zip(&[
+            payloads[0],
+            ("META-INF/manifest.mf", &mf_bytes),
+            ("META-INF/mozilla.sf", &sf_bytes),
+            ("META-INF/mozilla.rsa", &self_rsa),
+        ]);
+        assert!(verify_mozilla_xpi(&self_xpi, Some("evil@example.com")).is_err());
+
+        // 2. Intermediate lacking BasicConstraints CA:TRUE must be rejected even under a trusted root.
+        let root_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let root_key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, root_pkcs8.as_ref(), &rng).unwrap();
+        let root_cert = make_ec_cert_with_ca("Root", "Root", 1, &root_key, &root_key, true, &rng);
+
+        let fake_im_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let fake_im_key =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, fake_im_pkcs8.as_ref(), &rng).unwrap();
+        // End-entity cert (is_ca = false) attempting to issue another leaf cert!
+        let fake_im_cert = make_ec_cert_with_ca("Leaf-Not-CA", "Root", 2, &fake_im_key, &root_key, false, &rng);
+
+        let leaf_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let leaf_key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, leaf_pkcs8.as_ref(), &rng).unwrap();
+        let leaf_cert = make_ec_cert_with_ca(
+            "forged@example.com",
+            "Leaf-Not-CA",
+            3,
+            &leaf_key,
+            &fake_im_key,
+            false,
+            &rng,
+        );
+
+        let forged_rsa = make_pkcs7_signed_data(
+            &sf_bytes,
+            &leaf_key,
+            "Leaf-Not-CA",
+            3,
+            &[leaf_cert, fake_im_cert],
+            true,
+            &rng,
+        );
+        let forged_xpi = build_stored_zip(&[
+            payloads[0],
+            ("META-INF/manifest.mf", &mf_bytes),
+            ("META-INF/mozilla.sf", &sf_bytes),
+            ("META-INF/mozilla.rsa", &forged_rsa),
+        ]);
+        assert!(
+            verify_mozilla_xpi_with_roots(&forged_xpi, Some("forged@example.com"), &[&root_cert], &[]).is_err(),
+            "non-CA intermediate certificate must not be permitted to sign add-on leaf certificates"
+        );
+    }
+
+    #[test]
+    fn upstream_signed_xpi_fixture_verifies_with_its_root_and_bmpstring_cn() {
+        const FIXTURE_ROOT: &[u8] =
+            include_bytes!("../../../../Libraries/LibWebView/Rust/src/web_extensions/testdata/root.der");
+        const FIXTURE_XPI: &[u8] =
+            include_bytes!("../../../../Libraries/LibWebView/Rust/src/web_extensions/testdata/signed.xpi");
+
+        // Rejected against Mozilla's production AMO root CA.
+        assert!(verify_mozilla_xpi(FIXTURE_XPI, Some("test@example.com")).is_err());
+
+        // Accepted when anchored to the fixture's test root CA, decoding BMPString CN "test@example.com".
+        let verified = verify_mozilla_xpi_with_roots(FIXTURE_XPI, Some("test@example.com"), &[FIXTURE_ROOT], &[])
+            .expect("fixture XPI must verify against fixture root CA");
+        assert_eq!(verified.signer_cn, "test@example.com");
+
+        // Bundled AMO production root and intermediates must all parse cleanly as CA:TRUE X.509 certificates.
+        let amo_root = parse_certificate(AMO_ROOT_CA_DER).expect("parse AMO root CA");
+        assert!(amo_root.is_ca);
+        for &im_der in AMO_INTERMEDIATE_CA_DERS {
+            let im = parse_certificate(im_der).expect("parse AMO intermediate CA");
+            assert!(im.is_ca);
+            assert!(
+                verify_with_cert(&amo_root, im.sig_alg_oid, None, im.tbs_full, im.sig_bits).is_ok(),
+                "AMO intermediate CA must verify under AMO root CA"
+            );
         }
     }
 
     #[test]
     fn tampered_payload_file_is_rejected() {
         let payloads: &[(&str, &[u8])] = &[("manifest.json", b"{}"), ("bg.js", b"good();")];
-        let (_, mf, sf, rsa) = build_signed_xpi("addon@example.com", payloads, true, false);
+        let (_, mf, sf, rsa, root_der) = build_signed_xpi("addon@example.com", payloads, true, false);
         let tampered_zip = build_stored_zip(&[
             ("manifest.json", b"{}"),
             ("bg.js", b"evil();"),
@@ -1067,14 +1339,15 @@ mod tests {
             ("META-INF/mozilla.sf", &sf),
             ("META-INF/mozilla.rsa", &rsa),
         ]);
-        let err = verify_mozilla_xpi(&tampered_zip, Some("addon@example.com")).unwrap_err();
+        let err =
+            verify_mozilla_xpi_with_roots(&tampered_zip, Some("addon@example.com"), &[&root_der], &[]).unwrap_err();
         assert!(err.contains("mismatch"), "unexpected error: {err}");
     }
 
     #[test]
     fn extra_unlisted_file_is_rejected() {
         let payloads: &[(&str, &[u8])] = &[("manifest.json", b"{}")];
-        let (_, mf, sf, rsa) = build_signed_xpi("addon@example.com", payloads, true, false);
+        let (_, mf, sf, rsa, root_der) = build_signed_xpi("addon@example.com", payloads, true, false);
         let extra_zip = build_stored_zip(&[
             ("manifest.json", b"{}"),
             ("injected.js", b"alert(1)"),
@@ -1082,14 +1355,14 @@ mod tests {
             ("META-INF/mozilla.sf", &sf),
             ("META-INF/mozilla.rsa", &rsa),
         ]);
-        let err = verify_mozilla_xpi(&extra_zip, Some("addon@example.com")).unwrap_err();
+        let err = verify_mozilla_xpi_with_roots(&extra_zip, Some("addon@example.com"), &[&root_der], &[]).unwrap_err();
         assert!(err.contains("not covered"), "unexpected error: {err}");
     }
 
     #[test]
     fn tampered_sf_or_bad_signature_or_missing_rsa_is_rejected() {
         let payloads: &[(&str, &[u8])] = &[("manifest.json", b"{}")];
-        let (_, mf, mut sf, mut rsa) = build_signed_xpi("addon@example.com", payloads, true, false);
+        let (_, mf, mut sf, mut rsa, root_der) = build_signed_xpi("addon@example.com", payloads, true, false);
 
         // Missing mozilla.rsa
         let missing_rsa = build_stored_zip(&[
@@ -1097,7 +1370,7 @@ mod tests {
             ("META-INF/manifest.mf", &mf),
             ("META-INF/mozilla.sf", &sf),
         ]);
-        assert!(verify_mozilla_xpi(&missing_rsa, None).is_err());
+        assert!(verify_mozilla_xpi_with_roots(&missing_rsa, None, &[&root_der], &[]).is_err());
 
         // Corrupted signature byte at end of PKCS#7 blob
         let last = rsa.len() - 1;
@@ -1108,7 +1381,7 @@ mod tests {
             ("META-INF/mozilla.sf", &sf),
             ("META-INF/mozilla.rsa", &rsa),
         ]);
-        assert!(verify_mozilla_xpi(&bad_sig, None).is_err());
+        assert!(verify_mozilla_xpi_with_roots(&bad_sig, None, &[&root_der], &[]).is_err());
 
         // Tampered .sf bytes
         rsa[last] ^= 0xFF;
@@ -1119,19 +1392,19 @@ mod tests {
             ("META-INF/mozilla.sf", &sf),
             ("META-INF/mozilla.rsa", &rsa),
         ]);
-        assert!(verify_mozilla_xpi(&bad_sf, None).is_err());
+        assert!(verify_mozilla_xpi_with_roots(&bad_sf, None, &[&root_der], &[]).is_err());
     }
 
     #[test]
     fn mismatched_addon_id_is_rejected_and_long_id_sha256_cn_accepted() {
         let payloads: &[(&str, &[u8])] = &[("manifest.json", b"{}")];
-        let (zip, _, _, _) = build_signed_xpi("real@example.com", payloads, true, false);
-        assert!(verify_mozilla_xpi(&zip, Some("other@example.com")).is_err());
+        let (zip, _, _, _, root_der) = build_signed_xpi("real@example.com", payloads, true, false);
+        assert!(verify_mozilla_xpi_with_roots(&zip, Some("other@example.com"), &[&root_der], &[]).is_err());
 
         let long_id = "very-long-addon-identifier-exceeding-sixty-four-characters-for-sha256@example.com";
         let hash = Sha256::digest(long_id.as_bytes());
         let cn_hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-        let (long_zip, _, _, _) = build_signed_xpi(&cn_hex, payloads, true, false);
-        assert!(verify_mozilla_xpi(&long_zip, Some(long_id)).is_ok());
+        let (long_zip, _, _, _, long_root_der) = build_signed_xpi(&cn_hex, payloads, true, false);
+        assert!(verify_mozilla_xpi_with_roots(&long_zip, Some(long_id), &[&long_root_der], &[]).is_ok());
     }
 }

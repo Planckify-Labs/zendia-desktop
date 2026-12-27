@@ -276,7 +276,15 @@ mod linux {
             profile,
             SandboxProfile::ExtensionServer { .. } | SandboxProfile::InputServer { .. }
         );
-        if block_network && let Err(reason) = apply_seccomp_no_network_or_exec() {
+        let allow_children = matches!(
+            profile,
+            SandboxProfile::AgentServer { .. } | SandboxProfile::DownloadServer { .. }
+        );
+        if block_network {
+            if let Err(reason) = apply_seccomp_filter(true) {
+                degraded_reasons.push(reason);
+            }
+        } else if !allow_children && let Err(reason) = apply_seccomp_filter(false) {
             degraded_reasons.push(reason);
         }
 
@@ -492,26 +500,23 @@ mod linux {
     }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn apply_seccomp_no_network_or_exec() -> Result<(), String> {
-        #[repr(C)]
-        struct SockFilter {
-            code: u16,
-            jt: u8,
-            jf: u8,
-            k: u32,
-        }
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct SockFilter {
+        pub(super) code: u16,
+        pub(super) jt: u8,
+        pub(super) jf: u8,
+        pub(super) k: u32,
+    }
 
-        #[repr(C)]
-        struct SockFprog {
-            len: u16,
-            filter: *const SockFilter,
-        }
-
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(super) fn build_seccomp_filter(block_network: bool) -> Vec<SockFilter> {
         const BPF_LD: u16 = 0x00;
         const BPF_W: u16 = 0x00;
         const BPF_ABS: u16 = 0x20;
         const BPF_JMP: u16 = 0x05;
         const BPF_JEQ: u16 = 0x10;
+        const BPF_JGE: u16 = 0x30;
         const BPF_K: u16 = 0x00;
         const BPF_RET: u16 = 0x06;
 
@@ -520,6 +525,8 @@ mod linux {
         const OFFSET_NR: u32 = 0;
         const OFFSET_ARCH: u32 = 4;
         const OFFSET_ARG0: u32 = 16;
+        // Reject x32 ABI syscalls (__X32_SYSCALL_BIT = 0x4000_0000), which share AUDIT_ARCH_X86_64 on Linux.
+        const X32_SYSCALL_BIT: u32 = 0x4000_0000;
 
         #[cfg(target_arch = "x86_64")]
         const AUDIT_ARCH: u32 = 0xc000_003e;
@@ -534,101 +541,188 @@ mod linux {
         let af_inet = libc::AF_INET as u32;
         let af_inet6 = libc::AF_INET6 as u32;
 
-        // Denies execve/execveat and IPv4/IPv6 socket creation while allowing AF_UNIX and all normal syscalls.
-        let filter = [
-            // 0: load arch
-            SockFilter {
-                code: BPF_LD | BPF_W | BPF_ABS,
-                jt: 0,
-                jf: 0,
-                k: OFFSET_ARCH,
-            },
-            // 1: if arch == native, continue; else EPERM
-            SockFilter {
-                code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 1,
-                jf: 0,
-                k: AUDIT_ARCH,
-            },
-            // 2: reject foreign arch
-            SockFilter {
-                code: BPF_RET | BPF_K,
-                jt: 0,
-                jf: 0,
-                k: eperm,
-            },
-            // 3: load syscall nr
-            SockFilter {
-                code: BPF_LD | BPF_W | BPF_ABS,
-                jt: 0,
-                jf: 0,
-                k: OFFSET_NR,
-            },
-            // 4: if nr == execve -> jump to EPERM (index 10, +5)
-            SockFilter {
-                code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 5,
-                jf: 0,
-                k: nr_execve,
-            },
-            // 5: if nr == execveat -> jump to EPERM (index 10, +4)
-            SockFilter {
-                code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 4,
-                jf: 0,
-                k: nr_execveat,
-            },
-            // 6: if nr == socket -> inspect domain (index 7); else ALLOW (index 12, +5)
-            SockFilter {
-                code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 0,
-                jf: 5,
-                k: nr_socket,
-            },
-            // 7: load arg0 (socket domain)
-            SockFilter {
-                code: BPF_LD | BPF_W | BPF_ABS,
-                jt: 0,
-                jf: 0,
-                k: OFFSET_ARG0,
-            },
-            // 8: if domain == AF_INET -> EACCES (index 11, +2)
-            SockFilter {
-                code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 2,
-                jf: 0,
-                k: af_inet,
-            },
-            // 9: if domain == AF_INET6 -> EACCES (index 11, +1); else ALLOW (index 12, +2)
-            SockFilter {
-                code: BPF_JMP | BPF_JEQ | BPF_K,
-                jt: 1,
-                jf: 2,
-                k: af_inet6,
-            },
-            // 10: return EPERM
-            SockFilter {
-                code: BPF_RET | BPF_K,
-                jt: 0,
-                jf: 0,
-                k: eperm,
-            },
-            // 11: return EACCES
-            SockFilter {
-                code: BPF_RET | BPF_K,
-                jt: 0,
-                jf: 0,
-                k: eacces,
-            },
-            // 12: return ALLOW
-            SockFilter {
-                code: BPF_RET | BPF_K,
-                jt: 0,
-                jf: 0,
-                k: SECCOMP_RET_ALLOW,
-            },
-        ];
+        if block_network {
+            // Denies x32 ABI syscalls, execve/execveat, and IPv4/IPv6 socket creation while allowing AF_UNIX.
+            vec![
+                // 0: load arch
+                SockFilter {
+                    code: BPF_LD | BPF_W | BPF_ABS,
+                    jt: 0,
+                    jf: 0,
+                    k: OFFSET_ARCH,
+                },
+                // 1: if arch == native, continue (index 3); else EPERM (index 2)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 1,
+                    jf: 0,
+                    k: AUDIT_ARCH,
+                },
+                // 2: reject foreign arch
+                SockFilter {
+                    code: BPF_RET | BPF_K,
+                    jt: 0,
+                    jf: 0,
+                    k: eperm,
+                },
+                // 3: load syscall nr
+                SockFilter {
+                    code: BPF_LD | BPF_W | BPF_ABS,
+                    jt: 0,
+                    jf: 0,
+                    k: OFFSET_NR,
+                },
+                // 4: if nr >= 0x4000_0000 (x32 ABI) -> jump to EPERM (index 11, +6)
+                SockFilter {
+                    code: BPF_JMP | BPF_JGE | BPF_K,
+                    jt: 6,
+                    jf: 0,
+                    k: X32_SYSCALL_BIT,
+                },
+                // 5: if nr == execve -> jump to EPERM (index 11, +5)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 5,
+                    jf: 0,
+                    k: nr_execve,
+                },
+                // 6: if nr == execveat -> jump to EPERM (index 11, +4)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 4,
+                    jf: 0,
+                    k: nr_execveat,
+                },
+                // 7: if nr == socket -> inspect domain (index 8); else ALLOW (index 13, +5)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 0,
+                    jf: 5,
+                    k: nr_socket,
+                },
+                // 8: load arg0 (socket domain)
+                SockFilter {
+                    code: BPF_LD | BPF_W | BPF_ABS,
+                    jt: 0,
+                    jf: 0,
+                    k: OFFSET_ARG0,
+                },
+                // 9: if domain == AF_INET -> EACCES (index 12, +2)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 2,
+                    jf: 0,
+                    k: af_inet,
+                },
+                // 10: if domain == AF_INET6 -> EACCES (index 12, +1); else ALLOW (index 13, +2)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 1,
+                    jf: 2,
+                    k: af_inet6,
+                },
+                // 11: return EPERM
+                SockFilter {
+                    code: BPF_RET | BPF_K,
+                    jt: 0,
+                    jf: 0,
+                    k: eperm,
+                },
+                // 12: return EACCES
+                SockFilter {
+                    code: BPF_RET | BPF_K,
+                    jt: 0,
+                    jf: 0,
+                    k: eacces,
+                },
+                // 13: return ALLOW
+                SockFilter {
+                    code: BPF_RET | BPF_K,
+                    jt: 0,
+                    jf: 0,
+                    k: SECCOMP_RET_ALLOW,
+                },
+            ]
+        } else {
+            // Denies x32 ABI syscalls and execve/execveat for network-capable services that never spawn child processes
+            // (such as SyncServer and TorrentServer, matching Windows ActiveProcessLimit = 1).
+            vec![
+                // 0: load arch
+                SockFilter {
+                    code: BPF_LD | BPF_W | BPF_ABS,
+                    jt: 0,
+                    jf: 0,
+                    k: OFFSET_ARCH,
+                },
+                // 1: if arch == native, continue (index 3); else EPERM (index 2)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 1,
+                    jf: 0,
+                    k: AUDIT_ARCH,
+                },
+                // 2: reject foreign arch
+                SockFilter {
+                    code: BPF_RET | BPF_K,
+                    jt: 0,
+                    jf: 0,
+                    k: eperm,
+                },
+                // 3: load syscall nr
+                SockFilter {
+                    code: BPF_LD | BPF_W | BPF_ABS,
+                    jt: 0,
+                    jf: 0,
+                    k: OFFSET_NR,
+                },
+                // 4: if nr >= 0x4000_0000 (x32 ABI) -> jump to EPERM (index 7, +2)
+                SockFilter {
+                    code: BPF_JMP | BPF_JGE | BPF_K,
+                    jt: 2,
+                    jf: 0,
+                    k: X32_SYSCALL_BIT,
+                },
+                // 5: if nr == execve -> jump to EPERM (index 7, +1)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 1,
+                    jf: 0,
+                    k: nr_execve,
+                },
+                // 6: if nr == execveat -> EPERM (index 7, +0); else ALLOW (index 8, +1)
+                SockFilter {
+                    code: BPF_JMP | BPF_JEQ | BPF_K,
+                    jt: 0,
+                    jf: 1,
+                    k: nr_execveat,
+                },
+                // 7: return EPERM
+                SockFilter {
+                    code: BPF_RET | BPF_K,
+                    jt: 0,
+                    jf: 0,
+                    k: eperm,
+                },
+                // 8: return ALLOW
+                SockFilter {
+                    code: BPF_RET | BPF_K,
+                    jt: 0,
+                    jf: 0,
+                    k: SECCOMP_RET_ALLOW,
+                },
+            ]
+        }
+    }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn apply_seccomp_filter(block_network: bool) -> Result<(), String> {
+        #[repr(C)]
+        struct SockFprog {
+            len: u16,
+            filter: *const SockFilter,
+        }
+
+        let filter = build_seccomp_filter(block_network);
         let prog = SockFprog {
             len: filter.len() as u16,
             filter: filter.as_ptr(),
@@ -648,7 +742,7 @@ mod linux {
     }
 
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    fn apply_seccomp_no_network_or_exec() -> Result<(), String> {
+    fn apply_seccomp_filter(_block_network: bool) -> Result<(), String> {
         Err("seccomp filter not implemented for this CPU architecture".to_string())
     }
 }
@@ -829,5 +923,158 @@ mod tests {
             0,
             "download_server sandbox assertions failed"
         );
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    fn eval_seccomp(prog: &[linux::SockFilter], nr: u32, arch: u32, arg0: u32) -> u32 {
+        let mut acc = 0u32;
+        let mut pc = 0usize;
+        while pc < prog.len() {
+            let insn = prog[pc];
+            match insn.code {
+                0x20 => {
+                    acc = match insn.k {
+                        0 => nr,
+                        4 => arch,
+                        16 => arg0,
+                        other => panic!("unexpected seccomp_data offset {other}"),
+                    };
+                    pc += 1;
+                }
+                0x15 => {
+                    let step = if acc == insn.k { insn.jt } else { insn.jf } as usize;
+                    pc += 1 + step;
+                }
+                0x35 => {
+                    let step = if acc >= insn.k { insn.jt } else { insn.jf } as usize;
+                    pc += 1 + step;
+                }
+                0x06 => return insn.k,
+                other => panic!("unexpected BPF opcode 0x{other:04x}"),
+            }
+        }
+        panic!("BPF filter fell off end without RET");
+    }
+
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[test]
+    fn seccomp_filter_rejects_x32_abi_foreign_arch_and_exec() {
+        #[cfg(target_arch = "x86_64")]
+        const NATIVE_ARCH: u32 = 0xc000_003e;
+        #[cfg(target_arch = "aarch64")]
+        const NATIVE_ARCH: u32 = 0xc000_00b7;
+
+        const ALLOW: u32 = 0x7fff_0000;
+        let eperm = 0x0005_0000 | (libc::EPERM as u32);
+        let eacces = 0x0005_0000 | (libc::EACCES as u32);
+
+        let strict = linux::build_seccomp_filter(true);
+        // Foreign arch denied
+        assert_eq!(eval_seccomp(&strict, libc::SYS_read as u32, 0x4000_0003, 0), eperm);
+        // x32 ABI bit (0x4000_0000) denied for read, execve, and socket
+        assert_eq!(
+            eval_seccomp(&strict, (libc::SYS_read as u32) | 0x4000_0000, NATIVE_ARCH, 0),
+            eperm
+        );
+        assert_eq!(
+            eval_seccomp(&strict, (libc::SYS_execve as u32) | 0x4000_0000, NATIVE_ARCH, 0),
+            eperm
+        );
+        assert_eq!(
+            eval_seccomp(
+                &strict,
+                (libc::SYS_socket as u32) | 0x4000_0000,
+                NATIVE_ARCH,
+                libc::AF_INET as u32
+            ),
+            eperm
+        );
+        // 64-bit execve / execveat denied
+        assert_eq!(eval_seccomp(&strict, libc::SYS_execve as u32, NATIVE_ARCH, 0), eperm);
+        assert_eq!(eval_seccomp(&strict, libc::SYS_execveat as u32, NATIVE_ARCH, 0), eperm);
+        // AF_INET & AF_INET6 denied, AF_UNIX & normal read allowed
+        assert_eq!(
+            eval_seccomp(&strict, libc::SYS_socket as u32, NATIVE_ARCH, libc::AF_INET as u32),
+            eacces
+        );
+        assert_eq!(
+            eval_seccomp(&strict, libc::SYS_socket as u32, NATIVE_ARCH, libc::AF_INET6 as u32),
+            eacces
+        );
+        assert_eq!(
+            eval_seccomp(&strict, libc::SYS_socket as u32, NATIVE_ARCH, libc::AF_UNIX as u32),
+            ALLOW
+        );
+        assert_eq!(eval_seccomp(&strict, libc::SYS_read as u32, NATIVE_ARCH, 0), ALLOW);
+
+        // Network-enabled non-spawning services (SyncServer, TorrentServer): allow AF_INET/AF_INET6, deny exec & x32
+        let net_no_exec = linux::build_seccomp_filter(false);
+        assert_eq!(
+            eval_seccomp(&net_no_exec, (libc::SYS_execve as u32) | 0x4000_0000, NATIVE_ARCH, 0),
+            eperm
+        );
+        assert_eq!(
+            eval_seccomp(&net_no_exec, libc::SYS_execve as u32, NATIVE_ARCH, 0),
+            eperm
+        );
+        assert_eq!(
+            eval_seccomp(&net_no_exec, libc::SYS_execveat as u32, NATIVE_ARCH, 0),
+            eperm
+        );
+        assert_eq!(
+            eval_seccomp(&net_no_exec, libc::SYS_socket as u32, NATIVE_ARCH, libc::AF_INET as u32),
+            ALLOW
+        );
+        assert_eq!(
+            eval_seccomp(
+                &net_no_exec,
+                libc::SYS_socket as u32,
+                NATIVE_ARCH,
+                libc::AF_INET6 as u32
+            ),
+            ALLOW
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sync_server_sandbox_allows_network_but_denies_exec() {
+        let state_dir = std::env::temp_dir().join(format!("zendia-sync-sandbox-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&state_dir);
+
+        // SAFETY: single-threaded fork in an isolated test child that exits immediately via _exit.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let outcome = enter_sandbox(&SandboxProfile::SyncServer {
+                state_dir: state_dir.clone(),
+            });
+            let code = match outcome {
+                Ok(SandboxOutcome::Enforced) => {
+                    let ok_net = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
+                    let path = c"/bin/true";
+                    let argv: [*const libc::c_char; 2] = [path.as_ptr(), std::ptr::null()];
+                    let envp: [*const libc::c_char; 1] = [std::ptr::null()];
+                    // SAFETY: testing that seccomp blocks execve with EPERM before any image change.
+                    let rc = unsafe { libc::execve(path.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
+                    let err = std::io::Error::last_os_error().raw_os_error();
+                    if ok_net && rc == -1 && err == Some(libc::EPERM) {
+                        0
+                    } else {
+                        2
+                    }
+                }
+                Ok(SandboxOutcome::Degraded { .. } | SandboxOutcome::Disabled) => 0,
+                Err(_) => 1,
+            };
+            // SAFETY: immediate child exit without running parent destructors.
+            unsafe { libc::_exit(code) };
+        }
+        let mut status = 0i32;
+        // SAFETY: waiting on child pid.
+        unsafe { libc::waitpid(pid, &mut status, 0) };
+        let _ = std::fs::remove_dir_all(&state_dir);
+        assert!(libc::WIFEXITED(status), "child did not exit cleanly");
+        assert_eq!(libc::WEXITSTATUS(status), 0, "sync_server sandbox assertions failed");
     }
 }

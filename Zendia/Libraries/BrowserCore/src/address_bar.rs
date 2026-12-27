@@ -507,23 +507,90 @@ pub fn resolve_clipboard_paste_url(raw: &str, engine: &SearchEngine) -> Option<S
     }
 }
 
-/// Formats a URL for concise display inside the in-sidebar address bar (Zen's domain-only single-toolbar style).
+fn strip_bidi_and_controls(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect()
+}
+
+/// Formats a URL for concise display inside the in-sidebar address bar (Zen's domain-only single-toolbar style),
+/// stripping URL userinfo (`https://trusted.example@evil.example`) and Unicode bidi overrides to prevent origin spoofing.
 pub fn display_url_for_sidebar(url: &str) -> String {
-    let trimmed = url.trim();
+    let cleaned = strip_bidi_and_controls(url);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() || trimmed == "about:blank" || trimmed == "about:newtab" {
         return String::new();
     }
+    if trimmed.len() >= 8
+        && trimmed[..8].eq_ignore_ascii_case("https://")
+        && let Ok(parsed) = url::Url::parse(trimmed)
+        && let Some(host) = parsed.host_str()
+    {
+        let bare = host.strip_prefix("www.").unwrap_or(host);
+        return match parsed.port() {
+            Some(port) => format!("{bare}:{port}"),
+            None => bare.to_string(),
+        };
+    }
+    if trimmed.len() >= 7
+        && trimmed[..7].eq_ignore_ascii_case("http://")
+        && let Ok(parsed) = url::Url::parse(trimmed)
+        && (!parsed.username().is_empty() || parsed.password().is_some())
+        && let Some(host) = parsed.host_str()
+    {
+        let host_port = match parsed.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        };
+        let path = parsed.path().strip_suffix('/').unwrap_or(parsed.path());
+        let mut out = format!("http://{host_port}{path}");
+        if let Some(q) = parsed.query() {
+            out.push('?');
+            out.push_str(q);
+        }
+        return out;
+    }
     let without_slash = trimmed.strip_suffix('/').unwrap_or(trimmed);
     if let Some(rest) = without_slash.strip_prefix("https://") {
-        let domain = rest.split('/').next().unwrap_or(rest);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        let domain = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
         return domain.strip_prefix("www.").unwrap_or(domain).to_string();
     }
     without_slash.to_string()
 }
 
-/// Formats a URL for secondary result row display (e.g. `https://www.wikipedia.org/` -> `wikipedia.org`).
+/// Formats a URL for secondary result row display (e.g. `https://www.wikipedia.org/` -> `wikipedia.org`),
+/// stripping URL userinfo and Unicode bidi overrides to prevent origin spoofing.
 pub fn display_url_for_result(url: &str) -> String {
-    let trimmed = url.trim();
+    let cleaned = strip_bidi_and_controls(url);
+    let trimmed = cleaned.trim();
+    if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        && let Ok(parsed) = url::Url::parse(trimmed)
+        && (!parsed.username().is_empty() || parsed.password().is_some())
+        && let Some(host) = parsed.host_str()
+    {
+        let bare = host.strip_prefix("www.").unwrap_or(host);
+        let mut out = match parsed.port() {
+            Some(port) => format!("{bare}:{port}"),
+            None => bare.to_string(),
+        };
+        out.push_str(parsed.path());
+        if let Some(q) = parsed.query() {
+            out.push('?');
+            out.push_str(q);
+        }
+        if let Some(f) = parsed.fragment() {
+            out.push('#');
+            out.push_str(f);
+        }
+        return out.strip_suffix('/').unwrap_or(&out).to_string();
+    }
     let without_scheme = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
@@ -2742,5 +2809,34 @@ mod tests {
         assert_eq!(internal_page_library_section("about:settings"), None);
         assert_eq!(internal_page_library_section("about:version"), None);
         assert_eq!(internal_page_library_section("https://example.com/about:history"), None);
+    }
+
+    #[test]
+    fn display_urls_strip_userinfo_spoofing_and_bidi_controls() {
+        assert_eq!(
+            display_url_for_sidebar("https://www.wikipedia.org/wiki/Rust"),
+            "wikipedia.org"
+        );
+        assert_eq!(
+            display_url_for_sidebar("https://www.google.com:secret@evil.example/login"),
+            "evil.example"
+        );
+        assert_eq!(
+            display_url_for_sidebar("https://evil.example?https://google.com"),
+            "evil.example"
+        );
+        assert_eq!(
+            display_url_for_sidebar("http://www.google.com@evil.example/phish"),
+            "http://evil.example/phish"
+        );
+        assert_eq!(
+            display_url_for_sidebar("https://\u{202E}evil.example/path"),
+            "evil.example"
+        );
+        assert_eq!(
+            display_url_for_result("https://www.google.com@evil.example/login"),
+            "evil.example/login"
+        );
+        assert_eq!(display_url_for_result("https://www.wikipedia.org/"), "wikipedia.org");
     }
 }

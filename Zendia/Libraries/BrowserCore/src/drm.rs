@@ -461,8 +461,11 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, String> {
 }
 
 fn sanitize_zip_rel_path(raw: &str) -> Result<Option<PathBuf>, String> {
-    if raw.contains('\0') {
-        return Err("ZIP entry name contains NUL byte".to_string());
+    if raw.chars().any(char::is_control) {
+        return Err("ZIP entry name contains control character".to_string());
+    }
+    if raw.contains(':') {
+        return Err(format!("Unsafe ZIP path '{raw}'"));
     }
     let normalized = raw.replace('\\', "/");
     if normalized.ends_with('/') {
@@ -471,7 +474,13 @@ fn sanitize_zip_rel_path(raw: &str) -> Result<Option<PathBuf>, String> {
     let mut out = PathBuf::new();
     for component in Path::new(&normalized).components() {
         match component {
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                let s = part.to_string_lossy();
+                if s.ends_with('.') || s.ends_with(' ') {
+                    return Err(format!("Unsafe ZIP path '{raw}'"));
+                }
+                out.push(part);
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(format!("Unsafe ZIP path '{raw}'"));
@@ -484,8 +493,22 @@ fn sanitize_zip_rel_path(raw: &str) -> Result<Option<PathBuf>, String> {
     Ok(Some(out))
 }
 
-/// Extracts a standard ZIP archive (stored or deflate) into `dest_dir`, rejecting unsafe paths.
+/// Extracts a standard ZIP archive (stored or deflate) into `dest_dir`, rejecting unsafe paths and decompression bombs.
 pub fn extract_zip_to_dir(zip: &[u8], dest_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    extract_zip_to_dir_with_limits(
+        zip,
+        dest_dir,
+        WIDEVINE_MAX_ARCHIVE_BYTES * 2,
+        WIDEVINE_MAX_ARCHIVE_BYTES * 3,
+    )
+}
+
+fn extract_zip_to_dir_with_limits(
+    zip: &[u8],
+    dest_dir: &Path,
+    max_entry_uncomp_bytes: usize,
+    max_total_uncomp_bytes: usize,
+) -> Result<Vec<PathBuf>, String> {
     if zip.len() < 22 {
         return Err("ZIP archive is too small".to_string());
     }
@@ -509,6 +532,7 @@ pub fn extract_zip_to_dir(zip: &[u8], dest_dir: &Path) -> Result<Vec<PathBuf>, S
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("create_dir_all {}: {e}", dest_dir.display()))?;
 
     let mut extracted = Vec::new();
+    let mut total_extracted_bytes = 0usize;
     let mut cursor = cd_offset;
     for _ in 0..entry_count {
         if cursor + 46 > cd_end || &zip[cursor..cursor + 4] != b"PK\x01\x02" {
@@ -523,13 +547,18 @@ pub fn extract_zip_to_dir(zip: &[u8], dest_dir: &Path) -> Result<Vec<PathBuf>, S
         let local_header_offset = read_u32_le(zip, cursor + 42)? as usize;
 
         let name_start = cursor + 46;
-        let name_end = name_start + name_len;
+        let name_end = name_start
+            .checked_add(name_len)
+            .ok_or_else(|| "ZIP entry name overflow".to_string())?;
         if name_end > cd_end {
             return Err("ZIP entry name out of bounds".to_string());
         }
         let name = std::str::from_utf8(&zip[name_start..name_end])
             .map_err(|e| format!("Invalid UTF-8 ZIP entry name: {e}"))?;
-        cursor = name_end + extra_len + comment_len;
+        cursor = name_end
+            .checked_add(extra_len)
+            .and_then(|n| n.checked_add(comment_len))
+            .ok_or_else(|| "ZIP central directory cursor overflow".to_string())?;
 
         let Some(rel_path) = sanitize_zip_rel_path(name)? else {
             continue;
@@ -540,30 +569,50 @@ pub fn extract_zip_to_dir(zip: &[u8], dest_dir: &Path) -> Result<Vec<PathBuf>, S
         }
         let local_name_len = read_u16_le(zip, local_header_offset + 26)? as usize;
         let local_extra_len = read_u16_le(zip, local_header_offset + 28)? as usize;
-        let data_start = local_header_offset + 30 + local_name_len + local_extra_len;
+        let data_start = local_header_offset
+            .checked_add(30)
+            .and_then(|n| n.checked_add(local_name_len))
+            .and_then(|n| n.checked_add(local_extra_len))
+            .ok_or_else(|| "ZIP local header overflow".to_string())?;
         let data_end = data_start
             .checked_add(comp_size)
             .ok_or_else(|| "ZIP entry size overflow".to_string())?;
         if data_end > zip.len() {
             return Err(format!("ZIP entry data out of bounds for '{name}'"));
         }
-        if uncomp_size > WIDEVINE_MAX_ARCHIVE_BYTES * 2 {
+        if uncomp_size > max_entry_uncomp_bytes {
             return Err(format!("ZIP entry '{name}' exceeds maximum allowed size"));
         }
+        let remaining_budget = max_total_uncomp_bytes.saturating_sub(total_extracted_bytes);
+        let entry_cap = max_entry_uncomp_bytes.min(remaining_budget);
 
         let compressed = &zip[data_start..data_end];
         let payload = match method {
-            0 => compressed.to_vec(),
+            0 => {
+                if compressed.len() > entry_cap {
+                    return Err(format!("ZIP entry '{name}' exceeds maximum allowed uncompressed size"));
+                }
+                compressed.to_vec()
+            }
             8 => {
-                let mut decoder = DeflateDecoder::new(compressed);
-                let mut out = Vec::with_capacity(uncomp_size.min(8 * 1024 * 1024));
-                decoder
+                let mut bounded = DeflateDecoder::new(compressed).take((entry_cap as u64).saturating_add(1));
+                let mut out = Vec::with_capacity(uncomp_size.min(entry_cap).min(8 * 1024 * 1024));
+                bounded
                     .read_to_end(&mut out)
                     .map_err(|e| format!("Deflate decode failed for '{name}': {e}"))?;
+                if out.len() > entry_cap {
+                    return Err(format!(
+                        "ZIP entry '{name}' actual uncompressed size exceeds safety limit"
+                    ));
+                }
                 out
             }
             other => return Err(format!("Unsupported ZIP compression method {other} for '{name}'")),
         };
+        total_extracted_bytes = total_extracted_bytes
+            .checked_add(payload.len())
+            .filter(|&t| t <= max_total_uncomp_bytes)
+            .ok_or_else(|| "ZIP archive exceeds total uncompressed size limit".to_string())?;
 
         let out_path = dest_dir.join(&rel_path);
         if let Some(parent) = out_path.parent() {
@@ -1199,6 +1248,28 @@ mod tests {
         extract_zip_to_dir(&zip_arm64, &dir_arm64).unwrap();
         let found_arm64 = find_cdm_library_for_platform(&dir_arm64, "windows", "aarch64").expect("win_arm64 dll found");
         assert!(found_arm64.ends_with(Path::new("_platform_specific/win_arm64/widevinecdm.dll")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn zip_extractor_stops_spoofed_uncomp_size_deflate_bomb_and_ads_paths() {
+        let tmp = std::env::temp_dir().join(format!("zendia-drm-bomb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Build a deflate-compressed ZIP entry of 4096 bytes, then spoof its central-directory uncomp_size to 16.
+        let big = vec![b'A'; 4096];
+        let mut zip = build_test_zip(&[("manifest.json", &big, true)]);
+        // Locate central directory header PK\x01\x02 and overwrite uncomp_size at +24 with 16u32.
+        let cd_pos = zip.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        zip[cd_pos + 24..cd_pos + 28].copy_from_slice(&16u32.to_le_bytes());
+
+        let err = extract_zip_to_dir_with_limits(&zip, &tmp, 512, 1024).unwrap_err();
+        assert!(err.contains("exceeds"), "expected decompression cap error, got: {err}");
+
+        assert!(sanitize_zip_rel_path("widevinecdm.dll:Zone.Identifier").is_err());
+        assert!(sanitize_zip_rel_path("bad\x07ctrl.dll").is_err());
+        assert!(sanitize_zip_rel_path("trailing.").is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

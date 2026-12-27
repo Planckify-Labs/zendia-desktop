@@ -307,6 +307,19 @@ fn read_frame(reader: &mut BufReader<TcpStream>) -> std::io::Result<(u8, Vec<u8>
     Ok((opcode, payload))
 }
 
+fn subscribe_ws_notifications(out: &Arc<Mutex<TcpStream>>, clients: &Clients) {
+    let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+    clients.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
+    let out = Arc::clone(out);
+    thread::spawn(move || {
+        for text in rx {
+            if write_frame(&mut out.lock().unwrap_or_else(|e| e.into_inner()), 1, text.as_bytes()).is_err() {
+                break;
+            }
+        }
+    });
+}
+
 fn websocket(
     mut reader: BufReader<TcpStream>,
     out: TcpStream,
@@ -317,18 +330,10 @@ fn websocket(
 ) -> std::io::Result<()> {
     reader.get_ref().set_read_timeout(None)?;
     let out = Arc::new(Mutex::new(out));
-    let (tx, rx): (Sender<String>, Receiver<String>) = channel();
-    clients.lock().unwrap_or_else(|e| e.into_inner()).push(tx);
-    {
-        // Notifications go out as they come.
-        let out = Arc::clone(&out);
-        thread::spawn(move || {
-            for text in rx {
-                if write_frame(&mut out.lock().unwrap_or_else(|e| e.into_inner()), 1, text.as_bytes()).is_err() {
-                    break;
-                }
-            }
-        });
+    let mut subscribed = false;
+    if access.secret.is_empty() {
+        subscribe_ws_notifications(&out, clients);
+        subscribed = true;
     }
     while !stop.load(Ordering::Relaxed) {
         let (opcode, payload) = match read_frame(&mut reader) {
@@ -339,11 +344,17 @@ fn websocket(
         match opcode {
             0x1 => {
                 let answer = match serde_json::from_slice::<Value>(&payload) {
-                    Ok(v) => Rpc {
-                        backend,
-                        secret: &access.secret,
+                    Ok(v) => {
+                        if !subscribed && crate::request_has_valid_token(&v, &access.secret) {
+                            subscribe_ws_notifications(&out, clients);
+                            subscribed = true;
+                        }
+                        Rpc {
+                            backend,
+                            secret: &access.secret,
+                        }
+                        .handle(&v)
                     }
-                    .handle(&v),
                     Err(_) => Some(
                         serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error." } }),
                     ),
@@ -472,5 +483,67 @@ mod tests {
         r.read_exact(&mut payload).unwrap();
         let v: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(v["result"][0]["gid"], "0000000000000007");
+    }
+
+    #[test]
+    fn websocket_does_not_leak_notifications_before_token_auth() {
+        struct Changing(AtomicBool);
+        impl Backend for Changing {
+            fn add_uri(&self, _: &str, _: Option<String>, _: Option<String>, _: bool) -> Result<Option<u64>, String> {
+                Ok(Some(9))
+            }
+            fn list(&self) -> Vec<Item> {
+                let status = if self.0.load(Ordering::Relaxed) {
+                    "complete"
+                } else {
+                    "active"
+                };
+                vec![Item {
+                    id: 9,
+                    status: status.into(),
+                    ..Item::default()
+                }]
+            }
+            fn control(&self, _: u64, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn default_folder(&self) -> String {
+                "/dl".into()
+            }
+        }
+
+        let backend = Arc::new(Changing(AtomicBool::new(false)));
+        let access = Arc::new(RwLock::new(Access {
+            secret: "topsecret".into(),
+            origins: Vec::new(),
+        }));
+        let s = Server::start(0, access, Arc::clone(&backend) as Arc<dyn Backend>).unwrap();
+
+        let mut unauth = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        unauth
+            .write_all(
+                format!(
+                    "GET /jsonrpc HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+                    s.port
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut r = BufReader::new(unauth.try_clone().unwrap());
+        loop {
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            if l == "\r\n" {
+                break;
+            }
+        }
+        // Trigger a download completion notification while client is unauthenticated.
+        backend.0.store(true, Ordering::Relaxed);
+        r.get_ref().set_read_timeout(Some(Duration::from_millis(1300))).unwrap();
+        let mut probe = [0u8; 2];
+        assert!(
+            r.read_exact(&mut probe).is_err(),
+            "unauthenticated WebSocket client must not receive aria2.onDownloadComplete broadcasts"
+        );
     }
 }

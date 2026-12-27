@@ -388,19 +388,23 @@ pub fn verify_service_handshake(
     })
 }
 
-/// Generates a 16-byte authentication token formatted as 32 lowercase hex characters for Windows
-/// loopback service IPC handshakes.
+/// Generates a 16-byte OS CSPRNG authentication token formatted as 32 lowercase hex characters for
+/// Windows loopback service IPC handshakes.
 pub fn generate_ipc_token() -> String {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
     let mut bytes = [0u8; 16];
-    for chunk in bytes.chunks_mut(8) {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u32(std::process::id());
-        let v = h.finish().to_le_bytes();
-        chunk.copy_from_slice(&v[..chunk.len()]);
-    }
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG unavailable for IPC authentication token");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Accepts one authenticated localhost TCP client presenting the exact 32-byte `expected_token`.
@@ -409,6 +413,12 @@ pub fn accept_authenticated_tcp(
     expected_token: &str,
     timeout: Duration,
 ) -> io::Result<std::net::TcpStream> {
+    if expected_token.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "IPC authentication token must not be empty",
+        ));
+    }
     listener.set_nonblocking(true)?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -418,7 +428,7 @@ pub fn accept_authenticated_tcp(
                 let _ = stream.set_nodelay(true);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut got = vec![0u8; expected_token.len()];
-                if stream.read_exact(&mut got).is_ok() && got == expected_token.as_bytes() {
+                if stream.read_exact(&mut got).is_ok() && constant_time_eq(&got, expected_token.as_bytes()) {
                     let _ = stream.set_read_timeout(None);
                     return Ok(stream);
                 }
@@ -773,5 +783,26 @@ mod tests {
         let frame = read_frame(&mut server).unwrap().unwrap();
         assert_eq!(frame.op(), Some("ping"));
         client_thread.join().unwrap();
+    }
+
+    #[test]
+    fn ipc_tokens_use_csprng_and_reject_empty_tokens() {
+        let t1 = generate_ipc_token();
+        let t2 = generate_ipc_token();
+        assert_eq!(t1.len(), 32);
+        assert_eq!(t2.len(), 32);
+        assert_ne!(t1, t2);
+        assert!(t1.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert!(constant_time_eq(t1.as_bytes(), t1.as_bytes()));
+        assert!(!constant_time_eq(t1.as_bytes(), t2.as_bytes()));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(
+            accept_authenticated_tcp(&listener, "", Duration::from_millis(50))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }

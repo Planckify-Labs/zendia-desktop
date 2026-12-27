@@ -717,7 +717,28 @@ impl ServerState {
             }
             "install_package" => {
                 let keep = frame.json.get("keep").and_then(Value::as_bool).unwrap_or(true);
-                let result = self.install_package_bytes(frame.binary, "", "auto", keep);
+                let require_mozilla_sig = frame
+                    .json
+                    .get("requireMozillaSignature")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let expected_id = frame
+                    .json
+                    .get("expectedId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let result = if require_mozilla_sig || expected_id.is_some() {
+                    match crate::xpi_verify::verify_mozilla_xpi(&frame.binary, expected_id) {
+                        Ok(verified) => {
+                            let verified_id = expected_id.unwrap_or(verified.signer_cn.as_str());
+                            self.install_package_bytes(frame.binary, verified_id, "auto", keep)
+                        }
+                        Err(err) => Err(format!("Mozilla XPI signature verification failed: {err}")),
+                    }
+                } else {
+                    self.install_package_bytes(frame.binary, "", "auto", keep)
+                };
                 if frame.kind == FrameKind::Request {
                     match result {
                         Ok(info) => self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, info)),

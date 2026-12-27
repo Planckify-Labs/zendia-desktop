@@ -212,7 +212,11 @@ impl Rpc<'_> {
         if given.is_some() {
             params.remove(0);
         }
-        if self.secret.is_empty() || given.as_deref() == Some(self.secret) {
+        if self.secret.is_empty()
+            || given
+                .as_deref()
+                .is_some_and(|g| constant_time_eq(g.as_bytes(), self.secret.as_bytes()))
+        {
             Ok(())
         } else {
             Err(fault("Unauthorized"))
@@ -606,5 +610,55 @@ mod tests {
         let n = notifications(std::slice::from_ref(&a), &[done]);
         assert_eq!(n[0]["method"], "aria2.onDownloadComplete");
         assert!(notifications(std::slice::from_ref(&a), std::slice::from_ref(&a)).is_empty());
+    }
+}
+
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Returns whether a JSON-RPC request (single, batch, or `system.multicall`) presents a valid `token:<secret>`.
+pub(crate) fn request_has_valid_token(request: &Value, secret: &str) -> bool {
+    if secret.is_empty() {
+        return true;
+    }
+    fn call_matches(method: &str, params: &[Value], secret: &str) -> bool {
+        if method == "system.multicall" {
+            return params.first().and_then(Value::as_array).is_some_and(|calls| {
+                calls.iter().any(|c| {
+                    let m = c.get("methodName").and_then(Value::as_str).unwrap_or("");
+                    let p = c
+                        .get("params")
+                        .and_then(Value::as_array)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    m != "system.multicall" && call_matches(m, p, secret)
+                })
+            });
+        }
+        params
+            .first()
+            .and_then(Value::as_str)
+            .and_then(|s| s.strip_prefix("token:"))
+            .is_some_and(|g| constant_time_eq(g.as_bytes(), secret.as_bytes()))
+    }
+    match request {
+        Value::Array(batch) => batch.iter().any(|r| request_has_valid_token(r, secret)),
+        single => {
+            let method = single.get("method").and_then(Value::as_str).unwrap_or("");
+            let params = single
+                .get("params")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            call_matches(method, params, secret)
+        }
     }
 }

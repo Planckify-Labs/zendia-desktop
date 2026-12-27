@@ -804,16 +804,9 @@ fn install_one_amo_addon(extensions: &ExtensionAdapter, ext: &SyncedExtension) -
     }
 
     let pkg = zendia_site_security::fetch::fetch(file_url, MAX_AMO_PACKAGE_BYTES)?;
-    let tmp_path = std::env::temp_dir().join(format!(
-        "zendia-sync-addon-{}-{}.xpi",
-        std::process::id(),
-        sanitize_ext_component(&ext.id)
-    ));
-    fs::write(&tmp_path, &pkg.bytes).map_err(|e| format!("cannot write {}: {e}", tmp_path.display()))?;
-    let install_res = extensions.install_from_path(&tmp_path.to_string_lossy());
-    let _ = fs::remove_file(&tmp_path);
-
-    let info = install_res.map_err(|e| e.to_string())?;
+    let info = extensions
+        .install_verified_amo_bytes(pkg.bytes, &ext.id)
+        .map_err(|e| e.to_string())?;
     let installed_id = info.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     if installed_id != ext.id {
         let _ = extensions.remove_confirmed(&ExtensionId(installed_id.clone()));

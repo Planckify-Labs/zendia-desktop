@@ -201,8 +201,45 @@ pub fn default_app_for_scheme(scheme: &str) -> Option<ExternalApp> {
     }
 }
 
+/// Returns whether `url` is safe to hand to an OS external protocol launcher (`gio`, `gtk-launch`, `xdg-open`,
+/// `ShellExecuteW`), rejecting CLI option flags, control characters, and script/local-file/internal schemes.
+pub fn is_safe_external_launch_url(url: &str) -> bool {
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return false;
+    }
+    let lower = scheme.to_ascii_lowercase();
+    !matches!(
+        lower.as_str(),
+        "javascript"
+            | "vbscript"
+            | "data"
+            | "blob"
+            | "file"
+            | "about"
+            | "chrome"
+            | "chrome-extension"
+            | "moz-extension"
+    )
+}
+
 /// Opens `url` with `app`. Returns whether it started.
 pub fn launch(app: &ExternalApp, url: &str) -> bool {
+    if !is_safe_external_launch_url(url) {
+        return false;
+    }
     #[cfg(target_os = "linux")]
     {
         let spawn = |program: &str, args: &[&str]| {
@@ -470,5 +507,31 @@ mod tests {
         assert!(is_zendia_entry("zendia.desktop"));
         assert!(is_zendia_entry("Zendia-dev.desktop"));
         assert!(!is_zendia_entry("thunderbird.desktop"));
+    }
+
+    #[test]
+    fn external_launch_url_guard_blocks_cli_flags_controls_and_unsafe_schemes() {
+        assert!(is_safe_external_launch_url("mailto:hello@example.com"));
+        assert!(is_safe_external_launch_url("tg://resolve?domain=zendia"));
+        assert!(is_safe_external_launch_url("web+custom:payload"));
+        for unsafe_url in [
+            "",
+            "--help",
+            "-option=mailto:a@b",
+            "mailto:a@b\n--evil",
+            "mailto:a@b\0",
+            "javascript:alert(1)",
+            "DATA:text/html,<script>",
+            "file:///etc/passwd",
+            "about:config",
+            "chrome-extension://abc/bg.html",
+            "moz-extension://abc/bg.html",
+            "not-a-scheme",
+        ] {
+            assert!(
+                !is_safe_external_launch_url(unsafe_url),
+                "{unsafe_url:?} must be refused by external launcher guard"
+            );
+        }
     }
 }

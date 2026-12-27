@@ -61,6 +61,16 @@ impl SafeWriter {
         self.written
     }
 
+    /// Maximum uncompressed bytes permitted for this extraction.
+    pub fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    /// Maximum number of extracted files permitted for this extraction.
+    pub fn max_files(&self) -> u64 {
+        self.max_files
+    }
+
     /// Entries that were links and were not written.
     pub fn skipped_links(&self) -> &[String] {
         &self.skipped_links
@@ -177,6 +187,42 @@ impl SafeWriter {
             }
         }
         Ok(removed)
+    }
+
+    /// Audits files written directly into `staging` by an external tool (such as 7-Zip), enforcing `max_files` and
+    /// `limit` (`max_bytes`) against actual disk usage before anything is moved into `dest`.
+    pub fn check_staging_usage(&mut self) -> Result<(u64, u64), ExtractError> {
+        let mut files = 0u64;
+        let mut bytes = 0u64;
+        let mut stack = vec![self.staging.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).map_err(|e| ExtractError::io("read the staging folder", e))? {
+                let entry = entry.map_err(|e| ExtractError::io("read the staging folder", e))?;
+                let meta =
+                    fs::symlink_metadata(entry.path()).map_err(|e| ExtractError::io("inspect a staged file", e))?;
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                } else if meta.is_file() {
+                    files = files.saturating_add(1);
+                    if files > self.max_files {
+                        return Err(ExtractError::TooLarge(format!("more than {} files", self.max_files)));
+                    }
+                    bytes = bytes.saturating_add(meta.len());
+                    if bytes > self.limit {
+                        return Err(ExtractError::TooLarge(format!(
+                            "the files would take more than {} bytes",
+                            self.limit
+                        )));
+                    }
+                }
+            }
+        }
+        self.files = files;
+        self.written = bytes;
+        Ok((files, bytes))
     }
 
     /// Moves what was written into the destination, renaming on clashes (`name (2).ext`), and returns the paths of
@@ -302,6 +348,22 @@ mod tests {
         assert!(matches!(err, ExtractError::TooLarge(_)));
         drop(w);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn staging_usage_audit_enforces_byte_and_file_caps() {
+        let dir = TestDir::new("writer-audit");
+        let mut w = SafeWriter::new(dir.path(), 10, 2).unwrap();
+        fs::write(w.staging().join("a.bin"), b"123456").unwrap();
+        fs::write(w.staging().join("b.bin"), b"78901").unwrap();
+        assert!(matches!(w.check_staging_usage(), Err(ExtractError::TooLarge(_))));
+        drop(w);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let mut w2 = SafeWriter::new(dir.path(), 100, 1).unwrap();
+        fs::write(w2.staging().join("1.bin"), b"a").unwrap();
+        fs::write(w2.staging().join("2.bin"), b"b").unwrap();
+        assert!(matches!(w2.check_staging_usage(), Err(ExtractError::TooLarge(_))));
     }
 
     #[cfg(unix)]

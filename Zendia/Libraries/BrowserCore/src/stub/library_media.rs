@@ -1450,6 +1450,18 @@ impl StubBackend {
             trimmed.to_string()
         };
 
+        if !save_as {
+            explicit_filename = explicit_filename.and_then(|raw| {
+                let last_segment = raw.rsplit(['/', '\\']).next().unwrap_or(&raw);
+                let cleaned: String = last_segment
+                    .chars()
+                    .map(|c| if c.is_control() || c == ':' { '_' } else { c })
+                    .collect();
+                let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+                (!trimmed.is_empty() && trimmed != "." && trimmed != "..").then(|| trimmed.to_string())
+            });
+        }
+
         let mut overwrite_existing = false;
         let inferred_name = explicit_filename
             .clone()

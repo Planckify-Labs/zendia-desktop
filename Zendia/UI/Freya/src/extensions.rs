@@ -367,6 +367,33 @@ impl ExtensionAdapter {
         Ok(reply.json.get("data").cloned().unwrap_or(Value::Null))
     }
 
+    /// Installs an in-memory Mozilla `.xpi` package downloaded from `addons.mozilla.org`, requiring cryptographic
+    /// AMO signature verification against `expected_id` inside `ExtensionServer` without staging through `/tmp`.
+    pub fn install_verified_amo_bytes(&self, bytes: Vec<u8>, expected_id: &str) -> Result<Value, CommandError> {
+        let conn = self.connection()?;
+        let reply = conn
+            .request_sync(
+                json!({
+                    "op": "install_package",
+                    "keep": true,
+                    "requireMozillaSignature": true,
+                    "expectedId": expected_id,
+                }),
+                bytes,
+                Duration::from_secs(15),
+            )
+            .map_err(|e| CommandError::Failed(format!("install failed: {e}")))?;
+        if reply.json.get("ok").and_then(Value::as_bool) != Some(true) {
+            let msg = reply
+                .json
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Extension installation failed");
+            return Err(CommandError::Failed(msg.to_string()));
+        }
+        Ok(reply.json.get("data").cloned().unwrap_or(Value::Null))
+    }
+
     /// Whether the ExtensionServer is connected (its extension list is live).
     pub fn is_connected(&self) -> bool {
         self.live.lock().unwrap_or_else(|e| e.into_inner()).conn.is_some()

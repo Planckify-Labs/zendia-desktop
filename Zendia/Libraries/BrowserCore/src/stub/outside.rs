@@ -45,6 +45,43 @@ pub fn download_json(d: &Download) -> Value {
     })
 }
 
+/// Validates a single download file name supplied by an external caller (RPC, CLI, or automation), rejecting
+/// path separators, `..` traversal, drive/stream colons, control characters, and Windows trailing dots/spaces.
+pub fn validate_external_filename(raw: &str) -> Result<String, CommandError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.chars().any(char::is_control)
+        || trimmed.ends_with('.')
+        || trimmed.ends_with(' ')
+    {
+        return Err(CommandError::Failed(format!("Unsafe download file name: {raw}")));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates an explicit download folder supplied by an external caller, rejecting control characters and `..`
+/// parent-directory traversal segments.
+pub fn validate_external_folder(raw: &str) -> Result<String, CommandError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(CommandError::Failed("Invalid download folder".into()));
+    }
+    if std::path::Path::new(trimmed)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(CommandError::Failed(
+            "Download folder must not contain '..' traversal segments".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 impl StubBackend {
     /// Adds a download from outside: a link (or a magnet, which opens the torrent dialog, or goes to a debrid account
     /// when Settings say so); its id, or none when it became a dialog.
@@ -68,16 +105,15 @@ impl StubBackend {
         {
             return Err(CommandError::Failed(format!("Not an address Zendia downloads: {url}")));
         }
-        let id = self.add_managed_with(
-            url,
-            filename.filter(|f| !f.trim().is_empty()),
-            folder.filter(|f| !f.trim().is_empty()),
-            None,
-            None,
-            &start,
-            false,
-            |_| {},
-        )?;
+        let clean_filename = match filename.filter(|f| !f.trim().is_empty()) {
+            Some(f) => Some(validate_external_filename(&f)?),
+            None => None,
+        };
+        let clean_folder = match folder.filter(|f| !f.trim().is_empty()) {
+            Some(f) => Some(validate_external_folder(&f)?),
+            None => None,
+        };
+        let id = self.add_managed_with(url, clean_filename, clean_folder, None, None, &start, false, |_| {})?;
         Ok((id.0 != 0).then_some(id))
     }
 
@@ -199,9 +235,8 @@ impl StubBackend {
             return Some(s);
         }
         let mut bytes = [0u8; 18];
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
-            .ok()?;
+        use ring::rand::{SecureRandom, SystemRandom};
+        SystemRandom::new().fill(&mut bytes).ok()?;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         store
             .set(
@@ -327,5 +362,58 @@ mod tests {
         assert!(core.control_from_outside(id + 99, "pause").is_err());
         core.control_from_outside(id, "remove").unwrap();
         assert!(!core.downloads_for_outside().iter().any(|d| d["id"] == id));
+    }
+
+    #[test]
+    fn outside_downloads_reject_path_traversal_and_generate_cross_platform_aria2_secret() {
+        let core = StubBackend::new();
+        core.attach_download_source(std::sync::Arc::new(Server));
+
+        for bad_name in [
+            "../authorized_keys",
+            "../../evil.sh",
+            "/etc/passwd",
+            "sub/file.bin",
+            "C:\\Windows\\evil.exe",
+            "payload.exe:Zone.Identifier",
+            "bad\0name.bin",
+            "trailing.",
+        ] {
+            assert!(
+                core.add_from_outside(
+                    "https://example.org/file.bin",
+                    None,
+                    Some(bad_name.to_string()),
+                    StartWhen::Now
+                )
+                .is_err(),
+                "traversal filename {bad_name:?} must be rejected"
+            );
+        }
+
+        for bad_folder in ["../outside", "/dl/../../etc", "bad\0dir"] {
+            assert!(
+                core.add_from_outside(
+                    "https://example.org/file.bin",
+                    Some(bad_folder.to_string()),
+                    None,
+                    StartWhen::Now
+                )
+                .is_err(),
+                "traversal folder {bad_folder:?} must be rejected"
+            );
+        }
+
+        let secret_path = std::env::temp_dir().join(format!("zendia-aria2-secret-test-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&secret_path);
+        core.set_secret_store(std::sync::Arc::new(crate::secrets::FileSecretStore::new(
+            secret_path.clone(),
+        )));
+        let s1 = core.aria2_secret(false).expect("secret generated");
+        let s2 = core.aria2_secret(true).expect("fresh secret generated");
+        let _ = std::fs::remove_file(&secret_path);
+        assert_eq!(s1.len(), 36);
+        assert_eq!(s2.len(), 36);
+        assert_ne!(s1, s2);
     }
 }

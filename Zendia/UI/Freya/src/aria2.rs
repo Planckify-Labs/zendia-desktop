@@ -14,6 +14,29 @@ use zendia_browser_core::stub::StubBackend;
 
 struct CoreBackend(Arc<StubBackend>);
 
+fn validate_rpc_folder(raw: &str, default_dir: &std::path::Path) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Empty download directory".into());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("Download directory contains control characters".into());
+    }
+    let path = std::path::Path::new(trimmed);
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err("Download directory must not contain '..' traversal segments".into());
+    }
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        default_dir.join(path)
+    };
+    if !resolved.starts_with(default_dir) {
+        return Err("aria2 RPC download directory must stay within the configured Downloads folder".into());
+    }
+    Ok(resolved.to_string_lossy().into_owned())
+}
+
 impl Backend for CoreBackend {
     fn add_uri(
         &self,
@@ -22,9 +45,14 @@ impl Backend for CoreBackend {
         name: Option<String>,
         paused: bool,
     ) -> Result<Option<u64>, String> {
+        let default_dir = zendia_browser_core::downloads_store::default_user_downloads_dir();
+        let validated_folder = match folder.filter(|f| !f.trim().is_empty()) {
+            Some(f) => Some(validate_rpc_folder(&f, &default_dir)?),
+            None => None,
+        };
         let start = if paused { StartWhen::Later } else { StartWhen::Now };
         self.0
-            .add_from_outside(url, folder, name, start)
+            .add_from_outside(url, validated_folder, name, start)
             .map(|id| id.map(|i| i.0))
             .map_err(|e| e.to_string())
     }

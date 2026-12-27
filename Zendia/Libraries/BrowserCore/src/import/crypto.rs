@@ -652,19 +652,26 @@ fn decrypt_nss_pbe(global_salt: &[u8], master_password: &[u8], der_blob: &[u8]) 
         let Some(DerNode::OctetString(entry_salt)) = pbkdf2_params.first() else {
             return Err("PBKDF2 salt missing".to_string());
         };
+        const MAX_NSS_PBKDF2_ITERATIONS: u32 = 10_000_000;
+        const MAX_NSS_PBKDF2_KEY_LEN: usize = 64;
+
         let Some(DerNode::Integer(iter_bytes)) = pbkdf2_params.get(1) else {
             return Err("PBKDF2 iterations missing".to_string());
         };
-        let iterations = der_int_to_u32(iter_bytes).filter(|&n| n > 0).unwrap_or(1);
+        let iterations = der_int_to_u32(iter_bytes)
+            .filter(|&n| (1..=MAX_NSS_PBKDF2_ITERATIONS).contains(&n))
+            .ok_or_else(|| "invalid or excessive NSS PBKDF2 iteration count".to_string())?;
 
         let mut key_len = 32usize;
         let mut use_sha1 = false;
         for node in pbkdf2_params.iter().skip(2) {
             match node {
                 DerNode::Integer(len_bytes) => {
-                    if let Some(n) = der_int_to_u32(len_bytes) {
-                        key_len = n as usize;
-                    }
+                    let n = der_int_to_u32(len_bytes)
+                        .map(|n| n as usize)
+                        .filter(|&n| (1..=MAX_NSS_PBKDF2_KEY_LEN).contains(&n))
+                        .ok_or_else(|| "invalid or excessive NSS PBKDF2 key length".to_string())?;
+                    key_len = n;
                 }
                 DerNode::Sequence(prf_seq) => {
                     if let Some(DerNode::Oid(prf_oid)) = prf_seq.first() {
@@ -959,5 +966,62 @@ mod tests {
         v20_blob.extend_from_slice(&[0u8; 32]);
         let err = dec.decrypt(&v20_blob, false).unwrap_err();
         assert!(err.contains("App-Bound Encryption"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn nss_pbes2_rejects_excessive_pbkdf2_iterations_and_key_len() {
+        fn tlv(tag: u8, val: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag, val.len() as u8];
+            out.extend_from_slice(val);
+            out
+        }
+        fn oid_tlv(arcs: &[u32]) -> Vec<u8> {
+            let mut body = vec![(arcs[0] * 40 + arcs[1]) as u8];
+            for &arc in &arcs[2..] {
+                let mut chunks = vec![(arc & 0x7f) as u8];
+                let mut rest = arc >> 7;
+                while rest > 0 {
+                    chunks.push(((rest & 0x7f) as u8) | 0x80);
+                    rest >>= 7;
+                }
+                chunks.reverse();
+                body.extend_from_slice(&chunks);
+            }
+            tlv(0x06, &body)
+        }
+        // Build ASN.1 PBES2 item with 0x7FFF_FFFF PBKDF2 iterations -> must reject immediately without hanging.
+        let pbkdf2_params = tlv(
+            0x30,
+            &[
+                tlv(0x04, b"salt1234"),
+                tlv(0x02, &[0x7F, 0xFF, 0xFF, 0xFF]),
+                tlv(0x02, &[32]),
+            ]
+            .concat(),
+        );
+        let kdf_alg = tlv(0x30, &[oid_tlv(OID_PBKDF2), pbkdf2_params].concat());
+        let enc_alg = tlv(0x30, &[oid_tlv(OID_AES256_CBC), tlv(0x04, &[0u8; 16])].concat());
+        let pbes2_alg = tlv(
+            0x30,
+            &[oid_tlv(OID_PBES2), tlv(0x30, &[kdf_alg, enc_alg].concat())].concat(),
+        );
+        let outer = tlv(0x30, &[pbes2_alg, tlv(0x04, &[0u8; 16])].concat());
+        let err = decrypt_nss_pbe(b"globalsalt", b"", &outer).unwrap_err();
+        assert!(err.contains("iteration"), "unexpected error: {err}");
+
+        // Build ASN.1 PBES2 item with 1024-byte keyLength -> must reject immediately without allocating.
+        let bad_keylen_params = tlv(
+            0x30,
+            &[tlv(0x04, b"salt1234"), tlv(0x02, &[1]), tlv(0x02, &[0x04, 0x00])].concat(),
+        );
+        let kdf_alg2 = tlv(0x30, &[oid_tlv(OID_PBKDF2), bad_keylen_params].concat());
+        let enc_alg2 = tlv(0x30, &[oid_tlv(OID_AES256_CBC), tlv(0x04, &[0u8; 16])].concat());
+        let pbes2_alg2 = tlv(
+            0x30,
+            &[oid_tlv(OID_PBES2), tlv(0x30, &[kdf_alg2, enc_alg2].concat())].concat(),
+        );
+        let outer2 = tlv(0x30, &[pbes2_alg2, tlv(0x04, &[0u8; 16])].concat());
+        let err2 = decrypt_nss_pbe(b"globalsalt", b"", &outer2).unwrap_err();
+        assert!(err2.contains("key length"), "unexpected error: {err2}");
     }
 }

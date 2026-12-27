@@ -23,7 +23,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Default automatic update check interval: 12 hours (`app.update.interval = 43200`).
 pub const DEFAULT_CHECK_INTERVAL_SECS: u64 = 43_200;
@@ -1144,7 +1144,16 @@ impl UpdateBackend for LinuxUpdateBackend {
 
     fn fetch_feed(&self, url: &str) -> Result<UpdateFeed, UpdateError> {
         let bytes = if url.starts_with("http://") {
-            let tmp = std::env::temp_dir().join(format!("zendia-feed-{}-{}.json", std::process::id(), now_unix_secs()));
+            let mut rnd = [0u8; 16];
+            use ring::rand::{SecureRandom, SystemRandom};
+            let _ = SystemRandom::new().fill(&mut rnd);
+            let suffix: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+            let base_dir = if fs::create_dir_all(&self.lock_dir).is_ok() {
+                self.lock_dir.clone()
+            } else {
+                std::env::temp_dir()
+            };
+            let tmp = base_dir.join(format!("zendia-feed-{}-{suffix}.json", std::process::id()));
             let res = download_http_streaming(url, &tmp, MAX_FEED_BYTES as u64, &|_, _| {});
             let data = res.and_then(|_| fs::read(&tmp).map_err(|e| e.to_string()));
             let _ = fs::remove_file(&tmp);
@@ -1177,13 +1186,8 @@ impl UpdateBackend for LinuxUpdateBackend {
                 url: release.manual_download_url.clone(),
             })?;
         fs::create_dir_all(staging_dir).map_err(|e| UpdateError::DownloadFailed(e.to_string()))?;
-        let filename = artifact
-            .url
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("zendia-update.bin");
-        let download_path = staging_dir.join(filename);
+        let safe_filename = sanitize_update_filename(&artifact.url);
+        let download_path = staging_dir.join(&safe_filename);
         let bytes_downloaded = if artifact.url.starts_with("http://") {
             download_http_streaming(&artifact.url, &download_path, MAX_PACKAGE_BYTES, on_progress)
                 .map_err(UpdateError::DownloadFailed)?
@@ -1378,9 +1382,10 @@ impl UpdateBackend for LinuxUpdateBackend {
                         "the downloaded Windows update is not a setup program".to_string(),
                     ));
                 }
-                let staging_setup = self
-                    .lock_dir
-                    .join(format!("Zendia-{}-setup.exe", staged.release.version));
+                let safe_version = sanitize_version_for_filename(&staged.release.version).map_err(|e| {
+                    UpdateError::StageFailed(format!("unsafe release version `{}`: {e}", staged.release.version))
+                })?;
+                let staging_setup = self.lock_dir.join(format!("Zendia-{safe_version}-setup.exe"));
                 if let Some(parent) = staging_setup.parent() {
                     fs::create_dir_all(parent).map_err(|e| UpdateError::StageFailed(e.to_string()))?;
                 }
@@ -1619,13 +1624,6 @@ pub fn detect_install_kind_for_exe(exe: &Path) -> Option<InstallKind> {
     }
 
     None
-}
-
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -2103,4 +2101,55 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn updater_filename_and_version_sanitizers_block_traversal() {
+        assert_eq!(
+            sanitize_update_filename("https://updates.example.com/releases/Zendia-0.3.0.AppImage?token=1#frag"),
+            "Zendia-0.3.0.AppImage"
+        );
+        assert_eq!(
+            sanitize_update_filename("https://updates.example.com/.."),
+            "zendia-update.bin"
+        );
+        assert_eq!(
+            sanitize_update_filename("https://updates.example.com/C:evil.exe"),
+            "zendia-update.bin"
+        );
+        assert_eq!(sanitize_version_for_filename("0.3.0-rc.1").unwrap(), "0.3.0-rc.1");
+        assert!(sanitize_version_for_filename("../evil").is_err());
+        assert!(sanitize_version_for_filename("0.3.0\\..\\evil").is_err());
+        assert!(sanitize_version_for_filename("").is_err());
+    }
+}
+
+fn sanitize_update_filename(artifact_url: &str) -> String {
+    let without_query = artifact_url.split(['?', '#']).next().unwrap_or(artifact_url);
+    let candidate = without_query.rsplit(['/', '\\']).next().unwrap_or("");
+    let trimmed = candidate.trim().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(':')
+        || trimmed.chars().any(char::is_control)
+    {
+        "zendia-update.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_version_for_filename(version: &str) -> Result<String, &'static str> {
+    let trimmed = version.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed == "."
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+    {
+        return Err("version contains disallowed path characters");
+    }
+    Ok(trimmed.to_string())
 }

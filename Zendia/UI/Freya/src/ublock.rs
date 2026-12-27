@@ -68,11 +68,9 @@ pub fn allow_retry() {
 
 fn install(core: &StubBackend, extensions: &ExtensionAdapter) -> Result<(), String> {
     let fetched = zendia_site_security::fetch::fetch(&ublock::install_url(), MAX_PACKAGE_BYTES)?;
-    let path = std::env::temp_dir().join(format!("zendia-ublock-{}.xpi", std::process::id()));
-    std::fs::write(&path, &fetched.bytes).map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    let installed = extensions.install_from_path(&path.to_string_lossy());
-    let _ = std::fs::remove_file(&path);
-    let info = installed.map_err(|error| error.to_string())?;
+    let info = extensions
+        .install_verified_amo_bytes(fetched.bytes, ublock::UBLOCK_ID)
+        .map_err(|error| error.to_string())?;
     let id = info.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
     if id != ublock::UBLOCK_ID {
         // Like the old Zendia's `onDownloadEnded` check: anything but uBlock Origin is not kept.

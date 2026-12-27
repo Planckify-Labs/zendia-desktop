@@ -26,23 +26,49 @@ pub fn fetch(url: &str, max_bytes: usize) -> Result<Fetched, String> {
     fetch_with_timeout(url, max_bytes, Duration::from_secs(10))
 }
 
+fn is_https_url(url: &str) -> bool {
+    url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")
+}
+
+fn validate_redirect_location(location: &str) -> Result<(), String> {
+    if location.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("bad redirect location".to_string());
+    }
+    Ok(())
+}
+
 /// GETs `url` (http, https or data) with an explicit socket timeout, following redirects; fails past `max_bytes`.
 pub fn fetch_with_timeout(url: &str, max_bytes: usize, timeout: Duration) -> Result<Fetched, String> {
     let mut current = url.to_string();
+    let mut require_https = is_https_url(&current);
     for _ in 0..6 {
         if let Some(rest) = current.strip_prefix("data:") {
-            return decode_data_url(rest);
+            if require_https {
+                return Err("refusing redirect from https: to non-https URL".to_string());
+            }
+            return decode_data_url(rest, max_bytes);
+        }
+        if is_https_url(&current) {
+            require_https = true;
         }
         match request_once("GET", &current, None, None, max_bytes, timeout)? {
             Response::Done(fetched) => return Ok(fetched),
-            Response::Redirect(location) => current = resolve(&current, &location),
+            Response::Redirect(location) => {
+                validate_redirect_location(&location)?;
+                let next = resolve(&current, &location);
+                if require_https && !is_https_url(&next) {
+                    return Err("refusing redirect from https: to non-https URL".to_string());
+                }
+                current = next;
+            }
         }
     }
     Err("too many redirects".to_string())
 }
 
-/// POSTs a JSON payload to `url` (http or https), following redirects; fails past `max_bytes`.
+/// POSTs a JSON payload to `url` (http or https), following same-origin redirects; fails past `max_bytes`.
 pub fn post_json(url: &str, body: &[u8], max_bytes: usize, timeout: Duration) -> Result<Fetched, String> {
+    let (initial_tls, initial_host, initial_port, _) = split_url(url)?;
     let mut current = url.to_string();
     for _ in 0..6 {
         match request_once(
@@ -54,7 +80,21 @@ pub fn post_json(url: &str, body: &[u8], max_bytes: usize, timeout: Duration) ->
             timeout,
         )? {
             Response::Done(fetched) => return Ok(fetched),
-            Response::Redirect(location) => current = resolve(&current, &location),
+            Response::Redirect(location) => {
+                validate_redirect_location(&location)?;
+                let next = resolve(&current, &location);
+                let (next_tls, next_host, next_port, _) = split_url(&next)?;
+                if initial_tls && !next_tls {
+                    return Err("refusing redirect from https: to non-https URL".to_string());
+                }
+                if next_tls != initial_tls
+                    || !next_host.eq_ignore_ascii_case(&initial_host)
+                    || next_port != initial_port
+                {
+                    return Err("refusing cross-origin POST redirect".to_string());
+                }
+                current = next;
+            }
         }
     }
     Err("too many redirects".to_string())
@@ -85,20 +125,37 @@ fn split_url(url: &str) -> Result<(bool, String, u16, String), String> {
     let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
         let (host, after) = bracketed.split_once(']').ok_or("bad host")?;
-        (
-            host.to_string(),
-            after.strip_prefix(':').and_then(|port| port.parse().ok()),
-        )
-    } else if let Some((host, port)) = authority.rsplit_once(':') {
-        (host.to_string(), port.parse().ok())
+        let port = match after.strip_prefix(':') {
+            Some(port_str) => Some(port_str.parse::<u16>().map_err(|_| "bad port")?),
+            None if after.is_empty() => None,
+            None => return Err("bad host".to_string()),
+        };
+        (host.to_string(), port)
+    } else if let Some((host, port_str)) = authority.rsplit_once(':') {
+        let port = port_str.parse::<u16>().map_err(|_| "bad port")?;
+        (host.to_string(), Some(port))
     } else {
         (authority.to_string(), None)
     };
+    if host.is_empty() || host.bytes().any(|b| b <= b' ' || b == 0x7f) || path.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err("bad URL".to_string());
+    }
     Ok((tls, host, port.unwrap_or(if tls { 443 } else { 80 }), path))
 }
 
+fn has_uri_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 fn resolve(base: &str, location: &str) -> String {
-    if location.contains("://") {
+    if location.contains("://") || has_uri_scheme(location) {
         return location.to_string();
     }
     let Some((scheme, rest)) = base.split_once("://") else {
@@ -218,7 +275,10 @@ fn request_once(
                         }
                     }
                     if !is_chunked && let Some(cl) = content_len {
-                        expected_total_len = Some(head_end + 4 + cl);
+                        if cl > max_bytes {
+                            return Err("too large".to_string());
+                        }
+                        expected_total_len = head_end.checked_add(4).and_then(|n| n.checked_add(cl));
                     }
                 }
                 if let Some(total) = expected_total_len
@@ -280,7 +340,7 @@ fn request_once(
         return Err(format!("HTTP {status}"));
     }
     if chunked {
-        body = dechunk(&body)?;
+        body = dechunk(&body, max_bytes)?;
     }
     if body.len() > max_bytes {
         return Err("too large".to_string());
@@ -291,7 +351,7 @@ fn request_once(
     }))
 }
 
-fn dechunk(body: &[u8]) -> Result<Vec<u8>, String> {
+fn dechunk(body: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut rest = body;
     loop {
@@ -306,6 +366,9 @@ fn dechunk(body: &[u8]) -> Result<Vec<u8>, String> {
         if size == 0 {
             return Ok(out);
         }
+        if size > max_bytes || out.len().saturating_add(size) > max_bytes {
+            return Err("too large".to_string());
+        }
         if rest.len() < size {
             return Err("short chunk".to_string());
         }
@@ -314,14 +377,14 @@ fn dechunk(body: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn decode_data_url(rest: &str) -> Result<Fetched, String> {
+fn decode_data_url(rest: &str, max_bytes: usize) -> Result<Fetched, String> {
     let (meta, data) = rest.split_once(',').ok_or("bad data: URL")?;
     let base64 = meta.to_ascii_lowercase().ends_with(";base64");
     let mime = meta.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     let bytes = if base64 {
-        decode_base64(data)?
+        decode_base64_bounded(data, Some(max_bytes))?
     } else {
-        percent_decode(data)
+        percent_decode_bounded(data, max_bytes)?
     };
     Ok(Fetched {
         bytes,
@@ -333,11 +396,14 @@ fn decode_data_url(rest: &str) -> Result<Fetched, String> {
     })
 }
 
-fn percent_decode(text: &str) -> Vec<u8> {
+fn percent_decode_bounded(text: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut out = Vec::with_capacity(bytes.len().min(max_bytes));
     let mut index = 0;
     while index < bytes.len() {
+        if out.len() >= max_bytes {
+            return Err("too large".to_string());
+        }
         if bytes[index] == b'%'
             && index + 2 < bytes.len()
             && let Ok(value) = u8::from_str_radix(&text[index + 1..index + 3], 16)
@@ -349,15 +415,15 @@ fn percent_decode(text: &str) -> Vec<u8> {
             index += 1;
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn decode_base64_bytes(text: &str) -> Result<Vec<u8>, String> {
-    decode_base64(text)
+    decode_base64_bounded(text, None)
 }
 
-fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
+fn decode_base64_bounded(text: &str, max_bytes: Option<usize>) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut buffer = 0u32;
     let mut bits = 0;
@@ -375,6 +441,11 @@ fn decode_base64(text: &str) -> Result<Vec<u8>, String> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
+            if let Some(limit) = max_bytes
+                && out.len() >= limit
+            {
+                return Err("too large".to_string());
+            }
             out.push((buffer >> bits) as u8);
         }
     }
@@ -401,10 +472,62 @@ mod tests {
         assert_eq!(resolve("https://a.com/x/y", "q.png"), "https://a.com/x/q.png");
         assert_eq!(resolve("http://a.com/", "https://b.com/"), "https://b.com/");
         assert_eq!(resolve("http://a.com/", "//c.com/i"), "http://c.com/i");
+        assert_eq!(resolve("https://a.com/x", "data:text/plain,hi"), "data:text/plain,hi");
     }
 
     #[test]
     fn reads_chunked_bodies() {
-        assert_eq!(dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n").unwrap(), b"abcde");
+        assert_eq!(dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", 16).unwrap(), b"abcde");
+        assert_eq!(
+            dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", 4).unwrap_err(),
+            "too large"
+        );
+    }
+
+    #[test]
+    fn enforces_max_bytes_on_data_urls() {
+        assert_eq!(fetch("data:,abcdef", 5).unwrap_err(), "too large");
+        assert_eq!(fetch("data:image/png;base64,iVBORw0K", 4).unwrap_err(), "too large");
+    }
+
+    #[test]
+    fn rejects_crlf_whitespace_and_invalid_ports_in_urls() {
+        for bad in [
+            "https://example.com\r\nX-Injected: 1/path",
+            "https://example.com/path\r\nX-Injected: 1",
+            "https://example.com/path with space",
+            "https://example.com:80bad/path",
+            "https://[::1]:bad/path",
+            "https:///missing-host",
+        ] {
+            assert!(split_url(bad).is_err(), "{bad:?} must be rejected");
+        }
+        assert_eq!(
+            split_url("https://example.com:8443/a?b=1").unwrap(),
+            (true, "example.com".to_string(), 8443, "/a?b=1".to_string())
+        );
+    }
+
+    #[test]
+    fn blocks_cross_origin_post_redirects_and_scheme_downgrades() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for location in ["http://127.0.0.1:9/other", "data:text/plain,hi"] {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req);
+                let resp = format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+                let _ = sock.write_all(resp.as_bytes());
+            }
+        });
+
+        let url = format!("http://{addr}/api");
+        let err = post_json(&url, b"{}", 1024, Duration::from_secs(2)).unwrap_err();
+        assert_eq!(err, "refusing cross-origin POST redirect");
+
+        let err2 = post_json(&url, b"{}", 1024, Duration::from_secs(2)).unwrap_err();
+        assert!(err2.contains("not an absolute URL") || err2.contains("cannot fetch"));
+        server.join().unwrap();
     }
 }
