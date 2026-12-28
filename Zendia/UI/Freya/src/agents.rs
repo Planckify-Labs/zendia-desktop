@@ -10,30 +10,35 @@
 //! forwards [`AgentSource`] commands from [`StubBackend`], translates incoming state/conversation events into core
 //! updates, and handles `host_call` browser/page automation requests from `AgentServer`'s MCP toolbox.
 
+use crate::captcha_shot::{
+    CaptchaCropSpec, SHOT_PADDING, ShotView, encode_engine_shot, image_from_rgba, plan_engine_shot,
+};
 use crate::devtools_network::DevToolsNetworkFeed;
 use crate::hub::startup;
-use crate::hub_adapter::HubTabAdapter;
+use crate::hub_adapter::{HubTabAdapter, PageCapture, PageCaptureRequest, device_rect};
 use base64::Engine as _;
 use freya::elements::image::ImageHandle;
 use freya::engine::prelude::{
     EncodedImageFormat, FilterMode, MipmapMode, Paint, SamplingOptions, SkRect, raster_n32_premul,
 };
-use hub_protocol::URL_URL;
+use hub_protocol::{Compositing_PageCaptureFormat, URL_URL};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Child;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use zendia_automation::{AutomationRequest, AutomationResponse};
+use zendia_automation::{AutomationRequest, AutomationResponse, ViewportRect};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::agent::{
-    AgentHtmlPage, AgentInstruction, AgentSelection, AgentTable, AgentTableRow, AttachmentKind, ContextChoice,
-    InstructionAttachment, InstructionId, SteerStatus, WorkSummary,
+    AGENT_PANEL_ID, AgentHtmlPage, AgentInstruction, AgentSelection, AgentTable, AgentTableRow, AttachmentKind,
+    ContextChoice, InstructionAttachment, InstructionId, SteerStatus, WorkSummary,
 };
-use zendia_browser_core::agent_source::AgentSource;
+use zendia_browser_core::agent_source::{AgentSource, CaptchaStateUpdate};
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
+use zendia_browser_core::contributions::SidePanelId;
 use zendia_browser_core::model::{
     Agent, AgentId, Conversation, ConversationId, ConversationStatus, ConversationStep, ModelEffort, ModelId,
     ModelInfo, ServiceStatus, StepId, StepKind, StepStatus, TabId, TabKind,
@@ -52,6 +57,36 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const AUTOMATION_TIMEOUT: Duration = Duration::from_secs(20);
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SCREENSHOT_WIDTH: i32 = 1280;
+const CAPTCHA_RECT_TIMEOUT: Duration = Duration::from_millis(2500);
+/// The page gives up on a sound after 4 s, in each frame on its own.
+const CAPTCHA_SOUND_TIMEOUT: Duration = Duration::from_millis(5000);
+const CAPTCHA_DRAW_MS: u64 = 8000;
+/// How long the challenge that a click opens may take to be there, on a page that is busy drawing it.
+const CAPTCHA_OPENED_DRAW_MS: u64 = 12000;
+const CAPTCHA_POLL_MS: u64 = 300;
+const CAPTCHA_MIN_WIDTH: f32 = 260.0;
+const CAPTCHA_MIN_HEIGHT: f32 = 260.0;
+const CAPTCHA_LABELS_WAIT_MS: u64 = 2000;
+/// How long what a click opened in the page is given before it is shot, and one that shows no picture.
+const CAPTCHA_OPENED_SETTLE_MS: u64 = 1000;
+const CAPTCHA_OPENED_PICTURELESS_MS: u64 = 6000;
+/// Tells the page which shot a click on a checkbox is for.
+static CAPTCHA_OPEN_ROUND: AtomicU64 = AtomicU64::new(1);
+const CAPTCHA_LABELS_SETTLE_MS: u64 = 150;
+const CAPTCHA_PARTS_DRAW_MS: u64 = 5000;
+const CAPTCHA_PARTS_STILL_MS: u64 = 250;
+
+/// Logs what the CAPTCHA subagent sees and why it shoots what it shoots, with `ZENDIA_CAPTCHA_DEBUG=1`.
+fn captcha_say(line: impl FnOnce() -> String) {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("ZENDIA_CAPTCHA_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0"));
+    if *ENABLED {
+        eprintln!("[zendia captcha] {}", line());
+    }
+}
+
+/// For each crop, its base64 JPEG with the width and height, or why there is none.
+pub type CaptchaShots = Vec<Result<(String, u32, u32), String>>;
 
 /// Events pushed from `AgentServer` that require UI-thread execution (Skia frame screenshot capture, opening log tabs,
 /// toasts, and restart supervision).
@@ -60,6 +95,12 @@ pub enum AgentUiEvent {
     ScreenshotRequest {
         tab_id: TabId,
         reply: mpsc::Sender<Result<(String, u32, u32), String>>,
+    },
+    CaptchaCaptureCrops {
+        tab_id: TabId,
+        crops: Vec<CaptchaCropSpec>,
+        view_width_css: Option<f32>,
+        reply: mpsc::Sender<Result<CaptchaShots, String>>,
     },
     OpenLogFile {
         path: String,
@@ -243,22 +284,28 @@ impl AgentAdapter {
             live.child = Some(child);
         }
 
-        let (min_next_conv_id, loop_enabled, steal_focus) = {
+        let (min_next_conv_id, loop_enabled, steal_focus, captcha_enabled, captcha_labels) = {
             let model = self.core.model();
             let next_id = model.conversations.iter().map(|c| c.id.0).max().unwrap_or(0) + 1;
             (
                 next_id,
                 model.settings.agent_loop_enabled,
                 model.settings.agent_steal_focus,
+                model.settings.agent_captcha_enabled,
+                model.settings.agent_captcha_labels,
             )
         };
 
+        let captcha_subagent_allowed = zendia_browser_core::updater::is_development_build();
         let init_payload = json!({
             "op": "init",
             "dataDir": startup().data_directory.to_string_lossy(),
             "minNextConvId": min_next_conv_id,
             "loopEnabled": loop_enabled,
             "stealFocus": steal_focus,
+            "captchaEnabled": captcha_enabled,
+            "captchaLabels": captcha_labels,
+            "captchaSubagentAllowed": captcha_subagent_allowed,
         });
         if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
             let reason = format!("AgentServer init failed: {err}");
@@ -270,6 +317,21 @@ impl AgentAdapter {
         }
 
         self.core.feed_agent_service_status(ServiceStatus::Running);
+        // Replay any CAPTCHAs detected before `AgentServer` was lazily started so handoff & Summarize CAPTCHA have
+        // current state immediately.
+        for (tab_id, update) in self.core.all_captcha_watch_snapshots() {
+            let _ = conn.send_event(json!({
+                "op": "captcha_state",
+                "tabId": tab_id.0,
+                "url": update.url,
+                "text": update.text,
+                "state": update.state,
+                "how": update.how,
+                "audio": update.audio,
+                "asksOnPage": update.asks_on_page,
+                "hasDetections": update.has_detections,
+            }));
+        }
         Ok(())
     }
 
@@ -1064,8 +1126,603 @@ impl AgentAdapter {
                     .map_err(|_| "screenshot timed out".to_string())??;
                 Ok(json!({ "data": data, "width": width, "height": height }))
             }
+            "captcha_live_state" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                self.handle_captcha_live_state(tab_id)
+            }
+            "captcha_to_front" => {
+                if !zendia_browser_core::updater::is_development_build() {
+                    return Err("CAPTCHA subagent is disabled in release builds".to_string());
+                }
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                self.handle_captcha_to_front(tab_id)
+            }
+            "captcha_capture" => {
+                if !zendia_browser_core::updater::is_development_build() {
+                    return Err("CAPTCHA subagent is disabled in release builds".to_string());
+                }
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let max_width = args
+                    .get("maxWidth")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(MAX_SCREENSHOT_WIDTH as u64)
+                    .clamp(160, 2560) as u32;
+                let want_labels = args.get("wantLabels").and_then(Value::as_bool).unwrap_or(true);
+                let skip_prepare = args.get("skipPrepare").and_then(Value::as_bool).unwrap_or(false);
+                let already_labeled = args.get("alreadyLabeled").and_then(Value::as_bool).unwrap_or(false);
+                let want_parts = args.get("wantParts").and_then(Value::as_bool).unwrap_or(!skip_prepare);
+                self.handle_captcha_capture(
+                    tab_id,
+                    max_width,
+                    want_labels,
+                    skip_prepare,
+                    already_labeled,
+                    want_parts,
+                )
+            }
             other => Err(format!("unknown host_call `{other}`")),
         }
+    }
+
+    fn eval_captcha_json(&self, tab_id: TabId, request: AutomationRequest) -> Option<Value> {
+        match self
+            .hub_adapter
+            .eval_automation_sync(tab_id, request, CAPTCHA_RECT_TIMEOUT)
+        {
+            Ok(AutomationResponse::AgentResult { data }) => Some(data),
+            _ => None,
+        }
+    }
+
+    fn handle_captcha_live_state(&self, tab_id: TabId) -> Result<Value, String> {
+        if let Some(data) = self.eval_captcha_json(tab_id, AutomationRequest::CaptchaLiveState) {
+            return Ok(data);
+        }
+        Ok(json!({ "state": "none", "how": Value::Null, "passed": false, "failed": false, "checkbox": false }))
+    }
+
+    fn handle_captcha_to_front(&self, tab_id: TabId) -> Result<Value, String> {
+        let win = self.core.model().window_for_tab(tab_id);
+        let activate = Command::TabActivate { tab_id };
+        let open_panel = Command::PanelOpen {
+            panel_id: SidePanelId::new(AGENT_PANEL_ID),
+            focus: false,
+        };
+        if let Some(wid) = win {
+            let _ = self.core.invoke_in(wid, activate);
+            let _ = self.core.invoke_in(wid, open_panel);
+        } else {
+            let _ = self.core.invoke(activate);
+            let _ = self.core.invoke(open_panel);
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    fn parse_viewport_rect(val: &Value) -> Option<ViewportRect> {
+        let x = val.get("left").or_else(|| val.get("x")).and_then(Value::as_f64)? as f32;
+        let y = val.get("top").or_else(|| val.get("y")).and_then(Value::as_f64)? as f32;
+        let width = val.get("width").and_then(Value::as_f64)? as f32;
+        let height = val.get("height").and_then(Value::as_f64)? as f32;
+        if width.is_finite() && height.is_finite() && width > 0.5 && height > 0.5 {
+            Some(ViewportRect { x, y, width, height })
+        } else {
+            None
+        }
+    }
+
+    /// Has the engine draw each crop anew at its own scale, so that it is sharper than the page is on screen. An error
+    /// says that not even the first could be drawn.
+    fn draw_captcha_crops(
+        &self,
+        tab_id: TabId,
+        measured: &Value,
+        crops: &[CaptchaCropSpec],
+    ) -> Result<CaptchaShots, String> {
+        let view_id = self
+            .core
+            .model()
+            .tab(tab_id)
+            .and_then(|tab| tab.view_id)
+            .ok_or_else(|| "tab is unloaded or has no active view".to_string())?;
+        let number = |name: &str| {
+            let value = measured.get(name).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            (value > 0.0).then_some(value).ok_or_else(|| format!("no {name}"))
+        };
+        let zoom = self.hub_adapter.view_capabilities(view_id).zoom_level;
+        let zoom = if zoom.is_finite() && zoom > 0.05 { zoom } else { 1.0 };
+        let px_per_css = number("devicePixelRatio")?;
+        let view = ShotView {
+            width_css: number("viewWidth")?,
+            height_css: number("viewHeight")?,
+            px_per_css,
+            dpr: px_per_css / zoom,
+        };
+        let hints = self.core.page_hints_for_tab(tab_id);
+        let deadline = Instant::now() + SCREENSHOT_TIMEOUT;
+        let draw = |spec: &CaptchaCropSpec| {
+            let shot = plan_engine_shot(&view, spec)
+                .ok_or_else(|| "challenge rectangle lies outside the viewport".to_string())?;
+            let (x, y, width, height) = shot.area;
+            let mut request = PageCaptureRequest::new(
+                Compositing_PageCaptureFormat::Bitmap,
+                Some(device_rect(x, y, width, height)),
+            );
+            request.from_the_viewport = true;
+            request.device_pixels_per_unit = shot.device_pixels_per_pixel;
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.hub_adapter.capture_page(view_id, request, left)? {
+                PageCapture::Picture((width, height, pixels)) => {
+                    let image = image_from_rgba(width, height, &pixels)?;
+                    encode_engine_shot(&image, &shot, hints.as_ref().filter(|_| spec.with_labels))
+                }
+                PageCapture::Document(_) => Err("the challenge came as a document in place of a picture".to_string()),
+            }
+        };
+        let mut shots = Vec::with_capacity(crops.len());
+        for spec in crops {
+            let shot = draw(spec);
+            if shots.is_empty()
+                && let Err(error) = shot
+            {
+                return Err(error);
+            }
+            shots.push(shot);
+        }
+        Ok(shots)
+    }
+
+    fn handle_captcha_capture(
+        &self,
+        tab_id: TabId,
+        max_width: u32,
+        want_labels: bool,
+        skip_prepare: bool,
+        already_labeled: bool,
+        want_parts: bool,
+    ) -> Result<Value, String> {
+        // Whether the challenge was found inside a frame of the page, by that frame's own document.
+        let mut seen_in_frame = skip_prepare;
+        let state: &'static str = if skip_prepare {
+            "settled"
+        } else {
+            let mut deadline = Instant::now() + Duration::from_millis(CAPTCHA_DRAW_MS);
+            let mut last_place: Option<String> = None;
+            let mut resolved = "timeout";
+            // Whether a checkbox was seen, so a challenge may still open; and where the shot was when one was clicked, and
+            // when: what a click opens in the page (a popup, a puzzle) is no frame of a challenge, and is known by the shot
+            // moving to it.
+            let round = CAPTCHA_OPEN_ROUND.fetch_add(1, Ordering::Relaxed);
+            let mut checkbox = false;
+            let mut clicked_here = false;
+            let mut clicked: Option<(Option<String>, Instant)> = None;
+            while Instant::now() < deadline {
+                if self.core.model().tab(tab_id).is_none() {
+                    return Err("tab closed during CAPTCHA capture".to_string());
+                }
+                let inspect = self.eval_captcha_json(
+                    tab_id,
+                    AutomationRequest::CaptchaInspect {
+                        stay: false,
+                        want_parts: false,
+                    },
+                );
+                let cand = inspect
+                    .as_ref()
+                    .and_then(|v| v.get("candidate"))
+                    .filter(|v| !v.is_null());
+                let (open, drawn, is_challenge_frame, pictureless, place) = if let Some(c) = cand {
+                    let rect = Self::parse_viewport_rect(c);
+                    let challenge = c.get("challenge").and_then(Value::as_bool).unwrap_or(false);
+                    let frame = c.get("frame").and_then(Value::as_bool).unwrap_or(false);
+                    let full_w =
+                        c.get("fullWidth")
+                            .and_then(Value::as_f64)
+                            .unwrap_or_else(|| rect.map_or(0.0, |r| f64::from(r.width))) as f32;
+                    let full_h = c
+                        .get("fullHeight")
+                        .and_then(Value::as_f64)
+                        .unwrap_or_else(|| rect.map_or(0.0, |r| f64::from(r.height)))
+                        as f32;
+                    let drawn = c.get("drawn").and_then(Value::as_bool).unwrap_or(false);
+                    let pics = c.get("pictures").and_then(Value::as_u64).unwrap_or(0);
+                    let fkey = c.get("frameKey").and_then(Value::as_str).unwrap_or("");
+                    let open = challenge && full_w >= CAPTCHA_MIN_WIDTH && full_h >= CAPTCHA_MIN_HEIGHT;
+                    let place = rect.map(|r| {
+                        format!(
+                            "{fkey}:{}:{}:{}:{}:{pics}",
+                            r.x.round() as i32,
+                            r.y.round() as i32,
+                            r.width.round() as i32,
+                            r.height.round() as i32
+                        )
+                    });
+                    (open, drawn, challenge && frame, !frame && pics == 0, place)
+                } else {
+                    (false, false, false, false, None)
+                };
+
+                seen_in_frame |= inspect
+                    .as_ref()
+                    .and_then(|v| v.get("inSubFrame"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let still = place.is_some() && place == last_place;
+                captcha_say(|| {
+                    format!(
+                        "poll: place={} open={open} drawn={drawn} still={still} left={}ms",
+                        place.as_deref().unwrap_or("-"),
+                        deadline.saturating_duration_since(Instant::now()).as_millis()
+                    )
+                });
+                last_place = place.clone();
+
+                if open && drawn {
+                    resolved = "open";
+                    break;
+                }
+
+                if let Some(peek) = self.eval_captcha_json(tab_id, AutomationRequest::CaptchaLiveState) {
+                    let passed = peek.get("passed").and_then(Value::as_bool).unwrap_or(false)
+                        || peek.get("state").and_then(Value::as_str) == Some("solved");
+                    // The box that the page draws is ticked by the click itself, before the challenge it opens is there.
+                    let only_ticked = peek.get("ticked").and_then(Value::as_bool).unwrap_or(false)
+                        && clicked
+                            .as_ref()
+                            .is_some_and(|(_, at)| (at.elapsed().as_millis() as u64) < CAPTCHA_OPENED_PICTURELESS_MS);
+                    if passed && !only_ticked {
+                        resolved = "passed";
+                        break;
+                    }
+                    let failed = peek.get("failed").and_then(Value::as_bool).unwrap_or(false)
+                        || peek.get("state").and_then(Value::as_str) == Some("failed");
+                    if failed {
+                        resolved = "failed";
+                        break;
+                    }
+                    checkbox |= peek.get("checkbox").and_then(Value::as_bool).unwrap_or(false);
+                }
+
+                // A challenge frame still opening is waited on. Anything else that is drawn and holds still is what there
+                // is to shoot, unless a checkbox can still open more.
+                let settled = cand.is_some() && !open && !is_challenge_frame && drawn && still;
+                if settled && !checkbox {
+                    resolved = "settled";
+                    break;
+                }
+                // What a click opened in the page is shot once its puzzle is past its spinner: a picture of it is up and
+                // holds still. A puzzle drawn with no picture element (a CSS background) gets a little longer instead.
+                if settled
+                    && let Some((from, at)) = &clicked
+                    && place != *from
+                    && at.elapsed().as_millis() as u64 >= CAPTCHA_OPENED_SETTLE_MS
+                    && (!pictureless || at.elapsed().as_millis() as u64 >= CAPTCHA_OPENED_PICTURELESS_MS)
+                {
+                    resolved = "clicked";
+                    break;
+                }
+
+                // The click on "I'm not a robot" that the user would have to make, made for them, so that the shot and
+                // their part start at the challenge.
+                if let Some(answer) = self.eval_captcha_json(
+                    tab_id,
+                    AutomationRequest::CaptchaOpen {
+                        round,
+                        skip: clicked_here,
+                    },
+                ) {
+                    clicked_here |= answer.get("here").and_then(Value::as_bool).unwrap_or(false);
+                    if let Some(opened) = answer
+                        .get("opened")
+                        .and_then(Value::as_array)
+                        .filter(|opened| !opened.is_empty())
+                    {
+                        captcha_say(|| format!("clicked the checkbox of {}", Value::from(opened.clone())));
+                        if clicked.is_none() {
+                            deadline = Instant::now() + Duration::from_millis(CAPTCHA_OPENED_DRAW_MS);
+                        }
+                        clicked = Some((place, Instant::now()));
+                    }
+                }
+                thread::sleep(Duration::from_millis(CAPTCHA_POLL_MS));
+            }
+            resolved
+        };
+        captcha_say(|| format!("the wait for the challenge ended: {state}"));
+
+        let captcha_key = self.core.captcha_jump_key();
+        if state == "passed" {
+            return Ok(json!({
+                "state": "passed",
+                "labeled": Value::Null,
+                "captchaKey": captcha_key,
+            }));
+        }
+
+        // Read-only keyboard jump labeling (`gc` with `orPage: true`) when enabled and challenge is actionable.
+        let labeled: Option<&'static str> = if skip_prepare {
+            already_labeled.then_some("captcha")
+        } else if want_labels && matches!(state, "open" | "settled" | "clicked") {
+            if self.core.start_captcha_labels_for_tab(tab_id) {
+                let wait_until = Instant::now() + Duration::from_millis(CAPTCHA_LABELS_WAIT_MS);
+                let mut kind = None;
+                while Instant::now() < wait_until {
+                    let (ready, k) = self.core.captcha_label_status_for_tab(tab_id);
+                    if ready {
+                        kind = k;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                if kind.is_some() {
+                    thread::sleep(Duration::from_millis(CAPTCHA_LABELS_SETTLE_MS));
+                }
+                kind
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        captcha_say(|| format!("labeled: {}", labeled.unwrap_or("no")));
+
+        // Re-inspect with `stay = labeled.is_some()` so labels are not shifted by scrolling, and gather challenge parts.
+        let mut inspect = self.eval_captcha_json(
+            tab_id,
+            AutomationRequest::CaptchaInspect {
+                stay: skip_prepare || labeled.is_some(),
+                want_parts,
+            },
+        );
+
+        // A CAPTCHA's own frame says when all its pictures are there, the example in its instruction too, which can come
+        // after the grid.
+        let waits_for_pictures = |inspect: &Option<Value>| {
+            let candidate = inspect.as_ref().and_then(|v| v.get("candidate"));
+            let is = |name: &str| candidate.and_then(|c| c.get(name)).and_then(Value::as_bool);
+            (is("frame") == Some(true) || is("inside") == Some(true)) && is("drawn") == Some(false)
+        };
+        let pictures_until = Instant::now() + Duration::from_millis(CAPTCHA_PARTS_DRAW_MS);
+        while want_parts && waits_for_pictures(&inspect) && Instant::now() < pictures_until {
+            thread::sleep(Duration::from_millis(CAPTCHA_POLL_MS / 2));
+            let next = self.eval_captcha_json(
+                tab_id,
+                AutomationRequest::CaptchaInspect {
+                    stay: skip_prepare || labeled.is_some(),
+                    want_parts: true,
+                },
+            );
+            if next.is_none() {
+                break;
+            }
+            inspect = next;
+        }
+
+        // Wait for multi-part challenge images to finish loading and settle in place (`#shootParts`).
+        if want_parts
+            && inspect
+                .as_ref()
+                .and_then(|v| v.get("candidate"))
+                .and_then(|c| c.get("parts"))
+                .is_some_and(|p| !p.is_null())
+        {
+            let parts_until = Instant::now() + Duration::from_millis(CAPTCHA_PARTS_DRAW_MS);
+            let mut prev_still = inspect
+                .as_ref()
+                .and_then(|v| v.get("candidate"))
+                .and_then(|c| c.get("parts"))
+                .and_then(|p| p.get("still"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            while Instant::now() < parts_until {
+                thread::sleep(Duration::from_millis(CAPTCHA_PARTS_STILL_MS));
+                let next = self.eval_captcha_json(
+                    tab_id,
+                    AutomationRequest::CaptchaInspect {
+                        stay: skip_prepare || labeled.is_some(),
+                        want_parts: true,
+                    },
+                );
+                let Some(next_val) = next else {
+                    break;
+                };
+                let parts_obj = next_val
+                    .get("candidate")
+                    .and_then(|c| c.get("parts"))
+                    .filter(|p| !p.is_null());
+                let Some(p) = parts_obj else {
+                    break;
+                };
+                let loading = p.get("loading").and_then(Value::as_bool).unwrap_or(false);
+                let cur_still = p.get("still").and_then(Value::as_str).unwrap_or("").to_string();
+                inspect = Some(next_val);
+                if !loading && cur_still == prev_still {
+                    break;
+                }
+                prev_still = cur_still;
+            }
+        }
+
+        // Allow a freshly switched, scrolled, or newly labeled tab a brief moment to present its painted frame.
+        thread::sleep(Duration::from_millis(if skip_prepare { 50 } else { 120 }));
+
+        let view_width_css = inspect
+            .as_ref()
+            .and_then(|v| v.get("viewWidth"))
+            .and_then(Value::as_f64)
+            .map(|v| v as f32);
+        let cand = inspect
+            .as_ref()
+            .and_then(|v| v.get("candidate"))
+            .filter(|v| !v.is_null());
+        // Nothing answers now, but the challenge was last seen in a frame, where a click replaced it with a puzzle that
+        // has no name: that frame, whole, is closer to it than the page.
+        let last_frame_rect = inspect
+            .as_ref()
+            .filter(|_| labeled.is_none() && seen_in_frame)
+            .and_then(|v| v.get("lastFrame"))
+            .and_then(Self::parse_viewport_rect);
+        let candidate_rect = cand.and_then(Self::parse_viewport_rect);
+        let main_rect = candidate_rect.or(last_frame_rect);
+        let parts_val = if !want_parts {
+            None
+        } else {
+            cand.and_then(|c| c.get("parts")).filter(|p| !p.is_null())
+        };
+        let parts_area_rect = parts_val
+            .and_then(|p| p.get("area"))
+            .and_then(Self::parse_viewport_rect);
+        let inst_val = parts_val.and_then(|p| p.get("instruction")).filter(|i| !i.is_null());
+        let inst_text = inst_val
+            .and_then(|i| i.get("text"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let inst_pictures = inst_val
+            .and_then(|i| i.get("pictures"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        let inst_rect = inst_val.and_then(|i| i.get("rect")).and_then(Self::parse_viewport_rect);
+
+        let mut crops = Vec::new();
+        crops.push(CaptchaCropSpec {
+            rect_css: main_rect,
+            padding_css: if candidate_rect.is_some() { SHOT_PADDING } else { 0.0 },
+            max_width,
+            with_labels: labeled.is_some(),
+        });
+        let area_idx = if let Some(ar) = parts_area_rect {
+            let idx = crops.len();
+            crops.push(CaptchaCropSpec {
+                rect_css: Some(ar),
+                padding_css: 0.0,
+                max_width,
+                with_labels: labeled.is_some(),
+            });
+            Some(idx)
+        } else {
+            None
+        };
+        let inst_idx = if inst_text.is_some()
+            && let Some(ir) = inst_rect
+        {
+            let idx = crops.len();
+            crops.push(CaptchaCropSpec {
+                rect_css: Some(ir),
+                padding_css: 0.0,
+                max_width,
+                // Keep the instruction header unobstructed by jump labels.
+                with_labels: false,
+            });
+            Some(idx)
+        } else {
+            None
+        };
+
+        let drawn = inspect
+            .as_ref()
+            .ok_or_else(|| "the page did not answer".to_string())
+            .and_then(|measured| self.draw_captcha_crops(tab_id, measured, &crops));
+        let rendered = match drawn {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                captcha_say(|| format!("shot from the last frame, as the engine drew none: {error}"));
+                let (tx, rx) = mpsc::channel();
+                self.tx_ui
+                    .send_blocking(AgentUiEvent::CaptchaCaptureCrops {
+                        tab_id,
+                        crops,
+                        view_width_css,
+                        reply: tx,
+                    })
+                    .map_err(|_| "UI thread unavailable for CAPTCHA capture".to_string())?;
+                rx.recv_timeout(SCREENSHOT_TIMEOUT)
+                    .map_err(|_| "CAPTCHA capture timed out".to_string())??
+            }
+        };
+        captcha_say(|| {
+            let sizes = rendered.iter().map(|shot| match shot {
+                Ok((_, width, height)) => format!("{width}x{height}"),
+                Err(error) => error.clone(),
+            });
+            format!("shots: {}", sizes.collect::<Vec<_>>().join(", "))
+        });
+
+        // What the challenge says, for who would rather hear it, or cannot see its picture.
+        let sound = self
+            .hub_adapter
+            .eval_automation_sync(tab_id, AutomationRequest::CaptchaSound, CAPTCHA_SOUND_TIMEOUT)
+            .ok()
+            .and_then(|response| match response {
+                AutomationResponse::AgentResult { data } => Some(data),
+                _ => None,
+            })
+            .unwrap_or(Value::Null);
+        captcha_say(|| match sound.get("data").and_then(Value::as_str) {
+            Some(data) => format!(
+                "sound: {} in {} letters",
+                sound["mime"].as_str().unwrap_or("?"),
+                data.len()
+            ),
+            None => "sound: none".to_string(),
+        });
+
+        let main_shot = rendered.first().and_then(|r| r.as_ref().ok());
+        let (data, width, height) = match main_shot {
+            Some((d, w, h)) => (Some(d.as_str()), *w, *h),
+            None => (None, 0, 0),
+        };
+
+        let area_json = area_idx
+            .and_then(|i| rendered.get(i))
+            .and_then(|r| r.as_ref().ok())
+            .map(|(d, w, h)| json!({ "data": d, "width": w, "height": h }));
+        let inst_shot_json = inst_idx
+            .and_then(|i| rendered.get(i))
+            .and_then(|r| r.as_ref().ok())
+            .map(|(d, w, h)| json!({ "data": d, "width": w, "height": h }));
+        let inst_json = inst_text.map(|text| {
+            json!({
+                "text": text,
+                "pictures": inst_pictures,
+                "shot": inst_shot_json,
+            })
+        });
+        let parts_json = if area_json.is_some() || inst_json.is_some() {
+            json!({
+                "area": area_json,
+                "instruction": inst_json,
+            })
+        } else {
+            Value::Null
+        };
+
+        Ok(json!({
+            "state": state,
+            "labeled": labeled,
+            "captchaKey": captcha_key,
+            "data": data,
+            "width": width,
+            "height": height,
+            "cropped": main_rect.is_some(),
+            "parts": parts_json,
+            "sound": sound,
+        }))
     }
 
     fn blocking_dialog_observation(&self, tab_id: TabId) -> Option<Value> {
@@ -1356,11 +2013,13 @@ impl AgentSource for AgentAdapter {
         Ok(())
     }
 
-    fn sync_settings(&self, loop_enabled: bool, steal_focus: bool) {
+    fn sync_settings(&self, loop_enabled: bool, steal_focus: bool, captcha_enabled: bool, captcha_labels: bool) {
         self.send_op_if_running(json!({
             "op": "agent_set_prefs",
             "loopEnabled": loop_enabled,
             "stealFocus": steal_focus,
+            "captchaEnabled": captcha_enabled,
+            "captchaLabels": captcha_labels,
         }));
     }
 
@@ -1380,20 +2039,54 @@ impl AgentSource for AgentAdapter {
         }));
     }
 
-    fn on_captcha_state_changed(
-        &self,
-        tab_id: TabId,
-        state: Option<String>,
-        how: Option<String>,
-        has_detections: bool,
-    ) {
+    fn on_captcha_state_changed(&self, tab_id: TabId, update: CaptchaStateUpdate) {
+        captcha_say(|| {
+            format!(
+                "tab {}: {}, {} ({}) [{}]",
+                tab_id.0,
+                update.text,
+                update.state.as_deref().unwrap_or("none"),
+                update.how.as_deref().unwrap_or("-"),
+                update.url
+            )
+        });
         self.send_op_if_running(json!({
             "op": "captcha_state",
             "tabId": tab_id.0,
-            "state": state,
-            "how": how,
-            "hasDetections": has_detections,
+            "url": update.url,
+            "text": update.text,
+            "state": update.state,
+            "how": update.how,
+            "audio": update.audio,
+            "asksOnPage": update.asks_on_page,
+            "hasDetections": update.has_detections,
         }));
+    }
+
+    fn summarize_captcha(&self, tab_id: Option<TabId>) -> CommandResult {
+        if !zendia_browser_core::updater::is_development_build() {
+            return Ok(());
+        }
+        let Some(target_tab) = tab_id.or_else(|| self.core.model().active_tab) else {
+            return Ok(());
+        };
+        let snapshot = self.core.captcha_watch_snapshot(target_tab);
+        let mut payload = json!({
+            "op": "agent_summarize_captcha",
+            "tabId": target_tab.0,
+        });
+        if let Some(update) = snapshot
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("url".to_string(), json!(update.url));
+            obj.insert("text".to_string(), json!(update.text));
+            obj.insert("state".to_string(), json!(update.state));
+            obj.insert("how".to_string(), json!(update.how));
+            obj.insert("audio".to_string(), json!(update.audio));
+            obj.insert("asksOnPage".to_string(), json!(update.asks_on_page));
+            obj.insert("hasDetections".to_string(), json!(update.has_detections));
+        }
+        self.send_op(payload)
     }
 }
 

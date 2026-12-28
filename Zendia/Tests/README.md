@@ -85,6 +85,17 @@ Whoever dictated in the last three days finds the page loaded a few seconds afte
 three hours old, and let go when nobody uses it any more (`UI/Freya/src/dictation/upkeep.rs`).
 `ZENDIA_DICTATION_UPKEEP_SPEED=900` lets these hours pass 900 times as fast.
 
+## CAPTCHA pictures
+
+`Captcha/run.py` has the browser shoot local challenges, in the frame of another site and drawn by the page, each open from
+the start and each behind a checkbox that the browser has to tick, once. It reads what an agent of its own was given: the
+area to act on, the instruction's example and the prompt. One more checkbox passes when it is ticked, and the agent must
+hear nothing of it. The tiles have lines of half a CSS pixel, which are gray unless the engine drew the picture at twice
+the scale. One challenge changes to its audio one, whose player the test presses in the panel, and listens to on a sound
+server of its own. One has a piece in a canvas, which the keys move. It takes about a minute. Run it after changing `UI/Freya/src/captcha_shot.rs`, `captcha_capture` in
+`agents.rs`, `captcha_agent.rs`, the CAPTCHA part of `automation_world.js`, or the Compositor's captures. `--shots DIR` keeps the pictures. `ZENDIA_CAPTCHA_DEBUG=1` has any
+source build log what the subagent sees and why it shoots what it shoots.
+
 ## Performance
 
 `Performance/perf.py` measures start-up, UI response, smoothness, pages, memory, idle use, Speedometer and size on a hidden

@@ -126,12 +126,36 @@
 #include <WebContent/WebContentCompositorHost.h>
 #include <WebContent/WebDriverBiDi.h>
 #include <WebContent/Worker/WorkerThread.h>
+#include <LibCore/Platform/MemoryPressure.h>
 
 #ifdef AK_OS_WINDOWS
 #    include <AK/Windows.h>
 #endif
 
 namespace WebContent {
+
+static bool are_all_pages_hidden_and_silent(PageHost& page_host)
+{
+    bool has_any_page = false;
+    bool keep_resident = false;
+    page_host.for_each_page([&](auto& page) {
+        has_any_page = true;
+        if (keep_resident)
+            return;
+        if (page.page().system_visibility_state() == Web::HTML::VisibilityState::Visible) {
+            keep_resident = true;
+            return;
+        }
+        page.page().for_each_media_element([&](auto& media_element) {
+            if (media_element.is_playing_audio())
+                keep_resident = true;
+        });
+    });
+    return has_any_page && !keep_resident;
+}
+
+static u64 s_allocated_bytes_at_last_full_release = 0;
+static bool s_deferred_release_memory = false;
 
 ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transport, bool enable_test_mode)
     : IPC::ConnectionFromClient<WebContentClientEndpoint, WebContentServerEndpoint>(*this, move(transport), 1)
@@ -144,10 +168,21 @@ ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transpo
 
     Web::StorageAPI::set_storage_area_mirror_client(this);
     Web::IndexedDB::set_indexed_db_client(this);
+    GC::Heap::the().set_on_idle_memory_release([weak = make_weak_ptr<ConnectionFromClient>()] {
+        auto self = weak.strong_ref();
+        if (!self || !are_all_pages_hidden_and_silent(*self->m_page_host))
+            return;
+        if (s_deferred_release_memory
+            || GC::Heap::the().total_allocated_bytes() > s_allocated_bytes_at_last_full_release + 512 * KiB) {
+            s_deferred_release_memory = false;
+            self->release_memory();
+        }
+    });
 }
 
 ConnectionFromClient::~ConnectionFromClient()
 {
+    GC::Heap::the().set_on_idle_memory_release({});
     Web::StorageAPI::set_storage_area_mirror_client(nullptr);
     Web::IndexedDB::set_indexed_db_client(nullptr);
 }
@@ -168,6 +203,7 @@ Web::Compositor::CompositorConnection* ConnectionFromClient::wait_for_first_comp
     if (m_compositor_connection || m_gave_up_waiting_for_first_compositor_connection)
         return compositor_process_connection();
 
+    async_ensure_compositor_connection();
     auto message = wait_for_specific_endpoint_message_until<Messages::WebContentServer::ConnectToCompositorProcess>(MonotonicTime::now() + first_compositor_connection_timeout);
     if (!message) {
         m_gave_up_waiting_for_first_compositor_connection = true;
@@ -200,26 +236,18 @@ static void release_memory_of_this_thread()
     GC::Heap::the().collect_garbage_and_return_memory_to_system();
 }
 
-#ifdef AK_OS_WINDOWS
-// Takes the memory of a process that shows nothing out of the working set, until something uses it again.
-// Never trims while a hidden tab is actively playing audio so background audio playback does not glitch.
-static void empty_working_set_if_hidden(PageHost& page_host)
+#if defined(AK_OS_WINDOWS) || defined(AK_OS_LINUX)
+// Takes the memory of a process that shows nothing out of the working set (Windows) or evicts cold read-only code
+// pages (Linux), until something uses it again. Never trims while a hidden tab is actively playing audio.
+static void trim_resident_pages_if_hidden(PageHost& page_host)
 {
-    bool keep_resident = false;
-    page_host.for_each_page([&](auto& page) {
-        if (keep_resident)
-            return;
-        if (page.page().system_visibility_state() == Web::HTML::VisibilityState::Visible) {
-            keep_resident = true;
-            return;
-        }
-        page.page().for_each_media_element([&](auto& media_element) {
-            if (media_element.is_playing_audio())
-                keep_resident = true;
-        });
-    });
-    if (!keep_resident)
-        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+    if (!are_all_pages_hidden_and_silent(page_host))
+        return;
+#    ifdef AK_OS_WINDOWS
+    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#    elif defined(AK_OS_LINUX)
+    Core::Platform::release_program_pages();
+#    endif
 }
 #endif
 
@@ -231,6 +259,14 @@ void ConnectionFromClient::release_memory()
     static bool is_pending = false;
     if (is_pending)
         return;
+    // If a hidden process (e.g. a booting extension background page compiling filter lists) is actively allocating
+    // right now, defer the full stop-the-world release + program-page eviction until the heap's 2.5 s quiet window
+    // fires so active startup/background work runs at full speed and still reclaims everything once settled.
+    if (are_all_pages_hidden_and_silent(*m_page_host) && GC::Heap::the().has_pending_allocator_memory_release()) {
+        s_deferred_release_memory = true;
+        return;
+    }
+    s_deferred_release_memory = false;
     is_pending = true;
 
     Web::CSS::StyleScope::release_kept_data();
@@ -240,15 +276,14 @@ void ConnectionFromClient::release_memory()
 
     WebWorker::post_to_worker_threads(release_memory_of_this_thread);
     // NB: This is deferred so that garbage collection runs with as little on the stack as possible.
-    Core::deferred_invoke([] {
+    Core::deferred_invoke([self = NonnullRefPtr { *this }] {
         is_pending = false;
         release_memory_of_this_thread();
-    });
-#ifdef AK_OS_WINDOWS
-    Core::deferred_invoke([self = NonnullRefPtr { *this }] {
-        empty_working_set_if_hidden(*self->m_page_host);
-    });
+        s_allocated_bytes_at_last_full_release = GC::Heap::the().total_allocated_bytes();
+#if defined(AK_OS_WINDOWS) || defined(AK_OS_LINUX)
+        trim_resident_pages_if_hidden(*self->m_page_host);
 #endif
+    });
 }
 
 void ConnectionFromClient::set_font_service(IPC::TransportHandle handle, IPC::File catalog, u64 catalog_size, u64 generation)

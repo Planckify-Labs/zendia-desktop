@@ -473,10 +473,7 @@ impl StubBackend {
                     let (record, _changed) =
                         st.captcha_watch
                             .report(tab_id, &url, &detections, &state, frame_id, top, now_ms);
-                    let handoff = match &record {
-                        Some(r) => (Some(r.state.clone()), r.how.clone(), !r.detections.is_empty()),
-                        None => (None, None, false),
-                    };
+                    let handoff = Self::captcha_update_from_record(record.as_ref());
                     let next_finding = record.as_ref().map(|r| r.text.clone());
                     let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
                     let published = if next_finding != prev_finding {
@@ -495,7 +492,7 @@ impl StubBackend {
                     self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
                 }
                 if let Some(source) = self.current_agent_source() {
-                    source.on_captcha_state_changed(tab_id, handoff.0, handoff.1, handoff.2);
+                    source.on_captcha_state_changed(tab_id, handoff);
                 }
             }
             AutomationResponse::CaptchaWatchGone { frame_id } => {
@@ -503,10 +500,7 @@ impl StubBackend {
                 let (published, handoff) = {
                     let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     let (record, _changed) = st.captcha_watch.drop_frame(tab_id, frame_id, now_ms);
-                    let handoff = match &record {
-                        Some(r) => (Some(r.state.clone()), r.how.clone(), !r.detections.is_empty()),
-                        None => (None, None, false),
-                    };
+                    let handoff = Self::captcha_update_from_record(record.as_ref());
                     let next_finding = record.as_ref().map(|r| r.text.clone());
                     let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
                     let published = if next_finding != prev_finding {
@@ -525,7 +519,7 @@ impl StubBackend {
                     self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
                 }
                 if let Some(source) = self.current_agent_source() {
-                    source.on_captcha_state_changed(tab_id, handoff.0, handoff.1, handoff.2);
+                    source.on_captcha_state_changed(tab_id, handoff);
                 }
             }
             AutomationResponse::ReaderMode { active, message } => {
@@ -1498,8 +1492,15 @@ impl StubBackend {
                         .map(|each| each.rect)
                         .collect();
                     let areas = if !slider && board.is_none() && !shown_pictures.is_empty() {
+                        // A piece drawn in the picture needs no places of its own over those of the picture.
+                        let (x, y) = middle(item.rect);
                         let mut a = shown_pictures;
-                        a.push(item.rect);
+                        if !a
+                            .iter()
+                            .any(|p| x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + p.height)
+                        {
+                            a.push(item.rect);
+                        }
                         a
                     } else if slider {
                         let around_handle = session.captcha_areas.iter().copied().find(|a| {
@@ -1955,6 +1956,151 @@ impl StubBackend {
             state.vim.pages.entry(tab_id).or_default().visual_caret = caret;
         }
         self.sync_published_vim_state();
+    }
+
+    fn captcha_update_from_record(
+        record: Option<&crate::captcha::CaptchaWatchRecord>,
+    ) -> crate::agent_source::CaptchaStateUpdate {
+        match record {
+            Some(r) => crate::agent_source::CaptchaStateUpdate {
+                url: r.url.clone(),
+                text: r.text.clone(),
+                state: Some(r.state.clone()),
+                how: r.how.clone(),
+                audio: r.audio.clone(),
+                asks_on_page: r.asks_on_page(),
+                has_detections: !r.detections.is_empty(),
+            },
+            None => crate::agent_source::CaptchaStateUpdate::default(),
+        }
+    }
+
+    /// Returns whether any tab currently holds a deferred subframe drop in [`crate::captcha::CaptchaWatchService`].
+    pub fn has_pending_captcha_drops(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.captcha_watch.has_pending_drops()
+    }
+
+    /// Expires deferred subframe drops whose `REPLACE_WAIT_MS` window has elapsed and notifies subscribers + `AgentServer`.
+    pub fn sweep_expired_captcha_drops(&self) {
+        let now_ms = crate::yank_webchat_actions::now_unix_ms();
+        let (published, handoffs) = {
+            let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let expired = st.captcha_watch.sweep_expired_drops(now_ms);
+            let mut published = Vec::new();
+            let mut handoffs = Vec::new();
+            for (tab_id, record) in expired {
+                let handoff = Self::captcha_update_from_record(record.as_ref());
+                let next_finding = record.as_ref().map(|r| r.text.clone());
+                let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
+                if next_finding != prev_finding {
+                    if let Some(ref text) = next_finding {
+                        st.model.tab_captcha_findings.insert(tab_id, text.clone());
+                    } else {
+                        st.model.tab_captcha_findings.remove(&tab_id);
+                    }
+                    published.push((tab_id, next_finding));
+                }
+                handoffs.push((tab_id, handoff));
+            }
+            (published, handoffs)
+        };
+        for (tab_id, finding) in published {
+            self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
+        }
+        if let Some(source) = self.current_agent_source() {
+            for (tab_id, handoff) in handoffs {
+                source.on_captcha_state_changed(tab_id, handoff);
+            }
+        }
+    }
+
+    /// Current live CAPTCHA watch snapshot for `tab_id`, if any.
+    pub fn captcha_watch_snapshot(&self, tab_id: TabId) -> Option<crate::agent_source::CaptchaStateUpdate> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state
+            .captcha_watch
+            .last_for(tab_id)
+            .map(|r| Self::captcha_update_from_record(Some(r)))
+    }
+
+    /// All active tab CAPTCHA watch snapshots (used to hydrate `AgentServer` when it starts lazily).
+    pub fn all_captcha_watch_snapshots(&self) -> Vec<(TabId, crate::agent_source::CaptchaStateUpdate)> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state
+            .captcha_watch
+            .all_last()
+            .into_iter()
+            .map(|(tab_id, rec)| (tab_id, Self::captcha_update_from_record(Some(&rec))))
+            .collect()
+    }
+
+    /// Returns the normal-mode key sequence bound to `jump.captcha` (e.g. `gc`), or `None` when Vim mode is off.
+    pub fn captcha_jump_key(&self) -> Option<String> {
+        let vim_enabled = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.vim_mode_enabled
+        };
+        if !vim_enabled {
+            return None;
+        }
+        let profile = crate::input_state::active_vim_profile();
+        profile
+            .bindings
+            .iter()
+            .find(|b| b.invocation.command == "jump.captcha" && (b.mode.is_none() || b.mode.as_deref() == Some("n")))
+            .map(|b| b.keys.to_string())
+    }
+
+    /// Starts read-only keyboard jump labels (`jump.captcha` with `or_page: true`) over `tab_id` for the user.
+    ///
+    /// Returns `false` when Vim mode is disabled so callers fall back to mouse instructions.
+    pub fn start_captcha_labels_for_tab(&self, tab_id: TabId) -> bool {
+        let vim_enabled = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.vim_mode_enabled
+        };
+        if !vim_enabled {
+            return false;
+        }
+        self.leave_chrome_mode();
+        self.record_panel_focus(None);
+        self.request_view(crate::events::ViewRequest::PanelFocusChanged { panel_id: None });
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let page = state.vim.pages.entry(tab_id).or_default();
+            page.mode = InputMode::Normal;
+            page.explicit_insert = false;
+            page.editing = false;
+            page.visual_caret = None;
+        }
+        self.sync_published_vim_state();
+        self.start_jump_for_tab(tab_id, JumpKind::Captcha, true).is_ok()
+    }
+
+    /// Inspects the readiness and label kind (`captcha`, `cursor`, `page`) of an active jump session on `tab_id`.
+    pub fn captcha_label_status_for_tab(&self, tab_id: TabId) -> (bool, Option<&'static str>) {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(session) = state.vim.pages.get(&tab_id).and_then(|p| p.page_hints.as_ref()) else {
+            return (true, None);
+        };
+        let ready = session.awaiting.is_none();
+        let kind = if session.cursor_pad.is_some() {
+            Some("cursor")
+        } else if session.kind == JumpKind::Hints {
+            Some("page")
+        } else if matches!(session.kind, JumpKind::Captcha | JumpKind::Challenge) {
+            Some("captcha")
+        } else {
+            None
+        };
+        (ready, kind)
+    }
+
+    /// Returns a cloned copy of the active [`PageHintSession`] on `tab_id`, if any (used for shot compositing).
+    pub fn page_hints_for_tab(&self, tab_id: TabId) -> Option<PageHintSession> {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.vim.pages.get(&tab_id).and_then(|p| p.page_hints.clone())
     }
 }
 
@@ -2461,6 +2607,38 @@ mod tests {
             "dropping on board place returns to labels"
         );
         assert_eq!(src.steps.lock().unwrap().last().unwrap().kind, PointerEventKind::Up);
+        send_hint_key(&core, "<Esc>");
+
+        // 3. A piece drawn in a picture: its label holds it by its middle, and the grid is the picture's alone.
+        let mut one = piece("canvas:piece0", 0, 0);
+        one.drag = true;
+        let mut picture = challenge_target("canvas", 100.0, 100.0, None);
+        (picture.x, picture.y, picture.width, picture.height) = (90.0, 90.0, 400.0, 300.0);
+        picture.picture = true;
+        let whole = ViewportRect {
+            x: 90.0,
+            y: 90.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        core.invoke(Command::from_name_and_args("jump.captcha", &[]).unwrap())
+            .unwrap();
+        core.feed_automation_response(
+            tab_id,
+            AutomationResponse::Targets {
+                jump: JumpKind::Captcha,
+                pattern: String::new(),
+                targets: vec![one, picture],
+                captcha_tokens: 0,
+                captcha_areas: vec![whole],
+                viewport: Some((800.0, 600.0)),
+            },
+        );
+        send_hint_key(&core, "s");
+        let pad = core.model().page_hints.unwrap().cursor_pad.expect("the piece is held");
+        assert_eq!(pad.holding, Some((120.0, 120.0)));
+        assert_eq!(pad.areas, vec![whole]);
+        assert_eq!(pad.shown_layout().unwrap().kind, PadLayoutKind::Grid);
     }
 
     #[test]

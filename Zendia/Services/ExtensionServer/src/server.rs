@@ -21,7 +21,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use webext::bus::ContextInfo;
 use webext::content_scripts::{self, Target, matching_content_scripts};
 use webext::dispatch::{Dispatcher, InstallOptions};
@@ -44,6 +44,14 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const SERVICE_NAME: &str = "extension_server";
 
 const REPORTED_CHROME_VERSION: &str = "153.0.0.0";
+/// Threshold above which `storage.local` stays on disk while extension runtime is deferred on empty `about:newtab`.
+const DEFERRED_LOCAL_STORAGE_THRESHOLD_BYTES: u64 = 64 * 1024;
+/// Maximum time to hold the first navigation/action while a deferred `webRequest` extension boots its background page.
+const WAKE_NETWORK_MAX_WAIT: Duration = Duration::from_millis(2000);
+/// Grace period after `background_loaded` for async `storage.local.get` -> `webRequest.addListener` registration.
+const WAKE_NETWORK_POST_LOAD_GRACE: Duration = Duration::from_millis(1200);
+/// Quiet window before evicting cold program pages in `zendia-extension-server`.
+const IDLE_MEMORY_TRIM_DELAY: Duration = Duration::from_secs(3);
 
 enum Inbox {
     Ui(Frame),
@@ -92,7 +100,10 @@ struct SharedState {
     next_alarm_at_ms: Option<i64>,
     ui_dirty: bool,
     network_interest_dirty: bool,
+    network_changed_extensions: HashSet<String>,
     watch_interest_dirty: bool,
+    defer_heavy_storage: bool,
+    suppress_extension_events: bool,
     pending_ui_calls: HashMap<u64, Reply>,
     pending_hub_calls: HashMap<u64, Reply>,
     pending_prompts: HashMap<u64, PromptCallback>,
@@ -289,11 +300,15 @@ struct ServerHost {
 
 impl ExtensionHost for ServerHost {
     fn read_storage(&self, extension_id: &str, key: &str) -> Option<String> {
-        self.shared
-            .borrow()
-            .storage
-            .as_ref()
-            .and_then(|storage| storage.read(extension_id, key))
+        let shared = self.shared.borrow();
+        let storage = shared.storage.as_ref()?;
+        if shared.defer_heavy_storage
+            && ((key == "local" && storage.file_size(extension_id, key) > DEFERRED_LOCAL_STORAGE_THRESHOLD_BYTES)
+                || (key == "dnr" && storage.file_size(extension_id, key) > 0))
+        {
+            return None;
+        }
+        storage.read(extension_id, key)
     }
 
     fn write_storage(&self, extension_id: &str, key: &str, json: &str) {
@@ -318,10 +333,14 @@ impl ExtensionHost for ServerHost {
         }
         if event == "__network.changed" {
             shared.network_interest_dirty = true;
+            shared.network_changed_extensions.insert(extension_id.to_string());
             return;
         }
         if event == "__idle.changed" {
             shared.watch_interest_dirty = true;
+            return;
+        }
+        if shared.suppress_extension_events {
             return;
         }
         let payload = json!({
@@ -486,6 +505,19 @@ struct ContextEntry {
     store_name: Option<String>,
 }
 
+struct QueuedNetworkStage {
+    token: u64,
+    stage: String,
+    is_tab: bool,
+    details: Value,
+}
+
+struct DeferredUiAction {
+    extension_id: String,
+    frame: Frame,
+    deadline: Instant,
+}
+
 struct ServerState {
     dispatcher: Dispatcher,
     shared: Rc<RefCell<SharedState>>,
@@ -496,6 +528,16 @@ struct ServerState {
     loaded_cli_ids: HashSet<String>,
     disabled_ids: HashSet<String>,
     pending_start_reasons: HashMap<String, StartReason>,
+    /// True while Zendia opened on viewless `about:newtab` and kept background pages / heavy DNR & storage deferred.
+    runtime_deferred: bool,
+    deferred_background_ids: Vec<String>,
+    deferred_heavy_packages: Vec<(String, PathBuf)>,
+    /// Extensions with `webRequest`/`webRequestBlocking` permissions currently booting after a deferred wake.
+    pending_wake_network_ids: HashSet<String>,
+    wake_network_deadline: Option<Instant>,
+    queued_wake_network_stages: Vec<QueuedNetworkStage>,
+    deferred_ui_actions: Vec<DeferredUiAction>,
+    next_idle_trim_at: Option<Instant>,
     active_tab_id: Option<i64>,
     last_network_interest: u32,
     last_idle_intervals: Vec<u64>,
@@ -516,7 +558,10 @@ impl ServerState {
             next_alarm_at_ms: None,
             ui_dirty: false,
             network_interest_dirty: false,
+            network_changed_extensions: HashSet::new(),
             watch_interest_dirty: false,
+            defer_heavy_storage: false,
+            suppress_extension_events: false,
             pending_ui_calls: HashMap::new(),
             pending_hub_calls: HashMap::new(),
             pending_prompts: HashMap::new(),
@@ -539,6 +584,14 @@ impl ServerState {
             loaded_cli_ids: HashSet::new(),
             disabled_ids: HashSet::new(),
             pending_start_reasons: HashMap::new(),
+            runtime_deferred: false,
+            deferred_background_ids: Vec::new(),
+            deferred_heavy_packages: Vec::new(),
+            pending_wake_network_ids: HashSet::new(),
+            wake_network_deadline: None,
+            queued_wake_network_stages: Vec::new(),
+            deferred_ui_actions: Vec::new(),
+            next_idle_trim_at: None,
             active_tab_id: None,
             last_network_interest: 0,
             last_idle_intervals: Vec::new(),
@@ -586,13 +639,22 @@ impl ServerState {
             }
         }
 
-        let (ui_dirty, net_dirty, watch_dirty) = {
+        let (ui_dirty, net_dirty, watch_dirty, net_changed_exts) = {
             let mut shared = self.shared.borrow_mut();
             let ui = std::mem::take(&mut shared.ui_dirty);
             let net = std::mem::take(&mut shared.network_interest_dirty);
             let watch = std::mem::take(&mut shared.watch_interest_dirty);
-            (ui, net, watch)
+            let exts = std::mem::take(&mut shared.network_changed_extensions);
+            (ui, net, watch, exts)
         };
+        if !net_changed_exts.is_empty() && !self.pending_wake_network_ids.is_empty() {
+            for ext_id in &net_changed_exts {
+                self.pending_wake_network_ids.remove(ext_id);
+            }
+            if self.pending_wake_network_ids.is_empty() {
+                self.finish_wake_network_wait();
+            }
+        }
         if net_dirty {
             self.push_network_interest();
         }
@@ -625,6 +687,9 @@ impl ServerState {
                         .borrow_mut()
                         .send_ui(&Frame::response_ok(frame.id, json!({ "ok": true })));
                 }
+            }
+            "wake_runtime" => {
+                self.wake_deferred_runtime();
             }
             "browser_state" => {
                 if let Some(state) = frame.json.get("state") {
@@ -665,25 +730,10 @@ impl ServerState {
             }
             "action_clicked" => {
                 let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
-                let tab_id = frame.json.get("tabId").and_then(Value::as_i64).or(self.active_tab_id);
-                let mut args = json!({ "extensionId": ext_id });
-                if let Some(t) = tab_id {
-                    args["tabId"] = json!(t);
+                if self.defer_ui_action_until_background_ready(ext_id, &frame) {
+                    return;
                 }
-                let result = if self.disabled_ids.contains(ext_id) {
-                    Value::Null
-                } else {
-                    self.dispatcher.host_event("actionClicked", &args)
-                };
-                if frame.kind == FrameKind::Request {
-                    self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, result));
-                } else if let Some(popup) = result.get("popup").and_then(Value::as_str) {
-                    self.shared.borrow_mut().send_ui(&Frame::event(json!({
-                        "op": "open_popup",
-                        "extensionId": ext_id,
-                        "popupUrl": popup,
-                    })));
-                }
+                self.execute_action_clicked(&frame);
             }
             "set_site_rules" => {
                 let _ = self.dispatcher.host_event("setSiteRules", &frame.json);
@@ -784,24 +834,18 @@ impl ServerState {
                 self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, result));
             }
             "context_menu_clicked" => {
+                let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
+                if self.defer_ui_action_until_background_ready(ext_id, &frame) {
+                    return;
+                }
                 let _ = self.dispatcher.host_event("contextMenuClicked", &frame.json);
             }
             "command" => {
                 let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
-                let result = if self.disabled_ids.contains(ext_id) {
-                    Value::Null
-                } else {
-                    self.dispatcher.host_event("command", &frame.json)
-                };
-                if frame.kind == FrameKind::Request {
-                    self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, result));
-                } else if let Some(popup) = result.get("popup").and_then(Value::as_str) {
-                    self.shared.borrow_mut().send_ui(&Frame::event(json!({
-                        "op": "open_popup",
-                        "extensionId": ext_id,
-                        "popupUrl": popup,
-                    })));
+                if self.defer_ui_action_until_background_ready(ext_id, &frame) {
+                    return;
                 }
+                self.execute_command(&frame);
             }
             "set_popup_view" => {
                 self.shared.borrow_mut().send_hub(&Frame::event(json!({
@@ -880,6 +924,7 @@ impl ServerState {
                     .collect()
             })
             .unwrap_or_default();
+        let defer_runtime = args.get("deferRuntime").and_then(Value::as_bool).unwrap_or(false) && load_paths.is_empty();
 
         let _ = std::fs::create_dir_all(&data_dir);
         let storage_dir = data_dir.join("Extensions");
@@ -917,6 +962,8 @@ impl ServerState {
         }
 
         // 1. Stream kept store packages from disk one at a time, backing each lazily by its on-disk archive.
+        //    When `deferRuntime` is set (empty `about:newtab` launch), skip loading multi-MB `storage.local` / DNR
+        //    rulesets and defer spawning background `HeadlessWebView` renderers until the first web view or action.
         let mut kept_ids = Vec::new();
         let kept_entries = self
             .store
@@ -932,11 +979,26 @@ impl ServerState {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        if defer_runtime {
+            self.runtime_deferred = true;
+            let mut shared = self.shared.borrow_mut();
+            shared.defer_heavy_storage = true;
+            shared.suppress_extension_events = true;
+        }
         for (entry, path) in kept_entries {
-            match self.install_package_file_internal(&path, "", "auto") {
-                Ok(id) => {
+            let install_res = if defer_runtime {
+                self.install_package_file_deferred(&path)
+            } else {
+                self.install_package_file_internal(&path, "", "auto")
+                    .map(|id| (id, false))
+            };
+            match install_res {
+                Ok((id, needs_heavy_reload)) => {
                     if let Some(store) = self.store.as_mut() {
                         store.kept.push(entry);
+                    }
+                    if defer_runtime && needs_heavy_reload {
+                        self.deferred_heavy_packages.push((id.clone(), path));
                     }
                     kept_ids.push(id);
                 }
@@ -944,6 +1006,11 @@ impl ServerState {
                     eprintln!("zendia-extension-server: kept package `{}` failed: {error}", entry.file);
                 }
             }
+        }
+        if defer_runtime {
+            let mut shared = self.shared.borrow_mut();
+            shared.defer_heavy_storage = false;
+            shared.suppress_extension_events = false;
         }
 
         // 2. Load --load-extension paths (overriding kept packages with the same ID).
@@ -967,21 +1034,258 @@ impl ServerState {
             }
         }
 
-        // 3. Start background pages for kept packages that were not overridden by --load-extension.
-        for id in kept_ids {
-            if !self.loaded_cli_ids.contains(&id) {
-                self.start_background_page(&id, StartReason::Startup);
+        // 3. Start background pages for kept packages that were not overridden by --load-extension (unless deferred).
+        if defer_runtime {
+            self.deferred_background_ids = kept_ids
+                .into_iter()
+                .filter(|id| !self.loaded_cli_ids.contains(id))
+                .collect();
+            self.runtime_deferred =
+                !self.deferred_background_ids.is_empty() || !self.deferred_heavy_packages.is_empty();
+        } else {
+            for id in kept_ids {
+                if !self.loaded_cli_ids.contains(&id) {
+                    self.start_background_page(&id, StartReason::Startup);
+                }
             }
         }
         // Release transient startup parsing/decompression arenas back to the OS.
         release_unused_heap();
+        self.next_idle_trim_at = Some(Instant::now() + IDLE_MEMORY_TRIM_DELAY);
 
         self.push_network_interest();
         self.push_watch_interest();
         self.push_ui_state();
-        if !self.has_enabled_startup_network_extension() {
+        if defer_runtime || !self.has_enabled_startup_network_extension() {
             self.notify_startup_network_ready();
         }
+    }
+
+    fn execute_action_clicked(&mut self, frame: &Frame) {
+        let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
+        let tab_id = frame.json.get("tabId").and_then(Value::as_i64).or(self.active_tab_id);
+        let mut args = json!({ "extensionId": ext_id });
+        if let Some(t) = tab_id {
+            args["tabId"] = json!(t);
+        }
+        let result = if self.disabled_ids.contains(ext_id) {
+            Value::Null
+        } else {
+            self.dispatcher.host_event("actionClicked", &args)
+        };
+        if frame.kind == FrameKind::Request {
+            self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, result));
+        } else if let Some(popup) = result.get("popup").and_then(Value::as_str) {
+            self.shared.borrow_mut().send_ui(&Frame::event(json!({
+                "op": "open_popup",
+                "extensionId": ext_id,
+                "popupUrl": popup,
+            })));
+        }
+    }
+
+    fn execute_command(&mut self, frame: &Frame) {
+        let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
+        let result = if self.disabled_ids.contains(ext_id) {
+            Value::Null
+        } else {
+            self.dispatcher.host_event("command", &frame.json)
+        };
+        if frame.kind == FrameKind::Request {
+            self.shared.borrow_mut().send_ui(&Frame::response_ok(frame.id, result));
+        } else if let Some(popup) = result.get("popup").and_then(Value::as_str) {
+            self.shared.borrow_mut().send_ui(&Frame::event(json!({
+                "op": "open_popup",
+                "extensionId": ext_id,
+                "popupUrl": popup,
+            })));
+        }
+    }
+
+    /// Wakes deferred extensions on the first UI extension action and waits briefly for `ext_id`'s background page to
+    /// finish loading so `action.onClicked`, `commands.onCommand`, and popup `runtime.sendMessage` calls never race
+    /// an unbooted background script.
+    fn defer_ui_action_until_background_ready(&mut self, ext_id: &str, frame: &Frame) -> bool {
+        let was_deferred = self.runtime_deferred;
+        if was_deferred {
+            self.wake_deferred_runtime();
+        }
+        if !was_deferred
+            || self.disabled_ids.contains(ext_id)
+            || self.shared.borrow().hub_writer.is_none()
+            || !self.pending_start_reasons.contains_key(ext_id)
+        {
+            return false;
+        }
+        self.deferred_ui_actions.push(DeferredUiAction {
+            extension_id: ext_id.to_string(),
+            frame: frame.clone(),
+            deadline: Instant::now() + WAKE_NETWORK_MAX_WAIT,
+        });
+        true
+    }
+
+    fn flush_deferred_ui_actions(&mut self, ready_extension_id: Option<&str>) {
+        if self.deferred_ui_actions.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut ready = Vec::new();
+        let mut remaining = Vec::new();
+        for action in self.deferred_ui_actions.drain(..) {
+            let is_ready = ready_extension_id.is_some_and(|id| id == action.extension_id)
+                || !self.pending_start_reasons.contains_key(&action.extension_id)
+                || now >= action.deadline;
+            if is_ready {
+                ready.push(action);
+            } else {
+                remaining.push(action);
+            }
+        }
+        self.deferred_ui_actions = remaining;
+        for action in ready {
+            match action.frame.op() {
+                Some("action_clicked") => self.execute_action_clicked(&action.frame),
+                Some("command") => self.execute_command(&action.frame),
+                Some("context_menu_clicked") => {
+                    let _ = self.dispatcher.host_event("contextMenuClicked", &action.frame.json);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn extension_has_permission(&self, id: &str, predicate: impl Fn(&str) -> bool) -> bool {
+        self.dispatcher
+            .info_for(id)
+            .and_then(|info| info.get("permissions").and_then(Value::as_array).cloned())
+            .is_some_and(|perms| perms.iter().filter_map(Value::as_str).any(predicate))
+    }
+
+    fn has_deferred_network_extension(&self) -> bool {
+        self.dispatcher.installed_ids().iter().any(|id| {
+            if self.disabled_ids.contains(id) {
+                return false;
+            }
+            self.extension_has_permission(id, |p| {
+                matches!(
+                    p,
+                    "webRequest"
+                        | "webRequestBlocking"
+                        | "webNavigation"
+                        | "declarativeNetRequest"
+                        | "declarativeNetRequestWithHostAccess"
+                )
+            })
+        })
+    }
+
+    fn wake_deferred_runtime(&mut self) {
+        if !self.runtime_deferred {
+            return;
+        }
+        self.runtime_deferred = false;
+
+        // 1. Re-install deferred kept packages that skipped heavy `storage.local` / static DNR ruleset parsing.
+        let mut still_disabled_heavy = Vec::new();
+        let heavy = std::mem::take(&mut self.deferred_heavy_packages);
+        self.shared.borrow_mut().suppress_extension_events = true;
+        for (id, path) in heavy {
+            if self.loaded_cli_ids.contains(&id) || self.dispatcher.management_info(&id).is_none() {
+                continue;
+            }
+            if self.disabled_ids.contains(&id) {
+                still_disabled_heavy.push((id, path));
+                continue;
+            }
+            if let Err(error) = self.install_package_file_internal(&path, "", "auto") {
+                eprintln!("zendia-extension-server: failed waking deferred package `{id}`: {error}");
+            }
+        }
+        self.deferred_heavy_packages = still_disabled_heavy;
+        {
+            let mut shared = self.shared.borrow_mut();
+            shared.suppress_extension_events = false;
+            // Re-installing static DNR rulesets above emits `__network.changed` synchronously; clear those IDs so
+            // `flush_side_effects()` does not mistake DNR reload for a booting background page attaching `webRequest`.
+            shared.network_changed_extensions.clear();
+        }
+
+        // 2. Start deferred background pages for enabled extensions.
+        let bg_ids = std::mem::take(&mut self.deferred_background_ids);
+        let mut blocking_ids = HashSet::new();
+        let mut non_blocking_net_ids = HashSet::new();
+        for id in bg_ids {
+            if self.disabled_ids.contains(&id) || self.loaded_cli_ids.contains(&id) {
+                continue;
+            }
+            let has_bg = self.dispatcher.background_url(&id).is_some();
+            if has_bg {
+                if self.extension_has_permission(&id, |p| p == "webRequestBlocking") {
+                    blocking_ids.insert(id.clone());
+                } else if self.extension_has_permission(&id, |p| p == "webRequest") {
+                    non_blocking_net_ids.insert(id.clone());
+                }
+            }
+            self.start_background_page(&id, StartReason::Startup);
+        }
+
+        if self.shared.borrow().hub_writer.is_some() {
+            // Prioritize blocking `webRequestBlocking` extensions (e.g. uBlock Origin); fall back to `webRequest`
+            // extensions when no blocking one is present. DNR-only extensions (e.g. AdGuard MV3) are ready right now.
+            let wait_ids = if !blocking_ids.is_empty() {
+                blocking_ids
+            } else {
+                non_blocking_net_ids
+            };
+            if !wait_ids.is_empty() {
+                self.pending_wake_network_ids = wait_ids;
+                self.wake_network_deadline = Some(Instant::now() + WAKE_NETWORK_MAX_WAIT);
+            }
+        }
+
+        release_unused_heap();
+        self.next_idle_trim_at = Some(Instant::now() + IDLE_MEMORY_TRIM_DELAY);
+        self.push_network_interest();
+        self.push_watch_interest();
+    }
+
+    fn finish_wake_network_wait(&mut self) {
+        self.pending_wake_network_ids.clear();
+        self.wake_network_deadline = None;
+        self.push_network_interest();
+        let queued = std::mem::take(&mut self.queued_wake_network_stages);
+        for item in queued {
+            self.dispatch_network_stage(item.token, &item.stage, item.is_tab, &item.details);
+        }
+    }
+
+    fn dispatch_network_stage(&mut self, token: u64, stage: &str, is_tab: bool, details: &Value) {
+        if stage == "navigation" {
+            if is_tab {
+                let _ = self.dispatcher.host_event("navigation", details);
+            }
+            return;
+        }
+        let shared = Rc::clone(&self.shared);
+        self.dispatcher.network_event(
+            stage,
+            details,
+            Box::new(move |res| {
+                if token == 0 {
+                    return;
+                }
+                let answer = match res {
+                    Ok(val) => val.to_string(),
+                    Err(_) => "{}".to_string(),
+                };
+                shared.borrow_mut().send_hub(&Frame::event(json!({
+                    "op": "network_answer",
+                    "token": token,
+                    "answerJson": answer,
+                })));
+            }),
+        );
     }
 
     fn has_enabled_startup_network_extension(&self) -> bool {
@@ -1014,6 +1318,7 @@ impl ServerState {
         let op = frame.op().unwrap_or("").to_string();
         match op.as_str() {
             "serve" => {
+                self.wake_deferred_runtime();
                 let url = frame.json.get("url").and_then(Value::as_str).unwrap_or("");
                 let initiator = frame
                     .json
@@ -1045,6 +1350,7 @@ impl ServerState {
                 self.shared.borrow_mut().send_hub(&reply);
             }
             "content_script_programs" => {
+                self.wake_deferred_runtime();
                 let target = document_of(&frame.json);
                 let incognito = frame.json.get("incognito").and_then(Value::as_bool).unwrap_or(false);
                 let programs = if self.dispatcher.extension_for_url(target.url).is_some() {
@@ -1069,6 +1375,7 @@ impl ServerState {
                 ));
             }
             "context_init" => {
+                self.wake_deferred_runtime();
                 let reply = self.handle_hub_context_init(frame.id, &frame.json);
                 self.shared.borrow_mut().send_hub(&reply);
             }
@@ -1101,36 +1408,39 @@ impl ServerState {
                 self.handle_api_call(context_id, request_id, view_id, &name, &args_json);
             }
             "network_stage" => {
+                self.wake_deferred_runtime();
                 let token = frame.json.get("token").and_then(Value::as_u64).unwrap_or(0);
                 let stage = frame.json.get("stage").and_then(Value::as_str).unwrap_or("");
                 let is_tab = frame.json.get("isTab").and_then(Value::as_bool).unwrap_or(false);
                 let details = frame.json.get("details").cloned().unwrap_or_else(|| json!({}));
 
-                if stage == "navigation" {
-                    if is_tab {
-                        let _ = self.dispatcher.host_event("navigation", &details);
-                    }
+                // If a deferred `webRequest` blocker is still booting, hold regular tab requests briefly until its
+                // listeners attach so the very first navigation from `about:newtab` never leaks unfiltered requests.
+                // Never hold requests initiated by an extension background page itself (tabId == -1 / extension origin).
+                let initiator_is_extension = details
+                    .get("initiator")
+                    .or_else(|| details.get("originUrl"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| u.starts_with("chrome-extension://") || u.starts_with("moz-extension://"));
+                let url_is_extension = details
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| u.starts_with("chrome-extension://") || u.starts_with("moz-extension://"));
+                let tab_id = details.get("tabId").and_then(Value::as_i64).unwrap_or(-1);
+                if !self.pending_wake_network_ids.is_empty()
+                    && (is_tab || tab_id >= 0)
+                    && !initiator_is_extension
+                    && !url_is_extension
+                {
+                    self.queued_wake_network_stages.push(QueuedNetworkStage {
+                        token,
+                        stage: stage.to_string(),
+                        is_tab,
+                        details,
+                    });
                     return;
                 }
-                let shared = Rc::clone(&self.shared);
-                self.dispatcher.network_event(
-                    stage,
-                    &details,
-                    Box::new(move |res| {
-                        if token == 0 {
-                            return;
-                        }
-                        let answer = match res {
-                            Ok(val) => val.to_string(),
-                            Err(_) => "{}".to_string(),
-                        };
-                        shared.borrow_mut().send_hub(&Frame::event(json!({
-                            "op": "network_answer",
-                            "token": token,
-                            "answerJson": answer,
-                        })));
-                    }),
-                );
+                self.dispatch_network_stage(token, stage, is_tab, &details);
             }
             "background_loaded" => {
                 let ext_id = frame.json.get("extensionId").and_then(Value::as_str).unwrap_or("");
@@ -1150,6 +1460,22 @@ impl ServerState {
                         }
                     }
                 }
+                self.flush_deferred_ui_actions(Some(ext_id));
+                if !self.pending_wake_network_ids.is_empty()
+                    && self
+                        .pending_wake_network_ids
+                        .iter()
+                        .all(|id| !self.pending_start_reasons.contains_key(id))
+                {
+                    // Every waited extension finished loading its background page; cap any remaining wait to a short
+                    // grace window for async `storage.local.get` -> `webRequest.addListener` setup.
+                    let grace_deadline = Instant::now() + WAKE_NETWORK_POST_LOAD_GRACE;
+                    self.wake_network_deadline = Some(match self.wake_network_deadline {
+                        Some(existing) => existing.min(grace_deadline),
+                        None => grace_deadline,
+                    });
+                }
+                self.next_idle_trim_at = Some(Instant::now() + IDLE_MEMORY_TRIM_DELAY);
             }
             "cookie_changed" => {
                 let _ = self.dispatcher.host_event("cookieChanged", &frame.json);
@@ -1904,6 +2230,8 @@ impl ServerState {
         };
         self.apply_default_unpinned_if_new(&id);
         self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != &id);
+        self.deferred_background_ids.retain(|eid| eid != &id);
+        self.deferred_heavy_packages.retain(|(eid, _)| eid != &id);
         self.disabled_ids.remove(&id);
         self.stop_background_page(&id);
         self.start_background_page(
@@ -1956,6 +2284,8 @@ impl ServerState {
         }
         let id = self.install_files_with_zendia_defaults(files, None, "", "auto", Some(seed))?;
         self.loaded_cli_ids.insert(id.clone());
+        self.deferred_background_ids.retain(|eid| eid != &id);
+        self.deferred_heavy_packages.retain(|(eid, _)| eid != &id);
         self.disabled_ids.remove(&id);
         self.stop_background_page(&id);
         self.start_background_page(&id, StartReason::Install);
@@ -1992,6 +2322,68 @@ impl ServerState {
         self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != &id);
         self.apply_default_unpinned_if_new(&id);
         Ok(id)
+    }
+
+    /// Lightweight metadata-only install used while `runtime_deferred` is active on empty `about:newtab`: avoids
+    /// parsing multi-MB static DNR rulesets and `storage.local` blobs while keeping icons, permissions, shortcuts,
+    /// toolbar pin state, and site rules 100% intact. Returns `(id, needs_heavy_reload)`.
+    fn install_package_file_deferred(&mut self, path: &Path) -> Result<(String, bool), String> {
+        let locale = self.shared.borrow().locale.clone();
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let seed: String = webext::encoding::sha256(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let pkg = Package::open(bytes).map_err(|e| e.to_string())?;
+        let files = Files::from_package_file(path.to_path_buf(), &pkg).map_err(|e| e.to_string())?;
+        let crx_id = pkg.crx_header().and_then(|c| c.extension_id());
+        let signed_id = pkg.mozilla_signed_id();
+        drop(pkg);
+        let effective_override = if crx_id.is_none() {
+            signed_id.as_deref().unwrap_or("")
+        } else {
+            ""
+        };
+        let mut ext = load_extension_for_locale(&files, crx_id.as_deref(), &locale).map_err(|diags| {
+            diags
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .map(|d| format!("{}: {}", d.field, d.message))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })?;
+        let id = if !effective_override.is_empty() {
+            effective_override.to_string()
+        } else if let Some(id) = ext.id.clone() {
+            id
+        } else {
+            webext::encoding::chrome_extension_id_from_public_key(seed.as_bytes())
+        };
+        let has_dnr_rulesets = !ext.manifest.declarative_net_request_rulesets.is_empty();
+        let has_heavy_storage = self.shared.borrow().storage.as_ref().is_some_and(|storage| {
+            storage.file_size(&id, "local") > DEFERRED_LOCAL_STORAGE_THRESHOLD_BYTES
+                || storage.file_size(&id, "dnr") > 0
+        });
+        let needs_heavy_reload = has_dnr_rulesets || has_heavy_storage;
+        if has_dnr_rulesets {
+            ext.manifest.declarative_net_request_rulesets.clear();
+        }
+        let resolved_base_url = webext::serve::default_base_url(&id, &ext.manifest);
+        self.dispatcher.install(
+            &id,
+            ext.manifest,
+            InstallOptions {
+                base_url: resolved_base_url,
+                locales: ext.locales,
+                files,
+            },
+        );
+        if id == UBLOCK_ID {
+            self.dispatcher.default_private_allowed(&id, true);
+        }
+        self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != &id);
+        self.apply_default_unpinned_if_new(&id);
+        Ok((id, needs_heavy_reload))
     }
 
     fn install_directory_internal(&mut self, path: &Path, id_override: &str, base_url: &str) -> Result<String, String> {
@@ -2070,6 +2462,7 @@ impl ServerState {
     }
 
     fn reload_extension(&mut self, id: &str) {
+        self.wake_deferred_runtime();
         self.stop_background_page(id);
         self.start_background_page(id, StartReason::Startup);
         let base_url = self
@@ -2090,9 +2483,22 @@ impl ServerState {
         }
         if enabled {
             if self.disabled_ids.remove(id) {
-                self.start_background_page(id, StartReason::Startup);
+                if self.runtime_deferred {
+                    if !self.deferred_background_ids.iter().any(|eid| eid == id) {
+                        self.deferred_background_ids.push(id.to_string());
+                    }
+                } else {
+                    if let Some(pos) = self.deferred_heavy_packages.iter().position(|(eid, _)| eid == id) {
+                        let (_, path) = self.deferred_heavy_packages.remove(pos);
+                        if let Err(error) = self.install_package_file_internal(&path, "", "auto") {
+                            eprintln!("zendia-extension-server: failed reloading enabled package `{id}`: {error}");
+                        }
+                    }
+                    self.start_background_page(id, StartReason::Startup);
+                }
             }
         } else if self.disabled_ids.insert(id.to_string()) {
+            self.pending_wake_network_ids.remove(id);
             self.stop_background_page(id);
         }
         self.push_network_interest();
@@ -2140,6 +2546,9 @@ impl ServerState {
         self.dispatcher.uninstall(id);
         self.disabled_ids.remove(id);
         self.loaded_cli_ids.remove(id);
+        self.deferred_background_ids.retain(|eid| eid != id);
+        self.deferred_heavy_packages.retain(|(eid, _)| eid != id);
+        self.pending_wake_network_ids.remove(id);
         self.icon_cache.borrow_mut().retain(|(eid, _), _| eid != id);
         if let Some(store) = self.store.as_mut() {
             // Re-sync kept list from disk in case a store install updated it in a callback.
@@ -2204,6 +2613,12 @@ impl ServerState {
             .all(|id| self.disabled_ids.contains(id))
         {
             stages = 0;
+        } else if (self.runtime_deferred || !self.pending_wake_network_ids.is_empty())
+            && self.has_deferred_network_extension()
+        {
+            // Keep BeforeRequest armed while network-filtering extensions are deferred or waking so the very first
+            // navigation from `about:newtab` always traps into `network_stage`, wakes them, and gets filtered.
+            stages |= 1u32 << 0;
         }
         if stages != self.last_network_interest {
             self.last_network_interest = stages;
@@ -2211,7 +2626,7 @@ impl ServerState {
                 "op": "set_network_interest",
                 "stages": stages,
             })));
-            if stages != 0 {
+            if stages != 0 && !self.runtime_deferred && self.pending_wake_network_ids.is_empty() {
                 self.notify_startup_network_ready();
             }
         }
@@ -2832,26 +3247,7 @@ fn parse_json_array(json_text: &str) -> Vec<Value> {
 
 /// Returns unused allocator arenas back to the OS after large startup/install parsing spikes.
 fn release_unused_heap() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // SAFETY: `malloc_trim(0)` is thread-safe in glibc and only releases free heap pages to the OS.
-        unsafe {
-            let _ = malloc_trim(0);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        unsafe extern "C" {
-            fn _heapmin() -> i32;
-        }
-        // SAFETY: `_heapmin()` releases unused committed CRT heap pages back to Windows.
-        unsafe {
-            let _ = _heapmin();
-        }
-    }
+    zendia_service::release_unused_heap();
 }
 
 fn install_package_file_into_dispatcher(
@@ -3152,10 +3548,28 @@ pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()
             .storage
             .as_ref()
             .and_then(ExtensionStorage::next_flush_delay);
-        let wait_duration = match (alarm_wait, storage_wait) {
-            (Some(a), Some(s)) => Some(a.min(s)),
-            (a, s) => a.or(s),
-        };
+        let now_instant = Instant::now();
+        let wake_net_wait = state
+            .wake_network_deadline
+            .map(|at| at.saturating_duration_since(now_instant));
+        let deferred_ui_wait = state
+            .deferred_ui_actions
+            .iter()
+            .map(|a| a.deadline.saturating_duration_since(now_instant))
+            .min();
+        let idle_trim_wait = state
+            .next_idle_trim_at
+            .map(|at| at.saturating_duration_since(now_instant));
+        let wait_duration = [
+            alarm_wait,
+            storage_wait,
+            wake_net_wait,
+            deferred_ui_wait,
+            idle_trim_wait,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
 
         let msg = match wait_duration {
             Some(dur) => match rx.recv_timeout(dur) {
@@ -3183,6 +3597,9 @@ pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()
                             shared.pending_downloads.drain().map(|(_, cb)| cb).collect(),
                         )
                     };
+                    state.pending_start_reasons.clear();
+                    state.finish_wake_network_wait();
+                    state.flush_deferred_ui_actions(None);
                     for reply in hub_calls {
                         reply(Err(ApiError::new(ErrorKind::Runtime, "Browser engine disconnected.")));
                     }
@@ -3202,6 +3619,19 @@ pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()
 
         if let Some(storage) = state.shared.borrow().storage.as_ref() {
             storage.flush_due();
+        }
+
+        let now_instant = Instant::now();
+        if state.wake_network_deadline.is_some_and(|at| now_instant >= at) {
+            state.finish_wake_network_wait();
+        }
+        if !state.deferred_ui_actions.is_empty() && state.deferred_ui_actions.iter().any(|a| now_instant >= a.deadline)
+        {
+            state.flush_deferred_ui_actions(None);
+        }
+        if state.next_idle_trim_at.is_some_and(|at| now_instant >= at) {
+            state.next_idle_trim_at = None;
+            zendia_service::release_cold_program_pages();
         }
 
         state.flush_side_effects();
@@ -3456,5 +3886,233 @@ mod tests {
         drop(hub);
         thread.join().unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn defer_runtime_skips_background_start_until_woken_and_restores_heavy_local_storage() {
+        let tmp = std::env::temp_dir().join(format!("zendia-extsrv-defer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let packages_dir = data_dir.join("ExtensionPackages");
+        let storage_dir = data_dir.join("Extensions");
+        std::fs::create_dir_all(&packages_dir).unwrap();
+        std::fs::create_dir_all(&storage_dir).unwrap();
+
+        // Build a minimal valid uncompressed ZIP (.xpi) package with a background page and webRequestBlocking.
+        let ext_id = "defer-test@zendia.test";
+        let manifest = json!({
+            "manifest_version": 2,
+            "name": "Deferred Blocker",
+            "version": "1.0",
+            "browser_specific_settings": { "gecko": { "id": ext_id } },
+            "permissions": ["storage", "webRequest", "webRequestBlocking", "<all_urls>"],
+            "background": { "scripts": ["bg.js"] },
+        })
+        .to_string();
+        let xpi_bytes = build_stored_zip(&[
+            ("manifest.json", manifest.as_bytes()),
+            ("bg.js", b"console.log('ready');"),
+        ]);
+        let mut store = StoreState::new(packages_dir);
+        store.save_kept_package_path(ext_id, "firefox", &xpi_bytes).unwrap();
+
+        // Persist a >64 KiB `local.json` so deferred startup leaves it on disk until woken.
+        let big_payload = "x".repeat(80 * 1024);
+        let storage = ExtensionStorage::new(storage_dir);
+        storage.write(ext_id, "local", &json!({ "blob": big_payload }).to_string());
+        storage.flush_all();
+
+        let (mut ui, ui_server) = zendia_service::ipc_pair().unwrap();
+        let (mut hub, hub_server) = zendia_service::ipc_pair().unwrap();
+        let thread = std::thread::spawn(move || run(ui_server, Some(hub_server)).unwrap());
+
+        // SAFETY: matches existing tests in this module.
+        unsafe { std::env::set_var("ZENDIA_DISABLE_SANDBOX", "1") };
+        write_frame(
+            &mut ui,
+            &Frame::request(
+                1,
+                json!({
+                    "op": "init",
+                    "dataDir": data_dir.to_string_lossy(),
+                    "locale": "en-US",
+                    "loadExtensions": [],
+                    "autoAcceptPrompts": true,
+                    "deferRuntime": true,
+                }),
+            ),
+        )
+        .unwrap();
+
+        // 1. UI still receives `ui_state` + `startup_network_ready` + init reply immediately.
+        let mut snapshot = None;
+        let mut got_ready = false;
+        let mut got_init = false;
+        for _ in 0..8 {
+            let f = read_frame(&mut ui).unwrap().unwrap();
+            if f.kind == FrameKind::Response && f.id == 1 {
+                got_init = true;
+            } else if f.op() == Some("ui_state") {
+                snapshot = Some(f.json["snapshot"].clone());
+            } else if f.op() == Some("startup_network_ready") {
+                got_ready = true;
+            }
+            if got_init && snapshot.is_some() && got_ready {
+                break;
+            }
+        }
+        assert!(got_init && got_ready);
+        let exts = snapshot.unwrap()["extensions"].as_array().unwrap().clone();
+        assert_eq!(exts.len(), 1);
+        assert_eq!(exts[0]["id"], ext_id);
+        let base_url = exts[0]["baseUrl"].as_str().unwrap().to_string();
+
+        // 2. Hub receives preliminary `BeforeRequest` interest (`stages & 1 != 0`), and NO `start_background_page` yet.
+        let interest = next_op(&mut hub, "set_network_interest");
+        assert_ne!(interest["stages"].as_u64().unwrap() & 1, 0);
+
+        // 3. First tab navigation hits `network_stage`: server wakes background page, holds the request until the
+        //    background finishes booting, then answers `network_answer`, and heavy `storage.local` is restored intact.
+        write_frame(
+            &mut hub,
+            &Frame::event(json!({
+                "op": "network_stage",
+                "token": 77,
+                "stage": "beforeRequest",
+                "isTab": true,
+                "details": {
+                    "requestId": "1",
+                    "url": "https://example.com/",
+                    "method": "GET",
+                    "type": "main_frame",
+                    "tabId": 1,
+                    "frameId": 0,
+                    "parentFrameId": -1,
+                },
+            })),
+        )
+        .unwrap();
+
+        let started = next_op(&mut hub, "start_background_page");
+        assert_eq!(started["extensionId"], ext_id);
+
+        // Simulate background context initializing and reading `storage.local`.
+        write_frame(
+            &mut hub,
+            &Frame::request(
+                20,
+                json!({
+                    "op": "context_init",
+                    "url": started["url"],
+                    "origin": base_url.trim_end_matches('/'),
+                }),
+            ),
+        )
+        .unwrap();
+        let context_id = loop {
+            let f = read_frame(&mut hub).unwrap().unwrap();
+            if f.kind == FrameKind::Response && f.id == 20 {
+                break f.json["data"]["contextId"].as_u64().unwrap();
+            }
+        };
+        write_frame(
+            &mut hub,
+            &Frame::event(json!({
+                "op": "api_call",
+                "contextId": context_id,
+                "requestId": 1,
+                "name": "storage.local.get",
+                "argsJson": "[\"blob\"]",
+            })),
+        )
+        .unwrap();
+        let storage_reply = next_op(&mut hub, "api_reply");
+        assert_eq!(storage_reply["ok"], true);
+        let parsed: Value = serde_json::from_str(storage_reply["json"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["blob"].as_str().unwrap().len(), 80 * 1024);
+
+        // Once background finishes loading, the held `network_stage` is released and answered cleanly.
+        write_frame(
+            &mut hub,
+            &Frame::event(json!({ "op": "background_loaded", "extensionId": ext_id })),
+        )
+        .unwrap();
+        let net_answer = next_op(&mut hub, "network_answer");
+        assert_eq!(net_answer["token"], 77);
+
+        drop(ui);
+        drop(hub);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let crc = crc32_ieee(data);
+            let name_bytes = name.as_bytes();
+            let len = data.len() as u32;
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn crc32_ieee(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
     }
 }

@@ -414,14 +414,31 @@ impl Component for AgentsSettingsGroup {
                 subsection_heading("Work and dictation", None),
                 tile_grid(
                     width,
-                    vec![
-                        SettingTile::new("agent.steal_focus", "pointer", "Follow the agent's tab")
-                            .detail("Off, agents work in their tabs and your own tab stays in front")
-                            .into_element(),
-                        SettingTile::new("agent.loop_enabled", "activity-log", "Keep at the work list")
-                            .detail("An agent goes on until every item on its list is done")
-                            .into_element(),
-                    ],
+                    {
+                        let mut tiles = vec![
+                            SettingTile::new("agent.steal_focus", "pointer", "Follow the agent's tab")
+                                .detail("Off, agents work in their tabs and your own tab stays in front")
+                                .into_element(),
+                            SettingTile::new("agent.loop_enabled", "activity-log", "Keep at the work list")
+                                .detail("An agent goes on until every item on its list is done")
+                                .into_element(),
+                        ];
+                        if zendia_browser_core::updater::is_development_build() {
+                            tiles.push(
+                                SettingTile::new("agent.captcha_enabled", "captcha", "Assist with CAPTCHAs")
+                                    .detail(
+                                        "Show cropped challenges and step-by-step controls in chat when an agent pauses on a CAPTCHA",
+                                    )
+                                    .into_element(),
+                            );
+                            tiles.push(
+                                SettingTile::new("agent.captcha_labels", "keyboard", "Label CAPTCHAs for keys")
+                                    .detail("Place keyboard jump labels on the challenge before capturing its preview")
+                                    .into_element(),
+                            );
+                        }
+                        tiles
+                    },
                 ),
                 ControlTile::new(
                     "instructions",

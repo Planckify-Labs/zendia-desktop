@@ -198,6 +198,26 @@ pub trait BrowserHost: Send + Sync {
     fn may_steal_focus(&self) -> bool {
         false
     }
+    /// Read-only cross-frame live CAPTCHA state inspection for `tab_id`.
+    fn captcha_live_state(&self, _tab_id: u64) -> Result<Value, String> {
+        Err("CAPTCHA live inspection is not available here".to_string())
+    }
+    /// Brings `tab_id` to the front and opens the agent side panel without stealing keyboard focus from the page.
+    fn captcha_to_front(&self, _tab_id: u64) -> Result<(), String> {
+        Ok(())
+    }
+    /// Read-only CAPTCHA challenge preparation, optional keyboard labeling, and cropped JPEG capture.
+    fn captcha_capture(
+        &self,
+        _tab_id: u64,
+        _max_width: u32,
+        _want_labels: bool,
+        _skip_prepare: bool,
+        _already_labeled: bool,
+        _want_parts: bool,
+    ) -> Result<Value, String> {
+        Err("CAPTCHA capture is not available here".to_string())
+    }
 }
 
 /// UI output payload emitted by `ui_table` or `ui_show`.
@@ -278,7 +298,10 @@ fn captcha_name_of(url: &str) -> Option<&'static str> {
             ("DataDome", Regex::new(r"(?i)captcha-delivery\.com/").unwrap()),
             (
                 "Yandex SmartCaptcha",
-                Regex::new(r"(?i)smartcaptcha\.yandexcloud\.net/|captcha\.yandex\.").unwrap(),
+                Regex::new(
+                    r"(?i)smartcaptcha\.yandexcloud\.net/|smartcaptcha\.cloud\.yandex\.\w+/(?:checkbox|advanced|backend)\b|captcha\.yandex\.",
+                )
+                .unwrap(),
             ),
             (
                 "Tencent Captcha",

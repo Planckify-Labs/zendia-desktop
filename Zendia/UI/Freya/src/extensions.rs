@@ -21,6 +21,7 @@ use libipc_rust::wire::{File, Utf8String};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use zendia_browser_core::BrowserCore;
@@ -91,6 +92,7 @@ pub struct ExtensionAdapter {
     start_lock: Mutex<()>,
     me: Weak<Self>,
     startup_network_ready: Arc<(Mutex<bool>, Condvar)>,
+    defer_runtime: AtomicBool,
     notifications: Mutex<ExtensionNotifications>,
     /// Watches for idle time, from the first extension that wants to know on.
     idle: OnceLock<IdleWatcher>,
@@ -113,6 +115,7 @@ impl ExtensionAdapter {
             start_lock: Mutex::new(()),
             me: me.clone(),
             startup_network_ready: Arc::new((Mutex::new(false), Condvar::new())),
+            defer_runtime: AtomicBool::new(false),
             notifications: Mutex::new(ExtensionNotifications::default()),
             idle: OnceLock::new(),
         })
@@ -137,6 +140,22 @@ impl ExtensionAdapter {
     pub fn is_startup_network_ready(&self) -> bool {
         let (lock, _) = &*self.startup_network_ready;
         *lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Configures whether `init` defers starting extension background pages and parsing heavy `storage.local` / DNR
+    /// blobs until the first real web view or extension action wakes the runtime (keeping empty `about:newtab` tiny).
+    pub fn set_defer_runtime_on_init(&self, defer: bool) {
+        self.defer_runtime.store(defer, Ordering::SeqCst);
+    }
+
+    /// Asynchronously wakes any deferred extension background pages and DNR rulesets before the first real web view
+    /// navigates or an extension action runs. Non-blocking (~5 us) so UI responsiveness is never delayed.
+    pub fn wake_runtime_if_deferred(&self) {
+        if self.defer_runtime.swap(false, Ordering::SeqCst)
+            && let Some(conn) = self.connection_if_running()
+        {
+            let _ = conn.send_event(json!({ "op": "wake_runtime" }));
+        }
     }
 
     /// Ensures `zendia-extension-server` is started, serializing concurrent callers cleanly.
@@ -284,12 +303,14 @@ impl ExtensionAdapter {
         }
 
         let startup_info = startup();
+        let sent_defer = self.defer_runtime.load(Ordering::SeqCst);
         let init_payload = json!({
             "op": "init",
             "dataDir": startup_info.data_directory.to_string_lossy(),
             "locale": startup_info.locale,
             "loadExtensions": startup_info.load_extensions,
             "autoAcceptPrompts": startup_info.auto_accept_extension_prompts,
+            "deferRuntime": sent_defer,
             "bookmarks": bookmarks_state(&self.core),
         });
         if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
@@ -300,6 +321,9 @@ impl ExtensionAdapter {
                 reason: Some(reason.clone()),
             });
             return Err(reason);
+        }
+        if sent_defer && !self.defer_runtime.load(Ordering::SeqCst) {
+            let _ = conn.send_event(json!({ "op": "wake_runtime" }));
         }
 
         self.core.feed_extension_service_status(ServiceStatus::Running);
@@ -1114,6 +1138,7 @@ impl ExtensionSource for ExtensionAdapter {
     }
 
     fn invoke_action(&self, extension_id: &ExtensionId) -> CommandResult {
+        self.defer_runtime.store(false, Ordering::SeqCst);
         let conn = self.connection()?;
         let active_tab = self.core.model().active_tab.map(|t| self.extension_tab_id_of(t));
         let mut payload = json!({
@@ -1277,6 +1302,7 @@ impl ExtensionSource for ExtensionAdapter {
     }
 
     fn context_menu_clicked(&self, extension_id: &ExtensionId, item_id: &str, target_json: &str) -> CommandResult {
+        self.defer_runtime.store(false, Ordering::SeqCst);
         let conn = self.connection()?;
         let mut payload: Value = serde_json::from_str(target_json).unwrap_or_else(|_| json!({}));
         if let Some(obj) = payload.as_object_mut() {
@@ -1289,6 +1315,7 @@ impl ExtensionSource for ExtensionAdapter {
     }
 
     fn invoke_command(&self, extension_id: &ExtensionId, name: &str) -> CommandResult {
+        self.defer_runtime.store(false, Ordering::SeqCst);
         let conn = self.connection()?;
         let mut payload = json!({
             "op": "command",

@@ -141,6 +141,12 @@ impl Index {
         self.records.is_empty()
     }
 
+    pub(crate) fn clear_records_for_parking(&mut self) {
+        self.records.clear();
+        self.keys_of_record.clear();
+        self.bytes = 0;
+    }
+
     /// Skips to the object store key within an index key, so continuing a cursor doesn't rescan duplicates.
     pub fn records_in_range_from<'a>(
         &'a self,
@@ -282,6 +288,18 @@ impl ObjectStore {
         let (old_key, old_value) = self.records.remove_entry(key)?;
         self.bytes -= record_bytes(&old_key, &old_value);
         Some(old_value)
+    }
+
+    pub(crate) fn clear_records_for_parking(&mut self) {
+        self.records.clear();
+        self.bytes = 0;
+        for index in &mut self.indexes {
+            index.clear_records_for_parking();
+        }
+    }
+
+    pub(crate) fn has_populating_indexes(&self) -> bool {
+        !self.populating.is_empty()
     }
 
     pub(crate) fn begin_population(&mut self, index: &Name) {

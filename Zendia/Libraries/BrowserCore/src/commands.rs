@@ -11021,6 +11021,9 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
         arguments: Vec::new(),
     });
     descriptors.extend(crate::reader::ReaderAction::descriptors());
+    if !crate::updater::is_development_build() {
+        descriptors.retain(|d| d.name != "agent.summarize_captcha");
+    }
     descriptors
 }
 

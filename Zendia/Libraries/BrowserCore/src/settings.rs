@@ -406,6 +406,8 @@ pub struct BrowserSettings {
     // Agents (`AGK-03`)
     pub agent_steal_focus: bool,
     pub agent_loop_enabled: bool,
+    pub agent_captcha_enabled: bool,
+    pub agent_captcha_labels: bool,
     pub dictation_hold_key: String,
     pub dictation_debug: bool,
     pub dictation_preload: bool,
@@ -627,6 +629,8 @@ impl Default for BrowserSettings {
 
             agent_steal_focus: false,
             agent_loop_enabled: true,
+            agent_captcha_enabled: true,
+            agent_captcha_labels: true,
             dictation_hold_key: "<A-Space>".to_string(),
             dictation_debug: false,
             dictation_preload: true,
@@ -825,7 +829,7 @@ impl SettingEntry {
 
 /// Returns the complete ordered catalog of settings across all groups.
 pub fn settings_catalog() -> Vec<SettingEntry> {
-    vec![
+    let mut entries = vec![
         // --- Look and Feel ---
         SettingEntry::new(
             "layout.toolbar_layout",
@@ -1412,6 +1416,24 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingControl::Toggle,
         )
         .keywords(&["agent", "loop", "work list", "tasks"]),
+        SettingEntry::new(
+            "agent.captcha_enabled",
+            SettingsGroupId::Agents,
+            "Automation",
+            "Assist with CAPTCHAs during agent tasks",
+            "Bring a tab forward and summarize CAPTCHA controls in the agent chat when a challenge pauses agent work.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["agent", "captcha", "challenge", "subagent", "handoff"]),
+        SettingEntry::new(
+            "agent.captcha_labels",
+            SettingsGroupId::Agents,
+            "Automation",
+            "Label CAPTCHA controls for keyboard control",
+            "Show keyboard jump labels over a CAPTCHA before capturing its preview so you can finish it from the keyboard.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["agent", "captcha", "labels", "jump", "vim", "keyboard"]),
         // --- Web Chat ---
         SettingEntry::new(
             "webchat.panel_layout",
@@ -2035,7 +2057,11 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             },
         )
         .keywords(&["profile", "profiles", "user", "account", "about:profiles"]),
-    ]
+    ];
+    if !crate::updater::is_development_build() {
+        entries.retain(|entry| !matches!(entry.key.as_str(), "agent.captcha_enabled" | "agent.captcha_labels"));
+    }
+    entries
 }
 
 /// Searches the settings catalog by title, description, section, group name, and keywords.
@@ -2134,6 +2160,8 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "vim.statusline_enabled" => Some(model.statusline.enabled),
         "agent.steal_focus" => Some(s.agent_steal_focus),
         "agent.loop_enabled" => Some(s.agent_loop_enabled),
+        "agent.captcha_enabled" | "zendia.captcha.agent" => Some(s.agent_captcha_enabled),
+        "agent.captcha_labels" | "zendia.captcha.agent.labels" => Some(s.agent_captcha_labels),
         "media.eme.enabled" | "drm.enabled" => Some(s.drm_enabled),
         "downloads.resume_on_start" => Some(s.downloads_resume_on_start),
         "downloads.preserve_server_mtime" => Some(s.downloads_preserve_server_mtime),
@@ -2619,6 +2647,8 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
         }
         "agent.steal_focus" => settings.agent_steal_focus = bool_val(value)?,
         "agent.loop_enabled" => settings.agent_loop_enabled = bool_val(value)?,
+        "agent.captcha_enabled" | "zendia.captcha.agent" => settings.agent_captcha_enabled = bool_val(value)?,
+        "agent.captcha_labels" | "zendia.captcha.agent.labels" => settings.agent_captcha_labels = bool_val(value)?,
         "agent.dictation_hold_key" | "zendia.dictation.hold-key" => {
             let trimmed = value.trim();
             if trimmed.is_empty() {
@@ -2819,6 +2849,8 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
         SettingsGroupId::Agents => {
             settings.agent_steal_focus = defaults.agent_steal_focus;
             settings.agent_loop_enabled = defaults.agent_loop_enabled;
+            settings.agent_captcha_enabled = defaults.agent_captcha_enabled;
+            settings.agent_captcha_labels = defaults.agent_captcha_labels;
             settings.dictation_hold_key = defaults.dictation_hold_key;
             settings.dictation_debug = defaults.dictation_debug;
             settings.dictation_preload = defaults.dictation_preload;

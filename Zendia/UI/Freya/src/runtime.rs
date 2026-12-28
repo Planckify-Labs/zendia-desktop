@@ -704,10 +704,33 @@ impl BrowserRuntime {
         }
         stub.attach_sync_source(Arc::clone(&sync_adapter) as Arc<dyn SyncSource>);
 
+        {
+            let ext_for_wake = Arc::clone(&ext);
+            adapter.set_before_view_created_hook(Arc::new(move || {
+                ext_for_wake.wake_runtime_if_deferred();
+            }));
+        }
+
+        let restore_once = std::env::var("ZENDIA_RESTORE_SESSION_ONCE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+        let has_initial_web_urls = startup()
+            .initial_urls
+            .iter()
+            .any(|u| u.as_str() != "about:welcome" && crate::settings::new_tab_url(u.as_str()) != "about:newtab");
+        let opens_initial_web_view = restore_once
+            || has_initial_web_urls
+            || !startup().initial_downloads.is_empty()
+            || startup().settings.new_tab_page_url != "about:newtab"
+            || !startup().load_extensions.is_empty();
+        let defer_ext_runtime = !opens_initial_web_view;
+        ext.set_defer_runtime_on_init(defer_ext_runtime);
+
         // Start ExtensionServer asynchronously so it overlaps with window/GPU startup; if no extensions are installed
-        // on disk or passed on the CLI, unblock initial tab loads immediately (0 ms wait).
+        // on disk or passed on the CLI, or if startup opens on viewless `about:newtab` with runtime deferred, unblock
+        // initial tab setup immediately (0 ms wait).
         let has_startup_exts = ExtensionAdapter::has_startup_extensions();
-        if !has_startup_exts {
+        if !has_startup_exts || defer_ext_runtime {
             ext.signal_startup_network_ready();
         }
         let shield_enabled = stub.model().shield_enabled;
@@ -779,16 +802,15 @@ impl BrowserRuntime {
         }
         // NB: Read the last session before anything is saved over it; the window restores it once its stage is
         //     measured (`open_initial_tabs_once`), or keeps it for Restore Previous Session.
-        let restore_once = std::env::var("ZENDIA_RESTORE_SESSION_ONCE")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
         let should_restore_session = restore_once || stub.model().settings.continue_where_left_off;
         let saved_session = zendia_browser_core::session_store::session_profile_path()
             .and_then(|path| zendia_browser_core::session_store::load(&path));
-        if !should_restore_session {
-            stub.set_last_session_file(saved_session.clone());
-        }
-        let startup_session = saved_session.filter(|_| should_restore_session);
+        let startup_session = if should_restore_session {
+            saved_session
+        } else {
+            stub.set_last_session_file(saved_session);
+            None
+        };
         let prev_session = zendia_browser_core::session::rotate_session_on_startup();
         stub.set_last_session(prev_session);
 
@@ -1620,6 +1642,84 @@ impl BrowserRuntime {
                                         }
                                         if std::time::Instant::now() >= deadline {
                                             break Err("background tab screenshot timed out".to_string());
+                                        }
+                                        std::thread::sleep(std::time::Duration::from_millis(30));
+                                    };
+                                    let _ = reply.send(res);
+                                });
+                            }
+                        }
+                        AgentUiEvent::CaptchaCaptureCrops {
+                            tab_id,
+                            crops,
+                            view_width_css,
+                            reply,
+                        } => {
+                            let view_id = rt.core.model().tab(tab_id).and_then(|t| t.view_id);
+                            let Some(view_id) = view_id else {
+                                let _ = reply.send(Err("tab is unloaded or has no active view".to_string()));
+                                continue;
+                            };
+                            let zoom = rt.hub_adapter.view_capabilities(view_id).zoom_level;
+                            let hints = rt.core.page_hints_for_tab(tab_id);
+                            if let Some((frame, _, dpr)) = frames::latest_image_handle(view_id) {
+                                let results = crops
+                                    .iter()
+                                    .map(|spec| {
+                                        crate::captcha_shot::render_crop_jpeg(
+                                            &frame.image,
+                                            dpr,
+                                            zoom,
+                                            spec,
+                                            hints.as_ref(),
+                                        )
+                                    })
+                                    .collect();
+                                let _ = reply.send(Ok(results));
+                            } else {
+                                let hub = Arc::clone(&rt.hub_adapter);
+                                std::thread::spawn(move || {
+                                    hub.set_tab_keep_awake(tab_id, true);
+                                    let req_id = hub.request_screenshot(view_id, false);
+                                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                                    let res = loop {
+                                        if let Some(captured) = hub.take_screenshot_result(req_id) {
+                                            break match captured {
+                                                Some((w, h, rgba)) => {
+                                                    match crate::captcha_shot::image_from_rgba(w, h, &rgba) {
+                                                        Ok(img) => {
+                                                            let z = if zoom.is_finite() && zoom > 0.05 {
+                                                                zoom
+                                                            } else {
+                                                                1.0
+                                                            };
+                                                            let dpr = view_width_css
+                                                                .filter(|vw| vw.is_finite() && *vw > 1.0)
+                                                                .map(|vw| f64::from(w) / (f64::from(vw) * f64::from(z)))
+                                                                .unwrap_or(1.0);
+                                                            Ok(crops
+                                                                .iter()
+                                                                .map(|spec| {
+                                                                    crate::captcha_shot::render_crop_jpeg(
+                                                                        &img,
+                                                                        dpr,
+                                                                        z,
+                                                                        spec,
+                                                                        hints.as_ref(),
+                                                                    )
+                                                                })
+                                                                .collect())
+                                                        }
+                                                        Err(err) => Err(err),
+                                                    }
+                                                }
+                                                None => {
+                                                    Err("Hub could not capture screenshot for this tab".to_string())
+                                                }
+                                            };
+                                        }
+                                        if std::time::Instant::now() >= deadline {
+                                            break Err("CAPTCHA tab screenshot timed out".to_string());
                                         }
                                         std::thread::sleep(std::time::Duration::from_millis(30));
                                     };

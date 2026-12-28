@@ -22,7 +22,7 @@ use libcompositing_rust::ipc_types::{
     Compositing_ContextVisibility as ContextVisibility, compositor_control_server, compositor_presentation_server,
     compositor_web_content_server, render_clock_server,
 };
-use libgfx_rust::{FloatRect, IntPoint, IntSize};
+use libgfx_rust::{FloatRect, FloatSize, IntPoint, IntRect, IntSize};
 use libipc_rust::cpp_connection::{FfiReceivedMessageBytes, RawAttachment, RawMessage};
 use std::rc::Rc;
 
@@ -243,8 +243,8 @@ pub unsafe extern "C" fn compositor_core_paint_screenshot(
     core.paint_screenshot(CompositorContextId(context_id), &surface, origin, time(now_nanoseconds))
 }
 
-/// Zendia: replays the context into a surface that writes what is drawn into it as a document, answering false for a
-/// context with nothing to paint yet.
+/// Zendia: replays the area of the context into a surface that writes what is drawn into it as a document, or into one of
+/// another size than the area, at that scale. Answers false for a context with nothing to paint yet.
 ///
 /// # Safety
 ///
@@ -256,15 +256,25 @@ pub unsafe extern "C" fn compositor_core_paint_vector_screenshot(
     surface: *const PaintingSurface,
     origin_x: i32,
     origin_y: i32,
+    width: i32,
+    height: i32,
+    scale_x: f32,
+    scale_y: f32,
     now_nanoseconds: i64,
 ) -> bool {
     // SAFETY: The caller lends a live surface, which the painting holds while it lasts.
     let surface = unsafe { PaintingSurface::retained_from_ffi(surface) };
-    let origin = IntPoint {
-        x: origin_x,
-        y: origin_y,
+    let scale = FloatSize {
+        width: scale_x,
+        height: scale_y,
     };
-    core.paint_vector_screenshot(CompositorContextId(context_id), &surface, origin, time(now_nanoseconds))
+    core.paint_vector_screenshot(
+        CompositorContextId(context_id),
+        &surface,
+        IntRect::new(origin_x, origin_y, width, height),
+        scale,
+        time(now_nanoseconds),
+    )
 }
 
 /// The surface that holds the frame on screen as a whole, with one reference that the caller takes over, and the size

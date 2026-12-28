@@ -1938,7 +1938,8 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
     auto initial_environment_id = Web::HTML::EnvironmentId::generate();
 
     auto client = TRY(WebView::launch_web_content_process(session, initial_page_id, root_navigable_id));
-    ensure_compositor_launched();
+    if (system_visibility_state == Web::HTML::VisibilityState::Visible)
+        ensure_compositor_launched();
     // A process launched while there is no Compositor is connected to it along with every other process once it is up.
     // That goes for a Compositor that died too, whether we know of its death yet or learn of it from this connection.
     if (m_compositor_client && m_compositor_client->is_open()) {
@@ -2742,11 +2743,11 @@ void Application::commit_synchronized_resize(u64 remote_layer_id, u64 token)
     m_compositor_client->async_commit_synchronized_resize(remote_layer_id, token);
 }
 
-Compositing::ScreenshotRequestId Application::request_screenshot(WebContentPage& page, Function<void(Optional<Gfx::ShareableBitmap>)> callback)
+Compositing::ScreenshotRequestId Application::request_screenshot(WebContentPage& page, Function<void(Optional<Gfx::ShareableBitmap>)> callback, Optional<Compositing::VectorScreenshot> scaled)
 {
     auto& web_content_client = page.client();
     auto request_id = Compositing::ScreenshotRequestId { m_next_screenshot_request_id++ };
-    m_pending_screenshots.set(request_id, { web_content_client.make_weak_ptr<WebContentClient>(), page.id(), move(callback) });
+    m_pending_screenshots.set(request_id, { web_content_client.make_weak_ptr<WebContentClient>(), page.id(), move(callback), move(scaled) });
     // A process that is not connected to the Compositor yet has its screenshots asked for once it is.
     if (auto web_content_connection_id = web_content_client.compositor_connection_id({}); web_content_connection_id.has_value())
         ask_compositor_for_screenshot(request_id, *web_content_connection_id);
@@ -2927,29 +2928,31 @@ bool Application::tabs_may_share_processes() const
         && tab_processes() != TabProcesses::PerTab;
 }
 
-ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPrivate is_private)
+ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPrivate is_private, Web::HTML::VisibilityState system_visibility_state)
 {
     if (m_spare_web_content_process && !m_spare_web_content_process->is_open())
         m_spare_web_content_process = nullptr;
 
     RefPtr<WebContentClient> web_content_client;
     if (is_private == IsPrivate::Yes) {
-        web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id()));
+        web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id(), {}, {}, {}, {}, system_visibility_state));
     } else if (m_spare_web_content_process) {
+        if (system_visibility_state == Web::HTML::VisibilityState::Visible)
+            ensure_compositor_launched();
         web_content_client = m_spare_web_content_process.release_nonnull();
         launch_spare_web_content_process();
     } else {
         launch_spare_web_content_process();
-        web_content_client = TRY(create_web_content_client(default_session(), allocate_page_id()));
+        web_content_client = TRY(create_web_content_client(default_session(), allocate_page_id(), {}, {}, {}, {}, system_visibility_state));
     }
     return web_content_client->open_initial_page_for_new_top_level_traversable();
 }
 
-ErrorOr<NonnullRefPtr<WebContentPage>> Application::zendia_open_page_for_new_tab_in(BrowsingSession& session)
+ErrorOr<NonnullRefPtr<WebContentPage>> Application::zendia_open_page_for_new_tab_in(BrowsingSession& session, Web::HTML::VisibilityState system_visibility_state)
 {
     if (&session == m_default_session.ptr() || session.is_private() == IsPrivate::Yes)
-        return open_page_for_new_tab(session.is_private());
-    auto web_content_client = TRY(create_web_content_client(session, allocate_page_id()));
+        return open_page_for_new_tab(session.is_private(), system_visibility_state);
+    auto web_content_client = TRY(create_web_content_client(session, allocate_page_id(), {}, {}, {}, {}, system_visibility_state));
     return web_content_client->open_initial_page_for_new_top_level_traversable();
 }
 
@@ -3843,10 +3846,17 @@ void Application::ensure_compositor_launched()
 
 void Application::ensure_deferred_helpers_launched()
 {
-    // On an empty graphical launch (no CLI URLs; native `about:newtab` with zero web pages), keep the
-    // Compositor deferred until the first real WebView/WebContent process is created so empty startup
-    // stays at 2 processes (~31 MB RAM and ~25 MB VRAM saved). When CLI URLs are present, bring it up now.
-    if (!m_browser_options.raw_urls.is_empty() || !m_web_content_clients.is_empty())
+    // On an empty graphical launch (no CLI URLs; native `about:newtab` with zero visible web pages, even if hidden
+    // extension background pages exist), keep the Compositor deferred until the first rendered view needs it.
+    bool has_visible_web_content = false;
+    WebContentClient::for_each_client([&](WebContentClient& client) {
+        if (client.is_open() && !client.all_tabs_are_hidden()) {
+            has_visible_web_content = true;
+            return IterationDecision::Break;
+        }
+        return IterationDecision::Continue;
+    });
+    if (!m_browser_options.raw_urls.is_empty() || has_visible_web_content)
         ensure_compositor_launched();
 
     if (m_request_server_manager && m_default_session
@@ -3856,10 +3866,17 @@ void Application::ensure_deferred_helpers_launched()
         (void)m_request_server_manager->browser_instance(*m_default_session);
     }
 
-#ifdef AK_OS_LINUX
-    // NB: Most of the code that this process has mapped by now only serves its start, and this process draws nothing.
+#if defined(AK_OS_LINUX) || defined(AK_OS_WINDOWS)
+    // NB: Most of the code and startup heap that this process has mapped by now only serves its start, and this process
+    //     draws nothing.
     static auto& release_start_code = Core::Timer::create_single_shot(AK::Duration::from_seconds(3), [] {
+        ak_release_idle_thread_memory();
+        ak_kmalloc_collect();
+#    ifdef AK_OS_LINUX
         Core::Platform::release_program_pages();
+#    elif defined(AK_OS_WINDOWS)
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#    endif
     }).leak_ref();
     release_start_code.start();
 #endif

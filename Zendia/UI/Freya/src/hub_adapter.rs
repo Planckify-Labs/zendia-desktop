@@ -28,7 +28,7 @@ use crate::hub::{self, startup};
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zendia_automation::{AutomationRequest, AutomationResponse};
@@ -216,6 +216,7 @@ struct ViewportState {
 type PermissionPromptsObserver = Box<dyn Fn(Vec<PendingPermissionPrompt>) + Send + Sync>;
 type DictationTextSink = Box<dyn Fn(u64, String) + Send + Sync>;
 type WebChannelMessageSink = Arc<dyn Fn(u64, String, String, String, Option<String>, String, bool) + Send + Sync>;
+type BeforeViewCreatedHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Bridges the Hub IPC connection to [`StubBackend`]: forwards core tab/navigation commands to the Hub and translates
 /// Hub view events into core tab updates.
@@ -283,6 +284,9 @@ pub struct HubTabAdapter {
     dictation_text_sink: Mutex<Option<DictationTextSink>>,
     /// Sink receiving verified FxA `AutomationResponse::WebChannelToChrome` messages.
     webchannel_sink: Mutex<Option<WebChannelMessageSink>>,
+    /// One-shot callback fired right before the first real Hub view is created so deferred extensions wake early.
+    before_view_created_hook: Mutex<Option<BeforeViewCreatedHook>>,
+    first_view_notified: AtomicBool,
     /// Configured FxA origin allowed to receive and send WebChannel messages.
     webchannel_origin: String,
     pointer_worker: Mutex<Option<std::sync::mpsc::Sender<QueuedPointerAction>>>,
@@ -358,6 +362,8 @@ impl HubTabAdapter {
             permission_prompts_observer: Mutex::new(None),
             dictation_text_sink: Mutex::new(None),
             webchannel_sink: Mutex::new(None),
+            before_view_created_hook: Mutex::new(None),
+            first_view_notified: AtomicBool::new(false),
             webchannel_origin: zendia_sync_protocol::SyncEndpoints::from_env().webchannel_origin(),
             pointer_worker: Mutex::new(None),
             page_to_view: Mutex::new(HashMap::new()),
@@ -373,6 +379,25 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(view_id, request_id);
+    }
+
+    pub fn set_before_view_created_hook(&self, hook: BeforeViewCreatedHook) {
+        *self
+            .before_view_created_hook
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(hook);
+    }
+
+    fn notify_before_view_created(&self) {
+        if !self.first_view_notified.swap(true, Ordering::SeqCst)
+            && let Some(hook) = self
+                .before_view_created_hook
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        {
+            hook();
+        }
     }
 
     /// Tells the engine the window holds the pointer that the view's page asked to lock, so the page gets its lock.
@@ -618,8 +643,20 @@ impl HubTabAdapter {
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(view_id);
         }
+        let is_captcha_gone = matches!(response, AutomationResponse::CaptchaWatchGone { .. });
         let tab_id = self.tab_id_for_view(view_id);
         self.core.feed_automation_response(tab_id, response.clone());
+        if is_captcha_gone && self.core.has_pending_captcha_drops() {
+            let core = Arc::clone(&self.core);
+            let _ = std::thread::Builder::new()
+                .name("zendia-captcha-drop-sweep".to_string())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        zendia_browser_core::captcha::REPLACE_WAIT_MS + 50,
+                    ));
+                    core.sweep_expired_captcha_drops();
+                });
+        }
         self.on_media_automation_event(view_id, &response);
         None
     }
@@ -1452,6 +1489,7 @@ impl HubTabAdapter {
 
     /// Creates a hidden auxiliary Hub view for speech-to-text dictation (`440×620`, matching `.zendia-dictation-browser`).
     pub fn create_dictation_view(&self, url: &str) -> Option<u64> {
+        self.notify_before_view_created();
         let (_, device_pixel_ratio) = self.viewport();
         let dpr = if device_pixel_ratio > 0.0 {
             device_pixel_ratio
@@ -1516,6 +1554,7 @@ impl HubTabAdapter {
     /// Creates a hidden view with nothing in it, which hears the user for the site at `url` while its page loads. That
     /// takes the user's permission for the site.
     pub fn create_listening_view(&self, url: &str) -> Option<u64> {
+        self.notify_before_view_created();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
             request: Hub_NewViewRequest {
@@ -1553,6 +1592,7 @@ impl HubTabAdapter {
     /// Creates a hidden view that loads `html` at `width_css` × `height_css` CSS pixels and `dpr` device pixels each:
     /// the print dialog's copy of a page, laid out at the paper's width.
     pub fn create_print_view(&self, html: String, width_css: f64, height_css: f64, dpr: f64) -> Option<u64> {
+        self.notify_before_view_created();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
             request: Hub_NewViewRequest {
@@ -2150,6 +2190,7 @@ impl HubTabAdapter {
         container: Option<&str>,
         before_load: impl FnOnce(u64),
     ) -> Option<u64> {
+        self.notify_before_view_created();
         let (_, device_pixel_ratio) = self.viewport();
         let created = match create_tab_view(
             Hub_NewViewRequest {
@@ -2198,6 +2239,7 @@ impl HubTabAdapter {
     /// `ExtensionServer` can mark the view as a popup before WebContent initializes its extension context, and then
     /// navigates it to `url`.
     pub fn create_extension_popup_view(&self, url: &str, before_load: impl FnOnce(u64)) -> Option<u64> {
+        self.notify_before_view_created();
         let (_, device_pixel_ratio) = self.viewport();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
@@ -2668,6 +2710,7 @@ impl HubTabAdapter {
             return Ok(self.open_lazy_empty_tab_in_window(window_id, after, activate_tab));
         }
 
+        self.notify_before_view_created();
         let (_, device_pixel_ratio) = self.viewport();
         let request = Hub_NewViewRequest {
             is_private: if is_private {
@@ -2719,6 +2762,7 @@ impl HubTabAdapter {
         activate_tab: bool,
         is_private: bool,
     ) -> Result<TabId, CommandError> {
+        self.notify_before_view_created();
         let model = self.core.model();
         let window_id = after
             .and_then(|after_id| model.window_for_tab(after_id))
@@ -3002,6 +3046,7 @@ impl HubTabAdapter {
         if let Some(tab) = existing_tab
             && tab.view_id.is_none()
         {
+            self.notify_before_view_created();
             let discarded = self
                 .discarded_tabs
                 .lock()

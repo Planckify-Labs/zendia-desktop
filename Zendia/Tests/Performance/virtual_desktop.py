@@ -88,6 +88,13 @@ class Input:
     def move(self, x: float, y: float) -> None:
         self._send(self.DEVICE, 9, struct.pack("<ii", int(x * 256), int(y * 256)))
 
+    def click(self, x: float, y: float) -> None:
+        self.move(x, y)
+        time.sleep(0.1)
+        for pressed in (1, 0):
+            self._send(self.DEVICE, 2, struct.pack("<II", 0x110, pressed))
+            time.sleep(0.05)
+
     def scroll(self, amount: float) -> None:
         self._send(self.DEVICE, 3, struct.pack("<Ii", 0, int(amount * 256)))
 

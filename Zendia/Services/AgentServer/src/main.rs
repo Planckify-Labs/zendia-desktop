@@ -13,6 +13,7 @@
 #[macro_use]
 extern crate zendia_print;
 
+mod captcha_agent;
 mod detect;
 mod handoff;
 mod harness;

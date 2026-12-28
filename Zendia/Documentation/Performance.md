@@ -5,11 +5,13 @@ ran a seven-round startup, memory, VRAM, high-refresh, UI snappiness, idle-effic
 folder/unloaded-tab, post-bugfix/slice-reactivity, and keymap/root-reactivity optimization pass and recorded before
 (`2026-12-25-baseline.json`), Round 1+2 (`2026-12-25-after-optimizations.json`), Round 3 (`2026-12-25-round3.json`),
 Round 4 (`2026-12-25-round4.json`), Round 5 (`2026-12-25-round5.json`), Round 6 (`2026-12-25-round6.json`), and Round 7
-(`2026-12-25-round7.json`). On 2026-12-26 Round 8 made the engine itself faster, and on 2026-12-27 Rounds 9–12
+(`2026-12-25-round7.json`). On 2026-12-26 Round 8 made the engine itself faster, on 2026-12-27 Rounds 9–12
 overhauled startup, idle memory, GPU shader caches, LiquidGlass morphs, cross-platform reliability, and deep Speedometer
-3.1 engine hot paths. Compare later changes with `Tests/Performance/Results/2026-12-27-round12.json` (or
-`2026-12-27-round10.json` for PGO+LTO engine builds); the baseline of the first seven rounds is in
-`2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside them.
+3.1 engine hot paths, and on 2026-12-28 Round 13 fixed the 500 MB+ empty / 1 GB+ 2-tab extension & GC/IndexedDB RAM
+regression across Linux and Windows without sacrificing features, UI/UX, or Round 12 throughput. Compare later changes
+with `Tests/Performance/Results/2026-12-28-round13-ram.json` (or `2026-12-27-round12.json` for Speedometer 3.1 / disk
+cold-start baselines, and `2026-12-27-round10.json` for PGO+LTO engine builds); the baseline of the first seven rounds
+is in `2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside them.
 
 ## Measuring
 
@@ -35,6 +37,86 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
+
+## 2026-12-28: Extension, GC, and IndexedDB RAM regression fix (Round 13)
+
+Root-cause diagnosis and cross-platform (Linux + Windows) fix for real-world profiles with extensions growing from
+~129 MB (early empty Windows baseline) to 500 MB+ when no page is loaded and 1 GB+ with only 2 tabs open
+(`Results/2026-12-28-round13-ram.json`). All Round 12 burst GC throughput budgets (`GC_MAX_GROWTH_FACTOR = 8`,
+`GC_MAX_BUDGET_FLOOR_BYTES = 256 MiB`, `COMPILED_SCRIPT_CACHE_SIZE_LIMIT = 32 MiB`) stay intact so active JS/DOM
+throughput does not drift.
+
+### Real-world extension-profile RAM (`smaps_rollup` PSS / RSS, virtual desktop, onboarding dismissed)
+
+| Profile scenario | Before (PSS / RSS, procs) | After (PSS / RSS, procs) | PSS delta |
+| --- | --- | --- | ---: |
+| uBlock Origin only — Empty `about:newtab` | 306.5 / 439.4 MB (8 procs) | **63.7 / 78.0 MB (3 procs)** | **−79.2%** |
+| uBlock Origin only — 2 open tabs | — | **418.0 / 574.3 MB (10 procs, 0.0 MB LazyFree)** | — |
+| uBlock + Dark Reader (Windows set) — Empty | 384.2 / 605.9 MB (10 procs) | **64.3 / 78.5 MB (3 procs)** | **−83.3%** |
+| uBlock + Dark Reader (Windows set) — 2 open tabs | 574.8 / 995.7 MB (14 procs) | **440.5 / 625.8 MB (11 procs)** | **−23.4%** |
+| Heavy 6-ext profile + 263 MB IndexedDB — Empty | 1,607.4 / 2,128.1 MB (17 procs, 5 exts) | **72.8 / 87.0 MB (3 procs, 6 exts)** | **−95.5%** |
+| Heavy 6-ext profile + 263 MB IndexedDB — 2 tabs | 2,123.6 / 2,851.5 MB (21 procs, 5 exts) | **1,189.1 / 1,513.7 MB (16 procs, 6 exts)** | **−44.0%** |
+
+### `perf.py` verification (`2026-12-28-round13-ram.json` vs `2026-12-27-round12.json`)
+
+Same machine (`power-saver`, on mains, virtual 1600×1000 at 60 Hz, local non-PGO engine build). Note: the scratch
+install prefix lived on `tmpfs` (`/tmp`), so `startup.first_ever.*` / `startup.cold.*` reflect RAM-backed page-cache
+reads rather than NVMe drops; warm-start, UI, page, memory, and idle suites are directly comparable and show **0 `WORSE`
+metrics**.
+
+| Metric | Round 12 | Round 13 | Delta |
+| --- | ---: | ---: | ---: |
+| Warm start: first frame / answers keys | 85.6 / 92.8 ms | **60.4 / 65.8 ms** | **−29.4% / −29.1%** |
+| Warm start with page: first frame / page shown | 159.0 / 277.1 ms | **110.0 / 200.2 ms** | **−30.8% / −27.8%** |
+| New window: created / first frame | 19.1 / 21.5 ms | **14.9 / 16.7 ms** | **−21.8% / −22.3%** |
+| UI stalls > 50 ms / longest stall | 1 / 50.3 ms | **0 / 0.0 ms** | **−100.0%** |
+| Page key-to-screen / scroll FPS (late frames) | 16.1 ms / 68.7 fps (0.49%) | **13.9 ms / 71.0 fps (0.00%)** | **−13.5% / +3.4%** |
+| Page load: FCP / DCL / Load | 121.8 / 116.0 / 160.1 ms | **116.0 / 82.5 / 144.3 ms** | **−4.8% / −28.9% / −9.9%** |
+| Memory: empty window (total / UI / Hub / VRAM) | 39.8 / 24.2 / 15.6 / 43.2 MB | **36.4 / 24.1 / 12.3 / 43.2 MB** | **−8.6% (Hub −21.5%)** |
+| Memory: 10 tabs (total / render / Hub / VRAM) | 662.8 / 492.2 / 15.9 / 167.1 MB | **667.7 / 499.4 / 12.3 / 167.1 MB** | +0.7% (Hub **−22.7%**) |
+| Memory: 9 closed (total / render / VRAM) | 263.9 / 117.4 / 87.1 MB | **252.2 / 96.9 / 87.1 MB** | **−4.4% (render −17.5%)** |
+| Idle: empty CPU / palette open CPU & FPS | 0.2% / 1.1% & 1.9 fps | **0.1% / 1.1% & 1.9 fps** | **−50% / steady** |
+
+### Root causes & what changed in Round 13
+
+1. **Extension background renderers treated as permanently visible tabs + eager Compositor + duplicate RequestServers**
+   (`Libraries/LibWebView/{Application.{h,cpp},EmbedderExtensionBridge.cpp,HeadlessWebView.cpp,RequestServerManager.cpp,ViewImplementation.cpp,WebContentClient.{h,cpp}}`,
+   `Services/WebContent/WebContentClient.ipc`, `Services/Compositor/SkiaBackendContext.cpp`).
+   Extension background `HeadlessWebView`s previously initialized as `VisibilityState::Visible`, blocking Hub's
+   hidden-tab memory reclamation and eagerly spawning `ladybird-gpu` (`Compositor`) even on empty `about:newtab`, while
+   each `moz-extension://` / `chrome-extension://` origin spawned its own `ladybird-net` (`RequestServer`) process.
+   Background views now start `VisibilityState::Hidden` and skip eager `Compositor` launch (with an on-demand
+   `ensure_compositor_connection` IPC if a hidden page ever needs a GPU canvas); extension origins share the browser
+   `RequestServer` (cutting 6–7 `ladybird-net` processes down to 2); `EmbedderExtensionBridge::m_read_buffer` shrinks
+   after large frames (>64 KiB); and Hub + Compositor trim cold startup pages once idle (Linux `release_program_pages`
+   + Windows `SetProcessWorkingSetSize(-1, -1)`).
+2. **Deferred extension runtime on viewless `about:newtab` with zero-leak first-navigation wake**
+   (`Zendia/Services/ExtensionServer/src/{server,storage}.rs`, `Zendia/Libraries/Service/src/lib.rs`,
+   `Zendia/UI/Freya/src/{extensions,hub_adapter,runtime}.rs`).
+   When Zendia opens on viewless `about:newtab` without initial web URLs or session restore, `ExtensionServer` keeps all
+   metadata, icons, permissions, shortcuts, site rules, and UI state live while deferring >64 KiB `storage.local` /
+   static DNR ruleset loading and background renderer spawning, arming preliminary `BeforeRequest` network interest so
+   the very first navigation or extension UI action wakes the runtime and briefly holds tab requests until
+   `webRequestBlocking` listeners attach (verified 0 ad leaks on first wake navigation with uBlock Origin). Added
+   cross-platform `release_unused_heap()` and `release_cold_program_pages()` in `zendia-service` and removed an extra
+   startup `saved_session.clone()` in `runtime.rs`.
+3. **LibGC Linux `MADV_FREE` (`LazyFree`) retention & burst-safe idle reclamation**
+   (`Libraries/LibGC/Heap.{h,cpp}`, `Services/WebContent/{ConnectionFromClient,main}.cpp`).
+   Freed GC blocks stayed resident as `LazyFree` (118–337 MB per renderer) until OS memory pressure. After a 2.5 s quiet
+   window (`GC_ALLOCATOR_MEMORY_RELEASE_DELAY_MS`), `Heap::schedule_release_of_allocator_memory()` now calls
+   `return_freed_blocks_to_system()`, `ak_release_idle_thread_memory()`, `ak_kmalloc_collect()`, and
+   `rust_gc_marker_release_unused_helper_memory()`. `ConnectionFromClient::release_memory()` defers premature hidden-tab
+   trims while `has_pending_allocator_memory_release()` is active so cold extension compilation is never interrupted
+   mid-burst, and hidden renderers now trim read-only program pages on Linux alongside Windows working-set trimming
+   (skipping views playing audio).
+4. **IndexedDB eager full-table loading in `ladybird-hub`**
+   (`Libraries/LibWebCommon/Rust/src/indexed_db/{ffi.rs,backend/{mod,persistence,store,inspection,tests}.rs}`,
+   `Libraries/LibWebCommon/IndexedDB/Backend.{h,cpp}`, `Libraries/LibWebView/IndexedDBRegistry.{h,cpp}`).
+   Previously, opening any IndexedDB database eagerly materialized every record table into RAM for the lifetime of Hub
+   (259.5 MB on a 263 MB DB profile). Records now load lazily on first access, and a 2.5 s idle timer in
+   `IndexedDBRegistry` unloads 0-connection storage keys and parks idle open connections' record/index `BTreeMap`s back
+   on SQLite (transparently reloading on next transaction/inspection while keeping `usage()` exact), cutting
+   `ladybird-hub` on the 263 MB DB profile from 259.5 MB to 15.6 MB empty / 36.2 MB with 2 tabs.
 
 ## 2026-12-27: Profile-guided Speedometer 3.1 engine optimization sprint (Round 12)
 

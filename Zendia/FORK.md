@@ -94,7 +94,9 @@ does.
 
 Generic embedder channel (`view_embedder_message` / `view_embedder_reply` for Automation World, and
 `connect_embedder_channel` forwarding engine extension hooks to Zendia's sandboxed `ExtensionServer` process). No
-`cgx-webext` code or C ABI lives in upstream C++. Two small additions for the embedder's look and vim mode:
+`cgx-webext` code or C ABI lives in upstream C++. The Automation World can ask for the addresses of a document's sounds
+and for the bytes of one of them (`__zendiaSounds()` and `__zendiaReadSound(address)` in `PageClient.cpp`), as some CAPTCHAs
+play theirs with an audio element that is in no document, from a site whose files no script may read. Two small additions for the embedder's look and vim mode:
 `view_set_user_style` / `set_user_style` give every page of a view a user style sheet (Zendia's scrollbar colors),
 resent with the other preferences when a view gets a new page; `PageClient` reports the input method state and
 editable-element focus (`email`, `number`, `date`, `select`, `textarea`, `contenteditable`, `designMode`) after each
@@ -183,6 +185,11 @@ ligatures, and says U+2F47 for U+65E5. So the frame painted for a document recor
 the PDF, and the SVG writer puts it over the outlines as unseen `<text>`. The processes that paint the frames of other
 sites are told to record it as well (`records_text` of `prepare_remote_descendants_for_screenshot` and
 `paint_contexts_for_screenshot`).
+
+A bitmap can be asked for at another scale than the page is shown at (`device_pixels_per_unit`): the CAPTCHA subagent
+has small challenges drawn at twice their size, for the agent to read. The Compositor replays the display lists at that
+scale into a bitmap (`CompositorState::paint_scaled_screenshot`), as it does for a document. The tiles that other
+screenshots are composited from are rasters of the page as it is shown, and would only be blown up.
 
 A PDF tab prints its document, not a capture: `pdfjs-zendia-print.mjs`, which the viewer loads, has pdf.js draw the
 pages for the preview and write the document, and `BrowserCore/src/pdf_tab.rs` puts its pages onto the sheets.
@@ -1558,6 +1565,75 @@ and hidden-tab memory reclamation:
 - `Libraries/LibWeb/Rust/src/painting/paint_state.rs`
 - `Libraries/LibWeb/Rust/src/painting/selection.rs`
 - `Libraries/LibWeb/SVG/SVGElement.cpp`
+
+### Extension, IndexedDB, and idle/hidden memory reclamation
+
+Fixes the real-world RAM regression on profiles with installed extensions (500 MB+ empty, 1 GB+ with 2 tabs) across
+both Linux and Windows without sacrificing throughput or features:
+
+- **Hidden extension background views & deferred Compositor**: `Libraries/LibWebView/HeadlessWebView.cpp` starts
+  extension background pages with `VisibilityState::Hidden` so `release_memory_of_hidden_tabs()` runs instead of
+  treating every extension process as a permanently visible foreground tab; `Application.{h,cpp}`,
+  `ViewImplementation.cpp`, `WebContentClient.{h,cpp}`, and `Services/WebContent/WebContentClient.ipc` avoid eagerly
+  launching `Compositor` (`ladybird-gpu`) for hidden extension pages (launching on demand via
+  `ensure_compositor_connection()` if a hidden page ever needs a GPU canvas) and run one-shot post-startup allocator
+  and Windows working-set trimming in `ladybird-hub` and `Services/Compositor/SkiaBackendContext.cpp`.
+- **Shared extension RequestServer & shrinkable IPC buffers**: `Libraries/LibWebView/RequestServerManager.cpp` routes
+  `moz-extension://` and `chrome-extension://` sites through the browser's shared `RequestServer` instead of spawning a
+  dedicated network process per extension; `Libraries/LibWebView/EmbedderExtensionBridge.cpp` shrinks `m_read_buffer`
+  back down after large frames.
+- **Lazy IndexedDB loading & idle record parking**: `Libraries/LibWebCommon/Rust/src/indexed_db/backend/{mod,persistence,store,inspection,tests}.rs`,
+  `Libraries/LibWebCommon/Rust/src/indexed_db/ffi.rs`, `Libraries/LibWebCommon/IndexedDB/Backend.{h,cpp}`, and
+  `Libraries/LibWebView/IndexedDBRegistry.{h,cpp}` defer loading SQLite `IndexedDBRecords` until first access and park
+  record/index payloads of idle connections back on SQLite after a 2.5 s quiet window, reloading transparently on the
+  next transaction while preserving exact `usage()`.
+- **GC block return & hidden-tab page release**: `Libraries/LibGC/Heap.{h,cpp}` preserves Round 12's burst throughput
+  budgets (`256 MiB` floor, `8x` growth) while tuning the idle allocator-release window to 2.5 s, returning `MADV_FREE`
+  (`LazyFree`) freed blocks to the OS (`return_freed_blocks_to_system()`) once burst work settles, and notifying
+  `Services/WebContent/ConnectionFromClient.cpp` to run hidden-renderer memory release once active bursts finish
+  (deferring premature hidden-tab releases mid-burst and calling `Core::Platform::release_program_pages()` on Linux
+  alongside `SetProcessWorkingSetSize` on Windows, plus pre-fork page release in `Services/WebContent/main.cpp`).
+
+- `Libraries/LibGC/Heap.cpp`
+- `Libraries/LibGC/Heap.h`
+- `Libraries/LibWebCommon/IndexedDB/Backend.cpp`
+- `Libraries/LibWebCommon/IndexedDB/Backend.h`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/inspection.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/mod.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/persistence.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/store.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/tests.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/ffi.rs`
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/EmbedderExtensionBridge.cpp`
+- `Libraries/LibWebView/HeadlessWebView.cpp`
+- `Libraries/LibWebView/IndexedDBRegistry.cpp`
+- `Libraries/LibWebView/IndexedDBRegistry.h`
+- `Libraries/LibWebView/RequestServerManager.cpp`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/WebContentClient.cpp`
+- `Libraries/LibWebView/WebContentClient.h`
+- `Services/Compositor/SkiaBackendContext.cpp`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/WebContentClient.ipc`
+- `Services/WebContent/main.cpp`
+
+### A page that changes during a style update
+
+Two of upstream's own fixes, taken ahead of the next merge, word for word: `16fd12574da` (#19870, "the host mints new text
+identities in order") and `54c7e20bc41` (#19902, "a read runs style updates until none is pending"). Ordinary pages crashed
+their tab with the first, some loads in three: captcha.com, and by upstream's report Stack Overflow and weather.gov. A merge
+that has both commits takes upstream's version of all of it, and this section goes.
+
+- `Libraries/LibWeb/Rust/src/css/style/engine_calls.rs`
+- `Libraries/LibWeb/Rust/src/css/style/reaction_application.rs`
+- `Libraries/LibWeb/Rust/src/render_state.rs`
+- `Libraries/LibWeb/Rust/src/render_state/document_host.rs`
+- `Tests/LibWeb/Text/expected/HTML/frame-in-flight/starting-style-beside-a-style-drain-that-publishes.txt`
+- `Tests/LibWeb/Text/expected/HTML/frame-in-flight/text-arriving-beside-a-style-drain.txt`
+- `Tests/LibWeb/Text/input/HTML/frame-in-flight/starting-style-beside-a-style-drain-that-publishes.html`
+- `Tests/LibWeb/Text/input/HTML/frame-in-flight/text-arriving-beside-a-style-drain.html`
 
 ### Coding agent rules and skills
 

@@ -294,9 +294,15 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::try_parse_fram
 
     size_t total_consumed = 4u + body_len;
     size_t remaining = m_read_buffer.size() - total_consumed;
-    if (remaining > 0)
+    if (remaining > 0) {
         memmove(m_read_buffer.data(), m_read_buffer.data() + total_consumed, remaining);
-    m_read_buffer.resize(remaining);
+        m_read_buffer.resize(remaining);
+    } else if (m_read_buffer.capacity() > 64 * KiB) {
+        m_read_buffer.clear();
+        ak_kmalloc_collect();
+    } else {
+        m_read_buffer.resize(0);
+    }
 
     return Frame {
         .kind = static_cast<FrameKind>(kind_byte),

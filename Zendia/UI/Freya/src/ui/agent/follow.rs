@@ -82,6 +82,13 @@ pub fn landed_whole_target(
         Some(top) if top < natural_end => top.max(current_offset),
         _ => current_offset,
     };
+    // What landed well below the last request (a card on its own) would not be seen from there.
+    let landed = prev_content - FOOT_LANE;
+    let anchor = if landed - anchor > viewport * 0.5 {
+        landed - PROMPT_TOP_GAP
+    } else {
+        anchor
+    };
     Some(anchor.clamp(0.0, natural_end))
 }
 
@@ -601,6 +608,12 @@ mod tests {
         assert_eq!(landed_whole_target(750.0, 250.0, 1450.0, Some(188.0), 0.0), Some(188.0));
         // If prompt_top is already past natural_end, clamp to current offset / natural_end (zero empty void).
         assert_eq!(landed_whole_target(750.0, 250.0, 820.0, Some(220.0), 0.0), Some(0.0));
+        // A card that lands below what is on screen is brought into view, from its start if it is taller than the view.
+        assert_eq!(landed_whole_target(700.0, 632.0, 1200.0, None, 0.0), Some(500.0));
+        assert_eq!(
+            landed_whole_target(700.0, 1632.0, 3000.0, Some(188.0), 932.0),
+            Some(1600.0 - PROMPT_TOP_GAP)
+        );
     }
 
     #[test]

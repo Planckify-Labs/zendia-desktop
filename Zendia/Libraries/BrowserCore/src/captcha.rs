@@ -193,7 +193,10 @@ static CAPTCHAS: LazyLock<Vec<CaptchaServiceRule>> = LazyLock::new(|| {
         },
         CaptchaServiceRule {
             name: "Yandex SmartCaptcha",
-            frame: Regex::new(r"smartcaptcha\.yandexcloud\.net/|captcha\.yandex\.").unwrap(),
+            frame: Regex::new(
+                r"smartcaptcha\.yandexcloud\.net/|smartcaptcha\.cloud\.yandex\.\w+/(?:checkbox|advanced|backend)\b|captcha\.yandex\.",
+            )
+            .unwrap(),
             challenge: Some(Regex::new(r"advanced").unwrap()),
             kind: "puzzle",
             widget_kind: Some("checkbox"),
@@ -343,7 +346,10 @@ static SCRIPTS: LazyLock<Vec<ScriptRule>> = LazyLock::new(|| {
         },
         ScriptRule {
             name: "Yandex SmartCaptcha",
-            script: Regex::new(r"smartcaptcha\.yandexcloud\.net/|captcha\.yandex\.").unwrap(),
+            script: Regex::new(
+                r"smartcaptcha\.yandexcloud\.net/|smartcaptcha\.cloud\.yandex\.\w+/captcha\.js|captcha\.yandex\.",
+            )
+            .unwrap(),
             kind: "puzzle",
             requires_recaptcha_score: false,
         },
@@ -403,11 +409,11 @@ static PURPOSE_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ),
         (
             "audio",
-            Regex::new(r"(?i)\baudio\b|\blisten\b|headphone|\bsound\b|\bvoice\b").unwrap(),
+            Regex::new(r"(?i)\baudio\b|\blisten\b|headphone|\bsound\b|\bvoice\b|\bspeak\b|\bchallenge[- ]type\b").unwrap(),
         ),
         (
             "reload",
-            Regex::new(r"(?i)reload|refresh|new challenge|another challenge|try another|try again|start over|restart|^reset\b|new (?:image|picture|puzzle|question)s?\b")
+            Regex::new(r"(?i)reload|refresh|new challenge|another challenge|try another|try again|start over|restart|^reset\b|new (?:image|picture|puzzle|question)s?\b|change the (?:captcha|code|image|picture)\b")
                 .unwrap(),
         ),
         (
@@ -640,7 +646,12 @@ pub fn purpose_of(control: ControlInfo<'_>) -> Option<&'static str> {
         }
         for (purpose, rule) in PURPOSE_RULES.iter() {
             if rule.is_match(text) {
-                return Some(*purpose);
+                // "Listen to audio" plays the sound where the button is made to play.
+                return Some(if *purpose == "audio" && (name == "play" || name.ends_with(" play")) {
+                    "play"
+                } else {
+                    *purpose
+                });
             }
         }
     }
@@ -894,12 +905,18 @@ pub fn sanitize_state(reading: &CaptchaWatchStateReading) -> CaptchaWatchStateRe
             state: "none".to_string(),
             name: None,
             how: None,
+            audio: None,
         };
     }
     CaptchaWatchStateReading {
         state,
         name: reading.name.as_deref().map(|s| truncate_chars(s, 64)),
         how: reading.how.as_deref().map(|s| truncate_chars(s, 160)),
+        audio: reading
+            .audio
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 16)),
     }
 }
 
@@ -1000,6 +1017,20 @@ pub fn signature_of_detections(detections: &[CaptchaWatchDetection]) -> String {
     keys.join("|")
 }
 
+/// Whether a list of detections shows the user a CAPTCHA (`ZendiaCaptchaAgent.asksOnPage`).
+///
+/// A service's frame that is shown and can ask (not `score`, `invisible`, or `proof-of-work`), a widget the page drew,
+/// or a page-drawn challenge (`own`) counts. Scripts, token fields, honeypots, and hidden elements alone show nothing.
+pub fn asks_on_page(detections: &[CaptchaWatchDetection]) -> bool {
+    detections.iter().any(|det| {
+        !det.hidden
+            && (det.signal == "widget"
+                || det.signal == "own"
+                || (det.signal == "frame"
+                    && !matches!(det.kind.as_deref(), Some("score" | "invisible" | "proof-of-work"))))
+    })
+}
+
 /// Merged live CAPTCHA finding across all frames of a tab (`ZendiaCaptchaWatch.lastFor`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptchaWatchRecord {
@@ -1007,9 +1038,18 @@ pub struct CaptchaWatchRecord {
     pub detections: Vec<CaptchaWatchDetection>,
     pub state: String,
     pub how: Option<String>,
+    /// Tells the sound that the challenge can be heard as from any other.
+    pub audio: Option<String>,
     pub text: String,
     pub signature: String,
     pub at_ms: u64,
+}
+
+impl CaptchaWatchRecord {
+    /// Whether this record has at least one visible detection that asks the user.
+    pub fn asks_on_page(&self) -> bool {
+        asks_on_page(&self.detections)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1035,6 +1075,18 @@ impl CaptchaWatchService {
         self.last.get(&tab_id)
     }
 
+    /// Returns all currently active tab CAPTCHA watch records (used to sync `AgentServer` on lazy startup).
+    pub fn all_last(&self) -> Vec<(TabId, CaptchaWatchRecord)> {
+        self.last.iter().map(|(&tab_id, rec)| (tab_id, rec.clone())).collect()
+    }
+
+    /// Returns whether any tab has a deferred subframe drop waiting for its `REPLACE_WAIT_MS` grace window.
+    pub fn has_pending_drops(&self) -> bool {
+        self.frames
+            .values()
+            .any(|frames| frames.values().any(|entry| entry.leaving_until_ms.is_some()))
+    }
+
     /// Merges a single frame's report into `tab_id` and returns `(merged_record, changed_announcement)`.
     #[allow(clippy::too_many_arguments)]
     pub fn report(
@@ -1054,7 +1106,7 @@ impl CaptchaWatchService {
         if !top && state.state != "none" {
             frames.retain(|_, entry| entry.leaving_until_ms.is_none());
         }
-        if !detections.is_empty() || state.state != "none" {
+        if !detections.is_empty() || state.state != "none" || state.audio.is_some() {
             frames.insert(
                 frame_id,
                 FrameWatchEntry {
@@ -1145,7 +1197,9 @@ impl CaptchaWatchService {
             state: "none".to_string(),
             name: None,
             how: None,
+            audio: None,
         };
+        let mut audio: Option<String> = None;
         if let Some(frames) = self.frames.get(&tab_id) {
             for entry in frames.values() {
                 if entry.top || url.is_empty() {
@@ -1155,6 +1209,9 @@ impl CaptchaWatchService {
                     && stronger(&best_state.state, &entry.state.state) == entry.state.state
                 {
                     best_state = entry.state.clone();
+                }
+                if audio.is_none() {
+                    audio.clone_from(&entry.state.audio);
                 }
                 for detection in &entry.detections {
                     let key = signature_of_detections(std::slice::from_ref(detection));
@@ -1179,12 +1236,18 @@ impl CaptchaWatchService {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "CAPTCHA".to_string())
         };
-        let signature = format!("{}#{}", signature_of_detections(&merged), best_state.state);
+        let signature = format!(
+            "{}#{}#{}",
+            signature_of_detections(&merged),
+            best_state.state,
+            audio.as_deref().unwrap_or_default()
+        );
         let record = CaptchaWatchRecord {
             url,
             detections: merged,
             state: best_state.state,
             how: best_state.how,
+            audio,
             text,
             signature: signature.clone(),
             at_ms: now_ms,
@@ -2064,12 +2127,17 @@ mod tests {
             ("https://geo.captcha-delivery.com/captcha/?initialCid=1", "DataDome"),
             ("https://captcha.px-cdn.net/PX1/captcha.js", "HUMAN"),
             ("https://smartcaptcha.yandexcloud.net/webtest", "Yandex SmartCaptcha"),
+            (
+                "https://smartcaptcha.cloud.yandex.ru/checkbox.en.96a993fab93c1c1f.html?sitekey=x",
+                "Yandex SmartCaptcha",
+            ),
             ("https://octocaptcha.com/?origin=github", "Arkose"),
             ("https://api.friendlycaptcha.com/api/v1/puzzle", "Friendly Captcha"),
         ] {
             assert_eq!(name_of(url), Some(expected), "{url}");
         }
         assert_eq!(name_of("https://www.hcaptcha.com/privacy"), None);
+        assert_eq!(name_of("https://smartcaptcha.cloud.yandex.ru/demo"), None);
     }
 
     #[test]
@@ -2119,6 +2187,10 @@ mod tests {
             ("https://api.friendlycaptcha.com/api/v1/puzzle", "proof-of-work"),
             ("https://service.mtcaptcha.com/mtcv1/demo/abc", "text"),
             ("https://smartcaptcha.yandexcloud.net/webtest", "checkbox"),
+            (
+                "https://smartcaptcha.cloud.yandex.ru/advanced.en.96a993fab93c1c1f.html",
+                "puzzle",
+            ),
         ] {
             assert_eq!(kind_of(url), Some(expected), "{url}");
             assert!(KINDS.contains(&expected));
@@ -2247,6 +2319,25 @@ mod tests {
             }),
             None
         );
+        for (label, name, expected) in [
+            (
+                "Change challenge type",
+                "ActionButtons-ActionButton challenge-type",
+                "audio",
+            ),
+            ("Listen to audio", "AdvancedCaptcha_audio-button play", "play"),
+            ("Listen to audio", "rc-button", "audio"),
+            ("Speak the CAPTCHA code", "BDC_SoundLink", "audio"),
+            ("Change the CAPTCHA code", "BDC_ReloadLink", "reload"),
+        ] {
+            let control = ControlInfo {
+                tag: "button",
+                label,
+                name,
+                ..Default::default()
+            };
+            assert_eq!(purpose_of(control), Some(expected), "{label} {name}");
+        }
 
         assert!(names_own_captcha(
             "/dist/web/assets/captcha-rn1S3orp.jpg normal captcha example _captchaImage_rrn3u_9"
@@ -2519,6 +2610,7 @@ mod tests {
             state: s.to_string(),
             name: name.map(str::to_string),
             how: how.map(str::to_string),
+            audio: None,
         };
 
         // 1. One-line description matches `test_a_finding_is_told_in_one_line`.
@@ -2593,12 +2685,40 @@ mod tests {
         let (r_deferred, changed_def) = watch.drop_frame(tab, 7, 1500);
         assert!(!changed_def);
         assert_eq!(r_deferred.unwrap().state, "unchecked");
+        assert!(watch.has_pending_drops());
 
         // After REPLACE_WAIT_MS expires, subframe is dropped.
         let expired = watch.sweep_expired_drops(1500 + REPLACE_WAIT_MS);
         assert_eq!(expired.len(), 1);
+        assert!(!watch.has_pending_drops());
         assert_eq!(watch.last_for(tab).unwrap().state, "none");
         assert!(!watch.last_for(tab).unwrap().text.contains("HUMAN"));
+
+        // `asks_on_page` matches visible widget/own/interactive frame detections only.
+        assert!(asks_on_page(&[det("widget", None, None, Some("1"))]));
+        assert!(asks_on_page(&[det("own", None, Some("math"), Some("2+2"))]));
+        assert!(asks_on_page(&[det("frame", Some("hCaptcha"), Some("image"), None)]));
+        assert!(!asks_on_page(&[det("frame", Some("reCAPTCHA"), Some("score"), None)]));
+        assert!(!asks_on_page(&[det(
+            "frame",
+            Some("reCAPTCHA"),
+            Some("invisible"),
+            None
+        )]));
+        assert!(!asks_on_page(&[det(
+            "frame",
+            Some("Altcha"),
+            Some("proof-of-work"),
+            None
+        )]));
+        assert!(!asks_on_page(&[
+            det("script", Some("reCAPTCHA"), Some("score"), None),
+            det("token", None, None, Some("g-recaptcha-response")),
+            det("honeypot", None, None, Some("website")),
+        ]));
+        let mut hidden_widget = det("widget", None, None, Some("1"));
+        hidden_widget.hidden = true;
+        assert!(!asks_on_page(&[hidden_widget]));
 
         // Sanitization drops unknown signals and clamps `how` to 160 chars.
         let tab2 = TabId(2);

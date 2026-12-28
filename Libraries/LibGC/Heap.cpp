@@ -140,7 +140,7 @@ static constexpr int GC_ABANDONED_OBJECT_GRAPH_MIN_DELAY_MS = 1000;
 // collection comes first. The allocator only looks for memory to give back when the thread allocates, so what an idle
 // thread freed, or what other threads freed of its memory, would stay. The delay keeps this away from a thread that is
 // busy, and leaves time for the work that a collection starts on other threads, like compressing source text.
-static constexpr int GC_ALLOCATOR_MEMORY_RELEASE_DELAY_MS = 5000;
+static constexpr int GC_ALLOCATOR_MEMORY_RELEASE_DELAY_MS = 2500;
 
 // Compaction moves at most this many bytes of cells per collection. Moving cells out of nearly empty blocks costs about
 // 3 ms per MiB on a desktop machine, half of it to copy the cells and take their new slots, and half to rewrite what
@@ -2993,6 +2993,8 @@ void Heap::collect_garbage_and_return_memory_to_system()
         collect_garbage();
         finish_pending_incremental_sweep();
     }
+    if (m_allocator_memory_release_timer)
+        m_allocator_memory_release_timer->stop();
     for (auto& allocator : m_all_cell_allocators)
         allocator.block_allocator().return_freed_blocks_to_system();
     ak_kmalloc_collect();
@@ -3005,12 +3007,24 @@ void Heap::schedule_release_of_abandoned_object_graph_memory()
     m_abandoned_object_graph_timer->restart(AK::Duration::zero());
 }
 
+bool Heap::has_pending_allocator_memory_release() const
+{
+    return m_allocator_memory_release_timer && m_allocator_memory_release_timer->is_active();
+}
+
 void Heap::schedule_release_of_allocator_memory()
 {
+    if (m_is_returning_memory_to_system)
+        return;
     if (!m_allocator_memory_release_timer) {
-        m_allocator_memory_release_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(GC_ALLOCATOR_MEMORY_RELEASE_DELAY_MS), [] {
+        m_allocator_memory_release_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(GC_ALLOCATOR_MEMORY_RELEASE_DELAY_MS), [this] {
+            for (auto& allocator : m_all_cell_allocators)
+                allocator.block_allocator().return_freed_blocks_to_system();
+            ak_release_idle_thread_memory();
             ak_kmalloc_collect();
             FFI::rust_gc_marker_release_unused_helper_memory();
+            if (m_on_idle_memory_release)
+                m_on_idle_memory_release();
         });
     }
     m_allocator_memory_release_timer->restart();

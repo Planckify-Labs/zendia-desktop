@@ -241,6 +241,9 @@ pub struct CaptchaWatchStateReading {
     pub name: Option<String>,
     #[serde(default)]
     pub how: Option<String>,
+    /// Tells the sound that the challenge can be heard as from any other, where there is one.
+    #[serde(default)]
+    pub audio: Option<String>,
 }
 
 fn default_state_none() -> String {
@@ -377,6 +380,27 @@ pub enum AutomationRequest {
     CaptchaAreas,
     /// Forces a fresh `ZendiaCaptchaWatchChild` scan across the top document and all child frames.
     CaptchaWatchScan,
+    /// Reads the live merged CAPTCHA state (`captchaState`) and read-only checkbox peek across all frames of a tab.
+    CaptchaLiveState,
+    /// Clicks the checkbox that opens the challenge ("I'm not a robot"), in the page and in each of its frames, once in
+    /// each for the same `round`. Answers `here`, whether that was in the page itself, and the names of all it `opened`.
+    CaptchaOpen {
+        round: u64,
+        /// Leaves the page itself alone, and looks in its frames only.
+        #[serde(default)]
+        skip: bool,
+    },
+    /// Reads the sound that the challenge can be heard as, in whichever frame plays it: `mime`, base64 `data`, and the `key`
+    /// that [`CaptchaWatchStateReading::audio`] tells it by. Answers null without one.
+    CaptchaSound,
+    /// Inspects the active CAPTCHA challenge bounding box, draw readiness, and optional `challengeParts` (`area` +
+    /// `instruction`) across all frames of a tab, projected into top-document viewport CSS coordinates.
+    CaptchaInspect {
+        #[serde(default)]
+        stay: bool,
+        #[serde(default)]
+        want_parts: bool,
+    },
     /// Fills a local CAPTCHA answer field with `text` as user input (`captcha.fill`).
     CaptchaFill {
         text: String,
@@ -1598,6 +1622,21 @@ mod tests {
         };
         let probe_script = build_eval_script(&probe, true).unwrap();
         assert!(probe_script.contains("dictation_probe"));
+
+        let live_script = build_eval_script(&AutomationRequest::CaptchaLiveState, true).unwrap();
+        assert!(live_script.contains("captcha_live_state"));
+        assert!(live_script.contains("captchaLiveState"));
+
+        let inspect_script = build_eval_script(
+            &AutomationRequest::CaptchaInspect {
+                stay: true,
+                want_parts: true,
+            },
+            true,
+        )
+        .unwrap();
+        assert!(inspect_script.contains("captcha_inspect"));
+        assert!(inspect_script.contains("challengeParts"));
         assert!(probe_script.contains("DICTATION_SITES"));
         assert!(probe_script.contains("speech-dictation-mic-button button"));
         assert!(probe_script.contains("textarea#mobile-composer-prompt"));

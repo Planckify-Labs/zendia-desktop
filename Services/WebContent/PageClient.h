@@ -568,6 +568,8 @@ private:
         GC::Ptr<JS::Object> resolve;
         GC::Ptr<Web::Internals::ExtensionWorld> world;
         RefPtr<Core::Timer> timeout;
+        // The load of a sound that the world reads (see __zendiaReadSoundWith).
+        GC::Ptr<Web::Fetch::Infrastructure::FetchController> fetch;
     };
 
     // Isolated worlds per window for Zendia's generic embedder channel (e.g. "zendia-automation").

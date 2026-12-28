@@ -234,7 +234,15 @@ pub fn read_frame<R: Read>(reader: &mut R) -> io::Result<Option<Frame>> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "frame json_len out of range"))?;
     let json: Value = serde_json::from_slice(&body[13..json_end])
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let binary = body[json_end..].to_vec();
+    let binary = if json_end == body_len {
+        Vec::new()
+    } else {
+        body[json_end..].to_vec()
+    };
+    drop(body);
+    if body_len > 256 * 1024 {
+        release_unused_heap();
+    }
 
     Ok(Some(Frame { kind, id, json, binary }))
 }
@@ -683,6 +691,241 @@ pub fn spawn_service(executable: &Path, args: &[String], with_embedder_channel: 
             ui_stream,
             embedder_hub_fd,
         })
+    }
+}
+
+/// Returns unused allocator arenas back to the OS after large parsing or IPC spikes.
+pub fn release_unused_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: `malloc_trim(0)` is thread-safe in glibc and only releases free heap pages to the OS.
+        unsafe {
+            let _ = malloc_trim(0);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        unsafe extern "C" {
+            fn _heapmin() -> i32;
+        }
+        // SAFETY: `_heapmin()` releases unused committed CRT heap pages back to Windows.
+        unsafe {
+            let _ = _heapmin();
+        }
+    }
+}
+
+/// Reclaims unused heap pages and evicts cold read-only code/rodata pages (Linux) or trims the idle working set
+/// (Windows) once startup or heavy package parsing has settled.
+pub fn release_cold_program_pages() {
+    release_unused_heap();
+    #[cfg(target_os = "linux")]
+    linux_program_pages::release_program_pages();
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn SetProcessWorkingSetSize(
+                process: *mut std::ffi::c_void,
+                minimum_working_set_size: usize,
+                maximum_working_set_size: usize,
+            ) -> i32;
+        }
+        // SAFETY: `(-1, -1)` (`usize::MAX`) asks Windows to trim cold resident pages of the current process.
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_program_pages {
+    pub(super) fn release_program_pages() {
+        // SAFETY: `sysconf(_SC_PAGESIZE)` has no side effects and returns the OS page size or -1 on error.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let Ok(mut page) = usize::try_from(page) else {
+            return;
+        };
+        if page == 0 || !page.is_power_of_two() {
+            return;
+        }
+        // SAFETY: The callback has the exact `dl_iterate_phdr` signature, never unwinds, and `page` outlives the call.
+        unsafe {
+            libc::dl_iterate_phdr(Some(release_pages_of), (&raw mut page).cast());
+        }
+    }
+
+    fn align_up(value: usize, page: usize) -> Option<usize> {
+        let mask = page - 1;
+        value.checked_add(mask).map(|v| v & !mask)
+    }
+
+    fn align_down(value: usize, page: usize) -> usize {
+        value & !(page - 1)
+    }
+
+    fn for_each_safe_range(start: usize, end: usize, excluded: &[(usize, usize)], mut visit: impl FnMut(usize, usize)) {
+        if start >= end {
+            return;
+        }
+        let mut pieces: [(usize, usize); 16] = [(0, 0); 16];
+        let mut count = 1usize;
+        pieces[0] = (start, end);
+        for &(ex_start, ex_end) in excluded {
+            if ex_start >= ex_end {
+                continue;
+            }
+            let mut next: [(usize, usize); 16] = [(0, 0); 16];
+            let mut next_count = 0usize;
+            for &(p_start, p_end) in &pieces[..count] {
+                if ex_end <= p_start || ex_start >= p_end {
+                    if next_count < next.len() {
+                        next[next_count] = (p_start, p_end);
+                        next_count += 1;
+                    }
+                    continue;
+                }
+                if p_start < ex_start && next_count < next.len() {
+                    next[next_count] = (p_start, ex_start);
+                    next_count += 1;
+                }
+                if ex_end < p_end && next_count < next.len() {
+                    next[next_count] = (ex_end, p_end);
+                    next_count += 1;
+                }
+            }
+            pieces = next;
+            count = next_count;
+            if count == 0 {
+                break;
+            }
+        }
+        for &(p_start, p_end) in &pieces[..count] {
+            if p_end > p_start {
+                visit(p_start, p_end);
+            }
+        }
+    }
+
+    unsafe fn has_text_relocations(base: usize, headers: &[libc::Elf64_Phdr]) -> bool {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Elf64Dyn {
+            d_tag: i64,
+            d_val: u64,
+        }
+        const DT_NULL: i64 = 0;
+        const DT_TEXTREL: i64 = 22;
+        const DT_FLAGS: i64 = 30;
+        const DF_TEXTREL: u64 = 0x4;
+
+        for header in headers {
+            if header.p_type != libc::PT_DYNAMIC || header.p_memsz == 0 {
+                continue;
+            }
+            let Some(dyn_addr) = base.checked_add(header.p_vaddr as usize) else {
+                return true;
+            };
+            let max_entries = (header.p_memsz as usize) / size_of::<Elf64Dyn>();
+            let entries = dyn_addr as *const Elf64Dyn;
+            for index in 0..max_entries {
+                // SAFETY: `PT_DYNAMIC` is mapped inside this live DSO for `p_memsz` bytes.
+                let entry = unsafe { *entries.add(index) };
+                if entry.d_tag == DT_NULL {
+                    break;
+                }
+                if entry.d_tag == DT_TEXTREL || (entry.d_tag == DT_FLAGS && (entry.d_val & DF_TEXTREL) != 0) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    unsafe extern "C" fn release_pages_of(
+        info: *mut libc::dl_phdr_info,
+        _: libc::size_t,
+        data: *mut libc::c_void,
+    ) -> libc::c_int {
+        // SAFETY: `dl_iterate_phdr` passes a valid `info` and our `page` pointer.
+        let (info, headers, page) = unsafe {
+            if info.is_null() || data.is_null() {
+                return 0;
+            }
+            let info = &*info;
+            if info.dlpi_phdr.is_null() || info.dlpi_phnum == 0 {
+                return 0;
+            }
+            let page = *data.cast::<usize>();
+            (
+                info,
+                std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum.into()),
+                page,
+            )
+        };
+        if !info.dlpi_name.is_null() {
+            // SAFETY: `dlpi_name` is a NUL-terminated string owned by the dynamic linker.
+            let name = unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) }.to_bytes();
+            if name.windows(b"linux-vdso".len()).any(|w| w == b"linux-vdso") {
+                return 0;
+            }
+        }
+        let base = info.dlpi_addr as usize;
+        // SAFETY: `headers` belong to a live loaded DSO kept pinned by `dl_iterate_phdr`.
+        if unsafe { has_text_relocations(base, headers) } {
+            return 0;
+        }
+
+        let mut excluded: [(usize, usize); 16] = [(0, 0); 16];
+        let mut excluded_count = 0usize;
+        for header in headers {
+            let is_writable_load = header.p_type == libc::PT_LOAD && (header.p_flags & libc::PF_W) != 0;
+            let is_relro = header.p_type == libc::PT_GNU_RELRO;
+            if (!is_writable_load && !is_relro) || header.p_memsz == 0 {
+                continue;
+            }
+            let Some(seg_start) = base.checked_add(header.p_vaddr as usize) else {
+                return 0;
+            };
+            let Some(seg_end) = seg_start.checked_add(header.p_memsz as usize) else {
+                return 0;
+            };
+            let Some(ex_end) = align_up(seg_end, page) else {
+                return 0;
+            };
+            if excluded_count >= excluded.len() {
+                return 0;
+            }
+            excluded[excluded_count] = (align_down(seg_start, page), ex_end);
+            excluded_count += 1;
+        }
+
+        for header in headers {
+            if header.p_type != libc::PT_LOAD || (header.p_flags & libc::PF_W) != 0 || header.p_filesz == 0 {
+                continue;
+            }
+            let Some(seg_start) = base.checked_add(header.p_vaddr as usize) else {
+                continue;
+            };
+            let Some(seg_file_end) = seg_start.checked_add(header.p_filesz as usize) else {
+                continue;
+            };
+            let Some(start) = align_up(seg_start, page) else {
+                continue;
+            };
+            let end = align_down(seg_file_end, page);
+            for_each_safe_range(start, end, &excluded[..excluded_count], |piece_start, piece_end| {
+                // SAFETY: Immutable, file-backed, non-RELRO, non-TEXTREL mappings fault back from page cache on demand.
+                unsafe {
+                    libc::madvise(piece_start as *mut _, piece_end - piece_start, libc::MADV_DONTNEED);
+                }
+            });
+        }
+        0
     }
 }
 

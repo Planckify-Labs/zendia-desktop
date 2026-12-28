@@ -59,7 +59,7 @@ ErrorOr<NonnullOwnPtr<HeadlessWebView>> HeadlessWebView::try_create(Core::Anonym
 {
     auto view = adopt_own(*new HeadlessWebView(move(theme), window_size, is_private));
     view->m_is_extension_background_page = is_extension_background_page;
-    TRY(view->initialize_tab(Web::HTML::VisibilityState::Visible));
+    TRY(view->initialize_tab(is_extension_background_page ? Web::HTML::VisibilityState::Hidden : Web::HTML::VisibilityState::Visible));
 
     return view;
 }

@@ -14,6 +14,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/InheritedHandles.h>
 #include <LibCore/LocalServer.h>
+#include <LibCore/Platform/MemoryPressure.h>
 #include <LibCore/Platform/TaskRole.h>
 #include <LibCore/Platform/ThreadQoS.h>
 #include <LibCore/Process.h>
@@ -325,8 +326,10 @@ NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(
 #if defined(AK_OS_LINUX)
     auto started_from = Core::Zygote::serve_if_started_as_zygote([] {
         Web::CSS::StyleScope::prepare_user_agent_rules_before_any_document();
-        // Purge temporary CSS parsing allocations before fork() so neither the zygote nor forked renderers carry them.
+        // Purge temporary CSS parsing allocations and cold file-backed code pages before fork() so neither the zygote
+        // nor forked renderers carry unused startup code in their resident sets.
         ak_kmalloc_collect();
+        Core::Platform::release_program_pages();
     });
     if (started_from == Core::Zygote::StartedFrom::Zygote)
         install_crash_report_handler();

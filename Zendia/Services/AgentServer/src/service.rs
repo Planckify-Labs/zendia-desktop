@@ -10,8 +10,14 @@
 //!
 //! Ported from `ZendiaAgents.sys.mjs`, `ZendiaAgentLoop.sys.mjs`, and `ZendiaAgentHandoff.sys.mjs`.
 
+use crate::captcha_agent::{
+    CHALLENGE_POLL_MS, CHECKING_WAIT_MS, CaptchaAgentState, CaptchaRecord, CapturedShot, GONE_SETTLE_MS, IDLE_POLL_MS,
+    LiveReading, PromptContext, SEND_TRIES, SHOT_FALLBACK_WIDTH, SHOT_MAX_WIDTH, SOUND_SETTLE_MS, ShownCard, add_sound,
+    asks_user, build_echo, build_prompt, build_shot_page, build_sound_page, cleared, is_cleared, page_without_fragment,
+    parse_captured_shot, parse_live_reading,
+};
 use crate::detect::{DetectedAgent, detect_agents, normalize_agent_id, spec_by_id};
-use crate::handoff::{HandoffTracker, IDLE_SETTLE_MS, carry_on_prompt};
+use crate::handoff::carry_on_prompt;
 use crate::harness::{
     AgentRun, AgentStreamEvent, AgentTurn, DiscoveredModel, driver_result_limit, ensure_agy_connected,
     fetch_driver_models,
@@ -33,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zendia_service::{Frame, FrameKind, ServiceConnection};
@@ -52,6 +58,9 @@ const TEXT_EMIT_MS: u64 = 60;
 const STEER_YIELD_MS: u64 = 3000;
 const HOST_CALL_TIMEOUT: Duration = Duration::from_secs(25);
 const HOST_ACT_TIMEOUT: Duration = Duration::from_secs(35);
+const HOST_CAPTCHA_CAPTURE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long what needs an agent waits for the first look at which are installed.
+const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
 const HOST_DOWNLOADS_TIMEOUT: Duration = Duration::from_secs(130);
 
 fn now_ms() -> u64 {
@@ -118,6 +127,10 @@ struct AgentPrefsDisk {
     loop_stalls: usize,
     #[serde(default = "default_true")]
     handoff_enabled: bool,
+    #[serde(default = "default_true")]
+    captcha_enabled: bool,
+    #[serde(default = "default_true")]
+    captcha_labels: bool,
 }
 
 impl Default for AgentPrefsDisk {
@@ -131,6 +144,8 @@ impl Default for AgentPrefsDisk {
             loop_enabled: true,
             loop_stalls: DEFAULT_STALLS,
             handoff_enabled: true,
+            captcha_enabled: true,
+            captcha_labels: true,
         }
     }
 }
@@ -310,6 +325,7 @@ struct ConversationState {
     pending_confirms: HashMap<u64, mpsc::Sender<bool>>,
     last_turn_by_user: bool,
     last_turn_error: Option<String>,
+    side_turn: bool,
 }
 
 impl ConversationState {
@@ -386,6 +402,7 @@ impl IpcBrowserHost {
         let timeout = match func {
             "downloads" => HOST_DOWNLOADS_TIMEOUT,
             "agent_act" | "agent_media_check" => HOST_ACT_TIMEOUT,
+            "captcha_capture" => HOST_CAPTCHA_CAPTURE_TIMEOUT,
             _ => HOST_CALL_TIMEOUT,
         };
         self.call_with_timeout(func, args, timeout)
@@ -564,6 +581,37 @@ impl BrowserHost for IpcBrowserHost {
     fn may_steal_focus(&self) -> bool {
         self.steal_focus.load(Ordering::Relaxed)
     }
+
+    fn captcha_live_state(&self, tab_id: u64) -> Result<Value, String> {
+        self.call("captcha_live_state", json!({ "tabId": tab_id }))
+    }
+
+    fn captcha_to_front(&self, tab_id: u64) -> Result<(), String> {
+        let _ = self.call("captcha_to_front", json!({ "tabId": tab_id }))?;
+        Ok(())
+    }
+
+    fn captcha_capture(
+        &self,
+        tab_id: u64,
+        max_width: u32,
+        want_labels: bool,
+        skip_prepare: bool,
+        already_labeled: bool,
+        want_parts: bool,
+    ) -> Result<Value, String> {
+        self.call(
+            "captcha_capture",
+            json!({
+                "tabId": tab_id,
+                "maxWidth": max_width,
+                "wantLabels": want_labels,
+                "skipPrepare": skip_prepare,
+                "alreadyLabeled": already_labeled,
+                "wantParts": want_parts,
+            }),
+        )
+    }
 }
 
 struct ServiceData {
@@ -579,7 +627,10 @@ struct ServiceData {
     driving_tabs: BTreeMap<u64, String>,
     refresh_models_in_flight: BTreeSet<String>,
     agy_connected: bool,
-    handoff: HandoffTracker,
+    captcha: CaptchaAgentState,
+    /// Whether the CAPTCHA subagent (tab focus, capture/crop, jump labels, guide side turns, Summarize CAPTCHA)
+    /// is allowed for this build (`true` in dev/source builds, `false` in packaged release builds).
+    captcha_subagent_allowed: bool,
     next_conv_id: u64,
     next_step_id: u64,
     next_run_id: u64,
@@ -771,6 +822,9 @@ pub struct InitOptions {
     pub min_next_conv_id: u64,
     pub loop_enabled: Option<bool>,
     pub steal_focus: Option<bool>,
+    pub captcha_enabled: Option<bool>,
+    pub captcha_labels: Option<bool>,
+    pub captcha_subagent_allowed: bool,
 }
 
 pub struct AgentService {
@@ -780,6 +834,7 @@ pub struct AgentService {
     network: Arc<Mutex<NetworkLog>>,
     steal_focus: Arc<AtomicBool>,
     data: Mutex<ServiceData>,
+    idle_cv: Condvar,
 }
 
 impl AgentService {
@@ -815,6 +870,12 @@ impl AgentService {
         if let Some(loop_en) = opts.loop_enabled {
             prefs.loop_enabled = loop_en;
         }
+        if let Some(cap_en) = opts.captcha_enabled {
+            prefs.captcha_enabled = cap_en;
+        }
+        if let Some(cap_lbl) = opts.captcha_labels {
+            prefs.captcha_labels = cap_lbl;
+        }
 
         let models_cache: ModelsCacheDisk = fs::read_to_string(work_dir.join("models-cache.json"))
             .ok()
@@ -843,11 +904,13 @@ impl AgentService {
                 driving_tabs: BTreeMap::new(),
                 refresh_models_in_flight: BTreeSet::new(),
                 agy_connected: false,
-                handoff: HandoffTracker::default(),
+                captcha: CaptchaAgentState::default(),
+                captcha_subagent_allowed: opts.captcha_subagent_allowed,
                 next_conv_id: opts.min_next_conv_id.max(1),
                 next_step_id: 1,
                 next_run_id: 1,
             }),
+            idle_cv: Condvar::new(),
         });
 
         // Push initial instructions immediately, then detect CLIs and refresh models on background threads.
@@ -1022,6 +1085,7 @@ impl AgentService {
                     let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
                     st.agents = res.agents;
                     st.child_path = res.path;
+                    svc.idle_cv.notify_all();
                     let mut migrated = Vec::new();
                     if let Some(def_aid) = st.default_agent_id() {
                         let def_model = st.options_for(&def_aid).0.unwrap_or_default();
@@ -1050,6 +1114,14 @@ impl AgentService {
                     svc.refresh_models_bg(None, false);
                 }
             });
+    }
+
+    /// The server starts with the first thing asked of it, which may be before it knows any agent.
+    fn wait_until_agents_are_known(&self) {
+        let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .idle_cv
+            .wait_timeout_while(st, DETECT_TIMEOUT, |st| st.agents.is_empty());
     }
 
     fn refresh_models_bg(self: &Arc<Self>, target_agent: Option<String>, force: bool) {
@@ -1153,6 +1225,8 @@ impl AgentService {
             }
             "captcha_state" => {
                 if let Some(tid) = frame.json.get("tabId").and_then(Value::as_u64) {
+                    let url = frame.json.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+                    let text = frame.json.get("text").and_then(Value::as_str).unwrap_or("").to_string();
                     let state = frame.json.get("state").and_then(Value::as_str).map(str::to_string);
                     let how = frame.json.get("how").and_then(Value::as_str).map(str::to_string);
                     let has_det = frame
@@ -1160,10 +1234,13 @@ impl AgentService {
                         .get("hasDetections")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    self.on_captcha_state(tid, state, how, has_det);
+                    let asks_on_page = frame.json.get("asksOnPage").and_then(Value::as_bool).unwrap_or(has_det);
+                    let audio = frame.json.get("audio").and_then(Value::as_str).map(str::to_string);
+                    self.on_captcha_state(tid, url, text, state, how, audio, asks_on_page, has_det);
                 }
                 Ok(json!({}))
             }
+            "agent_summarize_captcha" => self.cmd_summarize_captcha(&frame.json),
             other => Err(format!("unknown AgentServer op `{other}`")),
         };
 
@@ -1185,9 +1262,20 @@ impl AgentService {
         if let Some(steal) = args.get("stealFocus").and_then(Value::as_bool) {
             self.steal_focus.store(steal, Ordering::Relaxed);
         }
-        if let Some(loop_en) = args.get("loopEnabled").and_then(Value::as_bool) {
+        let loop_en = args.get("loopEnabled").and_then(Value::as_bool);
+        let cap_en = args.get("captchaEnabled").and_then(Value::as_bool);
+        let cap_lbl = args.get("captchaLabels").and_then(Value::as_bool);
+        if loop_en.is_some() || cap_en.is_some() || cap_lbl.is_some() {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            st.prefs.loop_enabled = loop_en;
+            if let Some(v) = loop_en {
+                st.prefs.loop_enabled = v;
+            }
+            if let Some(v) = cap_en {
+                st.prefs.captcha_enabled = v;
+            }
+            if let Some(v) = cap_lbl {
+                st.prefs.captcha_labels = v;
+            }
             st.save_prefs();
         }
         Ok(json!({}))
@@ -1212,6 +1300,7 @@ impl AgentService {
         if prompt.is_empty() && files.is_empty() {
             return Err("Prompt must not be empty".to_string());
         }
+        self.wait_until_agents_are_known();
 
         let (conv_id, is_running, active_tab_changed) = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -1302,6 +1391,7 @@ impl AgentService {
                         pending_confirms: HashMap::new(),
                         last_turn_by_user: true,
                         last_turn_error: None,
+                        side_turn: false,
                     },
                 );
                 let active_changed = tab_arg.map(|tid| {
@@ -1323,7 +1413,7 @@ impl AgentService {
         if is_running {
             self.steer_conversation(conv_id, prompt, files);
         } else {
-            self.start_turn(conv_id, prompt, files, None, false);
+            let _ = self.start_turn(conv_id, prompt, files, None, false, false);
         }
         Ok(json!({ "conversationId": conv_id }))
     }
@@ -1535,12 +1625,14 @@ impl AgentService {
         };
         self.emit_conversation(conv_id);
         if resend_now {
-            self.start_turn(conv_id, body, Vec::new(), Some(None), true);
+            let _ = self.start_turn(conv_id, body, Vec::new(), Some(None), true, false);
         }
     }
 
     /// Starts a turn on a dedicated worker thread.
     /// `echo`: `None` = normal user prompt bubble, `Some(Some(note))` = browser note bubble, `Some(None)` = no bubble.
+    /// `side_turn`: `true` for CAPTCHA subagent guide turns (do not touch `held`, `work`, or `last_turn_by_user`).
+    /// Returns `Some(done_rx)` that fires when the turn completes, or `None` if the conversation was busy or discarded.
     fn start_turn(
         self: &Arc<Self>,
         conv_id: u64,
@@ -1548,19 +1640,20 @@ impl AgentService {
         files: Vec<String>,
         echo: Option<Option<String>>,
         steered: bool,
-    ) {
-        let by_user = echo.is_none() || steered;
+        side_turn: bool,
+    ) -> Option<mpsc::Receiver<()>> {
+        let by_user = !side_turn && (echo.is_none() || steered);
         // The sent files' full paths: the panel shows their names, and pictures as themselves.
         let file_names: Vec<String> = files.clone();
 
-        let (agent_id, tabs_for_handoff) = {
+        let agent_id = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let sid = st.alloc_step_id();
             let Some(conv) = st.conversations.get_mut(&conv_id) else {
-                return;
+                return None;
             };
             if conv.running || conv.starting || conv.discarded {
-                return;
+                return None;
             }
             conv.user_stopped = false;
             conv.unsent = None;
@@ -1570,11 +1663,14 @@ impl AgentService {
             conv.updated_at_ms = now_ms();
             conv.status = "working";
             conv.current_response_step = None;
-            conv.last_turn_by_user = by_user;
             conv.last_turn_error = None;
-            if let Some(ref mut w) = conv.work {
-                w.touched = false;
-                w.paused = None;
+            conv.side_turn = side_turn;
+            if !side_turn {
+                conv.last_turn_by_user = by_user;
+                if let Some(ref mut w) = conv.work {
+                    w.touched = false;
+                    w.paused = None;
+                }
             }
             if conv.title.is_empty() && !text.is_empty() && echo.is_none() {
                 conv.title = mentions::for_people(&text).chars().take(120).collect();
@@ -1604,20 +1700,28 @@ impl AgentService {
                 Some(None) => {}
             }
             let aid = conv.agent_id.clone();
-            let tabs = conv.tabs.clone();
-            st.handoff.on_turn_started(&tabs);
-            (aid, tabs)
+            if !side_turn {
+                let mut tabs = conv.tabs.clone();
+                if let Some(primary) = conv.tab_id
+                    && !tabs.contains(&primary)
+                {
+                    tabs.push(primary);
+                }
+                st.captcha.on_turn_started(&tabs);
+            }
+            aid
         };
-        let _ = tabs_for_handoff;
         self.emit_conversation(conv_id);
         self.emit_driving_tabs();
 
+        let (turn_done_tx, turn_done_rx) = mpsc::channel();
         let svc = Arc::clone(self);
         let _ = thread::Builder::new()
             .name(format!("zendia-turn-{conv_id}"))
             .spawn(move || {
-                svc.run_turn_blocking(conv_id, agent_id, text, files, by_user);
+                svc.run_turn_blocking(conv_id, agent_id, text, files, by_user, side_turn, turn_done_tx);
             });
+        Some(turn_done_rx)
     }
 
     fn run_turn_blocking(
@@ -1627,7 +1731,18 @@ impl AgentService {
         text: String,
         files: Vec<String>,
         by_user: bool,
+        side_turn: bool,
+        turn_done_tx: mpsc::Sender<()>,
     ) {
+        struct TurnDoneSignal(Option<mpsc::Sender<()>>);
+        impl Drop for TurnDoneSignal {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        let _done_signal = TurnDoneSignal(Some(turn_done_tx));
         if files.len() > ATTACH_MAX_FILES {
             self.push_note(
                 conv_id,
@@ -1755,14 +1870,19 @@ impl AgentService {
             };
             if conv.user_stopped {
                 conv.starting = false;
+                conv.side_turn = false;
                 conv.status = "stopped";
                 drop(st);
+                self.idle_cv.notify_all();
                 self.push_note(conv_id, "Stopped before it started".to_string());
-                self.after_turn(conv_id, false, by_user, Some("Stopped".to_string()));
+                self.after_turn(conv_id, false, by_user, Some("Stopped".to_string()), side_turn);
                 return;
             }
             if conv.discarded {
                 conv.starting = false;
+                conv.side_turn = false;
+                drop(st);
+                self.idle_cv.notify_all();
                 return;
             }
         }
@@ -1929,15 +2049,17 @@ impl AgentService {
             }),
         );
 
-        {
+        let stop_immediately = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stop_now = false;
             if let Some(conv) = st.conversations.get_mut(&conv_id) {
                 conv.starting = false;
                 conv.running = true;
                 conv.run = Some(Arc::clone(&run));
                 conv.active_token = Some(token.clone());
+                stop_now = conv.user_stopped || conv.discarded;
                 // Flush any steers queued while starting onto native stdin if supported.
-                if run.steers_natively() {
+                if !stop_now && run.steers_natively() {
                     let queued = std::mem::take(&mut conv.steers);
                     for entry in queued {
                         if run.steer(&entry.body) {
@@ -1948,6 +2070,10 @@ impl AgentService {
                     }
                 }
             }
+            stop_now
+        };
+        if stop_immediately {
+            run.stop();
         }
         self.emit_conversation(conv_id);
         self.emit_driving_tabs();
@@ -1995,30 +2121,33 @@ impl AgentService {
                 conv.active_token = None;
                 conv.running = false;
                 conv.starting = false;
+                conv.side_turn = false;
                 conv.unseen = true;
                 conv.updated_at_ms = now_ms();
                 conv.last_turn_error = error.clone();
-                if let Some(ref err) = error
+                if !side_turn
+                    && let Some(ref err) = error
                     && let Some(ref mut w) = conv.work
                     && !w.complete()
                 {
                     w.paused = Some(format!("the turn failed: {err}"));
                 }
                 conv.status = conv.effective_status();
-                if error.is_none() && !conv.user_stopped {
+                if !side_turn && error.is_none() && !conv.user_stopped {
                     let tabs_ended = conv.tabs.clone();
                     let primary_tab = conv.tab_id;
                     if tabs_ended.is_empty() {
-                        st.handoff.on_turn_ended(primary_tab);
+                        st.captcha.on_turn_ended(primary_tab);
                     } else {
                         for tid in tabs_ended {
-                            st.handoff.on_turn_ended(Some(tid));
+                            st.captcha.on_turn_ended(Some(tid));
                         }
                     }
                 }
             }
             (ms, lp)
         };
+        self.idle_cv.notify_all();
 
         log_arc.write("done", json!({ "error": error, "ms": elapsed_ms }));
         if error.is_some()
@@ -2029,7 +2158,7 @@ impl AgentService {
 
         self.emit_conversation(conv_id);
         self.emit_driving_tabs();
-        self.after_turn(conv_id, true, by_user, error);
+        self.after_turn(conv_id, true, by_user, error, side_turn);
     }
 
     fn abort_unstarted(self: &Arc<Self>, conv_id: u64, msg: String) {
@@ -2039,6 +2168,7 @@ impl AgentService {
             if let Some(conv) = st.conversations.get_mut(&conv_id) {
                 conv.starting = false;
                 conv.running = false;
+                conv.side_turn = false;
                 conv.active_turn_tabs.clear();
                 conv.updated_at_ms = now_ms();
                 let stranded: Vec<SteerEntry> = std::mem::take(&mut conv.steers);
@@ -2055,6 +2185,7 @@ impl AgentService {
                 conv.status = "stopped";
             }
         }
+        self.idle_cv.notify_all();
         self.emit_conversation(conv_id);
         self.emit_driving_tabs();
     }
@@ -2187,16 +2318,19 @@ impl AgentService {
                 self.emit_conversation(conv_id);
             }
             AgentStreamEvent::Done { error } => {
-                if let Some(ref err) = error {
+                let effective_error = if let Some(ref err) = error {
                     let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
                     let sid = st.alloc_step_id();
                     if let Some(conv) = st.conversations.get_mut(&conv_id) {
                         conv.steps
                             .push(ConvStep::simple(sid, ConvStepKind::Error, err.clone(), "failed"));
                     }
-                }
+                    error
+                } else {
+                    None
+                };
                 if let Some(tx) = done_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    let _ = tx.send(error);
+                    let _ = tx.send(effective_error);
                 }
             }
         }
@@ -2297,7 +2431,7 @@ impl AgentService {
         }
     }
 
-    fn after_turn(self: &Arc<Self>, conv_id: u64, resend: bool, by_user: bool, error: Option<String>) {
+    fn after_turn(self: &Arc<Self>, conv_id: u64, resend: bool, by_user: bool, error: Option<String>, side_turn: bool) {
         // 1. Handle steers that were queued or yielded during the turn.
         enum SteerFollowUp {
             None,
@@ -2351,10 +2485,14 @@ impl AgentService {
             }
             SteerFollowUp::Resend(prompt) => {
                 self.emit_conversation(conv_id);
-                self.start_turn(conv_id, prompt, Vec::new(), Some(None), true);
+                let _ = self.start_turn(conv_id, prompt, Vec::new(), Some(None), true, false);
                 return;
             }
             SteerFollowUp::None => {}
+        }
+
+        if side_turn {
+            return;
         }
 
         // 2. Work-list continuation loop (ZendiaAgentLoop).
@@ -2369,7 +2507,7 @@ impl AgentService {
                         .iter()
                         .copied()
                         .chain(c.tab_id)
-                        .any(|tid| st.handoff.captcha_holds(tid))
+                        .any(|tid| st.captcha.captcha_holds(tid))
                 });
                 let Some(conv) = st.conversations.get_mut(&conv_id) else {
                     return;
@@ -2427,7 +2565,7 @@ impl AgentService {
                         .iter()
                         .copied()
                         .chain(conv.tab_id)
-                        .any(|tid| st.handoff.captcha_holds(tid));
+                        .any(|tid| st.captcha.captcha_holds(tid));
                     if conv.discarded || conv.running || conv.starting || conv.user_stopped || any_captcha_holds {
                         return;
                     }
@@ -2444,22 +2582,37 @@ impl AgentService {
                     ))
                 };
                 if let Some((prompt, echo)) = next_turn {
-                    svc.start_turn(conv_id, prompt, Vec::new(), Some(Some(echo)), false);
+                    let _ = svc.start_turn(conv_id, prompt, Vec::new(), Some(Some(echo)), false, false);
                 }
             });
         }
 
-        // 3. Check if any tab in this conversation is already cleared for CAPTCHA handoff.
-        let tabs: Vec<u64> = self
-            .data
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .conversations
-            .get(&conv_id)
-            .map(|c| c.tabs.clone())
-            .unwrap_or_default();
-        for tid in tabs {
-            self.maybe_carry_on(tid);
+        // 3. Let the CAPTCHA subagent check every tab of this conversation once the agent's turn ended.
+        let tabs_to_check: Vec<u64> = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.prefs.handoff_enabled {
+                Vec::new()
+            } else {
+                let subagent_on = st.captcha_subagent_allowed && st.prefs.captcha_enabled;
+                st.conversations
+                    .get(&conv_id)
+                    .map(|c| {
+                        let mut uniq = BTreeSet::new();
+                        for &tid in &c.tabs {
+                            uniq.insert(tid);
+                        }
+                        if let Some(tid) = c.tab_id {
+                            uniq.insert(tid);
+                        }
+                        uniq.into_iter()
+                            .filter(|&tid| (subagent_on && st.captcha.has_state(tid)) || st.captcha.is_held(tid))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        };
+        for tid in tabs_to_check {
+            self.schedule_captcha_step(tid, false);
         }
     }
 
@@ -2514,7 +2667,7 @@ impl AgentService {
         Ok(json!({}))
     }
 
-    fn cmd_new(&self, args: &Value) -> Result<Value, String> {
+    fn cmd_new(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
         let tab_id = args.get("tabId").and_then(Value::as_u64);
         let requested_agent = args
             .get("agentId")
@@ -2640,6 +2793,7 @@ impl AgentService {
                         pending_confirms: HashMap::new(),
                         last_turn_by_user: true,
                         last_turn_error: None,
+                        side_turn: false,
                     },
                 );
                 if let Some(tid) = tab_id {
@@ -2667,6 +2821,18 @@ impl AgentService {
                     "tabId": tid,
                     "conversationId": cid,
                 }));
+            }
+            if let Some(tid) = active_tid {
+                let should_check = {
+                    let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                    st.captcha_subagent_allowed
+                        && st.prefs.captcha_enabled
+                        && st.prefs.handoff_enabled
+                        && st.captcha.has_state(tid)
+                };
+                if should_check {
+                    self.schedule_captcha_step(tid, false);
+                }
             }
         }
         Ok(json!({ "conversationId": cid_opt }))
@@ -2849,7 +3015,7 @@ impl AgentService {
         Ok(json!({}))
     }
 
-    fn cmd_switch_conversation(&self, args: &Value) -> Result<Value, String> {
+    fn cmd_switch_conversation(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
         let cid = args
             .get("conversationId")
             .and_then(Value::as_u64)
@@ -2884,6 +3050,16 @@ impl AgentService {
                 "tabId": tid,
                 "conversationId": cid,
             }));
+            let should_check = {
+                let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                st.captcha_subagent_allowed
+                    && st.prefs.captcha_enabled
+                    && st.prefs.handoff_enabled
+                    && st.captcha.has_state(tid)
+            };
+            if should_check {
+                self.schedule_captcha_step(tid, false);
+            }
         }
         Ok(json!({}))
     }
@@ -2929,6 +3105,7 @@ impl AgentService {
         if let Some(run) = run_opt {
             run.stop();
         }
+        self.idle_cv.notify_all();
         self.send_ui_event(json!({
             "event": "conversation_removed",
             "conversationId": cid,
@@ -3037,7 +3214,7 @@ impl AgentService {
         if running {
             self.steer_conversation(cid, text, Vec::new());
         } else {
-            self.start_turn(cid, text, Vec::new(), None, false);
+            let _ = self.start_turn(cid, text, Vec::new(), None, false, false);
         }
         Ok(json!({}))
     }
@@ -3046,7 +3223,7 @@ impl AgentService {
         self.network.lock().unwrap_or_else(|e| e.into_inner()).clear(tab_id);
         let affected: Vec<u64> = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            st.handoff.on_tab_closed(tab_id);
+            st.captcha.on_tab_closed(tab_id);
             st.active_by_tab.remove(&tab_id);
             st.tab_drivers.remove(&tab_id);
             let mut cids = Vec::new();
@@ -3064,115 +3241,818 @@ impl AgentService {
             }
             cids
         };
+        self.idle_cv.notify_all();
         for cid in affected {
             self.emit_conversation(cid);
         }
         self.emit_driving_tabs();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_captcha_state(
         self: &Arc<Self>,
         tab_id: u64,
+        url: String,
+        text: String,
         state: Option<String>,
         how: Option<String>,
+        audio: Option<String>,
+        asks_on_page: bool,
         has_detections: bool,
     ) {
-        let (delay, generation) = {
+        let (clearing_gen, should_schedule) = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            if !st.prefs.handoff_enabled {
-                return;
-            }
-            let delay = st.handoff.on_captcha_state(tab_id, state, how, has_detections);
-            let generation = st.handoff.generation(tab_id);
-            (delay, generation)
+            st.captcha.set_sound(tab_id, audio);
+            let outcome = st
+                .captcha
+                .on_watch_state(tab_id, url, text, state, how, asks_on_page, has_detections);
+            let subagent_on = st.captcha_subagent_allowed && st.prefs.captcha_enabled;
+            let active = st.prefs.handoff_enabled && (subagent_on || st.captcha.is_held(tab_id));
+            (outcome.clearing_gen, active && st.active_conv_for_tab(tab_id).is_some())
         };
-        match delay {
-            Some(0) => self.maybe_carry_on(tab_id),
-            Some(ms) => {
-                let svc = Arc::clone(self);
-                let _ = thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(ms));
-                    let confirmed = svc
-                        .data
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .handoff
-                        .confirm_gone_if_current(tab_id, generation);
-                    if confirmed {
-                        svc.maybe_carry_on(tab_id);
+        if let Some(generation) = clearing_gen {
+            let svc = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name(format!("zendia-captcha-gone-{tab_id}"))
+                .spawn(move || {
+                    thread::sleep(Duration::from_millis(GONE_SETTLE_MS));
+                    let schedule = {
+                        let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                        let confirmed = st.captcha.confirm_gone_if_current(tab_id, generation);
+                        let subagent_on = st.captcha_subagent_allowed && st.prefs.captcha_enabled;
+                        confirmed
+                            && st.prefs.handoff_enabled
+                            && (subagent_on || st.captcha.is_held(tab_id))
+                            && st.active_conv_for_tab(tab_id).is_some()
+                    };
+                    if schedule {
+                        svc.schedule_captcha_step(tab_id, false);
                     }
                 });
+        }
+        if should_schedule {
+            self.schedule_captcha_step(tab_id, false);
+        }
+        self.follow_captcha_sound(tab_id);
+    }
+
+    /// Brings the card of the tab's challenge up to date once the challenge sounds different: a player for the audio
+    /// challenge the user chose, or the picture and the sound of a new challenge.
+    fn follow_captcha_sound(self: &Arc<Self>, tab_id: u64) {
+        let card = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.captcha_subagent_allowed || !st.prefs.captcha_enabled {
+                return;
             }
-            None => {}
+            st.captcha.begin_sound(tab_id)
+        };
+        let Some(card) = card else {
+            return;
+        };
+        let svc = Arc::clone(self);
+        let given = card.clone();
+        let spawned = thread::Builder::new()
+            .name(format!("zendia-captcha-sound-{tab_id}"))
+            .spawn(move || {
+                thread::sleep(Duration::from_millis(SOUND_SETTLE_MS));
+                let now = svc.renew_captcha_card(tab_id, &card);
+                svc.data
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .captcha
+                    .end_sound(tab_id, &card, now);
+                svc.follow_captcha_sound(tab_id);
+            });
+        if spawned.is_err() {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.end_sound(tab_id, &given, given.clone());
         }
     }
 
-    fn maybe_carry_on(self: &Arc<Self>, tab_id: u64) {
-        let eligible_cid = {
+    /// The card as it is after another look at the challenge. Without a player so far it is left as it is, with the picture
+    /// it shows, and one with a player follows it; a card that has a player is drawn anew in its place.
+    fn renew_captcha_card(&self, tab_id: u64, card: &ShownCard) -> ShownCard {
+        let (sound, record) = {
             let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            if !st.prefs.handoff_enabled || !st.handoff.ready_for_carry_on(tab_id) {
-                return;
+            let record = st.captcha.states.get(&tab_id).and_then(|s| s.record.clone());
+            (
+                st.captcha.sound_of(tab_id),
+                record.filter(|_| st.captcha.still_asks(tab_id)),
+            )
+        };
+        let looked = ShownCard { sound, ..card.clone() };
+        if looked.sound == card.sound {
+            return looked;
+        }
+        let Some(record) = record else {
+            return looked;
+        };
+        let shot = self
+            .host
+            .captcha_capture(tab_id, SHOT_MAX_WIDTH, false, true, false, true)
+            .ok()
+            .and_then(|v| parse_captured_shot(&v));
+        let Some(shot) = shot else {
+            return looked;
+        };
+        let has_player = shot.sound.is_some();
+        let still_asks = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.still_asks(tab_id)
+        };
+        if !still_asks || !(has_player || card.has_player) {
+            return looked;
+        }
+        let Some(page) = build_shot_page(&record, &shot) else {
+            return looked;
+        };
+        if card.has_player {
+            self.replace_page(card.conv_id, &card.page_id, page);
+            return ShownCard { has_player, ..looked };
+        }
+        match self.show_page(card.conv_id, page) {
+            Some(page_id) => ShownCard {
+                page_id,
+                has_player,
+                ..looked
+            },
+            None => looked,
+        }
+    }
+
+    fn cmd_summarize_captcha(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
+        {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.captcha_subagent_allowed {
+                return Ok(json!({ "started": false }));
             }
+        }
+        let tab_id = args
+            .get("tabId")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "missing tabId".to_string())?;
+        // Hydrate watch snapshot if supplied with the command to avoid any IPC ordering race.
+        if args.get("state").is_some() || args.get("text").is_some() {
+            let url = args.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            let state = args.get("state").and_then(Value::as_str).map(str::to_string);
+            let how = args.get("how").and_then(Value::as_str).map(str::to_string);
+            let has_det = args.get("hasDetections").and_then(Value::as_bool).unwrap_or(false);
+            let asks_on_page = args.get("asksOnPage").and_then(Value::as_bool).unwrap_or(has_det);
+            let audio = args.get("audio").and_then(Value::as_str).map(str::to_string);
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.set_sound(tab_id, audio);
+            let _ = st
+                .captcha
+                .on_watch_state(tab_id, url, text, state, how, asks_on_page, has_det);
+        }
+
+        let has_record = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.states.get(&tab_id).and_then(|s| s.record.as_ref()).is_some()
+        };
+        if !has_record {
+            return Ok(json!({ "started": false }));
+        }
+
+        self.wait_until_agents_are_known();
+
+        // Ensure an active conversation exists for `tab_id` (matching `ZendiaAgents.open(browser)`).
+        let (conv_id, created) = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cid) = st.active_conv_for_tab(tab_id)
+                && st.conversations.contains_key(&cid)
+            {
+                (cid, false)
+            } else {
+                let chosen_agent = st.default_agent_id().ok_or_else(|| {
+                    "No coding agent CLI is installed. Install Claude Code, Codex, Antigravity (agy), OpenCode, Cursor, or Kiro.".to_string()
+                })?;
+                if !st.agent_by_id(&chosen_agent).is_some_and(|a| a.installed) {
+                    return Err(format!("Agent `{chosen_agent}` is not installed."));
+                }
+                let model_id = st.options_for(&chosen_agent).0.unwrap_or_default();
+                let cid = st.next_conv_id;
+                st.next_conv_id += 1;
+                st.conversations.insert(
+                    cid,
+                    ConversationState {
+                        id: cid,
+                        agent_id: chosen_agent,
+                        tab_id: Some(tab_id),
+                        tabs: vec![tab_id],
+                        active_turn_tabs: BTreeSet::new(),
+                        opened_tabs: BTreeSet::new(),
+                        handed_tabs: BTreeSet::new(),
+                        title: String::new(),
+                        model_id,
+                        status: "idle",
+                        steps: Vec::new(),
+                        unseen: false,
+                        started_at: None,
+                        elapsed_secs: 0,
+                        updated_at_ms: now_ms(),
+                        resume: None,
+                        discarded: false,
+                        user_stopped: false,
+                        running: false,
+                        starting: false,
+                        run: None,
+                        active_token: None,
+                        turns: 0,
+                        ui_count: 0,
+                        log: None,
+                        work: None,
+                        unsent: None,
+                        steers: Vec::new(),
+                        native_steers: Vec::new(),
+                        yielding: Vec::new(),
+                        agent_notes: Vec::new(),
+                        drafts: HashMap::new(),
+                        draft_dirty: false,
+                        text_dirty: false,
+                        current_response_step: None,
+                        pending_confirms: HashMap::new(),
+                        last_turn_by_user: true,
+                        last_turn_error: None,
+                        side_turn: false,
+                    },
+                );
+                st.active_by_tab.insert(tab_id, cid);
+                (cid, true)
+            }
+        };
+        if created {
+            self.emit_conversation(conv_id);
+            self.send_ui_event(json!({
+                "event": "active_conversation_changed",
+                "tabId": tab_id,
+                "conversationId": conv_id,
+            }));
+        }
+
+        let forced_ok = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.force_new_round(tab_id).is_some()
+        };
+        if !forced_ok {
+            return Ok(json!({ "started": false }));
+        }
+        self.schedule_captcha_step(tab_id, true);
+        Ok(json!({ "started": true, "conversationId": conv_id }))
+    }
+
+    fn schedule_captcha_step(self: &Arc<Self>, tab_id: u64, force: bool) {
+        let should_spawn = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.begin_schedule(tab_id, force)
+        };
+        if !should_spawn {
+            return;
+        }
+        let svc = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name(format!("zendia-captcha-{tab_id}"))
+            .spawn(move || {
+                struct WorkingGuard {
+                    svc: Arc<AgentService>,
+                    tab_id: u64,
+                    released: bool,
+                }
+                impl Drop for WorkingGuard {
+                    fn drop(&mut self) {
+                        if !self.released {
+                            let mut st = self.svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                            st.captcha.clear_working(self.tab_id);
+                        }
+                    }
+                }
+                let mut guard = WorkingGuard {
+                    svc: Arc::clone(&svc),
+                    tab_id,
+                    released: false,
+                };
+                loop {
+                    {
+                        let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                        st.captcha.clear_again(tab_id);
+                    }
+                    svc.run_captcha_step(tab_id);
+                    let connected = svc.tab_is_open(tab_id);
+                    let run_again = {
+                        let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                        st.captcha.finish_or_continue_schedule(tab_id, connected)
+                    };
+                    if !run_again {
+                        guard.released = true;
+                        break;
+                    }
+                }
+            });
+    }
+
+    fn tab_is_open(&self, tab_id: u64) -> bool {
+        self.host
+            .tabs_list()
+            .map(|list| list.iter().any(|t| t.id == tab_id))
+            .unwrap_or(false)
+    }
+
+    fn tab_info(&self, tab_id: u64) -> Option<HostTabInfo> {
+        self.host
+            .tabs_list()
+            .ok()
+            .and_then(|list| list.into_iter().find(|t| t.id == tab_id))
+    }
+
+    fn wait_conversation_idle(&self, conv_id: u64, tab_id: u64) -> bool {
+        let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let Some(conv) = st.conversations.get(&conv_id) else {
+                return false;
+            };
+            if conv.discarded {
+                return false;
+            }
+            if !conv.running && !conv.starting {
+                drop(st);
+                return self.tab_is_open(tab_id);
+            }
+            let (next_st, timeout_res) = self
+                .idle_cv
+                .wait_timeout(st, Duration::from_millis(IDLE_POLL_MS))
+                .unwrap_or_else(|e| e.into_inner());
+            st = next_st;
+            if timeout_res.timed_out() {
+                drop(st);
+                if !self.tab_is_open(tab_id) {
+                    return false;
+                }
+                st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+
+    fn captcha_live_state(&self, tab_id: u64) -> LiveReading {
+        if let Ok(val) = self.host.captcha_live_state(tab_id)
+            && let Some(live) = parse_live_reading(&val)
+        {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            return st.captcha.update_live_state(tab_id, live);
+        }
+        let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        st.captcha.fallback_live_state(tab_id)
+    }
+
+    fn captcha_settled_state(&self, tab_id: u64) -> LiveReading {
+        let deadline = Instant::now() + Duration::from_millis(CHECKING_WAIT_MS);
+        let mut live = self.captcha_live_state(tab_id);
+        while live.state == "checking" && Instant::now() < deadline && self.tab_is_open(tab_id) {
+            thread::sleep(Duration::from_millis(CHALLENGE_POLL_MS));
+            live = self.captcha_live_state(tab_id);
+        }
+        live
+    }
+
+    fn run_captcha_step(self: &Arc<Self>, tab_id: u64) {
+        let (conv_id, forced, worked) = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let Some(cid) = st.active_conv_for_tab(tab_id) else {
                 return;
             };
             let Some(conv) = st.conversations.get(&cid) else {
                 return;
             };
+            if conv.discarded {
+                return;
+            }
+            let forced = st.captcha.is_forced(tab_id);
+            let worked = conv.steps.iter().any(|s| matches!(s.kind, ConvStepKind::UserPrompt));
+            (cid, forced, worked)
+        };
+        if !forced && !worked {
+            return;
+        }
+        if !self.wait_conversation_idle(conv_id, tab_id) {
+            return;
+        }
+
+        let round_record = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.captcha_subagent_allowed || !st.prefs.captcha_enabled {
+                None
+            } else {
+                st.captcha
+                    .rounds
+                    .get(&tab_id)
+                    .filter(|r| !r.shot && !r.cleared)
+                    .map(|r| r.record.clone())
+            }
+        };
+
+        if let Some(record) = round_record {
+            let live = self.captcha_settled_state(tab_id);
+            let forced_now = {
+                let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                st.captcha.is_forced(tab_id)
+            };
+            let asks = asks_user(&live.state) || (forced_now && !is_cleared(&live.state));
+            let tab_info = self.tab_info(tab_id);
+            let page = tab_info
+                .as_ref()
+                .map(|t| page_without_fragment(&t.url))
+                .unwrap_or_else(|| page_without_fragment(&record.url));
+            let in_front = tab_info.as_ref().is_some_and(|t| t.active);
+
+            let (suppress_bg, should_deliver, forced_solved_note) = {
+                let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                let held = st.captcha.is_held(tab_id);
+                let prev_shot_same_page = st.captcha.shot_on.get(&tab_id).is_some_and(|p| p == &page);
+                if asks && !forced_now && prev_shot_same_page && !held && !in_front {
+                    if let Some(r) = st.captcha.rounds.get_mut(&tab_id) {
+                        r.shot = true;
+                    }
+                    (true, false, None)
+                } else if asks {
+                    if let Some(r) = st.captcha.rounds.get_mut(&tab_id) {
+                        r.shot = true;
+                    }
+                    st.captcha.clear_forced(tab_id);
+                    st.captcha.shot_on.insert(tab_id, page);
+                    (false, true, None)
+                } else if live.state == "solved" || (forced_now && is_cleared(&live.state)) {
+                    if let Some(r) = st.captcha.rounds.get_mut(&tab_id) {
+                        r.cleared = true;
+                        r.clearing_gen = None;
+                    }
+                    let note = if forced_now {
+                        st.captcha.clear_forced(tab_id);
+                        Some(format!(
+                            "The CAPTCHA on this tab is solved ({}): nothing to do.",
+                            live.how.as_deref().unwrap_or("it is gone")
+                        ))
+                    } else {
+                        None
+                    };
+                    (false, false, note)
+                } else {
+                    (false, false, None)
+                }
+            };
+            let _ = suppress_bg;
+            if let Some(note) = forced_solved_note {
+                self.push_note(conv_id, note);
+            } else if should_deliver {
+                self.deliver_captcha(tab_id, conv_id, record, live);
+            }
+        }
+
+        let still_held = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.is_held(tab_id)
+        };
+        if !still_held {
+            return;
+        }
+        if !self.wait_conversation_idle(conv_id, tab_id) {
+            return;
+        }
+        let live = self.captcha_live_state(tab_id);
+        let ready_to_carry_on = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let state_rec = st.captcha.states.get(&tab_id).and_then(|s| s.record.as_ref());
+            let round_cleared = st.captcha.rounds.get(&tab_id).is_none_or(|r| r.cleared);
+            let gone = cleared(&live.state, state_rec) && round_cleared;
+            if st.captcha.is_held(tab_id) && (live.state == "solved" || gone) {
+                st.captcha.held.remove(&tab_id);
+                true
+            } else {
+                false
+            }
+        };
+        if ready_to_carry_on {
+            self.carry_on_captcha(tab_id, conv_id, live);
+        }
+    }
+
+    fn deliver_captcha(self: &Arc<Self>, tab_id: u64, conv_id: u64, record: CaptchaRecord, mut live: LiveReading) {
+        struct DeliveringGuard<'a> {
+            svc: &'a AgentService,
+            tab_id: u64,
+        }
+        impl Drop for DeliveringGuard<'_> {
+            fn drop(&mut self) {
+                let mut st = self.svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                st.captcha.delivering.remove(&self.tab_id);
+            }
+        }
+        let want_labels = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.delivering.insert(tab_id);
+            st.prefs.captcha_labels
+        };
+        let _guard = DeliveringGuard { svc: self, tab_id };
+
+        let _ = self.host.captcha_to_front(tab_id);
+        let shot = self
+            .host
+            .captcha_capture(tab_id, SHOT_MAX_WIDTH, want_labels, false, false, true)
+            .ok()
+            .and_then(|v| parse_captured_shot(&v));
+
+        if shot.as_ref().is_some_and(|s| s.state == "passed") {
+            {
+                let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(r) = st.captcha.rounds.get_mut(&tab_id) {
+                    r.cleared = true;
+                    r.clearing_gen = None;
+                }
+            }
+            self.push_note(
+                conv_id,
+                "The CAPTCHA on this tab passed once its checkbox was ticked: nothing for you to do.".to_string(),
+            );
+            return;
+        }
+
+        // The click on the checkbox opened the challenge: what was read before it no longer holds.
+        if shot
+            .as_ref()
+            .is_some_and(|s| matches!(s.state.as_str(), "open" | "clicked"))
+            && live.state != "open"
+        {
+            live = self.captcha_live_state(tab_id);
+        }
+        self.guide_captcha(tab_id, conv_id, record, live, shot);
+    }
+
+    /// Shows a page at the end of the conversation, and tells its id.
+    fn show_page(&self, conv_id: u64, mut page: UiPageData) -> Option<String> {
+        let id = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let new_sid = st.alloc_step_id();
+            let conv = st.conversations.get_mut(&conv_id)?;
+            conv.updated_at_ms = now_ms();
+            conv.ui_count += 1;
+            let id = page.id.clone().unwrap_or_else(|| format!("page-{}", conv.ui_count));
+            page.id = Some(id.clone());
+            page.draft = false;
+            let title = page.title.clone();
+            conv.steps.push(ConvStep::simple(
+                new_sid,
+                ConvStepKind::HtmlPage {
+                    id: id.clone(),
+                    page,
+                    revision: 1,
+                },
+                title,
+                "completed",
+            ));
+            id
+        };
+        self.emit_conversation(conv_id);
+        Some(id)
+    }
+
+    /// Draws a shown page anew, in its place.
+    fn replace_page(&self, conv_id: u64, page_id: &str, mut new: UiPageData) {
+        {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conv) = st.conversations.get_mut(&conv_id) else {
+                return;
+            };
+            let shown = conv.steps.iter_mut().find_map(|step| match &mut step.kind {
+                ConvStepKind::HtmlPage { id, page, revision } if id == page_id => Some((page, revision)),
+                _ => None,
+            });
+            let Some((page, revision)) = shown else {
+                return;
+            };
+            new.id = Some(page_id.to_string());
+            new.draft = false;
+            *page = new;
+            *revision += 1;
+            conv.updated_at_ms = now_ms();
+        }
+        self.emit_conversation(conv_id);
+    }
+
+    fn show_captcha_shot(
+        &self,
+        tab_id: u64,
+        conv_id: u64,
+        record: &CaptchaRecord,
+        shot: Option<&CapturedShot>,
+    ) -> Option<CapturedShot> {
+        if let Some(s) = shot
+            && let Some(page) = build_shot_page(record, s)
+        {
+            self.show_challenge(tab_id, conv_id, page, s);
+            return Some(s.clone());
+        }
+        let already_labeled = shot.is_some_and(|s| s.labeled.is_some());
+        if let Ok(val) = self
+            .host
+            .captcha_capture(tab_id, SHOT_FALLBACK_WIDTH, false, true, already_labeled, false)
+            && let Some(fallback) = parse_captured_shot(&val)
+            && let Some(page) = build_shot_page(record, &fallback)
+        {
+            self.show_challenge(tab_id, conv_id, page, &fallback);
+            return Some(fallback);
+        }
+        if let Some(s) = shot
+            && let Some(ref sound) = s.sound
+            && let Ok(mut page) = build_sound_page(record)
+        {
+            add_sound(&mut page, sound);
+            self.show_challenge(tab_id, conv_id, page, s);
+            return Some(s.clone());
+        }
+        None
+    }
+
+    fn show_challenge(&self, tab_id: u64, conv_id: u64, page: UiPageData, shot: &CapturedShot) {
+        let Some(page_id) = self.show_page(conv_id, page) else {
+            return;
+        };
+        let card = ShownCard {
+            conv_id,
+            page_id,
+            sound: shot.sound.as_ref().map(|sound| sound.key.clone()),
+            has_player: shot.sound.is_some(),
+        };
+        let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        st.captcha.set_shown(tab_id, card);
+    }
+
+    fn write_captcha_attachment_files(&self, files: &[(&str, Vec<u8>)]) -> Vec<String> {
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let (work_dir, seq) = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = st.next_run_id;
+            st.next_run_id += 1;
+            (st.work_dir.clone(), seq)
+        };
+        let dir = work_dir.join("attachments").join(format!("{}-captcha-{seq}", now_ms()));
+        if fs::create_dir_all(&dir).is_err() {
+            return Vec::new();
+        }
+        let mut paths = Vec::new();
+        for (name, bytes) in files {
+            let dest = dir.join(name);
+            if fs::write(&dest, bytes).is_ok() {
+                paths.push(dest.to_string_lossy().into_owned());
+            }
+        }
+        paths
+    }
+
+    fn guide_captcha(
+        self: &Arc<Self>,
+        tab_id: u64,
+        conv_id: u64,
+        record: CaptchaRecord,
+        live: LiveReading,
+        shot: Option<CapturedShot>,
+    ) {
+        let shown = self.show_captcha_shot(tab_id, conv_id, &record, shot.as_ref());
+        // What changed while the card was made is not in it yet.
+        self.follow_captcha_sound(tab_id);
+        let (sees, held) = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let sees = st
+                .conversations
+                .get(&conv_id)
+                .map(|c| {
+                    st.inputs_of(&c.agent_id)
+                        .is_none_or(|inputs| inputs.iter().any(|i| i == "image"))
+                })
+                .unwrap_or(true);
+            (sees, st.captcha.is_held(tab_id))
+        };
+
+        let picture = if sees { shot.as_ref().or(shown.as_ref()) } else { None };
+        let parts = picture.and_then(|p| p.parts.as_ref().filter(|parts| parts.area.is_some()));
+        let said = shot
+            .as_ref()
+            .and_then(|s| s.parts.as_ref())
+            .and_then(|p| p.instruction.as_ref())
+            .map(|i| i.text.as_str())
+            .filter(|s| !s.is_empty());
+
+        let has_instruction_example = parts
+            .and_then(|p| p.instruction.as_ref())
+            .is_some_and(|i| i.pictures > 0 && i.shot.is_some());
+
+        let mut raw_files: Vec<(&str, Vec<u8>)> = Vec::new();
+        if let Some(p) = parts {
+            if let Some(area) = p.area.as_ref()
+                && let Some(bytes) = area.decode_bytes()
+            {
+                raw_files.push(("captcha-challenge-area.jpg", bytes));
+            }
+            if let Some(inst) = p.instruction.as_ref()
+                && inst.pictures > 0
+                && let Some(inst_shot) = inst.shot.as_ref()
+                && let Some(bytes) = inst_shot.decode_bytes()
+            {
+                raw_files.push(("captcha-instruction-example.jpg", bytes));
+            }
+        } else if let Some(pic) = picture
+            && let Some(img) = pic.image.as_ref()
+            && let Some(bytes) = img.decode_bytes()
+        {
+            raw_files.push(("captcha-challenge.jpg", bytes));
+        }
+
+        let prompt = build_prompt(&PromptContext {
+            record: &record,
+            has_picture: picture.is_some(),
+            cropped: picture.is_some_and(|p| p.cropped),
+            has_parts: parts.is_some(),
+            has_instruction_example,
+            said,
+            labeled: shot.as_ref().and_then(|s| s.labeled.as_deref()),
+            captcha_key: shot.as_ref().and_then(|s| s.captcha_key.as_deref()),
+            state: shot.as_ref().map(|s| s.state.as_str()),
+            live_how: live.how.as_deref(),
+            held,
+            has_sound: shown.as_ref().is_some_and(|s| s.sound.is_some()),
+        });
+        let echo = build_echo(&record, live.how.as_deref(), said);
+        let file_paths = self.write_captcha_attachment_files(&raw_files);
+        let _ = self.send_captcha_side(conv_id, tab_id, prompt, file_paths, echo);
+    }
+
+    fn send_captcha_side(
+        self: &Arc<Self>,
+        conv_id: u64,
+        tab_id: u64,
+        prompt: String,
+        files: Vec<String>,
+        echo: String,
+    ) -> bool {
+        for _ in 0..SEND_TRIES {
+            if let Some(done_rx) = self.start_turn(
+                conv_id,
+                prompt.clone(),
+                files.clone(),
+                Some(Some(echo.clone())),
+                false,
+                true,
+            ) {
+                let _ = done_rx.recv();
+                return true;
+            }
+            if !self.wait_conversation_idle(conv_id, tab_id) {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn carry_on_captcha(self: &Arc<Self>, tab_id: u64, conv_id: u64, live: LiveReading) {
+        let plan = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(conv) = st.conversations.get(&conv_id) else {
+                return;
+            };
             if conv.discarded || conv.running || conv.starting || conv.user_stopped {
                 return;
             }
-            cid
-        };
-
-        let svc = Arc::clone(self);
-        let _ = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(IDLE_SETTLE_MS));
-            let plan = {
-                let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
-                if !st.handoff.ready_for_carry_on(tab_id) {
-                    return;
-                }
-                let Some(conv) = st.conversations.get(&eligible_cid) else {
-                    return;
-                };
-                if conv.discarded || conv.running || conv.starting || conv.user_stopped {
-                    return;
-                }
-                let request = conv
-                    .steps
-                    .iter()
-                    .rev()
-                    .find(|s| matches!(s.kind, ConvStepKind::UserPrompt))
-                    .map(|s| s.summary.clone());
-                let Some(request) = request else {
-                    return;
-                };
-                let work_pending = conv.work.as_ref().filter(|w| !w.pending().is_empty()).cloned();
-                let how = st.handoff.take_carry_on_how(tab_id);
-                Some((request, work_pending, how))
-            };
-            let Some((request, work_opt, how)) = plan else {
+            let request = conv
+                .steps
+                .iter()
+                .rev()
+                .find(|s| matches!(s.kind, ConvStepKind::UserPrompt))
+                .map(|s| s.summary.clone());
+            let Some(request) = request else {
                 return;
             };
-            let (title, url) = svc
-                .host
-                .tabs_list()
-                .ok()
-                .and_then(|list| list.into_iter().find(|t| t.id == tab_id))
-                .map(|t| (t.title, t.url))
-                .unwrap_or_default();
-            let prompt = if let Some(ref work) = work_opt {
-                format!(
-                    "The browser's CAPTCHA assistant reports back: the CAPTCHA that stopped you on the tab \"{title}\" ({url}) is cleared now: {how}.\n\n{}",
-                    continue_prompt(work)
-                )
+            let work_pending = conv.work.as_ref().filter(|w| !w.pending().is_empty()).cloned();
+            (request, work_pending)
+        };
+        let (request, work_opt) = plan;
+        let how = live.how.filter(|h| !h.is_empty()).unwrap_or_else(|| {
+            if live.state == "none" {
+                "it is gone from the page".to_string()
             } else {
-                carry_on_prompt(&title, &url, &request, &how)
-            };
-            let echo = format!("CAPTCHA cleared ({how}). The agent carries on with your request.");
-            svc.start_turn(eligible_cid, prompt, Vec::new(), Some(Some(echo)), false);
+                "it passed".to_string()
+            }
         });
+        let (title, url) = self.tab_info(tab_id).map(|t| (t.title, t.url)).unwrap_or_default();
+        let prompt = if let Some(ref work) = work_opt {
+            format!(
+                "The browser's CAPTCHA assistant reports back: the CAPTCHA that stopped you on the tab \"{title}\" ({url}) is cleared now: {how}.\n\n{}",
+                continue_prompt(work)
+            )
+        } else {
+            carry_on_prompt(&title, &url, &request, &how)
+        };
+        let echo = format!("CAPTCHA cleared ({how}). The agent carries on with your request.");
+        let _ = self.start_turn(conv_id, prompt, Vec::new(), Some(Some(echo)), false, false);
     }
 }
 
@@ -3237,6 +4117,16 @@ impl ToolboxHooks for ConversationHooks {
         }));
         self.service.emit_conversation(self.conv_id);
         self.service.emit_driving_tabs();
+        let should_check = {
+            let st = self.service.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha_subagent_allowed
+                && st.prefs.captcha_enabled
+                && st.prefs.handoff_enabled
+                && st.captcha.has_state(tab_id)
+        };
+        if should_check {
+            self.service.schedule_captcha_step(tab_id, false);
+        }
     }
 
     fn step_started(&self, tool: &str, title: &str) -> u64 {
@@ -3670,6 +4560,13 @@ pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
                                 .max(1),
                             loop_enabled: frame.json.get("loopEnabled").and_then(Value::as_bool),
                             steal_focus: frame.json.get("stealFocus").and_then(Value::as_bool),
+                            captcha_enabled: frame.json.get("captchaEnabled").and_then(Value::as_bool),
+                            captcha_labels: frame.json.get("captchaLabels").and_then(Value::as_bool),
+                            captcha_subagent_allowed: frame
+                                .json
+                                .get("captchaSubagentAllowed")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
                         };
                         match AgentService::new_with_options(Arc::clone(&conn), data_dir, opts) {
                             Ok(svc) => {
@@ -3767,6 +4664,7 @@ mod tests {
             pending_confirms: HashMap::new(),
             last_turn_by_user: true,
             last_turn_error: None,
+            side_turn: false,
         }
     }
 
@@ -3784,7 +4682,8 @@ mod tests {
             driving_tabs: BTreeMap::new(),
             refresh_models_in_flight: BTreeSet::new(),
             agy_connected: false,
-            handoff: HandoffTracker::default(),
+            captcha: CaptchaAgentState::default(),
+            captcha_subagent_allowed: true,
             next_conv_id: 1,
             next_step_id: 1,
             next_run_id: 1,
@@ -3832,5 +4731,7 @@ mod tests {
         assert!(prefs.loop_enabled, "loop guard must default on");
         assert_eq!(prefs.loop_stalls, DEFAULT_STALLS);
         assert!(prefs.handoff_enabled, "handoff must default on");
+        assert!(prefs.captcha_enabled, "captcha subagent must default on");
+        assert!(prefs.captcha_labels, "captcha jump labels must default on");
     }
 }

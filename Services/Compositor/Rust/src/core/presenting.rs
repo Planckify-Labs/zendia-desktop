@@ -111,7 +111,8 @@ impl CompositedContexts for ContextsNestedIn<'_> {
     }
 }
 
-/// Zendia: a replay of a context, and of the contexts nested in it, into a surface that writes a document.
+/// Zendia: a replay of a context, and of the contexts nested in it, into a surface that writes a document or shows it at
+/// another scale.
 struct DocumentReplay<'a> {
     core: &'a CompositorCore,
     target: &'a Rc<PaintingSurface>,
@@ -1634,10 +1635,10 @@ impl CompositorCore {
         &self,
         context_id: CompositorContextId,
         target: &Rc<PaintingSurface>,
-        origin: IntPoint,
+        area: IntRect,
+        scale: FloatSize,
         now: MonotonicTime,
     ) -> bool {
-        let size = target.size();
         self.replay_into_document(
             &DocumentReplay {
                 core: self,
@@ -1646,8 +1647,8 @@ impl CompositorCore {
                 now,
             },
             context_id,
-            IntRect::new(origin.x, origin.y, size.width, size.height),
-            target.target_state(),
+            area,
+            target.target_state().transformed(scale, FloatPoint { x: 0.0, y: 0.0 }),
         )
     }
 

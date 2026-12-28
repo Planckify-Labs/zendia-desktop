@@ -351,7 +351,11 @@ impl Component for AgentPanel {
             let active_context_id = sel.and_then(|s| s.context_id.clone());
             let instructions = model.agent_instructions.clone();
             let enabled_instruction_count = model.active_instruction_count();
-            let captcha_finding = active_tab_id.and_then(|tid| model.tab_captcha_findings.get(&tid).cloned());
+            let captcha_finding = if zendia_browser_core::updater::is_development_build() {
+                active_tab_id.and_then(|tid| model.tab_captcha_findings.get(&tid).cloned())
+            } else {
+                None
+            };
             let agent_server_status = model
                 .services
                 .iter()
@@ -871,7 +875,7 @@ impl Component for AgentPanel {
                                 let tab_for_cap = active_tab_id;
                                 PanelHeaderButton::new(
                                     "captcha",
-                                    "Summarize CAPTCHA on this page",
+                                    "Summarize the CAPTCHA found on this tab",
                                     move |e: Event<PressEventData>| {
                                         e.stop_propagation();
                                         core_captcha
@@ -1614,7 +1618,8 @@ impl Component for AgentPanel {
             .child(
                 TextField::new(composer_text)
                     .a11y_id(composer_a11y_id)
-                    .auto_focus(true)
+                    // A panel opened next to the work leaves the keyboard where it is, for the labels on a CAPTCHA.
+                    .auto_focus(self.resolved.focused)
                     .read_only(dictation_active)
                     .selection_state(composer_selection)
                     .caret_request(mention_caret)

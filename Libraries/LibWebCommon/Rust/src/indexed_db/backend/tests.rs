@@ -2589,3 +2589,33 @@ fn a_put_refused_for_quota_stays_absent_after_a_restart() {
     assert_eq!(harness.get(client, 1, "store", number(2.0)), None);
     assert_eq!(harness.get(client, 1, "store", number(3.0)), Some(value(b"committed")));
 }
+
+#[test]
+fn release_idle_memory_parks_open_connections_and_unloads_closed_ones_transparently() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    let connection = harness.database_with_records(client, &[(1.0, &[7; 128]), (2.0, &[9; 256])]);
+    let usage_before = harness.backend.usage(STORAGE_KEY);
+    assert!(usage_before > 384);
+
+    // While an idle IDBDatabase connection remains open, release_idle_memory() parks the record payloads on disk
+    // while keeping usage() exact and reloading seamlessly on the next transaction.
+    assert!(harness.backend.release_idle_memory());
+    assert!(!harness.backend.release_idle_memory(), "second call while still parked is a no-op");
+    assert_eq!(harness.backend.usage(STORAGE_KEY), usage_before);
+
+    harness.transaction(client, connection, 1, &["store"], Mode::ReadWrite);
+    assert_eq!(harness.get(client, 1, "store", number(1.0)), Some(vec![7; 128]));
+    assert_eq!(harness.get(client, 1, "store", number(2.0)), Some(vec![9; 256]));
+    harness.put(client, 1, "store", Some(number(3.0)), b"after-unpark").unwrap();
+    harness.commit(client, 1);
+
+    // Once the connection closes, release_idle_memory() unloads the storage key completely and reloads it on reopen.
+    harness.backend.handle(client, Request::Close { connection });
+    assert!(harness.backend.release_idle_memory());
+    let (reopened, upgrade) = harness.open(client, "db", Some(1));
+    assert!(upgrade.is_none());
+    harness.transaction(client, reopened, 2, &["store"], Mode::ReadOnly);
+    assert_eq!(harness.get(client, 2, "store", number(3.0)), Some(value(b"after-unpark")));
+}

@@ -919,10 +919,22 @@ impl StubBackend {
                 if key == "vim.leader" {
                     self.refresh_active_vim_profile();
                 }
-                if matches!(key.as_str(), "agent.loop_enabled" | "agent.steal_focus")
-                    && let Some(source) = self.current_agent_source()
+                if matches!(
+                    key.as_str(),
+                    "agent.loop_enabled"
+                        | "agent.steal_focus"
+                        | "agent.captcha_enabled"
+                        | "zendia.captcha.agent"
+                        | "agent.captcha_labels"
+                        | "zendia.captcha.agent.labels"
+                ) && let Some(source) = self.current_agent_source()
                 {
-                    source.sync_settings(settings.agent_loop_enabled, settings.agent_steal_focus);
+                    source.sync_settings(
+                        settings.agent_loop_enabled,
+                        settings.agent_steal_focus,
+                        settings.agent_captcha_enabled,
+                        settings.agent_captcha_labels,
+                    );
                 }
                 if key == "media.hardware_keys_enabled" {
                     self.sync_mpris();
@@ -990,7 +1002,12 @@ impl StubBackend {
                 if group == SettingsGroupId::Agents
                     && let Some(source) = self.current_agent_source()
                 {
-                    source.sync_settings(settings.agent_loop_enabled, settings.agent_steal_focus);
+                    source.sync_settings(
+                        settings.agent_loop_enabled,
+                        settings.agent_steal_focus,
+                        settings.agent_captcha_enabled,
+                        settings.agent_captcha_labels,
+                    );
                 }
                 if group == SettingsGroupId::Permissions {
                     let defaults = {

@@ -81,6 +81,9 @@ public:
     // Aborts transactions and closes connections. Returns false, keeping affected databases, if row deletion fails.
     bool clear_storage_key(StringView storage_key);
 
+    // Parks or unloads idle persisted database records from RAM. Returns true if resident memory was released.
+    bool release_idle_memory();
+
 private:
     FFI::IndexedDbBackend* m_backend { nullptr };
 };

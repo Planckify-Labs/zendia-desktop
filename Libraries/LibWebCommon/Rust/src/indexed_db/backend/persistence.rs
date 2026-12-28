@@ -264,6 +264,86 @@ impl Backend {
             .extend(unreadable.into_iter().map(|name| (storage_key.to_owned(), name)));
     }
 
+    /// Loads only database names (skipping record payloads) for `clear_storage_key` on a storage key that was not
+    /// loaded yet.
+    pub(super) fn load_storage_key_names_for_clear(&mut self, storage_key: &str) {
+        if self.loaded.contains(storage_key) {
+            return;
+        }
+        let Some(persistence) = self.persistence.as_mut() else {
+            return;
+        };
+        let mut names: Vec<Name> = Vec::new();
+        let loaded = persistence.load(
+            storage_key,
+            &mut |name, _| {
+                if let Some(name_value) = decode::<Name>(name) {
+                    names.push(name_value);
+                }
+            },
+            &mut |_, _, _, _, _| {},
+        );
+        if loaded {
+            self.loaded.insert(storage_key.to_owned());
+            self.unavailable.remove(storage_key);
+            let entry = self.databases.entry(storage_key.to_owned()).or_default();
+            for name in names {
+                entry.push(Database::new(name));
+            }
+        }
+    }
+
+    /// Reloads the persisted records and index entries of a parked `storage_key` back into its live `ObjectStore`s.
+    pub(super) fn unpark_storage_key(&mut self, storage_key: &str) {
+        if self.parked.remove(storage_key).is_none() {
+            return;
+        }
+        let Some(persistence) = self.persistence.as_mut() else {
+            return;
+        };
+        let mut records: Vec<LoadedRecord> = Vec::new();
+        let loaded = persistence.load(
+            storage_key,
+            &mut |_, _| {},
+            &mut |database, store, key, value, index_keys| {
+                let (Some(key), Some(index_keys)) = (decode::<Key>(key), decode::<Vec<PersistedIndexKeys>>(index_keys))
+                else {
+                    return;
+                };
+                let index_keys = index_keys.into_iter().map(|entry| (entry.index, entry.keys)).collect();
+                records.push(LoadedRecord {
+                    database: database.to_vec(),
+                    store,
+                    key,
+                    value: Rc::new(value.to_vec()),
+                    index_keys,
+                });
+            },
+        );
+        if !loaded {
+            self.unavailable.insert(storage_key.to_owned());
+            return;
+        }
+        let Some(databases) = self.databases.get_mut(storage_key) else {
+            return;
+        };
+        let mut by_name: HashMap<Vec<u8>, usize> = HashMap::new();
+        for (position, database) in databases.iter().enumerate() {
+            if let Some(encoded_name) = encode(&database.name) {
+                by_name.insert(encoded_name, position);
+            }
+        }
+        for record in records {
+            let Some(&position) = by_name.get(&record.database) else {
+                continue;
+            };
+            let database = &mut databases[position];
+            if let Some(store) = database.object_stores.iter_mut().find(|store| store.id == record.store) {
+                store.load_record(record.key, record.value, record.index_keys);
+            }
+        }
+    }
+
     /// Hands the writes to the persistence, and returns whether they were made: always, without a persistence.
     fn persist(&mut self, storage_key: &str, database: &Name, writes: Vec<Write>, durable: bool) -> bool {
         if writes.is_empty() {

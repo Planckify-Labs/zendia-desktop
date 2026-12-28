@@ -534,7 +534,11 @@ Web::CompositorContextId WebContentClient::compositor_context_id_for_page(WebCon
     }
 
     remember_compositor_context(context_id, page_id);
-    Application::the().register_compositor_context(*this, context_id, page_id);
+    bool is_background_extension_page = page.has_traversable()
+        && page.traversable().view().has_value()
+        && page.traversable().view()->is_extension_background_page();
+    if (!is_background_extension_page || Application::the().has_compositor_process())
+        Application::the().register_compositor_context(*this, context_id, page_id);
     return context_id;
 }
 
@@ -551,6 +555,11 @@ Messages::WebContentClient::AllocateCompositorContextIdResponse WebContentClient
     return allocate_compositor_context(page_id, page_presentation_registration);
 }
 
+void WebContentClient::ensure_compositor_connection()
+{
+    Application::the().ensure_compositor_launched();
+}
+
 Web::CompositorContextId WebContentClient::allocate_compositor_context(Web::PageId page_id, Web::PagePresentationRegistration page_presentation_registration)
 {
     if (page_presentation_registration == Web::PagePresentationRegistration::Yes) {
@@ -561,7 +570,12 @@ Web::CompositorContextId WebContentClient::allocate_compositor_context(Web::Page
 
     auto context_id = Application::the().allocate_compositor_context_id();
     remember_compositor_context(context_id, {});
-    Application::the().register_compositor_context(*this, context_id, {});
+    auto* owner_page = this->page(page_id);
+    bool is_background_extension_page = owner_page && owner_page->has_traversable()
+        && owner_page->traversable().view().has_value()
+        && owner_page->traversable().view()->is_extension_background_page();
+    if (!is_background_extension_page || Application::the().has_compositor_process())
+        Application::the().register_compositor_context(*this, context_id, {});
     return context_id;
 }
 

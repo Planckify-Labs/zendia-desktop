@@ -1170,3 +1170,351 @@ fn live_cgx_network_suite() {
     );
     eprintln!("PASS: declarativeNetRequest suite passed!");
 }
+
+#[test]
+fn live_captcha_subagent_and_ui_show_csp_in_real_hub() {
+    let Some(hub_path) = find_hub_executable() else {
+        eprintln!("skipping: ladybird-hub not built");
+        return;
+    };
+
+    const PNG64: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAhElEQVR4nO3RQQ0AIAwEQaQhrZKRgAgeE5JNTkA7u/acr7f4BT2gCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSswXvFlF1x1AZYNOv9XAAAAAElFTkSuQmCC";
+    const SHELL_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; worker-src blob:; frame-src about:; child-src about:; form-action 'none'; base-uri 'none'";
+    const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
+
+    // Local offline HTML page simulating GeeTest v4 Stage 1 ("Click to verify") -> Stage 2 ("Slide to complete the puzzle")
+    // plus a Normal distorted-text CAPTCHA, running in Ladybird's real isolated Automation World.
+    let page_html = format!(
+        r#"<!doctype html><meta charset="utf-8"><style>
+        body{{margin:16px;font:14px/1.4 sans-serif;}}
+        .geetest_captcha{{width:280px;height:46px;border:1px solid #bbb;display:flex;align-items:center;padding:0 12px;}}
+        .geetest_box{{width:340px;height:380px;background:#fff;border:1px solid #999;padding:12px;box-sizing:border-box;}}
+        .geetest_bg{{width:300px;height:180px;background-size:cover;position:relative;}}
+        .geetest_slice_bg{{width:56px;height:56px;position:absolute;left:24px;top:60px;background-size:cover;}}
+        .geetest_track{{width:300px;height:42px;margin-top:16px;background:#e8ecf1;border-radius:21px;position:relative;}}
+        .geetest_btn{{width:56px;height:42px;background:#4a7bf7;border-radius:21px;cursor:pointer;position:absolute;left:0;top:0;}}
+        </style>
+        <div id="mount"><div class="geetest_captcha"><button id="open-btn" type="button">Click to verify</button></div></div>
+        <script>
+        document.getElementById('open-btn').addEventListener('click', () => {{
+          const wrap = document.createElement('div');
+          wrap.className = 'geetest_box_wrap_ab12cd';
+          wrap.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.2);';
+          wrap.innerHTML = `<div class="geetest_box geetest_box_ab12cd">
+            <div class="geetest_title">Slide to complete the puzzle</div>
+            <div class="geetest_bg geetest_bg_ab12cd" style="background-image:url('data:image/png;base64,{PNG64}')">
+              <div class="geetest_slice_ab12cd"><div class="geetest_slice_bg" style="background-image:url('data:image/png;base64,{PNG64}')"></div></div>
+              <div class="geetest_ghost_ab12cd" style="width:30px;height:30px"></div>
+            </div>
+            <div class="geetest_track geetest_track_ab12cd"><div class="geetest_btn geetest_btn_ab12cd"></div></div>
+          </div>`;
+          document.body.appendChild(wrap);
+        }});
+        </script>"#
+    );
+    let (page_url, _server_thread) = spawn_local_http_server(page_html);
+
+    let (mut hub_child, hub_socket) = spawn_hub(
+        &hub_path,
+        &[
+            "--temporary-profile".to_string(),
+            "--disable-content-blocker".to_string(),
+        ],
+        test_ui_info(),
+    )
+    .expect("spawn ladybird-hub");
+
+    let (hub_tx, hub_rx) = mpsc::channel();
+    let hub_conn = HubConnection::new(hub_socket, move |inc| {
+        let _ = hub_tx.send(inc);
+    })
+    .expect("HubConnection");
+    struct HubGuard {
+        child: std::process::Child,
+        conn: std::sync::Arc<HubConnection>,
+    }
+    impl Drop for HubGuard {
+        fn drop(&mut self) {
+            self.conn.shutdown();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    let _guard = HubGuard {
+        child: std::mem::replace(&mut hub_child, std::process::Command::new("true").spawn().unwrap()),
+        conn: std::sync::Arc::clone(&hub_conn),
+    };
+
+    let _ = hub_conn.send_sync(server::Initialize).expect("Initialize");
+    hub_conn.post(server::UiDidStart).expect("UiDidStart");
+
+    let wait_load = |view_id: u64, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if let Ok(Incoming::Message(msg)) = hub_rx.recv_timeout(Duration::from_millis(50))
+                && let HubMessage::ViewLoadFinish(client::ViewLoadFinish { view_id: v, url: u, .. }) = *msg
+                && v == view_id
+                && u.as_str().contains(needle)
+            {
+                return;
+            }
+        }
+        panic!("Timed out waiting for ViewLoadFinish on view {view_id} matching {needle}");
+    };
+
+    // Part 1: Verify `ui_show` SHELL_PAGE_CSP + PAGE_CSP renders `<img src="data:image/png;base64,...">`
+    // into actual blue pixels inside Ladybird's sandboxed `<iframe sandbox="allow-scripts" srcdoc="...">`.
+    let frame_doc = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{PAGE_CSP}\"><style>html,body{{margin:0;background:#fff;}}img{{display:block;width:240px;height:180px;}}</style></head><body><img src=\"data:image/png;base64,{PNG64}\" alt=\"The challenge on the page\"></body></html>"
+    );
+    let esc_frame = frame_doc.replace('&', "&amp;").replace('"', "&quot;");
+    let shell_doc = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{SHELL_PAGE_CSP}\"><style>html,body{{margin:0;height:100%;overflow:hidden;}}iframe{{display:block;width:100%;height:100%;border:0;}}</style></head><body><iframe sandbox=\"allow-scripts\" srcdoc=\"{esc_frame}\"></iframe></body></html>"
+    );
+    // Simple standard base64 encoder without extra crate dependency in HubProtocol test target.
+    fn b64_encode(bytes: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(T[((n >> 18) & 63) as usize] as char);
+            out.push(T[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                T[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                T[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+    let ui_data_url = format!(
+        "data:text/html;charset=utf-8;base64,{}",
+        b64_encode(shell_doc.as_bytes())
+    );
+    let ui_view = hub_conn
+        .send_sync(server::CreateView {
+            request: test_new_view_request(false),
+        })
+        .expect("CreateView ui_show")
+        .view_id;
+    hub_conn
+        .post(server::ViewSetViewport {
+            view_id: ui_view,
+            size: Web_DevicePixelSize {
+                width: 320,
+                height: 220,
+            },
+            device_pixel_ratio: 1.0,
+        })
+        .unwrap();
+    hub_conn
+        .post(server::ViewSetSystemVisibilityState {
+            view_id: ui_view,
+            visibility_state: Web_HTML_VisibilityState::Visible,
+        })
+        .unwrap();
+    hub_conn
+        .post(server::ViewLoad {
+            view_id: ui_view,
+            url: Some(URL_URL::from_serialization(ui_data_url)),
+            history_behavior: Web_Bindings_NavigationHistoryBehavior::Auto,
+        })
+        .unwrap();
+    wait_load(ui_view, "data:text/html");
+    std::thread::sleep(Duration::from_millis(250));
+    let shot_id = 777u64;
+    hub_conn
+        .post(server::ZendiaTakeScreenshot {
+            view_id: ui_view,
+            request_id: shot_id,
+            screenshot_type: WebView_ViewImplementation_ScreenshotType::Visible,
+        })
+        .expect("ZendiaTakeScreenshot");
+    let shot_deadline = Instant::now() + Duration::from_secs(5);
+    let mut blue_pixels = 0usize;
+    let mut got_shot = false;
+    while Instant::now() < shot_deadline {
+        if let Ok(Incoming::Message(msg)) = hub_rx.recv_timeout(Duration::from_millis(50))
+            && let HubMessage::ZendiaScreenshotTaken(client::ZendiaScreenshotTaken {
+                request_id: r, bitmap, ..
+            }) = *msg
+            && r == shot_id
+        {
+            got_shot = true;
+            if let Some(bm) = bitmap.and_then(|b| b.0) {
+                let len = bm.size_in_bytes();
+                let bgr = matches!(bm.format, bitmap_format::BGRX8888 | bitmap_format::BGRA8888);
+                let ptr = unsafe {
+                    libc::mmap(
+                        std::ptr::null_mut(),
+                        len,
+                        libc::PROT_READ,
+                        libc::MAP_SHARED,
+                        bm.fd.as_raw_fd(),
+                        0,
+                    )
+                };
+                if ptr != libc::MAP_FAILED && len > 0 {
+                    let bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
+                    for px in bytes.chunks_exact(4) {
+                        let (red, green, blue) = if bgr {
+                            (px[2], px[1], px[0])
+                        } else {
+                            (px[0], px[1], px[2])
+                        };
+                        // Our PNG64 is solid RGB(64, 128, 240).
+                        if red < 100 && green > 90 && blue > 200 {
+                            blue_pixels += 1;
+                        }
+                    }
+                    unsafe {
+                        libc::munmap(ptr, len);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    assert!(got_shot, "Did not receive screenshot for ui_show view");
+    assert!(
+        blue_pixels > 5000,
+        "Expected data-URI image inside sandboxed srcdoc to render blue pixels, got only {blue_pixels}"
+    );
+    eprintln!("PASS: ui_show SHELL_PAGE_CSP rendered {blue_pixels} blue pixels from data-URI image in real Hub!");
+
+    // Part 2: Verify real isolated Automation World CAPTCHA Stage 1 -> Stage 2 detection, parts cropping, and slider labels.
+    let tab_view = hub_conn
+        .send_sync(server::CreateView {
+            request: test_new_view_request(true),
+        })
+        .expect("CreateView tab")
+        .view_id;
+    hub_conn
+        .post(server::ViewSetViewport {
+            view_id: tab_view,
+            size: Web_DevicePixelSize {
+                width: 1024,
+                height: 768,
+            },
+            device_pixel_ratio: 1.0,
+        })
+        .unwrap();
+    hub_conn
+        .post(server::ViewSetSystemVisibilityState {
+            view_id: tab_view,
+            visibility_state: Web_HTML_VisibilityState::Visible,
+        })
+        .unwrap();
+    hub_conn
+        .post(server::ViewLoad {
+            view_id: tab_view,
+            url: Some(URL_URL::from_serialization(page_url.clone())),
+            history_behavior: Web_Bindings_NavigationHistoryBehavior::Auto,
+        })
+        .unwrap();
+    wait_load(tab_view, "/index.html");
+
+    let eval_world = |req_id: u64, world: &str, script: String| -> String {
+        hub_conn
+            .post(server::ViewEmbedderMessage {
+                view_id: tab_view,
+                request_id: req_id,
+                world: Utf8String::from(world),
+                script: Utf8String::from(script),
+            })
+            .expect("ViewEmbedderMessage");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Ok(Incoming::Message(msg)) = hub_rx.recv_timeout(Duration::from_millis(20))
+                && let HubMessage::ViewEmbedderReply(client::ViewEmbedderReply {
+                    view_id: v,
+                    request_id: r,
+                    ok,
+                    result_json,
+                }) = *msg
+                && v == tab_view
+                && r == req_id
+            {
+                assert!(ok, "eval {req_id} failed: {:?}", result_json.as_str());
+                return result_json.as_str().unwrap_or_default().to_string();
+            }
+        }
+        panic!("Timed out waiting for eval {req_id}");
+    };
+    let eval_auto = |req_id: u64, req: AutomationRequest, with_rt: bool| -> serde_json::Value {
+        let script = build_eval_script(&req, with_rt).expect("build_eval_script");
+        let raw = eval_world(req_id, AUTOMATION_WORLD_NAME, script);
+        serde_json::from_str(&raw).expect("valid automation JSON")
+    };
+
+    let _ = eval_auto(10, AutomationRequest::Init { watch_mutations: false }, true);
+    let live1 = eval_auto(11, AutomationRequest::CaptchaLiveState, false);
+    assert_eq!(live1["data"]["state"], "unchecked", "stage1 live state: {live1}");
+
+    // Simulate user manually clicking the local synthetic fixture button to open the puzzle popup.
+    let _ = eval_world(
+        12,
+        AUTOMATION_WORLD_NAME,
+        "document.getElementById('open-btn').click(); 'ok'".to_string(),
+    );
+    // Prime background probe then re-inspect after brief decode settle.
+    let _ = eval_auto(
+        13,
+        AutomationRequest::CaptchaInspect {
+            stay: false,
+            want_parts: true,
+        },
+        false,
+    );
+    std::thread::sleep(Duration::from_millis(150));
+
+    let live2 = eval_auto(14, AutomationRequest::CaptchaLiveState, false);
+    assert_eq!(live2["data"]["state"], "open", "stage2 live state: {live2}");
+
+    let insp2 = eval_auto(
+        15,
+        AutomationRequest::CaptchaInspect {
+            stay: true,
+            want_parts: true,
+        },
+        false,
+    );
+    let cand = &insp2["data"]["candidate"];
+    assert_eq!(cand["challenge"], true, "stage2 candidate must be challenge: {insp2}");
+    assert_eq!(cand["drawn"], true, "stage2 candidate must be drawn: {insp2}");
+    assert_eq!(
+        cand["parts"]["instruction"]["text"], "Slide to complete the puzzle",
+        "stage2 instruction text mismatch: {insp2}"
+    );
+    assert!(
+        cand["parts"]["area"]["width"].as_f64().unwrap_or(0.0) >= 280.0
+            && cand["parts"]["area"]["height"].as_f64().unwrap_or(0.0) >= 220.0,
+        "stage2 area must span puzzle image + slider bar: {insp2}"
+    );
+
+    let jump2 = eval_auto(
+        16,
+        AutomationRequest::JumpScan {
+            jump: zendia_automation::JumpKind::Captcha,
+            pattern: String::new(),
+            top_only: false,
+            include_fields: false,
+            watch_mutations: false,
+        },
+        false,
+    );
+    let targets = jump2["targets"].as_array().cloned().unwrap_or_default();
+    assert!(
+        targets.iter().any(|t| t["slider"] == true && t["drag"] == true),
+        "jump.captcha must find slider handle on GeeTest v4 popup: {jump2}"
+    );
+    eprintln!("PASS: Real Hub isolated Automation World CAPTCHA stage1->stage2 + parts + slider verified!");
+}

@@ -467,6 +467,11 @@ pub fn export_synced_prefs(model: &BrowserModel) -> (BTreeMap<String, Value>, BT
         "zendia.agent.loop_enabled".to_string(),
         Value::Bool(s.agent_loop_enabled),
     );
+    zd.insert("zendia.captcha.agent".to_string(), Value::Bool(s.agent_captcha_enabled));
+    zd.insert(
+        "zendia.captcha.agent.labels".to_string(),
+        Value::Bool(s.agent_captcha_labels),
+    );
 
     (ff, zd)
 }
@@ -628,6 +633,16 @@ pub fn apply_synced_prefs(
             "zendia.agent.loop_enabled" => {
                 if let Some(b) = v.as_bool() {
                     s.agent_loop_enabled = b;
+                }
+            }
+            "zendia.captcha.agent" => {
+                if let Some(b) = v.as_bool() {
+                    s.agent_captcha_enabled = b;
+                }
+            }
+            "zendia.captcha.agent.labels" => {
+                if let Some(b) = v.as_bool() {
+                    s.agent_captcha_labels = b;
                 }
             }
             _ => {}

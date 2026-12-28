@@ -1257,7 +1257,8 @@ void WebContentPage::did_request_embedder_frame_eval(u64 frame_request_id, Web::
 
     static u64 s_next_relay_id = 1;
     auto relay_id = 0x8000'0000'0000'0000ULL | s_next_relay_id++;
-    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(1500), [relay_id] {
+    // The caller stops waiting by itself, after 10 seconds at most (see __zendiaEvalFrameWith in PageClient.cpp).
+    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(10'500), [relay_id] {
         if (auto relay = pending_embedder_frame_eval_relays().take(relay_id); relay.has_value()) {
             if (relay->caller->routed_connection())
                 relay->caller->async_did_reply_embedder_frame_eval(relay->caller_frame_request_id, false, String {});

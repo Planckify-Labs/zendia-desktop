@@ -103,7 +103,8 @@ public:
     // A screenshot for the Browser of a context of the client, which names the context and area once it has handed over
     // their frames. The Browser is answered through on_screenshot_taken.
     void request_screenshot(Compositing::ScreenshotRequestId, ConnectionFromWebContent& client);
-    // Zendia: the same, written as a document, which the Browser is answered with through on_vector_screenshot_taken.
+    // Zendia: the same, written as a document, which the Browser is answered with through on_vector_screenshot_taken, or
+    // drawn as a bitmap of another scale, which it is answered with through on_screenshot_taken.
     void request_vector_screenshot(Compositing::ScreenshotRequestId, ConnectionFromWebContent& client, Compositing::VectorScreenshot);
     // Has each process that owns a descendant of the context in another process paint it, along with whatever lies below
     // it, and tells the client once every one of them has handed over its frames, or gone away. Only a screenshot that
@@ -245,9 +246,10 @@ private:
     void finish_screenshot(Compositing::ScreenshotRequestId, Optional<Gfx::ShareableBitmap>);
     // The screenshots waiting for their clients to name their frames.
     HashMap<Compositing::ScreenshotRequestId, WebContentClientId> m_requested_screenshots;
-    // Zendia: what to write the screenshots as that were asked for as documents, until they are answered.
+    // Zendia: what to write the screenshots as that were asked for as documents or at another scale, until they are answered.
     HashMap<Compositing::ScreenshotRequestId, Compositing::VectorScreenshot> m_vector_screenshots;
     void paint_vector_screenshot(ScreenshotFrame const&, Compositing::VectorScreenshot const&);
+    Optional<Gfx::ShareableBitmap> paint_scaled_screenshot(ScreenshotFrame const&, float device_pixels_per_pixel);
     void finish_vector_screenshot(Compositing::ScreenshotRequestId, Optional<Core::AnonymousBuffer>);
     struct ScreenshotPreparation {
         WebContentClientId requester;

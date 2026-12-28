@@ -10,6 +10,25 @@ use crate::agent::{InstructionAttachment, InstructionId};
 use crate::commands::CommandResult;
 use crate::model::{AgentId, ConversationId, ModelEffort, ModelId, StepId, TabId};
 
+/// Live CAPTCHA watch snapshot pushed from `BrowserCore` to `AgentServer` for human-in-the-loop coordination.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptchaStateUpdate {
+    /// Tab URL reported by the watcher (empty when cleared).
+    pub url: String,
+    /// One-line human description of the detected CAPTCHA(s) (empty when cleared).
+    pub text: String,
+    /// Strongest live state across frames (`open`, `unchecked`, `failed`, `shown`, `checking`, `solved`, `none`).
+    pub state: Option<String>,
+    /// Short explanation of how the live state was inferred.
+    pub how: Option<String>,
+    /// Tells the sound that the challenge can be heard as from any other, where there is one.
+    pub audio: Option<String>,
+    /// Whether the page visibly shows an interactive CAPTCHA (`asks_on_page`).
+    pub asks_on_page: bool,
+    /// Whether any detection signal is currently recorded on the tab.
+    pub has_detections: bool,
+}
+
 /// Receives AI agent lifecycle, conversation, settings, and instruction commands from the core and forwards them to
 /// `AgentServer`.
 pub trait AgentSource: Send + Sync {
@@ -95,8 +114,14 @@ pub trait AgentSource: Send + Sync {
     fn on_tab_closed(&self, tab_id: TabId);
 
     /// Notifies `AgentServer` that a tab's live CAPTCHA detection state changed (for human-in-the-loop handoff).
-    fn on_captcha_state_changed(&self, tab_id: TabId, state: Option<String>, how: Option<String>, has_detections: bool);
+    fn on_captcha_state_changed(&self, tab_id: TabId, update: CaptchaStateUpdate);
 
-    /// Synchronizes browser-level agent preferences (`agent.loop_enabled`, `agent.steal_focus`) to `AgentServer`.
-    fn sync_settings(&self, _loop_enabled: bool, _steal_focus: bool) {}
+    /// Asks the CAPTCHA subagent to immediately inspect and summarize the CAPTCHA on `tab_id` for the user.
+    fn summarize_captcha(&self, _tab_id: Option<TabId>) -> CommandResult {
+        Ok(())
+    }
+
+    /// Synchronizes browser-level agent preferences (`agent.loop_enabled`, `agent.steal_focus`,
+    /// `agent.captcha_enabled`, `agent.captcha_labels`) to `AgentServer`.
+    fn sync_settings(&self, _loop_enabled: bool, _steal_focus: bool, _captcha_enabled: bool, _captcha_labels: bool) {}
 }

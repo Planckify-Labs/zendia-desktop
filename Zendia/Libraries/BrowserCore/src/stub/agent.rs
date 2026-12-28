@@ -1009,21 +1009,34 @@ impl StubBackend {
     }
 
     fn handle_summarize_captcha(&self, tab_id: Option<TabId>) -> CommandResult {
+        if !crate::updater::is_development_build() {
+            return Ok(());
+        }
         let target_tab = tab_id.or_else(|| {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             Self::active_tab_for_invoking_window_locked(&state.model)
         });
-        let summary = {
+        let finding = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            target_tab
-                .and_then(|tid| state.model.tab_captcha_findings.get(&tid).cloned())
-                .unwrap_or_else(|| "No CAPTCHA detected on this tab.".to_string())
+            target_tab.and_then(|tid| {
+                state
+                    .captcha_watch
+                    .last_for(tid)
+                    .map(|r| r.text.clone())
+                    .or_else(|| state.model.tab_captcha_findings.get(&tid).cloned())
+            })
         };
+        if let Some(source) = self.current_agent_source() {
+            if finding.is_none() {
+                self.show_toast("No CAPTCHA detected on this tab.".to_string(), None, None);
+                return Ok(());
+            }
+            let _ = self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), false);
+            return source.summarize_captcha(target_tab);
+        }
+        let summary = finding.unwrap_or_else(|| "No CAPTCHA detected on this tab.".to_string());
         let _ = self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true);
         let prompt = format!("Summarize CAPTCHA: {summary}");
-        if let Some(source) = self.current_agent_source() {
-            return self.send_via_source(&source, None, target_tab, None, prompt, Vec::new());
-        }
         self.handle_agent_send_with_files(None, None, prompt, Vec::new())
     }
 
