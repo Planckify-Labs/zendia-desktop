@@ -746,7 +746,7 @@ fn draw_cursor_pad(
         );
     }
 
-    // Numbered click-order pins (`1`, `2`, `3`, …) so multi-step click-order CAPTCHA progress stays visible.
+    // Numbered click-order pins (`1`, `2`, `3`, …) so multi-step click-order challenge progress stays visible.
     if !pad.clicks.is_empty() {
         let pin_size = 18.0 * zoom;
         let pin_font = 10.0 * zoom;

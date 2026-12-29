@@ -1329,8 +1329,8 @@ pub fn derive_roster_state_with_work(
         return RosterEntryState {
             group: RosterGroup::NeedsYou,
             kind: RosterKind::Captcha,
-            label: "CAPTCHA to solve".to_string(),
-            detail: "It carries on once the CAPTCHA is solved".to_string(),
+            label: "Challenge to solve".to_string(),
+            detail: "It carries on once the challenge is solved".to_string(),
         };
     }
 

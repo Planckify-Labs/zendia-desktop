@@ -599,7 +599,7 @@ pub enum Event {
         tab_id: TabId,
         seq: u64,
     },
-    /// Live CAPTCHA detection finding for `tab_id` changed (`None` when cleared or gone).
+    /// Live challenge detection finding for `tab_id` changed (`None` when cleared or gone).
     TabCaptchaFindingChanged {
         tab_id: TabId,
         finding: Option<String>,

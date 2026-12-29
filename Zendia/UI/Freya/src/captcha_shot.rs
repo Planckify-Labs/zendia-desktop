@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Cropped CAPTCHA challenge JPEG rendering and native vector jump-label compositing.
+//! Cropped challenge JPEG rendering and native vector jump-label compositing.
 //!
 //! The engine draws the challenge's CSS viewport rectangle anew, with optional padding, at `max(dpr, 2.0)` clamped to
 //! `(max_width, 1600)`, so that small text is as sharp as on a screen of that scale. Where it cannot, the last frame of
@@ -71,7 +71,7 @@ pub struct CropPlan {
     pub dst_height: i32,
 }
 
-/// Computes the clamped CSS crop rect and output bitmap scale matching `ZendiaCaptchaAgent.#scaleFor` / `#inDocument`.
+/// Computes the clamped CSS crop rect and output bitmap scale matching the browser subagent's crop rules.
 pub fn compute_crop_plan(
     view_w_css: f32,
     view_h_css: f32,
@@ -184,7 +184,7 @@ pub fn render_crop_jpeg(
     .ok_or_else(|| "challenge rectangle lies outside the viewport".to_string())?;
 
     let mut surface = surfaces::raster_n32_premul((plan.dst_width, plan.dst_height))
-        .ok_or_else(|| "failed to allocate CAPTCHA shot surface".to_string())?;
+        .ok_or_else(|| "failed to allocate challenge shot surface".to_string())?;
     let canvas = surface.canvas();
     canvas.clear(Color::WHITE);
 
@@ -289,7 +289,7 @@ pub fn encode_engine_shot(
     hints: Option<&PageHintSession>,
 ) -> Result<(String, u32, u32), String> {
     let mut surface = surfaces::raster_n32_premul((drawn.width(), drawn.height()))
-        .ok_or_else(|| "failed to allocate CAPTCHA shot surface".to_string())?;
+        .ok_or_else(|| "failed to allocate challenge shot surface".to_string())?;
     let canvas = surface.canvas();
     canvas.clear(Color::WHITE);
     canvas.draw_image(drawn, (0, 0), None);
@@ -310,7 +310,7 @@ fn encode_shot(surface: &mut Surface) -> Result<(String, u32, u32), String> {
     let snapshot = surface.image_snapshot();
     let encoded = snapshot
         .encode(None, EncodedImageFormat::JPEG, Some(SHOT_QUALITY))
-        .ok_or_else(|| "failed to encode CAPTCHA screenshot as JPEG".to_string())?;
+        .ok_or_else(|| "failed to encode challenge screenshot as JPEG".to_string())?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(encoded.as_bytes());
     Ok((b64, snapshot.width() as u32, snapshot.height() as u32))
 }
@@ -459,7 +459,7 @@ fn draw_item_tag(
 }
 
 fn draw_cursor_pad(canvas: &Canvas, pad: &PointerPadState, typeface: Option<&Typeface>) {
-    // Dashed 2 px amber boxes around CAPTCHA areas.
+    // Dashed 2 px amber boxes around challenge areas.
     let mut dash_paint = Paint::default();
     dash_paint.set_anti_alias(true);
     dash_paint.set_style(PaintStyle::Stroke);

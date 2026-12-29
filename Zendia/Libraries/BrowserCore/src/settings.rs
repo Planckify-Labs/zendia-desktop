@@ -404,15 +404,15 @@ pub struct BrowserSettings {
     pub vim_timeoutlen: u64,
 
     // Agents & AI (`ai.*`, `AGK-03`)
-    /// Master switch for all built-in AI features (Agents, Web Chat, Ask menus, CAPTCHA assistant, and AgentServer).
+    /// Master switch for all built-in AI features (Agents, Web Chat, Ask menus, challenge assistant, and AgentServer).
     pub ai_enabled: bool,
     pub agent_steal_focus: bool,
     pub agent_loop_enabled: bool,
     pub agent_captcha_enabled: bool,
     pub agent_captcha_labels: bool,
-    /// Optional agent CLI id (`""` or `"auto"` for smart selection) used for CAPTCHA subagent turns.
+    /// Optional agent CLI id (`""` or `"auto"` for smart selection) used for browser subagent turns.
     pub agent_captcha_agent: String,
-    /// Optional model id (`""` or `"auto"` for fast vision selection) used for CAPTCHA subagent turns.
+    /// Optional model id (`""` or `"auto"` for fast vision selection) used for browser subagent turns.
     pub agent_captcha_model: String,
     pub dictation_hold_key: String,
     pub dictation_debug: bool,
@@ -1438,26 +1438,26 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             "agent.captcha_enabled",
             SettingsGroupId::Agents,
             "Automation",
-            "Assist with CAPTCHAs during agent tasks",
-            "Bring a tab forward and summarize CAPTCHA controls in the agent chat when a challenge pauses agent work.",
+            "Assist with challenges during agent tasks",
+            "Bring a tab forward and summarize challenge controls in the agent chat when a challenge pauses agent work.",
             SettingControl::Toggle,
         )
-        .keywords(&["agent", "captcha", "challenge", "subagent", "handoff"]),
+        .keywords(&["agent", "challenge", "subagent", "handoff"]),
         SettingEntry::new(
             "agent.captcha_labels",
             SettingsGroupId::Agents,
             "Automation",
-            "Label CAPTCHA controls for keyboard control",
-            "Show keyboard jump labels over a CAPTCHA before capturing its preview so you can finish it from the keyboard.",
+            "Label challenge controls for keyboard control",
+            "Show keyboard jump labels over a challenge before capturing its preview so you can finish it from the keyboard.",
             SettingControl::Toggle,
         )
-        .keywords(&["agent", "captcha", "labels", "jump", "vim", "keyboard"]),
+        .keywords(&["agent", "challenge", "labels", "jump", "vim", "keyboard"]),
         SettingEntry::new(
             "agent.captcha_agent",
             SettingsGroupId::Agents,
             "Automation",
-            "CAPTCHA subagent CLI",
-            "Choose which installed agent CLI handles CAPTCHA guidance, or leave on Auto to pick a vision-capable agent automatically.",
+            "Browser subagent CLI",
+            "Choose which installed agent CLI handles challenge guidance, or leave on Auto to pick a vision-capable agent automatically.",
             SettingControl::Choice(vec![
                 opt("", "Auto (smart)"),
                 opt("claude", "Claude Code"),
@@ -1468,16 +1468,16 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
                 opt("kiro", "Kiro"),
             ]),
         )
-        .keywords(&["agent", "captcha", "subagent", "cli", "claude", "codex", "antigravity", "kiro", "cursor", "opencode"]),
+        .keywords(&["agent", "challenge", "subagent", "cli", "claude", "codex", "antigravity", "kiro", "cursor", "opencode"]),
         SettingEntry::new(
             "agent.captcha_model",
             SettingsGroupId::Agents,
             "Automation",
-            "CAPTCHA subagent model",
-            "Choose a specific model for CAPTCHA guidance, or leave on Auto to select a fast vision-capable model with automatic fallback.",
+            "Browser subagent model",
+            "Choose a specific model for challenge guidance, or leave on Auto to select a fast vision-capable model with automatic fallback.",
             SettingControl::Choice(vec![opt("", "Auto (fast vision)")]),
         )
-        .keywords(&["agent", "captcha", "subagent", "model", "vision", "fallback"]),
+        .keywords(&["agent", "challenge", "subagent", "model", "vision", "fallback"]),
         // --- Web Chat ---
         SettingEntry::new(
             "webchat.panel_layout",

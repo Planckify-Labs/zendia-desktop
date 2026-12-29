@@ -2,7 +2,7 @@
 # Copyright (c) 2026-present, the Zendia developers.
 #
 # SPDX-License-Identifier: BSD-2-Clause
-"""End-to-end check of the pictures the CAPTCHA subagent takes, and of what it gives the agent with them.
+"""End-to-end check of the pictures the browser subagent takes, and of what it gives the agent with them.
 
 Runs the built browser on a hidden desktop (Performance/virtual_desktop.py) with a throwaway profile and an agent of its
 own, which writes down what it is asked. The challenges are local pages: a grid in the frame of another site, as a real
@@ -340,8 +340,8 @@ def shoot(args: argparse.Namespace, sites: Sites, name: str) -> list[str]:
     if args.shots:
         for file, picture in pictures.items():
             picture.save(Path(args.shots) / f"{name}-{file.replace('.jpg', '.png')}")
-    area = pictures.get("captcha-challenge-area.jpg")
-    example = pictures.get("captcha-instruction-example.jpg")
+    area = pictures.get("challenge-area.jpg")
+    example = pictures.get("challenge-instruction-example.jpg")
     check("the agent got the area", area)
     check("the agent got the instruction's example", example or name == "dragged")
     if area and name == "dragged":

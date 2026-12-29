@@ -32,7 +32,7 @@ pub const SPACE_KEYS: [(&str, &str); 20] = [
     ("|", "Split Window Right"),
     ("a", "+ai"),
     ("b", "+buffer"),
-    ("c", "+captcha"),
+    ("c", "+challenge"),
     ("f", "+file/find"),
     ("o", "+library"),
     ("q", "+quit/session"),

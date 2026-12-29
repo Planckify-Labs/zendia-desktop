@@ -2220,7 +2220,7 @@
     }
     const popup = openWidget();
     if (popup && !holdsFrame(popup, frames)) {
-      take({ state: "open", name: "widget", how: "a CAPTCHA's popup is open" });
+      take({ state: "open", name: "widget", how: "a challenge's popup is open" });
     }
     let widgetExpired = false;
     for (const widget of widgetsOf(false)) {
@@ -2239,7 +2239,7 @@
       for (const { box } of own) {
         if (box && statusOf(box, false) === "expired") {
           widgetExpired = true;
-          best = { state: "failed", name: "page", how: "the page's CAPTCHA says the check expired" };
+          best = { state: "failed", name: "page", how: "the page's challenge says the check expired" };
           break;
         }
       }
@@ -2286,7 +2286,7 @@
           !marked.some(mark => widget.contains(mark) || mark.contains(widget))
       );
       if (shown || own.length) {
-        take({ state: "shown", name: "page", how: "a CAPTCHA is shown" });
+        take({ state: "shown", name: "page", how: "a challenge is shown" });
       }
     }
     return best;
@@ -2976,7 +2976,7 @@
         best = {
           state: "failed",
           name: sub.name || best.name || null,
-          how: sub.how || `${sub.name || best.name || "CAPTCHA"} says the challenge expired`,
+          how: sub.how || `${sub.name || best.name || "The page"} says the challenge expired`,
         };
       } else if (sub.state && sub.state !== best.state && strongerState(best.state, sub.state) === sub.state) {
         best = { state: sub.state, name: sub.name || null, how: sub.how || null };
@@ -9588,7 +9588,7 @@
     '[tabindex]:not([tabindex="-1"])',
     ...AGENT_ROLES.map(role => '[role="' + role + '"]'),
   ].join(",");
-  const AGENT_UNSAFE_TYPES = new Set(["password", "file", "hidden"]);
+  const AGENT_UNSAFE_TYPES = new Set(["file", "hidden"]);
   const AGENT_EDITABLE_ROLES = new Set(["textbox", "searchbox", "spinbutton", "slider"]);
   const AGENT_MAX_ELEMENTS = 250;
   const AGENT_MAX_TEXT = 6000;
@@ -9911,6 +9911,9 @@
       ["checkbox", "radio", "switch", "button"].includes(role) ||
       ["checkbox", "radio", "submit", "reset", "button", "image"].includes(element.type)
     ) {
+      return null;
+    }
+    if (element.localName === "input" && (element.getAttribute("type") || "").toLowerCase() === "password") {
       return null;
     }
     if ("value" in element && element.localName !== "button") {
@@ -10730,7 +10733,7 @@
       }
     }
     // Detect active in-page CAPTCHAs (widgets & page-drawn challenges, beyond iframe services) so `page_observe`
-    // redacts their inner controls and tells the main agent to hand off cleanly to the user + CAPTCHA subagent.
+    // redacts their inner controls and tells the main agent to hand off cleanly to the user + browser subagent.
     const inPageCaptchaBoxes = [];
     let activeInPageCaptcha = null;
     let pageCapState = null;
@@ -10754,7 +10757,7 @@
             activeInPageCaptcha = {
               state: capState.state,
               name: capState.name || "page",
-              how: capState.how || "a CAPTCHA is shown",
+              how: capState.how || "a challenge is shown",
             };
           }
         }

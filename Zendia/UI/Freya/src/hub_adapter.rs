@@ -741,7 +741,7 @@ impl HubTabAdapter {
             .unwrap_or_else(|error| error.into_inner())
             .contains(&view_id)
         {
-            // Hidden dictation views run only dictation probes/actions, never vim or CAPTCHA page watchers.
+            // Hidden dictation views run only dictation probes/actions, never vim or challenge page watchers.
             return;
         }
         if self.has_view(view_id) && !self.has_pip_view(view_id) {

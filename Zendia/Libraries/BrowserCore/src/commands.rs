@@ -2324,7 +2324,7 @@ pub enum Command {
     Chrome(crate::chrome_actions::ChromeAction),
     /// Yank ring and WebChat vim actions.
     YankWebChat(crate::yank_webchat_actions::YankWebChatAction),
-    /// Page-DOM vim actions routed through the Automation World (visual, hints, inputs, CAPTCHA).
+    /// Page-DOM vim actions routed through the Automation World (visual, hints, inputs, challenges).
     Page(crate::page_actions::PageAction),
     /// Developer tools, Task Manager, compositor layers, and crash report actions.
     DevTools(crate::devtools::DevToolsAction),
@@ -10558,14 +10558,14 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             name: "agent.summarize_captcha".to_string(),
-            title: "Summarize CAPTCHA Finding".to_string(),
-            description: "Summarize the CAPTCHA detected on the active tab".to_string(),
+            title: "Summarize Challenge Finding".to_string(),
+            description: "Summarize the challenge detected on the active tab".to_string(),
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
         },
         CommandDescriptor {
             name: "agent.resume_captcha".to_string(),
-            title: "Resume Agent After CAPTCHA".to_string(),
-            description: "Tell a held agent that the CAPTCHA on the active tab is solved so it can continue".to_string(),
+            title: "Resume Agent After Challenge".to_string(),
+            description: "Tell a held agent that the challenge on the active tab is solved so it can continue".to_string(),
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
         },
         CommandDescriptor {

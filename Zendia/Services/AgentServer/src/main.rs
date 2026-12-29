@@ -5,7 +5,7 @@
  */
 
 //! AgentServer: Runs AI agent sessions — CLI detection, driver harnesses, loopback MCP server,
-//! browser automation tools, network recorder, work-list loop, human-in-the-loop CAPTCHA handoff,
+//! browser automation tools, network recorder, work-list loop, challenge handoff,
 //! and JSONL run traces.
 //!
 //! See `Zendia/Documentation/Architecture.md`, "Processes".

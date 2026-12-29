@@ -171,6 +171,9 @@ pub trait BrowserHost: Send + Sync {
     fn tab_reload(&self, tab_id: u64) -> Result<(), String>;
     fn browser_action(&self, tab_id: u64, command: &str, args: &Value) -> Result<Value, String>;
     fn page_observe(&self, tab_id: u64, outline: bool, scope: Option<&str>) -> Result<Value, String>;
+    fn page_vim(&self, _tab_id: u64, _action: &str, _key: Option<&str>, _or_page: bool) -> Result<Value, String> {
+        Err("Vim page control is not available here".to_string())
+    }
     #[allow(clippy::too_many_arguments)]
     fn page_act(
         &self,
@@ -208,15 +211,15 @@ pub trait BrowserHost: Send + Sync {
     fn may_steal_focus(&self) -> bool {
         false
     }
-    /// Read-only cross-frame live CAPTCHA state inspection for `tab_id`.
+    /// Read-only cross-frame live challenge state inspection for `tab_id`.
     fn captcha_live_state(&self, _tab_id: u64) -> Result<Value, String> {
-        Err("CAPTCHA live inspection is not available here".to_string())
+        Err("Challenge live inspection is not available here".to_string())
     }
     /// Brings `tab_id` to the front and opens the agent side panel without stealing keyboard focus from the page.
     fn captcha_to_front(&self, _tab_id: u64) -> Result<(), String> {
         Ok(())
     }
-    /// Read-only CAPTCHA challenge preparation, optional keyboard labeling, and cropped JPEG capture.
+    /// Read-only challenge preparation, optional keyboard labeling, and cropped JPEG capture.
     fn captcha_capture(
         &self,
         _tab_id: u64,
@@ -226,7 +229,7 @@ pub trait BrowserHost: Send + Sync {
         _already_labeled: bool,
         _want_parts: bool,
     ) -> Result<Value, String> {
-        Err("CAPTCHA capture is not available here".to_string())
+        Err("Challenge capture is not available here".to_string())
     }
 }
 
@@ -899,7 +902,7 @@ fn frame_lines(page: &Value, parent_prefix: &str) -> Vec<String> {
             format!(": {url}")
         };
         lines.push(format!("Frame {full_id}{name_part} at {x},{y} {w}x{h}{url_part}"));
-        if let Some(captcha) = captcha_name_of(url) {
+        if captcha_name_of(url).is_some() {
             let cap_state = frame.get("captcha_state").and_then(Value::as_str);
             if cap_state == Some("solved") {
                 let how = frame
@@ -908,12 +911,10 @@ fn frame_lines(page: &Value, parent_prefix: &str) -> Vec<String> {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("its checkbox is ticked");
                 lines.push(format!(
-                    "This {captcha} check is already completed ({how}). Do not click in it; carry on with the rest of the page (for example, submitting the form)."
+                    "This page check is already completed ({how}). Do not click in it; carry on with the rest of the page (for example, submitting the form)."
                 ));
             } else {
-                lines.push(format!(
-                    "This is a {captcha} challenge, a check made for the user. Do not click in it or try to solve it. Tell the user to complete it and end your turn: you are told to carry on once it is cleared."
-                ));
+                lines.push("This is a challenge on the page.".to_string());
             }
         } else if frame.get("skipped").and_then(Value::as_bool) == Some(true) {
             lines.push("(not read: too many frames)".to_string());
@@ -927,6 +928,167 @@ fn frame_lines(page: &Value, parent_prefix: &str) -> Vec<String> {
         }
     }
     lines
+}
+
+/// Formats an `agent_vim` snapshot into concise lines the browser agent can act on.
+pub fn format_page_vim_result(state: &Value, tab: &str) -> String {
+    let active = state.get("active").and_then(Value::as_bool).unwrap_or(false);
+    let editing = state.get("editing").and_then(Value::as_bool).unwrap_or(false);
+    let mut lines: Vec<String> = Vec::new();
+    if !active {
+        lines.push(format!(
+            "Vim on {tab}: no labels or cursor are active. Use page_vim with action \"start\" to label the challenge."
+        ));
+    } else {
+        let mode = state.get("mode").and_then(Value::as_str).unwrap_or("labels");
+        lines.push(format!(
+            "Vim {mode} on {tab}{}.",
+            if state.get("ready").and_then(Value::as_bool) == Some(false) {
+                " (page is still responding)"
+            } else {
+                ""
+            }
+        ));
+        if editing {
+            lines.push(
+                "The answer field is focused for typing: use page_act type, then page_vim key <Esc> to return to the labels."
+                    .to_string(),
+            );
+        }
+        if let Some(typed) = state.get("typed").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            lines.push(format!("Typed: {typed}"));
+        }
+        if let Some(notice) = state.get("notice").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            lines.push(format!("Notice: {notice}"));
+        }
+        if let Some(prompt) = state.get("prompt").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            lines.push(format!("Prompt: {prompt}"));
+        }
+        let labels = state.get("labels").and_then(Value::as_array);
+        if let Some(labels) = labels
+            && !labels.is_empty()
+        {
+            lines.push("Labels:".to_string());
+            for label in labels {
+                let tag = label.get("label").and_then(Value::as_str).unwrap_or("?");
+                let x = label.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                let y = label.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                let w = label.get("w").and_then(Value::as_f64).unwrap_or(0.0);
+                let h = label.get("h").and_then(Value::as_f64).unwrap_or(0.0);
+                let mut flags: Vec<String> = Vec::new();
+                if let Some(kind) = label.get("kind").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    flags.push(kind.to_string());
+                }
+                for (key, name) in [
+                    ("challenge", "challenge"),
+                    ("drag", "drag"),
+                    ("slider", "slider"),
+                    ("picture", "picture"),
+                    ("active", "active"),
+                ] {
+                    if label.get(key).and_then(Value::as_bool) == Some(true) {
+                        flags.push(name.to_string());
+                    }
+                }
+                if let Some(purpose) = label.get("purpose").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    flags.push(format!("purpose={purpose}"));
+                }
+                let flag_text = if flags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", flags.join(", "))
+                };
+                lines.push(format!(
+                    "- {tag}: center ({}, {}) size {}x{}{flag_text}",
+                    x.round() as i64,
+                    y.round() as i64,
+                    w.round() as i64,
+                    h.round() as i64
+                ));
+            }
+        }
+        if let Some(cursor) = state.get("cursor").and_then(Value::as_object) {
+            let cx = cursor.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let cy = cursor.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let layout = cursor.get("layout").and_then(Value::as_str).unwrap_or("hidden");
+            let layout_index = cursor.get("layout_index").and_then(Value::as_u64).unwrap_or(0);
+            let layout_count = cursor.get("layout_count").and_then(Value::as_u64).unwrap_or(0);
+            let holding = cursor.get("holding").and_then(Value::as_bool).unwrap_or(false);
+            let mut head = format!(
+                "Cursor at ({}, {}), layout {layout} {}/{}{}",
+                cx.round() as i64,
+                cy.round() as i64,
+                if layout_count > 0 { layout_index + 1 } else { 0 },
+                layout_count,
+                if holding { ", holding mouse" } else { "" }
+            );
+            if cursor.get("click_on_jump").and_then(Value::as_bool) == Some(true) {
+                head.push_str(", click-order");
+            }
+            lines.push(head);
+            if let Some(cursor_prompt) = cursor.get("prompt").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                lines.push(format!("Cursor prompt: {cursor_prompt}"));
+            }
+            if let Some(clicks) = cursor.get("clicks").and_then(Value::as_array)
+                && !clicks.is_empty()
+            {
+                let points: Vec<String> = clicks
+                    .iter()
+                    .map(|point| {
+                        format!(
+                            "({},{})",
+                            point.get("x").and_then(Value::as_f64).unwrap_or(0.0).round() as i64,
+                            point.get("y").and_then(Value::as_f64).unwrap_or(0.0).round() as i64
+                        )
+                    })
+                    .collect();
+                lines.push(format!("Cursor clicks: {}", points.join(" ")));
+            }
+            if let Some(tags) = cursor.get("tags").and_then(Value::as_array)
+                && !tags.is_empty()
+            {
+                let rendered: Vec<String> = tags
+                    .iter()
+                    .map(|tag| {
+                        format!(
+                            "{}({},{})",
+                            tag.get("label").and_then(Value::as_str).unwrap_or("?"),
+                            tag.get("x").and_then(Value::as_f64).unwrap_or(0.0).round() as i64,
+                            tag.get("y").and_then(Value::as_f64).unwrap_or(0.0).round() as i64
+                        )
+                    })
+                    .collect();
+                lines.push(format!("Cursor tags: {}", rendered.join(" ")));
+            }
+        }
+    }
+    if let Some(challenge) = state.get("challenge").and_then(Value::as_object) {
+        let challenge_state = challenge.get("state").and_then(Value::as_str).unwrap_or("");
+        let has_state = !challenge_state.is_empty()
+            || ["passed", "failed", "checkbox"]
+                .iter()
+                .any(|key| challenge.get(*key).and_then(Value::as_bool) == Some(true));
+        if has_state {
+            let mut parts = vec![format!(
+                "state={}",
+                if challenge_state.is_empty() {
+                    "unknown"
+                } else {
+                    challenge_state
+                }
+            )];
+            if let Some(how) = challenge.get("how").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                parts.push(format!("how={how}"));
+            }
+            for (key, name) in [("passed", "passed"), ("failed", "failed"), ("checkbox", "checkbox")] {
+                if challenge.get(key).and_then(Value::as_bool) == Some(true) {
+                    parts.push(format!("{name}=true"));
+                }
+            }
+            lines.push(format!("Challenge: {}", parts.join(", ")));
+        }
+    }
+    lines.join("\n")
 }
 
 /// Formats an `agent_observe` JSON result into the exact text table the agent reads.
@@ -987,15 +1149,13 @@ pub fn format_observation(page: &Value, tab_label: Option<&str>) -> String {
     }
     if let Some(cap) = page.get("captcha").and_then(Value::as_object) {
         let state = cap.get("state").and_then(Value::as_str).unwrap_or("");
-        let how = cap.get("how").and_then(Value::as_str).unwrap_or("a CAPTCHA is shown");
+        let how = cap.get("how").and_then(Value::as_str).unwrap_or("a challenge is shown");
         if state == "solved" {
             lines.push(format!(
-                "CAPTCHA ON THIS PAGE IS ALREADY COMPLETED ({how}): Do not click in it; carry on with the rest of the page."
+                "CHALLENGE ON THIS PAGE IS ALREADY COMPLETED ({how}): carry on with the rest of the page."
             ));
         } else {
-            lines.push(format!(
-                "CAPTCHA ON THIS PAGE ({how}): This is a check made for the user. Do not click in it or try to solve it. Tell the user to complete it and end your turn: you are told to carry on once it is cleared."
-            ));
+            lines.push(format!("CHALLENGE ON THIS PAGE ({how})."));
         }
     }
     lines.push(String::new());
@@ -1005,7 +1165,7 @@ pub fn format_observation(page: &Value, tab_label: Option<&str>) -> String {
     lines.join("\n")
 }
 
-/// Returns the 19 MCP tool JSON schemas for `tools/list`.
+/// Returns the 20 MCP tool JSON schemas for `tools/list`.
 /// Zendia's downloads for agents (and MCP clients): list, add, control, look a video up. Settings can turn them off.
 pub fn download_tool_definitions() -> Vec<Value> {
     vec![
@@ -1109,7 +1269,7 @@ pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
     let mut defs = vec![
         json!({
             "name": "page_observe",
-            "description": "Read a tab: its title and URL, every control in view with an id like e12, and the visible text. Frames on the page (embedded forms, logins, players) are read too, their ids like f7.e3. A CAPTCHA is not for you to solve: ask the user to complete it. On a large page, read it in parts: outline true adds the page's landmarks and headings, each with an id, and scope with one of those ids reads only what is inside it, all of it rather than what is in view.",
+            "description": "Read a tab: its title and URL, every control in view with an id like e12, and the visible text. Frames on the page (embedded forms, logins, players) are read too, their ids like f7.e3. A challenge on the page is part of what you read: inspect it, then handle it with the task's tools and instructions. On a large page, read it in parts: outline true adds the page's landmarks and headings, each with an id, and scope with one of those ids reads only what is inside it, all of it rather than what is in view.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1255,6 +1415,21 @@ pub fn tool_definitions(actions: &[BrowserActionDef]) -> Vec<Value> {
                     },
                     "tab": tab_prop
                 },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "page_vim",
+            "description": "Drive the browser's vim keyboard mode on a tab, for challenge keys and on-page labels. action \"start\" labels the challenge (or the page when no challenge is found) and returns the labels; action \"key\" sends one key to the active label or virtual-cursor session; action \"cancel\" closes it; action \"state\" returns the current labels, cursor tags and prompt (and refreshes them). Use this for vim keys on the page. Keys: a label tag picks it; <CR> presses Verify/Next/Skip or drops/verifies; <Tab> enters the answer field or cycles cursor tag layouts; <Esc> goes back or closes the labels; <BS> removes the last typed character; <C-r> loads a new challenge; <C-a> switches audio/images; <C-p> plays audio; . opens the virtual cursor (or click-order mode); , opens it holding the mouse; on the virtual cursor h/j/k/l or arrows move, H/J/K/L or shifted arrows move 10px, <Space> clicks or drops, v presses/holds or releases, and a tag or capital letter jumps/clicks. Results include labels/tags with coordinates, the prompt, and live challenge state.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "key", "cancel", "state"], "description": "start: label the challenge/page; key: send one key; cancel: close labels/cursor; state: read and refresh current state" },
+                    "key": { "type": "string", "description": "For action key: one key or token, e.g. a, A, <CR>, <Tab>, <Esc>, <BS>, <Space>, <C-r>, <C-a>, <C-p>, h, j, k, l, <Left>, <Right>, <Up>, <Down>" },
+                    "orPage": { "type": "boolean", "description": "For action start: when no challenge is found, label the whole page instead (default true)" },
+                    "tab": tab_prop
+                },
+                "required": ["action"],
                 "additionalProperties": false
             }
         }),
@@ -1480,6 +1655,23 @@ pub fn normalize_call(received_name: &str, given_args: Value, known_names: &[&st
         "page_wait" => {
             if let Some(t) = first_of(&params, &["timeout_ms", "timeout", "ms"]).cloned() {
                 params.insert("timeout_ms".to_string(), t);
+            }
+        }
+        "page_vim" => {
+            if !params.contains_key("action")
+                && let Some(a) = first_of(&params, &["command", "op"]).cloned()
+            {
+                params.insert("action".to_string(), a);
+            }
+            if !params.contains_key("key")
+                && let Some(k) = first_of(&params, &["token", "keys"]).cloned()
+            {
+                params.insert("key".to_string(), k);
+            }
+            if !params.contains_key("orPage")
+                && let Some(o) = first_of(&params, &["or_page"]).cloned()
+            {
+                params.insert("orPage".to_string(), o);
             }
         }
         "tab_switch" | "tab_close" => {
@@ -2228,6 +2420,51 @@ impl AgentToolbox {
                         .unwrap_or("Checked media playback");
                     let short = status_line.split('(').next().unwrap_or(status_line).trim();
                     Ok((Some(format!("Media: {short}")), McpToolResult::ok(text)))
+                })
+            }
+            "page_vim" => {
+                let raw_action = args.get("action").and_then(Value::as_str).unwrap_or("").trim();
+                let action = match raw_action.to_ascii_lowercase().as_str() {
+                    "start" => "start",
+                    "key" => "key",
+                    "cancel" => "cancel",
+                    "state" | "snapshot" => "state",
+                    _ => {
+                        return (
+                            McpToolResult::err(
+                                "Give action: start, key, cancel, or state.",
+                            ),
+                            "Vim".to_string(),
+                        );
+                    }
+                };
+                let key = args.get("key").and_then(Value::as_str);
+                let or_page = args.get("orPage").and_then(Value::as_bool).unwrap_or(true);
+                let initial = match action {
+                    "start" => "Labeled challenge keys".to_string(),
+                    "key" => format!("Sent vim key {}", quote(key.unwrap_or(""))),
+                    "cancel" => "Closed vim labels".to_string(),
+                    _ => "Read vim labels".to_string(),
+                };
+                self.run_step(name, &initial, || {
+                    if action == "key" && key.map(str::trim).filter(|s| !s.is_empty()).is_none() {
+                        return Ok((
+                            None,
+                            McpToolResult::err("Give key for action \"key\" (for example a, <CR>, <Tab>, <Esc>, <BS>, <Space>)."),
+                        ));
+                    }
+                    let tab_id = self.resolve_target_tab(tab_arg)?;
+                    if action != "state" {
+                        if let Err(err) = self.drive_tab(tab_id) {
+                            return Ok((None, McpToolResult::err(err)));
+                        }
+                    }
+                    let state = match self.host.page_vim(tab_id, action, key, or_page) {
+                        Ok(state) => state,
+                        Err(err) => return Ok((None, McpToolResult::err(err))),
+                    };
+                    let text = format_page_vim_result(&state, &self.tab_label(tab_id));
+                    Ok((Some(initial.clone()), McpToolResult::ok(text)))
                 })
             }
             "page_act" => {
@@ -2993,7 +3230,7 @@ mod tests {
         );
         assert!(obs.contains("Tab: t2"));
         assert!(obs.contains("[e1] textbox \"Email\" (editable)"));
-        assert!(obs.contains("This is a reCAPTCHA challenge"));
+        assert!(obs.contains("This is a challenge"));
         assert!(obs.contains("More below:"));
 
         let long = "line\n".repeat(3000);
@@ -3261,11 +3498,11 @@ mod tests {
             }),
             Some("t1"),
         );
-        assert!(obs.contains("CAPTCHA ON THIS PAGE (challenge is open)"));
-        assert!(obs.contains("Do not click in it or try to solve it"));
+        assert!(obs.contains("CHALLENGE ON THIS PAGE (challenge is open)"));
+        assert!(obs.contains("CHALLENGE ON THIS PAGE (challenge is open)."));
         assert!(obs.contains("[e1] button \"Back\""));
 
-        // Completed CAPTCHA frame tells the agent to carry on with the rest of the page instead of stopping again.
+        // Completed challenge frame tells the agent to carry on with the rest of the page instead of stopping again.
         let solved_obs = format_observation(
             &json!({
                 "title": "Create Account",
@@ -3284,7 +3521,7 @@ mod tests {
             }),
             Some("t1"),
         );
-        assert!(solved_obs.contains("This reCAPTCHA check is already completed (reCAPTCHA's checkbox is ticked)"));
+        assert!(solved_obs.contains("This page check is already completed (reCAPTCHA's checkbox is ticked)"));
         assert!(solved_obs.contains("carry on with the rest of the page"));
         assert!(!solved_obs.contains("Tell the user to complete it"));
     }

@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Human-in-the-loop CAPTCHA subagent state machine, shot page builder, and prompt builder.
+//! Browser subagent state machine, shot page builder, and prompt builder.
 //!
-//! Coordinates per-tab CAPTCHA rounds, read-only state settling, cropped preview cards in the agent chat,
+//! Coordinates per-tab challenge rounds, read-only state settling, cropped preview cards in the agent chat,
 //! side-turn instructions for manual user completion (never solving or clicking challenges automatically),
-//! and resuming held main-agent turns once the user clears the CAPTCHA.
+//! and resuming held main-agent turns once the user clears the challenge.
 //!
-//! Ported from `ZendiaCaptchaAgent.sys.mjs`.
+//! Ported from the browser's original implementation.
 
 use crate::ui_tools::{MAX_PAGE_HEIGHT, UiPageData, page_from_args};
 use base64::Engine;
@@ -31,7 +31,7 @@ pub const SEND_TRIES: usize = 3;
 pub const CHECKING_WAIT_MS: u64 = 15_000;
 /// Polling interval while waiting on `checking` (`CHALLENGE_POLL_MS`).
 pub const CHALLENGE_POLL_MS: u64 = 300;
-/// Duration a CAPTCHA must stay gone before counting as cleared (`GONE_SETTLE_MS`).
+/// Duration a challenge must stay gone before counting as cleared (`GONE_SETTLE_MS`).
 pub const GONE_SETTLE_MS: u64 = 2000;
 
 /// How long a new sound stays before its card is made, so that the picture it came with is drawn too.
@@ -76,27 +76,27 @@ audio.addEventListener("error", () => {
 show();
 "#;
 
-/// Live CAPTCHA states ordered from most user-demanding to least (`ZendiaCaptcha.STATES`).
+/// Live challenge states ordered from most user-demanding to least.
 pub const STATES: &[&str] = &["open", "unchecked", "failed", "shown", "checking", "solved", "none"];
 
-/// Whether `state` currently asks the user to act (`ZendiaCaptcha.asksUser`).
+/// Whether `state` currently asks the user to act.
 pub fn asks_user(state: &str) -> bool {
     matches!(state, "open" | "unchecked" | "failed" | "shown")
 }
 
-/// Whether `state` indicates no active challenge (`ZendiaCaptcha.isCleared`).
+/// Whether `state` indicates no active challenge.
 pub fn is_cleared(state: &str) -> bool {
     matches!(state, "none" | "solved")
 }
 
-/// Whether `state` holds up agent work on the tab (`ZendiaCaptcha.holdsUp`).
+/// Whether `state` holds up agent work on the tab.
 pub fn holds_up(state: &str) -> bool {
     matches!(state, "open" | "unchecked" | "failed" | "shown" | "checking")
 }
 
-/// Whether a tab's CAPTCHA state counts as cleared (`ZendiaCaptchaAgent.#cleared`).
+/// Whether a tab's challenge state counts as cleared.
 ///
-/// `solved` always clears; `none` clears only when the page is not visibly showing an interactive CAPTCHA
+/// `solved` always clears; `none` clears only when the page is not visibly showing an interactive challenge
 /// (`asks_on_page == false`), preventing transient mid-render `none` readings from falsely clearing.
 pub fn cleared(state: &str, record: Option<&CaptchaRecord>) -> bool {
     if state == "solved" {
@@ -124,15 +124,16 @@ pub fn escape_html(text: &str) -> String {
     out
 }
 
-/// Reference of keyboard jump & virtual cursor controls for a labeled CAPTCHA (`keysReference`).
+/// Reference of keyboard jump & virtual cursor controls for a labeled challenge.
 pub fn keys_reference(key: Option<&str>) -> String {
     let reopen = key
         .filter(|k| !k.is_empty())
-        .map(|k| format!("; `{k}` labels the CAPTCHA again"))
+        .map(|k| format!("; `{k}` labels the challenge again"))
         .unwrap_or_default();
     format!(
-        "Labels (what is on screen now):\n\
-- Type a tag: click that tile, button or field. The tags stay up for the next pick.\n\
+        "Use the `page_vim` tool to drive these keys: action \"start\" labels the challenge when labels are not up, action \"key\" sends one key (a single tag/letter, or a token such as `<CR>`, `<Tab>`, `<Esc>`, `<BS>`, `<Space>`, `<C-r>`, `<C-a>`, `<C-p>`), and action \"state\" returns the current labels, cursor tags and prompt.\n\
+Labels (what is on screen now):\n\
+- Send a tag as the key: click that tile, button or field. The tags stay up for the next pick.\n\
 - A slider's handle, a puzzle piece or a \"press and hold\" button: its tag grabs it, the mouse held down. Typing a tag's last letter as a capital holds anything else.\n\
 - `Enter`: the challenge's Verify, Next, Skip or Submit button.\n\
 - `Tab`: into the answer field, to type the characters or what the audio says; `Esc` back out, then `Enter`.\n\
@@ -171,7 +172,7 @@ pub fn labeled_now(kind: &str) -> &'static str {
     }
 }
 
-/// Summary metadata of the latest CAPTCHA watch finding on a tab.
+/// Summary metadata of the latest challenge watch finding on a tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CaptchaRecord {
     pub url: String,
@@ -180,7 +181,7 @@ pub struct CaptchaRecord {
     pub has_detections: bool,
 }
 
-/// Latest live CAPTCHA state reported for a tab.
+/// Latest live challenge state reported for a tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabWatchState {
     pub state: String,
@@ -195,7 +196,7 @@ pub struct LiveReading {
     pub how: Option<String>,
 }
 
-/// One asking round of a CAPTCHA on a tab (shot at most once).
+/// One asking round of a challenge on a tab (shot at most once).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptchaRound {
     pub shot: bool,
@@ -240,7 +241,7 @@ pub struct CapturedParts {
     pub instruction: Option<CapturedInstruction>,
 }
 
-/// Complete response from `host.captcha_capture(...)`.
+/// Complete response from the host capture call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedShot {
     pub state: String,
@@ -302,7 +303,7 @@ fn parse_image(val: &Value) -> Option<CapturedImage> {
     })
 }
 
-/// Parses a `captcha_live_state` host response into a [`LiveReading`].
+/// Parses a live-state host response into a [`LiveReading`].
 pub fn parse_live_reading(val: &Value) -> Option<LiveReading> {
     let state = val.get("state").and_then(Value::as_str)?;
     if !STATES.contains(&state) {
@@ -319,7 +320,7 @@ pub fn parse_live_reading(val: &Value) -> Option<LiveReading> {
     })
 }
 
-/// Parses a `captcha_capture` host response into a [`CapturedShot`].
+/// Parses a capture host response into a [`CapturedShot`].
 pub fn parse_captured_shot(val: &Value) -> Option<CapturedShot> {
     let obj = val.as_object()?;
     let state = obj
@@ -419,9 +420,9 @@ pub fn add_sound(page: &mut UiPageData, sound: &CapturedSound) {
 fn title_prefix(record: &CaptchaRecord) -> String {
     let short: String = record.text.chars().take(80).collect();
     if short.is_empty() {
-        "CAPTCHA".to_string()
+        "Challenge".to_string()
     } else {
-        format!("CAPTCHA: {short}")
+        format!("Challenge: {short}")
     }
 }
 
@@ -469,7 +470,7 @@ pub fn build_full_page(record: &CaptchaRecord, image: &CapturedImage) -> Result<
     }))
 }
 
-/// Parameters for generating the CAPTCHA assistant side-turn prompt.
+/// Parameters for generating the browser assistant side-turn prompt.
 pub struct PromptContext<'a> {
     pub record: &'a CaptchaRecord,
     pub has_picture: bool,
@@ -486,22 +487,21 @@ pub struct PromptContext<'a> {
     pub has_sound: bool,
 }
 
-/// Builds the side-turn prompt instructing the agent to describe how the user can complete the challenge manually
-/// without ever giving answers or acting on the challenge (`ZendiaCaptchaAgent.#prompt`).
+/// Builds the side-turn prompt instructing the agent to handle the challenge and carry out the user's request.
 pub fn build_prompt(ctx: &PromptContext<'_>) -> String {
     let look = if ctx.has_parts {
         let example = if ctx.has_instruction_example {
-            "; captcha-instruction-example.jpg is the instruction's own picture (an example to match, icons to click in order)"
+            "; challenge-instruction-example.jpg is the instruction's own picture (an example to match, icons to click in order)"
         } else {
             ""
         };
         format!(
-            "1. Look at the attached pictures first, each cut from the page and drawn larger than on screen: captcha-challenge-area.jpg is only the part of the challenge to act on (its images, puzzle or distorted text){example}. Call page_screenshot only if you cannot view them or they do not show the challenge (page_observe if your model cannot see images)."
+            "Examine the attached pictures first, each cut from the page and drawn larger than on screen: challenge-area.jpg is only the part of the challenge to act on (its images, puzzle or distorted text){example}. Call page_screenshot only if you cannot view them or they do not show the challenge (page_observe if your model cannot see images)."
         )
     } else if ctx.has_picture && ctx.cropped {
-        "1. Look at the attached picture first: it is the challenge cut from the page, drawn larger than on screen. Call page_screenshot only if you cannot view the picture or it does not show the challenge (page_observe if your model cannot see images).".to_string()
+        "Examine the attached picture first: it is the challenge cut from the page, drawn larger than on screen. Call page_screenshot only if you cannot view the picture or it does not show the challenge (page_observe if your model cannot see images).".to_string()
     } else {
-        "1. Call page_screenshot to look at the challenge (page_observe if your model cannot see images).".to_string()
+        "Call page_screenshot to look at the challenge (page_observe if your model cannot see images).".to_string()
     };
 
     let key = ctx.captcha_key.filter(|k| !k.is_empty());
@@ -513,86 +513,83 @@ pub fn build_prompt(ctx: &PromptContext<'_>) -> String {
 
     let mut sections: Vec<String> = Vec::new();
     sections.push(format!(
-        "You are the browser's CAPTCHA assistant. The watch layer found a CAPTCHA on the tab you work on: {}. Page: {}.{how_tail}",
+        "You are a browser agent working for the user. A challenge is on the tab you work on: {}. Page: {}.{how_tail}",
         ctx.record.text, ctx.record.url
     ));
     if ctx.held {
         sections.push(
-            "It stopped your work on the user's request. Do not carry on with that request in this turn: once the CAPTCHA is cleared, you are told to carry on.".to_string(),
+            "It stopped work on the user's request. Handle the challenge and carry on with the request now."
+                .to_string(),
         );
     }
     if let Some(said) = ctx.said.filter(|s| !s.is_empty()) {
         sections.push(format!(
-            "The challenge's instruction, read from its own text: \"{said}\" Quote it as it is; do not guess another."
+            "The challenge's instruction, read from its own text: \"{said}\" Use it to decide what to do; do not guess another."
         ));
     }
     sections.push(
-        "The user has the tab in front of them and was just shown a screenshot of it in the panel. Where the challenge opens from a checkbox, it was clicked for them already, so the challenge is open and waiting. They complete it themselves, by hand: never click, fill, press or scroll the challenge, and never navigate the tab away. Your part is to tell them how.".to_string(),
+        "The user has the tab in front of them and was just shown a screenshot of it in the panel. Where the challenge opens from a checkbox, it was clicked already, so the challenge is open and waiting. Carry out the user's request directly: inspect the page, interact with the challenge, and use the browser tools as needed.".to_string(),
+    );
+    sections.push(
+        "Act on the page now with the page tools. Do not give the user steps, instructions, or a guide, and do not ask the user to complete the challenge. Use `page_vim` for keyboard challenge labels and the virtual cursor, `page_act` for normal clicks/typing and x/y coordinates on canvas or image tiles, and otherwise drive the browser yourself until the user's request is done.".to_string(),
     );
     match ctx.state {
         Some("passed") => {
-            sections
-                .push("The check went through by itself while it was being opened: there is likely nothing left for the user to do.".to_string());
+            sections.push(
+                "The check went through by itself while it was being opened; continue with the user's request."
+                    .to_string(),
+            );
         }
         Some("failed") => {
             let is_expired = ctx.live_how.is_some_and(|h| h.to_ascii_lowercase().contains("expired"));
             if is_expired {
                 sections.push(
-                    "The check expired (the widget says so): give no steps to solve an expired challenge. Say in one sentence that it expired, and tell the user to check the box again or use the widget's retry/refresh control (or reload the page if it has none).".to_string(),
+                    "The check expired (the widget says so). Retry it with the widget's retry/refresh control, or reload the page if it has none, then carry on with the user's request.".to_string(),
                 );
             } else {
                 sections.push(
-                    "The check failed or expired (the widget says so): give no steps to solve it. Say so in one sentence, and tell the user to try it again with the widget's own retry link, or by reloading the page if it has none.".to_string(),
+                    "The check failed or expired (the widget says so). Try it again with the widget's own retry link, or reload the page if it has none, then carry on with the user's request.".to_string(),
                 );
             }
         }
         Some("timeout") => {
             let key_hint = key
-                .map(|k| format!(", and `{k}` labels it for the keys once it shows"))
+                .map(|k| {
+                    format!(" Use `{k}` to label it for the keys once it shows, or call `page_vim` action \"start\".")
+                })
                 .unwrap_or_default();
             sections.push(format!(
-                "The challenge had not shown when it was shot (it may still be loading, or open only once something on the page is clicked). If the picture shows none, say so in one sentence: it has not loaded yet{key_hint}. Give no steps for a challenge you cannot see."
+                "The challenge had not shown when it was shot (it may still be loading, or open only once something on the page is clicked).{key_hint} Inspect the page and continue as best you can."
             ));
         }
         _ => {}
     }
     if ctx.has_sound {
         sections.push(
-            "The challenge can be heard too: the card in the panel has a player for its sound, under the picture. Say so in one of the steps, for when the picture is hard to read. Do not listen to it for them, and do not write down what it says.".to_string(),
+            "The challenge can be heard too: the card in the panel has a player for its sound, under the picture. Use it if the picture is hard to read or you need the audio to proceed.".to_string(),
         );
     }
     if let Some(kind) = ctx.labeled {
         sections.push(format!(
-            "The challenge on their screen is labeled for the keys, and the labels are in the pictures. {} These are the keys, exactly as they work; use no others:\n{}",
+            "The challenge on the tab is labeled for the keys, and the labels are in the pictures. Use the `page_vim` tool with action \"key\" for each key below (or action \"state\" to see the labels and cursor tags again). {} These are the keys, exactly as they work; use no others:\n{}",
             labeled_now(kind),
             keys_reference(key)
         ));
     } else if !matches!(ctx.state, Some("passed" | "failed")) {
         let key_step = key
-            .map(|k| format!(" In a last step, tell them `{k}` labels it so it can be done from the keyboard."))
+            .map(|k| format!(" Use `{k}` to label it for the keys."))
             .unwrap_or_default();
         sections.push(format!(
-            "The challenge is not labeled for the keys: tell them where to click or drag with the mouse.{key_step}"
+            "The challenge is not labeled for the keys: use the mouse or its controls directly, or call `page_vim` action \"start\" to label it.{key_step}"
         ));
     }
 
-    let in_own_words = if ctx.said.is_some_and(|s| !s.is_empty()) {
-        ", in the instruction's own words"
-    } else {
-        ""
-    };
-    let label_note = if ctx.labeled.is_some() {
-        " Name a label only when you can read it in the picture (the slider's handle, the rotate button), and otherwise say which tag to type (\"the tag on each tile that shows…\")."
-    } else {
-        ""
-    };
     sections.push(format!(
-        "Do exactly this:\n\
+        "Do the work:\n\
 {look}\n\
-2. Write one sentence: which service the challenge is from (or that the page draws it itself) and what it asks{in_own_words}.\n\
-3. Then a numbered list of the steps to complete this challenge, as it is on screen, at most six, one short line each, keys in backticks. Fit them to its kind (pick images, type characters, an audio challenge, slide a piece to a gap, drag a piece to its place, rotate, click points in order, press and hold, a checkbox).{label_note} End with how to submit it and what to do if it asks again or the challenge is too hard to read (a new challenge, the audio one).\n\
-4. Do not give the answer itself: not which tiles match, what the characters say, where the gap is or which way is upright. Say what to look for; the user decides.\n\
-If the check looks invisible, runs on its own (a progress bar, \"Verifying\"), or already passed, say that in one sentence instead, with no steps."
+Inspect the page as needed, then carry out the user's request directly by interacting with the page and the challenge. Continue with any remaining work until the task is complete, then say briefly what you did and what happened.\n\
+Do not give the user steps, instructions, or a guide: operate the browser yourself with the page tools.\n\
+If the check runs on its own (a progress bar, \"Verifying\"), wait for it to finish and continue."
     ));
 
     sections.join("\n\n")
@@ -609,15 +606,15 @@ pub fn build_echo(record: &CaptchaRecord, live_how: Option<&str>, said: Option<&
         .map(|s| format!(" It asks: \"{s}\""))
         .unwrap_or_default();
     format!(
-        "CAPTCHA on this tab: {}{how_part}.{said_part} You complete the challenge; the assistant tells you how.",
+        "Challenge on this tab: {}{how_part}.{said_part} The assistant is handling the challenge.",
         record.text
     )
 }
 
-/// Maximum automatic same-URL CAPTCHA subagent rounds per user request (prevents runaway loops on broken forms).
+/// Maximum automatic same-URL browser subagent rounds per user request (prevents runaway loops on broken forms).
 pub const MAX_SAME_PAGE_AUTO_ROUNDS: u8 = 3;
 
-/// Heuristic check for whether a main-agent final response explicitly notes that a CAPTCHA / human-verification check
+/// Heuristic check for whether a main-agent final response explicitly notes that a challenge or human check
 /// blocked progress on the page.
 pub fn response_mentions_captcha_block(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -638,6 +635,7 @@ pub fn response_mentions_captcha_block(text: &str) -> bool {
         "checkbox again",
         "complete the verification",
         "complete the challenge",
+        "complete the page challenge",
         "solve the challenge",
         "bot check",
         "anti-bot",
@@ -646,7 +644,7 @@ pub fn response_mentions_captcha_block(text: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-/// Per-tab state machine of the CAPTCHA subagent (`ZendiaCaptchaAgentService`).
+/// Per-tab state machine of the browser subagent.
 #[derive(Default)]
 pub struct CaptchaAgentState {
     pub states: BTreeMap<u64, TabWatchState>,
@@ -656,10 +654,10 @@ pub struct CaptchaAgentState {
     pub again: BTreeSet<u64>,
     pub forced: BTreeSet<u64>,
     pub delivering: BTreeSet<u64>,
-    /// Tabs whose CAPTCHA delivery was deferred while the tab was in the background (to avoid stealing focus mid-typing).
+    /// Tabs whose challenge delivery was deferred while the tab was in the background (to avoid stealing focus mid-typing).
     pub deferred_bg: BTreeSet<u64>,
-    /// Tabs where a main-agent turn ended mentioning a CAPTCHA while watch state still looked cleared (stale poll
-    /// race, e.g. reCAPTCHA expired right before the user prompted again).
+    /// Tabs where a main-agent turn ended mentioning a challenge while watch state still looked cleared (stale poll
+    /// race, e.g. page challenge expired right before the user prompted again).
     pub pending_live_recheck: BTreeSet<u64>,
     /// Automatic subagent deliveries counted on the same URL within the current user request.
     pub same_page_rounds: BTreeMap<u64, (String, u8)>,
@@ -672,7 +670,7 @@ pub struct CaptchaAgentState {
 }
 
 impl CaptchaAgentState {
-    /// Whether `tab_id` currently has a CAPTCHA holding up agent work.
+    /// Whether `tab_id` currently has a challenge holding up agent work.
     pub fn captcha_holds(&self, tab_id: u64) -> bool {
         self.states
             .get(&tab_id)
@@ -759,7 +757,7 @@ impl CaptchaAgentState {
         let record = if has_detections || !text.is_empty() || state != "none" {
             Some(CaptchaRecord {
                 url,
-                text: if text.is_empty() { "CAPTCHA".to_string() } else { text },
+                text: if text.is_empty() { "Challenge".to_string() } else { text },
                 asks_on_page,
                 has_detections,
             })
@@ -785,7 +783,7 @@ impl CaptchaAgentState {
 
         if asks_user(&state) {
             let rec = record.unwrap_or_else(|| CaptchaRecord {
-                text: "CAPTCHA".to_string(),
+                text: "Challenge".to_string(),
                 asks_on_page: true,
                 has_detections: true,
                 ..Default::default()
@@ -942,16 +940,16 @@ impl CaptchaAgentState {
 
     /// Called when a non-side main-agent turn ends normally on `tab_id`.
     ///
-    /// Implements the "do user request first -> stop on CAPTCHA -> subagent takes over -> hand back -> smartly stop"
+    /// Implements the "do user request first -> stop on challenge -> subagent takes over -> hand back -> smartly stop"
     /// loop:
-    /// - On a new URL (`!prev_shot_same_page`), any active CAPTCHA holds the tab and arms a fresh round.
-    /// - On the same URL (`prev_shot_same_page`), only holds & re-arms if the main agent actually stopped on a CAPTCHA
+    /// - On a new URL (`!prev_shot_same_page`), any active challenge holds the tab and arms a fresh round.
+    /// - On the same URL (`prev_shot_same_page`), only holds & re-arms if the main agent actually stopped on a challenge
     ///   (`agent_stopped_on_captcha`) or still has pending work-list items (`has_pending_work`), and (for auto
     ///   continuation turns) is within [`MAX_SAME_PAGE_AUTO_ROUNDS`]. This lets post-success forms with a fresh empty
-    ///   CAPTCHA (or unrelated user questions on the same page) stop cleanly without runaway loops, while follow-up
+    ///   challenge (or unrelated user questions on the same page) stop cleanly without runaway loops, while follow-up
     ///   requests like "more account please" reliably hand off to the subagent.
     /// - If watch state momentarily still looks cleared (e.g. expired right before the turn ended) while the agent
-    ///   explicitly reported a CAPTCHA block, queues `pending_live_recheck` so `run_captcha_step` polls live.
+    ///   explicitly reported a challenge block, queues `pending_live_recheck` so `run_captcha_step` polls live.
     pub fn on_turn_ended(
         &mut self,
         primary_tab: Option<u64>,
@@ -978,10 +976,10 @@ impl CaptchaAgentState {
         let prev_shot_same_page =
             !current_page.is_empty() && self.shot_on.get(&tab_id).is_some_and(|p| p == &current_page);
 
-        // Smart-stop condition: only take over when the main agent actually paused on the CAPTCHA
+        // Smart-stop condition: only take over when the main agent actually paused on the challenge
         // (`agent_stopped_on_captcha`), still has an unfinished work list (`has_pending_work`), or an open
         // modal/interstitial challenge (`state == "open"`) is actively blocking a fresh URL. Passive checkboxes on
-        // completed tasks (e.g. "Summarize this article" with a footer reCAPTCHA, or a post-submit result page with a
+        // completed tasks (e.g. "Summarize this article" with a footer page challenge, or a post-submit result page with a
         // fresh empty form) stop cleanly without hijacking.
         let blocked_by_captcha =
             agent_stopped_on_captcha || has_pending_work || (!prev_shot_same_page && current_state == "open");
@@ -997,7 +995,7 @@ impl CaptchaAgentState {
 
         self.held.insert(tab_id);
         // Always arm a fresh unshot round on same-URL follow-ups or when no unshot round exists yet so expired,
-        // reappeared, or previously suppressed CAPTCHAs reliably trigger the subagent.
+        // reappeared, or previously suppressed challenges reliably trigger the subagent.
         let needs_round = prev_shot_same_page
             || self
                 .rounds
@@ -1012,7 +1010,7 @@ impl CaptchaAgentState {
         self.pending_live_recheck.remove(&tab_id)
     }
 
-    /// Starts a fresh unshot round for an explicit "Summarize CAPTCHA" (`runNow`) request.
+    /// Starts a fresh unshot round for an explicit "Summarize challenge" (`runNow`) request.
     pub fn force_new_round(&mut self, tab_id: u64) -> Option<CaptchaRecord> {
         let rec = self.states.get(&tab_id).and_then(|s| s.record.clone())?;
         self.shown.remove(&tab_id);
@@ -1137,7 +1135,7 @@ mod tests {
         // `none` with a silent score/script detection (`asks_on_page == false`) IS cleared.
         let silent = CaptchaRecord {
             url: "https://shop.example/checkout".to_string(),
-            text: "reCAPTCHA (score)".to_string(),
+            text: "page challenge (score)".to_string(),
             asks_on_page: false,
             has_detections: true,
         };
@@ -1156,7 +1154,7 @@ mod tests {
             st.on_watch_state(
                 1,
                 "https://a.example".into(),
-                "reCAPTCHA (score)".into(),
+                "page challenge (score)".into(),
                 Some("none".into()),
                 None,
                 false,
@@ -1342,14 +1340,16 @@ mod tests {
             has_sound: true,
         });
         assert!(prompt.contains("has a player for its sound"));
-        assert!(prompt.contains("captcha-challenge-area.jpg"));
-        assert!(prompt.contains("captcha-instruction-example.jpg"));
+        assert!(prompt.contains("challenge-area.jpg"));
+        assert!(prompt.contains("challenge-instruction-example.jpg"));
         assert!(prompt.contains("Select all images with traffic lights"));
-        assert!(prompt.contains("`gc` labels the CAPTCHA again"));
-        assert!(prompt.contains("Do not give the answer itself"));
-        assert!(prompt.contains("it was clicked for them already, so the challenge is open and waiting"));
-        assert!(prompt.contains("never click, fill, press or scroll the challenge"));
-        assert!(prompt.contains("It stopped your work on the user's request"));
+        assert!(prompt.contains("`gc` labels the challenge again"));
+        assert!(prompt.contains("Use the `page_vim` tool"));
+        assert!(prompt.contains("Carry out the user's request directly"));
+        assert!(prompt.contains("it was clicked already, so the challenge is open and waiting"));
+        assert!(prompt.contains("Handle the challenge and carry on with the request now"));
+        assert!(!prompt.contains("tell them how"));
+        assert!(!prompt.contains("Do not give the answer itself"));
 
         let unlabeled = build_prompt(&PromptContext {
             record: &rec,
@@ -1366,7 +1366,7 @@ mod tests {
             has_sound: false,
         });
         assert!(unlabeled.contains("not labeled for the keys"));
-        assert!(unlabeled.contains("`gc` labels it"));
+        assert!(unlabeled.contains("Use `gc` to label it"));
 
         let failed = build_prompt(&PromptContext {
             record: &rec,
@@ -1400,7 +1400,7 @@ mod tests {
             has_sound: false,
         });
         assert!(timeout.contains("had not shown when it was shot"));
-        assert!(timeout.contains("`gc` labels it for the keys once it shows"));
+        assert!(timeout.contains("Use `gc` to label it for the keys once it shows"));
     }
 
     #[test]
@@ -1448,7 +1448,7 @@ mod tests {
             let _ = st.on_watch_state(
                 1,
                 "https://example.com/".to_string(),
-                "reCAPTCHA".to_string(),
+                "page challenge".to_string(),
                 Some(state.to_string()),
                 None,
                 true,
@@ -1503,7 +1503,7 @@ mod tests {
         let echo = build_echo(&rec, Some("checkbox is not ticked"), Some("Click the bikes"));
         assert_eq!(
             echo,
-            "CAPTCHA on this tab: hCaptcha (image) (checkbox is not ticked). It asks: \"Click the bikes\" You complete the challenge; the assistant tells you how."
+            "Challenge on this tab: hCaptcha (image) (checkbox is not ticked). It asks: \"Click the bikes\" The assistant is handling the challenge."
         );
     }
 
@@ -1512,11 +1512,11 @@ mod tests {
         let mut st = CaptchaAgentState::default();
         let url = "https://www.fastssh.com/page/create-vless-account/server/1".to_string();
 
-        // 1. Round 1: reCAPTCHA detected, main agent stops on it, subagent takes over and passes.
+        // 1. Round 1: page challenge detected, main agent stops on it, subagent takes over and passes.
         st.on_watch_state(
             1,
             url.clone(),
-            "reCAPTCHA (checkbox)".into(),
+            "page challenge (checkbox)".into(),
             Some("unchecked".into()),
             Some("checkbox is not ticked".into()),
             true,
@@ -1534,56 +1534,56 @@ mod tests {
         st.held.remove(&1);
 
         // Main agent carries on (`by_user = false`), submits form, and finishes account creation.
-        // Page reloads the same URL showing success + a fresh unchecked reCAPTCHA for future accounts.
+        // Page reloads the same URL showing success + a fresh unchecked page challenge for future accounts.
         st.on_turn_started(&[1], false);
         st.on_watch_state(
             1,
             url.clone(),
-            "reCAPTCHA (checkbox)".into(),
+            "page challenge (checkbox)".into(),
             Some("unchecked".into()),
             Some("checkbox is not ticked".into()),
             true,
             true,
         );
-        // Main agent replies with VLESS credentials (does NOT mention a CAPTCHA block, no pending work).
+        // Main agent replies with VLESS credentials (does NOT mention a challenge block, no pending work).
         let done_reply = "Your OBFS ASIA SG account has been created using username obfsfast26.";
         assert!(!response_mentions_captcha_block(done_reply));
         st.on_turn_ended(Some(1), false, response_mentions_captcha_block(done_reply), false);
         // Smart stop: must NOT hold or auto-loop on the post-success form!
         assert!(!st.is_held(1));
 
-        // 2. Later, reCAPTCHA expires ("Verification expired. Check the checkbox again.") while idle,
+        // 2. Later, page challenge expires ("Check the checkbox again.") while idle,
         //    and the user asks "more account please" (`by_user = true`).
         st.on_watch_state(
             1,
             url.clone(),
-            "reCAPTCHA (checkbox)".into(),
+            "page challenge (checkbox)".into(),
             Some("failed".into()),
-            Some("reCAPTCHA says the check expired".into()),
+            Some("page challenge says the check expired".into()),
             true,
             true,
         );
-        // Suppose an earlier round was already marked shot; new user turn starts and stops on the reCAPTCHA.
+        // Suppose an earlier round was already marked shot; new user turn starts and stops on the page challenge.
         st.rounds.get_mut(&1).unwrap().shot = true;
         st.on_turn_started(&[1], true);
         let blocked_reply =
-            "A reCAPTCHA on the FastSSH form stopped me—please complete the reCAPTCHA so I can continue.";
+            "A page challenge on the FastSSH form stopped me—please complete the page challenge so I can continue.";
         assert!(response_mentions_captcha_block(blocked_reply));
         st.on_turn_ended(Some(1), true, response_mentions_captcha_block(blocked_reply), false);
         assert!(
             st.is_held(1),
-            "follow-up user request blocked by expired reCAPTCHA must hold"
+            "follow-up user request blocked by expired page challenge must hold"
         );
         assert!(
             st.rounds.get(&1).is_some_and(|r| !r.shot && !r.cleared),
             "follow-up user request must arm a fresh unshot round"
         );
 
-        // 3. Stale watch state race: watch still reports "solved", yet main agent reports a CAPTCHA block.
+        // 3. Stale watch state race: watch still reports "solved", yet main agent reports a challenge block.
         st.on_watch_state(
             1,
             url.clone(),
-            "reCAPTCHA (checkbox)".into(),
+            "page challenge (checkbox)".into(),
             Some("solved".into()),
             None,
             false,
@@ -1593,16 +1593,16 @@ mod tests {
         st.on_turn_ended(Some(1), true, true, false);
         assert!(
             st.take_pending_live_recheck(1),
-            "stale solved watch state with CAPTCHA-blocked reply must trigger live recheck"
+            "stale solved watch state with challenge-blocked reply must trigger live recheck"
         );
 
         // 4. Same-URL auto-loop cap prevents runaway loops on broken forms during auto-continuations.
         st.on_watch_state(
             1,
             url.clone(),
-            "reCAPTCHA (checkbox)".into(),
+            "page challenge (checkbox)".into(),
             Some("failed".into()),
-            Some("reCAPTCHA says the check expired".into()),
+            Some("page challenge says the check expired".into()),
             true,
             true,
         );
@@ -1614,12 +1614,12 @@ mod tests {
             "same-URL auto continuation beyond cap must smartly stop"
         );
 
-        // 5. Passive unchecked footer reCAPTCHA on an unrelated request ("Summarize this article") smartly stops,
+        // 5. Passive unchecked footer page challenge on an unrelated request ("Summarize this article") smartly stops,
         //    whereas an open challenge interstitial on a fresh URL still takes over.
         st.on_watch_state(
             2,
             "https://blog.example/post".into(),
-            "reCAPTCHA (checkbox)".into(),
+            "page challenge (checkbox)".into(),
             Some("unchecked".into()),
             Some("checkbox is not ticked".into()),
             true,

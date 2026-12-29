@@ -5,7 +5,7 @@
  */
 
 //! The vim commands that act inside the page through the Automation World: visual mode (`visual.*`), jump labels
-//! (`jump.*`), the page's fields (`input.*`) and the CAPTCHA's controls (`captcha.*`).
+//! (`jump.*`), the page's fields (`input.*`) and the challenge's controls (`captcha.*`).
 //!
 //! A jump is a [`PageHintSession`] the core owns and the UI draws over the page. The page only finds targets and
 //! acts on the one picked, so a page can neither hide nor fake the labels. The session follows the old Zendia's
@@ -78,14 +78,14 @@ pub struct PageHintSession {
     previous: BTreeMap<String, String>,
     /// Whether this jump stays open across picks (`gc`, `<leader>cc`, or `s` after picking inside a challenge, `CAP-03`).
     pub staying: bool,
-    /// Whether `jump.captcha` was invoked with `orPage: true` so 0 CAPTCHAs falls back to `jump.hints`.
+    /// Whether `jump.captcha` was invoked with `orPage: true` so 0 challenges falls back to `jump.hints`.
     pub or_page: bool,
-    /// True when this hint session (including an `or_page` fallback to `JumpKind::Hints`) was opened for a CAPTCHA
-    /// challenge, so clearing/solving the CAPTCHA immediately dismisses all labels.
+    /// True when this hint session (including an `or_page` fallback to `JumpKind::Hints`) was opened for a challenge
+    /// challenge, so clearing/solving the challenge immediately dismisses all labels.
     pub captcha_owned: bool,
     /// True while switching from `s` into challenge-only labels so keys wait until new labels settle (`CAP-03`).
     pub switching: bool,
-    /// Baseline `captchaTokens` count when the jump started; an increase means the CAPTCHA was solved (`CAP-02`, `CAP-03`).
+    /// Baseline `captchaTokens` count when the jump started; an increase means the challenge was solved (`CAP-02`, `CAP-03`).
     pub initial_tokens: u32,
     pub tokens_recorded: bool,
     /// Consecutive empty polls in a staying jump (`VACANT_POLLS = 3` ends it, `CAP-03`).
@@ -94,7 +94,7 @@ pub struct PageHintSession {
     pub kept: BTreeMap<String, String>,
     /// Cached gobang board places inferred from challenge pieces (`CAP-06`).
     pub board_places: Option<Vec<ViewportRect>>,
-    /// Latest recognised CAPTCHA bounding boxes on the page (`CAP-05`).
+    /// Latest recognised challenge bounding boxes on the page (`CAP-05`).
     pub captcha_areas: Vec<ViewportRect>,
     /// Top viewport `(innerWidth, innerHeight)` in CSS pixels.
     pub viewport: (f32, f32),
@@ -151,9 +151,9 @@ impl HintKey {
 pub enum HintOutcome {
     /// A target was picked: the page goes to it (ending non-challenge jumps, or staying open inside challenges).
     Pick { id: String, new_tab: bool },
-    /// Press the first CAPTCHA control matching one of `purposes` (`<CR>`, `<Tab>`, `<C-r>`, `<C-a>`, `<C-p>`, `CAP-04`).
+    /// Press the first challenge control matching one of `purposes` (`<CR>`, `<Tab>`, `<C-r>`, `<C-a>`, `<C-p>`, `CAP-04`).
     PressPurpose { purposes: Vec<String> },
-    /// Open the keyboard cursor over the CAPTCHA (`.` clicks, `,` drags on first jump, `CAP-05`).
+    /// Open the keyboard cursor over the challenge (`.` clicks, `,` drags on first jump, `CAP-05`).
     OpenCursor { drag: bool },
     /// The keyboard cursor handled a key (`CAP-05`, `CAP-06`).
     CursorAct { outcome: PadStepOutcome },
@@ -306,12 +306,12 @@ impl PageHintSession {
         })
     }
 
-    /// Whether the jump shows a bottom/top prompt bar (`gs`, `S`, or staying CAPTCHA jump).
+    /// Whether the jump shows a bottom/top prompt bar (`gs`, `S`, or staying challenge jump).
     pub fn shows_prompt(&self) -> bool {
         self.cursor_pad.is_none() && (!self.kind.labels_at_once() || self.staying)
     }
 
-    /// Text displayed in the jump prompt bar (`› pattern` or staying CAPTCHA prompt / notice).
+    /// Text displayed in the jump prompt bar (`› pattern` or staying challenge prompt / notice).
     pub fn prompt_text(&self) -> String {
         if !self.kind.labels_at_once() {
             format!("\u{203a} {}", self.pattern)
@@ -322,7 +322,7 @@ impl PageHintSession {
 
     /// Infers a gobang board lattice from pieces of the same size (`ZendiaJumpContent.#boardOf`, `CAP-06`).
     pub fn board_of(&mut self, target: &PageHintItem) -> Option<(Vec<ViewportRect>, usize)> {
-        // Action buttons with a known CAPTCHA purpose (refresh, verify, audio, play, answer) are never board pieces.
+        // Action buttons with a known challenge purpose (refresh, verify, audio, play, answer) are never board pieces.
         if target.purpose.is_some() {
             return None;
         }
@@ -628,7 +628,7 @@ pub enum PageAction {
     },
     /// The page moved under a jump: its targets are found again.
     PageHintRefresh,
-    /// Periodic poll of a staying CAPTCHA jump or keyboard cursor (`350 ms` / `700 ms` / `900 ms`, `CAP-03`, `CAP-05`).
+    /// Periodic poll of a staying challenge jump or keyboard cursor (`350 ms` / `700 ms` / `900 ms`, `CAP-03`, `CAP-05`).
     PageHintPoll {
         seq: Option<u64>,
     },
@@ -678,7 +678,7 @@ pub enum PageAction {
     Captcha {
         op: CaptchaOp,
     },
-    /// `captcha.fill`: fills a local CAPTCHA answer field with `text`.
+    /// `captcha.fill`: fills a local challenge answer field with `text`.
     CaptchaFill {
         text: String,
     },
@@ -932,8 +932,8 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
         ),
         (
             "jump.captcha",
-            "Label the CAPTCHA to Solve it with the Keys",
-            "Label the controls of the page's CAPTCHA",
+            "Label the challenge to Solve it with the Keys",
+            "Label the controls of the page's challenge",
         ),
         (
             "input.choose",
@@ -975,33 +975,33 @@ pub fn descriptors() -> Vec<CommandDescriptor> {
         ),
         (
             "captcha.verify",
-            "Verify the CAPTCHA (Verify, Next, Skip)",
-            "Press the CAPTCHA's verify button",
+            "Verify the challenge (Verify, Next, Skip)",
+            "Press the challenge's verify button",
         ),
         (
             "captcha.answer",
-            "Type the CAPTCHA's Answer",
-            "Focus the CAPTCHA's answer field",
+            "Type the challenge's Answer",
+            "Focus the challenge's answer field",
         ),
         (
             "captcha.reload",
-            "Get a New CAPTCHA Challenge",
-            "Ask the CAPTCHA for a new challenge",
+            "Get a New Challenge",
+            "Ask the page for a new challenge",
         ),
         (
             "captcha.audio",
-            "Switch the CAPTCHA to Audio, or Back to Images",
-            "Switch the CAPTCHA's challenge",
+            "Switch the challenge to Audio, or Back to Images",
+            "Switch the challenge type",
         ),
         (
             "captcha.play",
-            "Play the CAPTCHA's Audio",
-            "Play the CAPTCHA's audio challenge",
+            "Play the challenge's Audio",
+            "Play the challenge's audio",
         ),
         (
             "captcha.fill",
-            "Fill the CAPTCHA's Answer Field",
-            "Fill a local CAPTCHA answer field with text",
+            "Fill the challenge's Answer Field",
+            "Fill a local challenge answer field with text",
         ),
     ];
     for (_, name, title) in MOTIONS {

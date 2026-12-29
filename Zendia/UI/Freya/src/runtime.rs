@@ -1747,7 +1747,7 @@ impl BrowserRuntime {
                                             };
                                         }
                                         if std::time::Instant::now() >= deadline {
-                                            break Err("CAPTCHA tab screenshot timed out".to_string());
+                                            break Err("Challenge tab screenshot timed out".to_string());
                                         }
                                         std::thread::sleep(std::time::Duration::from_millis(30));
                                     };

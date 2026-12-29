@@ -2460,7 +2460,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     },
     IconEntry {
         name: "captcha",
-        meaning: "A CAPTCHA: a check that you're a person",
+        meaning: "A challenge: a check that you're a person",
         duotone: false,
         motion: IconMotion::Still,
         files: [

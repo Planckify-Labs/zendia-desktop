@@ -116,7 +116,7 @@ impl StubBackend {
         match command {
             VimCommand::ModeNormal => {
                 // <Esc> in a field leaves it, so the keys that follow are normal mode's and not typed into it.
-                // When a staying CAPTCHA jump yielded to the answer field (`CAP-08`), `<Esc>` blurs the field and
+                // When a staying challenge jump yielded to the answer field (`CAP-08`), `<Esc>` blurs the field and
                 // returns the keys directly to the staying labels!
                 let target = self.effective_keyed_tab();
                 if let Some(tab_id) = target {

@@ -890,7 +890,7 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
             GalleryStateSpec {
                 id: "declared-page-and-media",
                 label: "Declared UI & Media",
-                description: "Native DeclaredUi card, CAPTCHA button, staged attachment, and media compatibility warning.",
+                description: "Native DeclaredUi card, challenge button, staged attachment, and media compatibility warning.",
             },
             GalleryStateSpec {
                 id: "service-down",

@@ -1118,15 +1118,15 @@ impl StubBackend {
         };
         if let Some(source) = self.current_agent_source() {
             if finding.is_none() {
-                self.show_toast("No active CAPTCHA detected on this tab.".to_string(), None, None);
+                self.show_toast("No active challenge detected on this tab.".to_string(), None, None);
                 return Ok(());
             }
             let _ = self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), false);
             return source.summarize_captcha(target_tab);
         }
-        let summary = finding.unwrap_or_else(|| "No active CAPTCHA detected on this tab.".to_string());
+        let summary = finding.unwrap_or_else(|| "No active challenge detected on this tab.".to_string());
         let _ = self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true);
-        let prompt = format!("Summarize CAPTCHA: {summary}");
+        let prompt = format!("Summarize challenge: {summary}");
         self.handle_agent_send_with_files(None, None, prompt, Vec::new())
     }
 
@@ -1139,7 +1139,7 @@ impl StubBackend {
             Self::active_tab_for_invoking_window_locked(&state.model)
         });
         if let Some(tid) = target_tab {
-            // Dismiss any active CAPTCHA jump labels on that tab too.
+            // Dismiss any active challenge jump labels on that tab too.
             self.dismiss_captcha_hints_for_tab(tid);
         }
         if let Some(source) = self.current_agent_source() {

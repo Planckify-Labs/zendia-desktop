@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! CAPTCHA recognition rules, control purpose classification, pure label/cursor geometry math, and the keyboard cursor
-//! (`PointerPad`) state machine, ported from `ZendiaCaptcha.sys.mjs` and `ZendiaPointerContent.sys.mjs` (`CAP-01`..`CAP-09`).
+//! Challenge recognition rules, control purpose classification, pure label/cursor geometry math, and the
+//! keyboard cursor (`PointerPad`) state machine.
 
 use crate::focus::HINT_ALPHABET;
 use crate::model::TabId;
@@ -15,14 +15,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use zendia_automation::{CaptchaWatchDetection, CaptchaWatchStateReading, ViewportRect};
 
-/// Single central switch controlling whether the CAPTCHA subagent is restricted to development builds.
+/// Single central switch controlling whether the browser subagent is restricted to development builds.
 ///
-/// Flip this constant to `false` to ship the CAPTCHA subagent in packaged production release builds.
+/// Flip this constant to `false` to ship the browser subagent in packaged production release builds.
 /// At runtime, `ZENDIA_CAPTCHA_SUBAGENT=1` (or `0`) overrides this decision for testing release builds.
 pub const CAPTCHA_SUBAGENT_DEV_ONLY: bool = true;
 
-/// Returns whether the CAPTCHA subagent (UI controls, settings, preview capture, keyboard labeling, and side turns)
-/// is active for this build.
+/// Returns whether the browser subagent (UI controls, settings, preview capture, keyboard labeling, and side
+/// turns) is active for this build.
 pub fn captcha_subagent_allowed() -> bool {
     if let Ok(val) = std::env::var("ZENDIA_CAPTCHA_SUBAGENT") {
         let trimmed = val.trim();
@@ -36,7 +36,7 @@ pub fn captcha_subagent_allowed() -> bool {
     !CAPTCHA_SUBAGENT_DEV_ONLY || crate::updater::is_development_build()
 }
 
-/// All check kinds recognized by `ZendiaCaptcha.KINDS`.
+/// All check kinds recognized by the challenge watcher.
 pub const KINDS: &[&str] = &[
     "text",
     "image",
@@ -64,20 +64,20 @@ pub const KINDS: &[&str] = &[
     "timing",
 ];
 
-/// Control purposes inside a CAPTCHA challenge, in priority order (`ZendiaCaptcha.PURPOSES`).
+/// Control purposes inside a challenge, in priority order.
 pub const PURPOSES: &[&str] = &["answer", "play", "visual", "audio", "reload", "verify"];
 
-/// Live CAPTCHA states ordered from most user-demanding to least (`ZendiaCaptcha.STATES`).
+/// Live challenge states ordered from most user-demanding to least.
 pub const STATES: &[&str] = &["open", "unchecked", "failed", "shown", "checking", "solved", "none"];
 
 /// Letters used by the keyboard cursor (`PAD_LETTERS`: `HINT_ALPHABET` minus `h`, `j`, `k`, `l`, `v` = 21 letters).
 pub const PAD_LETTERS: &str = "asdfgqweruiopzxcbnmty";
 
-/// Staying CAPTCHA jump prompt (`ZendiaJumpContent.sys.mjs:72-73`, `CAP-09`).
-pub const STAYING_PROMPT: &str = "captcha · label picks · Label holds · Enter verify · Tab answer · ^R new · ^A audio · ^P play · . cursor · , drag · Esc leave";
+/// Staying challenge jump prompt.
+pub const STAYING_PROMPT: &str = "challenge · label picks · Label holds · Enter verify · Tab answer · ^R new · ^A audio · ^P play · . cursor · , drag · Esc leave";
 
-/// Empty-page cursor fallback banner (`ZendiaJumpContent.sys.mjs:1791`, `CAP-09`).
-pub const NO_CAPTCHA_CURSOR_BANNER: &str = "no CAPTCHA found: the cursor is on the page";
+/// Empty-page cursor fallback banner.
+pub const NO_CAPTCHA_CURSOR_BANNER: &str = "no challenge found: the cursor is on the page";
 
 /// Delay after a challenge click before re-reading (`350 ms`, `CHALLENGE_SETTLE_MS`).
 pub const CHALLENGE_SETTLE_MS: u64 = 350;
@@ -85,13 +85,13 @@ pub const CHALLENGE_SETTLE_MS: u64 = 350;
 pub const CHALLENGE_POLL_MS: u64 = 900;
 /// Consecutive empty reads before a staying jump or cursor ends (`3`, `VACANT_POLLS` / `GONE_LOOKS`).
 pub const VACANT_POLLS: u8 = 3;
-/// Delay after a cursor click before checking whether the CAPTCHA is gone (`700 ms`, `WATCH_AFTER_CLICK_MS`).
+/// Delay after a cursor click before checking whether the challenge is gone (`700 ms`, `WATCH_AFTER_CLICK_MS`).
 pub const WATCH_AFTER_CLICK_MS: u64 = 700;
 /// Duration of a `"no <purpose> here"` flash notice (`1500 ms`, `NOTICE_MS`).
 pub const STAYING_NOTICE_MS: u64 = 1500;
 /// Duration of a `"click"` flash notice in the cursor prompt (`600 ms`).
 pub const CURSOR_NOTICE_MS: u64 = 600;
-/// How long a gone subframe holding a CAPTCHA state is kept while waiting for its replacement (`ZendiaCaptchaWatch.REPLACE_WAIT_MS`).
+/// How long a gone subframe holding a challenge state is kept while waiting for its replacement (`REPLACE_WAIT_MS`).
 pub const REPLACE_WAIT_MS: u64 = 2000;
 
 const MAX_DETECTIONS: usize = 50;
@@ -1329,7 +1329,7 @@ impl CaptchaWatchService {
                 .name
                 .clone()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "CAPTCHA".to_string())
+                .unwrap_or_else(|| "Challenge".to_string())
         };
         let signature = format!(
             "{}#{}#{}",

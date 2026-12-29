@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use zendia_automation::{AutomationRequest, AutomationResponse, ViewportRect};
+use zendia_automation::{AutomationRequest, AutomationResponse, JumpKind, ViewportRect};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::agent::{
     AGENT_PANEL_ID, AgentHtmlPage, AgentInstruction, AgentSelection, AgentTable, AgentTableRow, AttachmentKind,
@@ -43,6 +43,7 @@ use zendia_browser_core::model::{
     Agent, AgentId, Conversation, ConversationId, ConversationStatus, ConversationStep, ModelEffort, ModelId,
     ModelInfo, ServiceStatus, StepId, StepKind, StepStatus, TabId, TabKind,
 };
+use zendia_browser_core::page_actions::{HintKey, hint_key_from_notation};
 use zendia_browser_core::stub::StubBackend;
 use zendia_browser_core::tab_source::TabSource;
 use zendia_service::{
@@ -70,8 +71,8 @@ const CAPTCHA_LABELS_WAIT_MS: u64 = 2000;
 /// How long what a click opened in the page is given before it is shot, and one that shows no picture.
 const CAPTCHA_OPENED_SETTLE_MS: u64 = 1000;
 const CAPTCHA_OPENED_PICTURELESS_MS: u64 = 6000;
-/// Grace window after clicking an expired/retryable checkbox (e.g. reCAPTCHA "Verification expired. Check the
-/// checkbox again.") before treating a lingering `failed` banner as a hard failure.
+/// Grace window after clicking an expired/retryable checkbox (e.g. reCAPTCHA's expired-check message)
+/// before treating a lingering `failed` banner as a hard failure.
 const CAPTCHA_EXPIRED_RETRY_GRACE_MS: u64 = 3000;
 /// Tells the page which shot a click on a checkbox is for.
 static CAPTCHA_OPEN_ROUND: AtomicU64 = AtomicU64::new(1);
@@ -79,12 +80,12 @@ const CAPTCHA_LABELS_SETTLE_MS: u64 = 150;
 const CAPTCHA_PARTS_DRAW_MS: u64 = 5000;
 const CAPTCHA_PARTS_STILL_MS: u64 = 250;
 
-/// Logs what the CAPTCHA subagent sees and why it shoots what it shoots, with `ZENDIA_CAPTCHA_DEBUG=1`.
+/// Logs what the browser subagent sees and why it shoots what it shoots, with `ZENDIA_CAPTCHA_DEBUG=1`.
 fn captcha_say(line: impl FnOnce() -> String) {
     static ENABLED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var("ZENDIA_CAPTCHA_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0"));
     if *ENABLED {
-        eprintln!("[zendia captcha] {}", line());
+        eprintln!("[zendia challenge] {}", line());
     }
 }
 
@@ -332,7 +333,7 @@ impl AgentAdapter {
         }
 
         self.core.feed_agent_service_status(ServiceStatus::Running);
-        // Replay any CAPTCHAs detected before `AgentServer` was lazily started so handoff & Summarize CAPTCHA have
+        // Replay any challenges detected before `AgentServer` was lazily started so handoff & Summarize challenge have
         // current state immediately.
         for (tab_id, update) in self.core.all_captcha_watch_snapshots() {
             let _ = conn.send_event(json!({
@@ -1182,6 +1183,17 @@ impl AgentAdapter {
                     .map_err(|_| "screenshot timed out".to_string())??;
                 Ok(json!({ "data": data, "width": width, "height": height }))
             }
+            "agent_vim" => {
+                let tab_id = TabId(
+                    args.get("tabId")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| "missing tabId".to_string())?,
+                );
+                let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+                let key = args.get("key").and_then(Value::as_str);
+                let or_page = args.get("orPage").and_then(Value::as_bool).unwrap_or(true);
+                self.handle_agent_vim(tab_id, action, key, or_page)
+            }
             "captcha_live_state" => {
                 let tab_id = TabId(
                     args.get("tabId")
@@ -1192,7 +1204,7 @@ impl AgentAdapter {
             }
             "captcha_to_front" => {
                 if !zendia_browser_core::captcha::captcha_subagent_allowed() {
-                    return Err("CAPTCHA subagent is disabled in this build".to_string());
+                    return Err("Browser subagent is disabled in this build".to_string());
                 }
                 let tab_id = TabId(
                     args.get("tabId")
@@ -1203,7 +1215,7 @@ impl AgentAdapter {
             }
             "captcha_capture" => {
                 if !zendia_browser_core::captcha::captcha_subagent_allowed() {
-                    return Err("CAPTCHA subagent is disabled in this build".to_string());
+                    return Err("Browser subagent is disabled in this build".to_string());
                 }
                 let tab_id = TabId(
                     args.get("tabId")
@@ -1240,6 +1252,238 @@ impl AgentAdapter {
             Ok(AutomationResponse::AgentResult { data }) => Some(data),
             _ => None,
         }
+    }
+
+    fn handle_agent_vim(&self, tab_id: TabId, action: &str, key: Option<&str>, or_page: bool) -> Result<Value, String> {
+        {
+            let model = self.core.model();
+            if model.tab(tab_id).is_none() {
+                return Err(format!("tab t{} is not open", tab_id.0));
+            }
+            if model.is_tab_unloaded(tab_id) {
+                return Err(format!("tab t{} is unloaded", tab_id.0));
+            }
+        }
+        match action {
+            "start" => {
+                self.core.agent_start_vim_jump(tab_id, JumpKind::Captcha, or_page)?;
+                self.wait_for_agent_vim(tab_id, Duration::from_millis(2500));
+            }
+            "key" => {
+                let raw = key.unwrap_or("");
+                let hint = Self::parse_agent_vim_key(raw).ok_or_else(|| {
+                    if raw.trim().is_empty() {
+                        "Give key for action \"key\" (for example a, <CR>, <Tab>, <Esc>, <BS>, <Space>).".to_string()
+                    } else {
+                        format!(
+                            "Unrecognized vim key `{raw}`. Use one character or a token such as <CR>, <Tab>, <Esc>, <BS>, <Space>, <Left>, <Right>, <Up>, <Down>, <C-r>, <C-a>, <C-p>."
+                        )
+                    }
+                })?;
+                if self.core.page_hints_for_tab(tab_id).is_none() {
+                    return Err(format!(
+                        "No active vim labels or cursor on t{}. Call page_vim with action \"start\" first.",
+                        tab_id.0
+                    ));
+                }
+                let should_poll = matches!(hint, HintKey::Enter)
+                    || matches!(&hint, HintKey::Chord(token) if token == "<C-r>" || token == "<C-a>");
+                self.core
+                    .agent_feed_page_hint_key(tab_id, hint)
+                    .map_err(|error| error.to_string())?;
+                self.wait_for_agent_vim(tab_id, Duration::from_millis(1500));
+                thread::sleep(Duration::from_millis(120));
+                if should_poll {
+                    self.maybe_poll_agent_vim(tab_id);
+                    self.wait_for_agent_vim(tab_id, Duration::from_millis(1000));
+                }
+            }
+            "cancel" => self.core.agent_cancel_page_hints(tab_id),
+            "state" => {
+                self.maybe_poll_agent_vim(tab_id);
+                self.wait_for_agent_vim(tab_id, Duration::from_millis(1000));
+            }
+            other => {
+                return Err(format!(
+                    "Unknown vim action `{other}`. Use start, key, cancel, or state."
+                ));
+            }
+        }
+        Ok(self.agent_vim_snapshot(tab_id))
+    }
+
+    fn wait_for_agent_vim(&self, tab_id: TabId, max_wait: Duration) {
+        let deadline = Instant::now() + max_wait;
+        loop {
+            match self.core.page_hints_for_tab(tab_id) {
+                None => return,
+                Some(session)
+                    if session.awaiting.is_none()
+                        && !session.switching
+                        && session.pending_cursor_drag.is_none()
+                        && session.pending_purpose.is_none() =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    fn maybe_poll_agent_vim(&self, tab_id: TabId) {
+        let Some(session) = self.core.page_hints_for_tab(tab_id) else {
+            return;
+        };
+        if session.awaiting.is_some()
+            || session.switching
+            || session.pending_cursor_drag.is_some()
+            || session.pending_purpose.is_some()
+        {
+            return;
+        }
+        let watches = session.cursor_pad.as_ref().is_some_and(|pad| pad.watches_captcha)
+            || (session.cursor_pad.is_none() && session.staying);
+        if watches {
+            let _ = self.core.agent_poll_page_hints(tab_id);
+        }
+    }
+
+    fn parse_agent_vim_key(raw: &str) -> Option<HintKey> {
+        if raw == " " {
+            return Some(HintKey::Space);
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let token = match lower.as_str() {
+            "cr" | "enter" | "return" | "<cr>" | "<enter>" => "<CR>",
+            "esc" | "escape" | "<esc>" => "<Esc>",
+            "tab" | "<tab>" => "<Tab>",
+            "bs" | "backspace" | "<bs>" => "<BS>",
+            "space" | "spacebar" | "<space>" => "<Space>",
+            "left" | "arrowleft" | "arrow-left" | "<left>" => "<Left>",
+            "right" | "arrowright" | "arrow-right" | "<right>" => "<Right>",
+            "up" | "arrowup" | "arrow-up" | "<up>" => "<Up>",
+            "down" | "arrowdown" | "arrow-down" | "<down>" => "<Down>",
+            "s-left" | "<s-left>" => "<S-Left>",
+            "s-right" | "<s-right>" => "<S-Right>",
+            "s-up" | "<s-up>" => "<S-Up>",
+            "s-down" | "<s-down>" => "<S-Down>",
+            "c-r" | "ctrl+r" | "ctrl-r" | "control+r" | "<c-r>" => "<C-r>",
+            "c-a" | "ctrl+a" | "ctrl-a" | "control+a" | "<c-a>" => "<C-a>",
+            "c-p" | "ctrl+p" | "ctrl-p" | "control+p" | "<c-p>" => "<C-p>",
+            "c-l" | "ctrl+l" | "ctrl-l" | "control+l" | "<c-l>" => "<C-l>",
+            _ => trimmed,
+        };
+        let key = hint_key_from_notation(token);
+        if key == HintKey::Other { None } else { Some(key) }
+    }
+
+    fn agent_vim_snapshot(&self, tab_id: TabId) -> Value {
+        let session = self.core.page_hints_for_tab(tab_id);
+        let editing = self.core.agent_vim_editing_for_tab(tab_id);
+        let challenge = self.handle_captcha_live_state(tab_id).unwrap_or(Value::Null);
+        let Some(session) = session else {
+            return json!({
+                "active": false,
+                "editing": editing,
+                "challenge": challenge,
+            });
+        };
+        let round = |n: f32| (n * 10.0).round() / 10.0;
+        let labels: Vec<Value> = session
+            .visible_items()
+            .map(|item| {
+                json!({
+                    "label": item.label,
+                    "x": round(item.rect.x + item.rect.width / 2.0),
+                    "y": round(item.rect.y + item.rect.height / 2.0),
+                    "w": round(item.rect.width),
+                    "h": round(item.rect.height),
+                    "kind": item.kind,
+                    "challenge": item.challenge,
+                    "drag": item.drag,
+                    "slider": item.slider,
+                    "picture": item.picture,
+                    "purpose": item.purpose,
+                    "active": item.active,
+                })
+            })
+            .collect();
+        let cursor = session.cursor_pad.as_ref().map(|pad| {
+            let layout = pad.shown_layout();
+            let tags: Vec<Value> = layout
+                .map(|layout| {
+                    layout
+                        .labels
+                        .iter()
+                        .enumerate()
+                        .map(|(index, label)| {
+                            let point = layout
+                                .points
+                                .get(index)
+                                .copied()
+                                .or_else(|| {
+                                    layout
+                                        .rects
+                                        .get(index)
+                                        .map(|rect| (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0))
+                                })
+                                .unwrap_or((0.0, 0.0));
+                            json!({
+                                "label": label,
+                                "x": round(point.0),
+                                "y": round(point.1),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "x": round(pad.cursor.0),
+                "y": round(pad.cursor.1),
+                "holding": pad.holding.is_some(),
+                "click_on_jump": pad.click_on_jump,
+                "typed": pad.typed,
+                "count": pad.count,
+                "clicks": pad.clicks.iter().map(|(x, y)| json!({ "x": round(*x), "y": round(*y) })).collect::<Vec<_>>(),
+                "layout": layout.map(|layout| layout.kind.name()),
+                "layout_index": pad.layout_index,
+                "layout_count": pad.layouts.len(),
+                "tags": tags,
+                "banner": pad.banner,
+                "notice": pad.notice,
+                "prompt": pad.prompt_text(),
+                "can_verify": pad.can_verify,
+            })
+        });
+        let mode = if session.cursor_pad.is_some() {
+            "cursor"
+        } else if session.kind == JumpKind::Hints {
+            "page"
+        } else {
+            "challenge"
+        };
+        json!({
+            "active": true,
+            "mode": mode,
+            "ready": session.awaiting.is_none() && !session.switching,
+            "editing": editing,
+            "staying": session.staying,
+            "typed": session.typed,
+            "pattern": session.pattern,
+            "notice": session.notice,
+            "prompt": session.prompt_text(),
+            "labels": labels,
+            "cursor": cursor,
+            "challenge": challenge,
+        })
     }
 
     fn handle_captcha_live_state(&self, tab_id: TabId) -> Result<Value, String> {
@@ -1376,7 +1620,7 @@ impl AgentAdapter {
             let mut clicked: Option<(Option<String>, Instant)> = None;
             while Instant::now() < deadline {
                 if self.core.model().tab(tab_id).is_none() {
-                    return Err("tab closed during CAPTCHA capture".to_string());
+                    return Err("tab closed during challenge capture".to_string());
                 }
                 let inspect = self.eval_captcha_json(
                     tab_id,
@@ -1457,7 +1701,7 @@ impl AgentAdapter {
                     checkbox |= peek_checkbox;
                     let failed = peek.get("failed").and_then(Value::as_bool).unwrap_or(false)
                         || peek.get("state").and_then(Value::as_str) == Some("failed");
-                    // An expired checkbox widget (e.g. reCAPTCHA "Verification expired. Check the checkbox again.")
+                    // An expired checkbox widget (e.g. reCAPTCHA's expired-check message)
                     // still exposes an unchecked clickable checkbox: click it first instead of aborting as failed,
                     // and allow a brief grace period after clicking while the old expired banner clears.
                     let retryable_expired_checkbox = failed
@@ -1565,7 +1809,7 @@ impl AgentAdapter {
             },
         );
 
-        // A CAPTCHA's own frame says when all its pictures are there, the example in its instruction too, which can come
+        // A challenge's own frame says when all its pictures are there, the example in its instruction too, which can come
         // after the grid.
         let waits_for_pictures = |inspect: &Option<Value>| {
             let candidate = inspect.as_ref().and_then(|v| v.get("candidate"));
@@ -1727,9 +1971,9 @@ impl AgentAdapter {
                         view_width_css,
                         reply: tx,
                     })
-                    .map_err(|_| "UI thread unavailable for CAPTCHA capture".to_string())?;
+                    .map_err(|_| "UI thread unavailable for challenge capture".to_string())?;
                 rx.recv_timeout(SCREENSHOT_TIMEOUT)
-                    .map_err(|_| "CAPTCHA capture timed out".to_string())??
+                    .map_err(|_| "Challenge capture timed out".to_string())??
             }
         };
         captcha_say(|| {

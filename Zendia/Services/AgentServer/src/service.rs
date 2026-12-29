@@ -6,7 +6,7 @@
 
 //! Full main-agent orchestration service: conversations, multi-tab ownership (`claim`/`owner_note`/`retarget`),
 //! file attachments (10 files, 25 MB, 7-day prune), native & tool-boundary steering, throttled `ui-draft` redraws,
-//! work-list loop, human-in-the-loop CAPTCHA handoff, `models-cache.json` v2, and UI IPC event emission.
+//! work-list loop, challenge handoff, `models-cache.json` v2, and UI IPC event emission.
 //!
 //! Ported from `ZendiaAgents.sys.mjs`, `ZendiaAgentLoop.sys.mjs`, and `ZendiaAgentHandoff.sys.mjs`.
 
@@ -513,6 +513,13 @@ impl BrowserHost for IpcBrowserHost {
         )
     }
 
+    fn page_vim(&self, tab_id: u64, action: &str, key: Option<&str>, or_page: bool) -> Result<Value, String> {
+        self.call(
+            "agent_vim",
+            json!({ "tabId": tab_id, "action": action, "key": key, "orPage": or_page }),
+        )
+    }
+
     fn page_act(
         &self,
         tab_id: u64,
@@ -656,7 +663,7 @@ struct ServiceData {
     refresh_models_in_flight: BTreeSet<String>,
     agy_connected: bool,
     captcha: CaptchaAgentState,
-    /// Whether the CAPTCHA subagent (tab focus, capture/crop, jump labels, guide side turns, Summarize CAPTCHA)
+    /// Whether the browser subagent (tab focus, capture/crop, jump labels, guide side turns, Summarize challenge)
     /// is allowed for this build (`true` in dev/source builds, `false` in packaged release builds).
     captcha_subagent_allowed: bool,
     next_conv_id: u64,
@@ -1762,7 +1769,7 @@ impl AgentService {
 
     /// Starts a turn on a dedicated worker thread.
     /// `echo`: `None` = normal user prompt bubble, `Some(Some(note))` = browser note bubble, `Some(None)` = no bubble.
-    /// `side_turn`: `true` for CAPTCHA subagent guide turns (do not touch `held`, `work`, or `last_turn_by_user`).
+    /// `side_turn`: `true` for browser subagent guide turns (do not touch `held`, `work`, or `last_turn_by_user`).
     /// Returns `Some(done_rx)` that fires when the turn completes, or `None` if the conversation was busy or discarded.
     fn start_turn(
         self: &Arc<Self>,
@@ -2217,6 +2224,7 @@ impl AgentService {
                 prompt: full_prompt,
                 resume: resume_opt,
                 first,
+                side_turn,
                 mcp_url: self.mcp.url(),
                 mcp_token: token.clone(),
                 dir: work_dir,
@@ -2320,7 +2328,7 @@ impl AgentService {
                 conv.status = conv.effective_status();
                 if !side_turn && error.is_none() && !conv.user_stopped {
                     // Inspect the response text emitted during this turn (after the latest user prompt or system note)
-                    // so same-URL forms can distinguish "blocked on CAPTCHA" from "finished the user's request".
+                    // so same-URL forms can distinguish "blocked on a challenge" from "finished the user's request".
                     let last_boundary = conv
                         .steps
                         .iter()
@@ -2793,7 +2801,7 @@ impl AgentService {
             });
         }
 
-        // 3. Let the CAPTCHA subagent check every tab of this conversation once the agent's turn ended.
+        // 3. Let the browser subagent check every tab of this conversation once the agent's turn ended.
         let tabs_to_check: Vec<u64> = {
             let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if !st.prefs.handoff_enabled {
@@ -3913,8 +3921,9 @@ impl AgentService {
             return;
         }
 
-        // If the main agent just ended saying a CAPTCHA blocked it while watch state still looked cleared (stale
-        // 1.5s watch poll race, e.g. reCAPTCHA expired right before the user's follow-up prompt), check live now.
+        // If the main agent just ended saying a challenge blocked it while watch state still looked
+        // cleared (stale 1.5s watch poll race, e.g. the challenge expired right before the user's follow-up prompt),
+        // check live now.
         let need_live_recheck = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             st.captcha.take_pending_live_recheck(tab_id)
@@ -3963,12 +3972,12 @@ impl AgentService {
                 if asks && !forced_now && !held {
                     // Do user request first -> only take over automatically when a main-agent turn stopped blocked on
                     // this tab (`held == true`), or when the user explicitly clicked Guide (`forced_now == true`).
-                    // Idle tabs (e.g. an old CAPTCHA expiring 2 minutes after completion, or manual browsing) stay
+                    // Idle tabs (e.g. an old challenge expiring 2 minutes after completion, or manual browsing) stay
                     // quiet with the round left unshot for the next request.
                     (None, false, None)
                 } else if asks && !forced_now && !in_front && !steal_focus {
                     // Do not steal focus from the tab the user is actively working in; notify quietly and deliver as
-                    // soon as they switch to the tab (or click Summarize CAPTCHA).
+                    // soon as they switch to the tab (or click Summarize challenge).
                     let first_defer = st.captcha.deferred_bg.insert(tab_id);
                     let toast = first_defer.then(|| {
                         let title = tab_info
@@ -3976,7 +3985,7 @@ impl AgentService {
                             .map(|t| t.title.as_str())
                             .filter(|s| !s.is_empty())
                             .unwrap_or("background tab");
-                        format!("CAPTCHA waiting on \"{title}\" — switch to the tab to complete it.")
+                        format!("Challenge waiting on \"{title}\" — switch to the tab to complete it.")
                     });
                     (toast, false, None)
                 } else if asks {
@@ -3999,7 +4008,7 @@ impl AgentService {
                     let note = if forced_now {
                         st.captcha.clear_forced(tab_id);
                         Some(format!(
-                            "The CAPTCHA on this tab is solved ({}): nothing to do.",
+                            "The challenge on this tab is solved ({}): nothing to do.",
                             live.how.as_deref().unwrap_or("it is gone")
                         ))
                     } else {
@@ -4091,7 +4100,7 @@ impl AgentService {
             }
             self.push_note(
                 conv_id,
-                "The CAPTCHA on this tab passed once its checkbox was ticked: nothing for you to do.".to_string(),
+                "The challenge on this tab passed once its checkbox was ticked: nothing for you to do.".to_string(),
             );
             return true;
         }
@@ -4217,7 +4226,9 @@ impl AgentService {
             st.next_run_id += 1;
             (st.work_dir.clone(), seq)
         };
-        let dir = work_dir.join("attachments").join(format!("{}-captcha-{seq}", now_ms()));
+        let dir = work_dir
+            .join("attachments")
+            .join(format!("{}-challenge-{seq}", now_ms()));
         if fs::create_dir_all(&dir).is_err() {
             return Vec::new();
         }
@@ -4312,20 +4323,20 @@ impl AgentService {
             if let Some(area) = p.area.as_ref()
                 && let Some(bytes) = area.decode_bytes()
             {
-                raw_files.push(("captcha-challenge-area.jpg", bytes));
+                raw_files.push(("challenge-area.jpg", bytes));
             }
             if let Some(inst) = p.instruction.as_ref()
                 && inst.pictures > 0
                 && let Some(inst_shot) = inst.shot.as_ref()
                 && let Some(bytes) = inst_shot.decode_bytes()
             {
-                raw_files.push(("captcha-instruction-example.jpg", bytes));
+                raw_files.push(("challenge-instruction-example.jpg", bytes));
             }
         } else if let Some(pic) = picture
             && let Some(img) = pic.image.as_ref()
             && let Some(bytes) = img.decode_bytes()
         {
-            raw_files.push(("captcha-challenge.jpg", bytes));
+            raw_files.push(("challenge.jpg", bytes));
         }
 
         let prompt = build_prompt(&PromptContext {
@@ -4432,13 +4443,13 @@ impl AgentService {
         let (title, url) = self.tab_info(tab_id).map(|t| (t.title, t.url)).unwrap_or_default();
         let prompt = if let Some(ref work) = work_opt {
             format!(
-                "The browser's CAPTCHA assistant reports back: the CAPTCHA that stopped you on the tab \"{title}\" ({url}) is cleared now: {how}.\n\n{}",
+                "The browser reports back: the challenge that stopped you on the tab \"{title}\" ({url}) is cleared now: {how}.\n\n{}",
                 continue_prompt(work)
             )
         } else {
             carry_on_prompt(&title, &url, &request, &how)
         };
-        let echo = format!("CAPTCHA cleared ({how}). The agent carries on with your request.");
+        let echo = format!("Challenge cleared ({how}). The agent carries on with your request.");
         let _ = self.start_turn(conv_id, prompt, Vec::new(), Some(Some(echo)), false, false);
     }
 }
@@ -5143,7 +5154,7 @@ mod tests {
         assert!(prefs.loop_enabled, "loop guard must default on");
         assert_eq!(prefs.loop_stalls, DEFAULT_STALLS);
         assert!(prefs.handoff_enabled, "handoff must default on");
-        assert!(prefs.captcha_enabled, "captcha subagent must default on");
-        assert!(prefs.captcha_labels, "captcha jump labels must default on");
+        assert!(prefs.captcha_enabled, "browser subagent must default on");
+        assert!(prefs.captcha_labels, "challenge jump labels must default on");
     }
 }

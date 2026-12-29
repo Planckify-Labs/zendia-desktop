@@ -449,25 +449,25 @@ impl Component for AgentsSettingsGroup {
 
             settings_group_section(vec![
                 subsection_heading(
-                    "CAPTCHA assistant",
-                    Some("How the subagent explains active CAPTCHAs and which model it uses."),
+                    "Challenge assistant",
+                    Some("How the subagent explains active challenges and which model it uses."),
                 ),
                 tile_grid(
                     width,
                     vec![
-                        SettingTile::new("agent.captcha_enabled", "subagent", "Assist with CAPTCHAs")
+                        SettingTile::new("agent.captcha_enabled", "subagent", "Assist with challenges")
                             .detail(
-                                "Show cropped challenges and step-by-step controls in chat when an agent pauses on a CAPTCHA",
+                                "Show cropped challenges and step-by-step controls in chat when an agent pauses on a challenge",
                             )
                             .into_element(),
-                        SettingTile::new("agent.captcha_labels", "keyboard", "Label CAPTCHAs for keys")
+                        SettingTile::new("agent.captcha_labels", "keyboard", "Label challenges for keys")
                             .detail("Place keyboard jump labels on the challenge before capturing its preview")
                             .into_element(),
                     ],
                 ),
                 settings_card(vec![
                     SettingsDropdownRow::new(
-                        "CAPTCHA subagent CLI",
+                        "Browser subagent CLI",
                         selected_captcha_agent,
                         captcha_agent_options,
                         move |val: String| {
@@ -477,11 +477,11 @@ impl Component for AgentsSettingsGroup {
                             });
                         },
                     )
-                    .description("Which installed CLI runs CAPTCHA guides; Auto picks a fast vision-capable CLI.")
+                    .description("Which installed CLI runs challenge guides; Auto picks a fast vision-capable CLI.")
                     .key("agent-captcha-agent")
                     .into_element(),
                     SettingsDropdownRow::new(
-                        "CAPTCHA subagent model",
+                        "Browser subagent model",
                         selected_captcha_model,
                         captcha_model_options,
                         move |val: String| {

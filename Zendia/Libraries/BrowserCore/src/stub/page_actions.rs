@@ -1128,6 +1128,10 @@ impl StubBackend {
         let Some(tab_id) = self.effective_keyed_tab() else {
             return Ok(());
         };
+        self.poll_page_hints_for_tab(tab_id, seq)
+    }
+
+    fn poll_page_hints_for_tab(&self, tab_id: TabId, seq: Option<u64>) -> CommandResult {
         let req = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(page) = state.vim.pages.get_mut(&tab_id) else {
@@ -2199,6 +2203,61 @@ impl StubBackend {
     pub fn page_hints_for_tab(&self, tab_id: TabId) -> Option<PageHintSession> {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.vim.pages.get(&tab_id).and_then(|p| p.page_hints.clone())
+    }
+
+    /// Starts a vim jump on `tab_id` for the browser subagent, independent of the active tab or vim preference.
+    pub fn agent_start_vim_jump(&self, tab_id: TabId, kind: JumpKind, or_page: bool) -> Result<(), String> {
+        let exists = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state.model.tab(tab_id).is_some()
+        };
+        if !exists {
+            return Err(format!("tab t{} is not open", tab_id.0));
+        }
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let page = state.vim.pages.entry(tab_id).or_default();
+            page.mode = InputMode::Normal;
+            page.explicit_insert = false;
+            page.editing = false;
+            page.visual_caret = None;
+        }
+        self.sync_published_vim_state();
+        let result = self.start_jump_for_tab_with_owner(
+            tab_id,
+            kind,
+            or_page,
+            matches!(kind, JumpKind::Captcha | JumpKind::Challenge),
+        );
+        if result.is_err() {
+            self.set_page_hints_for_tab(tab_id, None);
+        }
+        result.map_err(|error| error.to_string())
+    }
+
+    /// Sends one key to the active vim label or cursor session on `tab_id`.
+    pub fn agent_feed_page_hint_key(&self, tab_id: TabId, key: HintKey) -> CommandResult {
+        self.feed_page_hint_for_tab(tab_id, key)
+    }
+
+    /// Cancels any active vim label or cursor session on `tab_id`.
+    pub fn agent_cancel_page_hints(&self, tab_id: TabId) {
+        self.set_page_hints_for_tab(tab_id, None);
+    }
+
+    /// Runs one poll for the active vim label or cursor session on `tab_id`.
+    pub fn agent_poll_page_hints(&self, tab_id: TabId) -> CommandResult {
+        self.poll_page_hints_for_tab(tab_id, None)
+    }
+
+    /// Whether `tab_id`'s page currently has a focused editable field in vim mode.
+    pub fn agent_vim_editing_for_tab(&self, tab_id: TabId) -> bool {
+        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state
+            .vim
+            .pages
+            .get(&tab_id)
+            .is_some_and(|page| page.editing || page.mode == InputMode::Insert)
     }
 }
 

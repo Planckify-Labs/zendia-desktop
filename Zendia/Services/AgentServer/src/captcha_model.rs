@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! Centralized CAPTCHA subagent agent/model configuration, capability inspection, and smart fallback.
+//! Centralized browser subagent agent/model configuration, capability inspection, and smart fallback.
 //!
 //! Supported coding agent CLIs (`claude`, `codex`, `antigravity`, `cursor`, `opencode`, `kiro`) expose very
 //! different model catalogs and vision capabilities, and any subset of them may be installed on a given machine.
-//! This module resolves the best installed `(agent_id, model, effort, context)` for a CAPTCHA side turn while
+//! This module resolves the best installed `(agent_id, model, effort, context)` for a challenge side turn while
 //! preserving the main conversation's session whenever a different agent or model is selected.
 
 use crate::detect::{DetectedAgent, normalize_agent_id, spec_by_id};
@@ -192,7 +192,7 @@ fn pick_best_from_catalog<'a>(
     eligible.first().copied()
 }
 
-/// User-level subagent preferences and live runtime context passed into [`resolve_captcha_subagent`].
+/// User-level subagent preferences and live runtime context passed into the subagent resolver.
 pub struct SubagentResolveInput<'a> {
     pub configured_agent: &'a str,
     pub configured_model: &'a str,
@@ -204,7 +204,7 @@ pub struct SubagentResolveInput<'a> {
     pub user_model_by_agent: &'a BTreeMap<String, Option<String>>,
 }
 
-/// Concrete resolved execution target for a CAPTCHA subagent side turn.
+/// Concrete resolved execution target for a browser subagent side turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedSubagentTarget {
     pub agent_id: String,
@@ -262,7 +262,7 @@ fn build_target(
     }
 }
 
-/// Resolves which installed agent CLI + model should run the CAPTCHA subagent side turn.
+/// Resolves which installed agent CLI + model should run the browser subagent side turn.
 ///
 /// Always prefers vision-capable fast models when `has_image` is true, gracefully falls back across installed CLIs
 /// when a configured CLI or model is missing/uninstalled/text-only, and returns `None` only if zero CLIs are installed.
@@ -381,7 +381,7 @@ pub fn resolve_captcha_subagent(input: &SubagentResolveInput<'_>) -> Option<Reso
         None
     };
 
-    // 1. User explicitly chose a CAPTCHA subagent CLI.
+    // 1. User explicitly chose a browser subagent CLI.
     if let Some(ref aid) = cfg_agent {
         if is_installed(aid, input.agents) {
             if let Some(target) = try_agent(aid, cfg_model.as_deref(), input.has_image, None) {

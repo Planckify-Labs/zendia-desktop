@@ -189,7 +189,7 @@ the PDF, and the SVG writer puts it over the outlines as unseen `<text>`. The pr
 sites are told to record it as well (`records_text` of `prepare_remote_descendants_for_screenshot` and
 `paint_contexts_for_screenshot`).
 
-A bitmap can be asked for at another scale than the page is shown at (`device_pixels_per_unit`): the CAPTCHA subagent
+A bitmap can be asked for at another scale than the page is shown at (`device_pixels_per_unit`): the browser subagent
 has small challenges drawn at twice their size, for the agent to read. The Compositor replays the display lists at that
 scale into a bitmap (`CompositorState::paint_scaled_screenshot`), as it does for a document. The tiles that other
 screenshots are composited from are rasters of the page as it is shown, and would only be blown up.

@@ -923,7 +923,7 @@ impl Component for AgentPanel {
                                 let tab_for_cap = active_tab_id;
                                 PanelHeaderButton::new(
                                     "subagent",
-                                    "Summarize the CAPTCHA found on this tab",
+                                    "Summarize the challenge found on this tab",
                                     move |e: Event<PressEventData>| {
                                         e.stop_propagation();
                                         core_captcha
@@ -1010,7 +1010,7 @@ impl Component for AgentPanel {
                 })
         });
 
-        // --- Active CAPTCHA banner (only shown while a CAPTCHA is actively asking on this tab) ---
+        // --- Active challenge banner (only shown while a challenge is actively asking on this tab) ---
         let captcha_banner = (!is_service_down && !available_agents.is_empty())
             .then(|| {
                 captcha_finding.as_ref().map(|finding| {
@@ -1081,7 +1081,7 @@ impl Component for AgentPanel {
                                 .spacing(6.0)
                                 .child(SmallActionButton {
                                     label: "Guide".to_string(),
-                                    tooltip: Some("Summarize the CAPTCHA found on this tab".to_string()),
+                                    tooltip: Some("Summarize the challenge found on this tab".to_string()),
                                     primary: !can_resume,
                                     max_label_width: 90.0,
                                     on_press: EventHandler::new(move |e: Event<PressEventData>| {
@@ -1094,7 +1094,7 @@ impl Component for AgentPanel {
                                 .maybe_child(can_resume.then(|| SmallActionButton {
                                     label: "Solved".to_string(),
                                     tooltip: Some(
-                                        "I solved the CAPTCHA — dismiss labels and resume the agent".to_string(),
+                                        "I solved the challenge — dismiss labels and resume the agent".to_string(),
                                     ),
                                     primary: true,
                                     max_label_width: 90.0,
@@ -1767,7 +1767,7 @@ impl Component for AgentPanel {
             .child(
                 TextField::new(composer_text)
                     .a11y_id(composer_a11y_id)
-                    // A panel opened next to the work leaves the keyboard where it is, for the labels on a CAPTCHA.
+                    // A panel opened next to the work leaves the keyboard where it is, for the labels on a challenge.
                     .auto_focus(self.resolved.focused)
                     .read_only(dictation_active)
                     .selection_state(composer_selection)

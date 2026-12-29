@@ -244,7 +244,7 @@ pub struct PanelHeaderButton {
     pub shortcut: Option<&'static str>,
     pub enabled: bool,
     pub active: bool,
-    /// Ink at rest (the CAPTCHA button uses the warning colour); `TextMuted` for the rest.
+    /// Ink at rest (the challenge button uses the warning colour); `TextMuted` for the rest.
     pub role: ThemeRole,
     /// Its diameter.
     pub size: f32,

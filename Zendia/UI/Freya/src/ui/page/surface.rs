@@ -481,7 +481,7 @@ impl Component for PageSurface {
                         }
                     }
                 }
-                // A click ends a jump, unless it is staying inside a CAPTCHA challenge (`ZendiaJumpContent:1009`, `CAP-03`).
+                // A click ends a jump, unless it is staying inside a challenge (`ZendiaJumpContent:1009`, `CAP-03`).
                 if core
                     .model()
                     .peek()
