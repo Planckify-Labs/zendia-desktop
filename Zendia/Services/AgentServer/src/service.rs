@@ -458,11 +458,20 @@ impl BrowserHost for IpcBrowserHost {
         serde_json::from_value(data).map_err(|e| format!("bad tabs_list payload: {e}"))
     }
 
-    fn tab_open(&self, url: Option<&str>, background: bool, after_tab: Option<u64>) -> Result<HostTabInfo, String> {
-        let data = self.call(
-            "tab_open",
-            json!({ "url": url, "background": background, "afterTab": after_tab }),
-        )?;
+    fn tab_open(
+        &self,
+        url: Option<&str>,
+        background: bool,
+        after_tab: Option<u64>,
+        agent_owner: Option<(&str, u64, &str)>,
+    ) -> Result<HostTabInfo, String> {
+        let mut payload = json!({ "url": url, "background": background, "afterTab": after_tab });
+        if let Some((agent_id, conv_id, run_title)) = agent_owner {
+            payload["agentId"] = json!(agent_id);
+            payload["conversationId"] = json!(conv_id);
+            payload["runTitle"] = json!(run_title);
+        }
+        let data = self.call("tab_open", payload)?;
         serde_json::from_value(data).map_err(|e| format!("bad tab_open payload: {e}"))
     }
 
@@ -4442,6 +4451,20 @@ struct ConversationHooks {
 }
 
 impl ToolboxHooks for ConversationHooks {
+    fn owner_info(&self) -> Option<(String, u64, String)> {
+        let title = self
+            .service
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .conversations
+            .get(&self.conv_id)
+            .map(|c| c.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| self.user_request.chars().take(120).collect());
+        Some((self.agent_id.clone(), self.conv_id, title))
+    }
+
     fn working_tab(&self) -> u64 {
         self.service
             .data

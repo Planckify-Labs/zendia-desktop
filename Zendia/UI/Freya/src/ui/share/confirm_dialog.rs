@@ -553,13 +553,14 @@ impl Component for ShareSendDevicePill {
         let hovered_fb = use_interactive_feedback(true);
         let hovered_lp = use_liquid_press(true);
         let on_press = self.on_press.clone();
+        let pad = Gaps::new(5.0, 10.0, 5.0, 10.0);
         hovered_lp.attach(
             rect()
-                .child(hovered_lp.lift(Corners::Fixed(8.0)))
+                .child(hovered_lp.lift_in(Corners::Fixed(8.0), pad))
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(format!("Send to {}", self.label))
-                .padding(Gaps::new(5.0, 10.0, 5.0, 10.0))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(8.0))
                 .background(if hovered_fb.is_hovered() {
                     self.hover_bg

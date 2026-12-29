@@ -149,12 +149,22 @@ pub struct HostTabInfo {
     pub audible: bool,
     #[serde(default)]
     pub muted: bool,
+    #[serde(default)]
+    pub background: bool,
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 /// Bridge into the UI process for running page Automation World queries and tab commands.
 pub trait BrowserHost: Send + Sync {
     fn tabs_list(&self) -> Result<Vec<HostTabInfo>, String>;
-    fn tab_open(&self, url: Option<&str>, background: bool, after_tab: Option<u64>) -> Result<HostTabInfo, String>;
+    fn tab_open(
+        &self,
+        url: Option<&str>,
+        background: bool,
+        after_tab: Option<u64>,
+        agent_owner: Option<(&str, u64, &str)>,
+    ) -> Result<HostTabInfo, String>;
     fn tab_switch(&self, tab_id: u64, show: bool) -> Result<(), String>;
     fn tab_close(&self, tab_id: u64) -> Result<(), String>;
     fn page_navigate(&self, tab_id: u64, url: &str) -> Result<(), String>;
@@ -246,6 +256,11 @@ pub trait ToolboxHooks: Send + Sync {
     fn network_enabled(&self) -> bool;
     fn can_see_images(&self) -> bool {
         true
+    }
+    /// Identifies the owning agent run `(agent_id, conversation_id, run_title)` so `tab_open` creates a properly
+    /// attributed Agent Background Tab.
+    fn owner_info(&self) -> Option<(String, u64, String)> {
+        None
     }
 }
 
@@ -2408,6 +2423,9 @@ impl AgentToolbox {
                     if let Some(owner) = self.hooks.owner_note(t.id) {
                         notes.push(owner);
                     }
+                    if t.background {
+                        notes.push("background tab".to_string());
+                    }
                     if t.pinned {
                         notes.push("pinned".to_string());
                     }
@@ -2452,7 +2470,11 @@ impl AgentToolbox {
                     };
                     let front = !background && self.host.may_steal_focus();
                     let working = self.hooks.working_tab();
-                    let opened = self.host.tab_open(checked.as_deref(), !front, Some(working))?;
+                    let owner_info = self.hooks.owner_info();
+                    let owner_ref = owner_info
+                        .as_ref()
+                        .map(|(aid, cid, title)| (aid.as_str(), *cid, title.as_str()));
+                    let opened = self.host.tab_open(checked.as_deref(), !front, Some(working), owner_ref)?;
                     self.hooks.mark_opened(opened.id);
                     self.hooks.retarget(opened.id);
                     let label = self.tab_label(opened.id);
@@ -2524,7 +2546,9 @@ impl AgentToolbox {
                 self.run_step(name, &initial, || {
                     let tab_id = self.parse_tab_id(raw)?;
                     let tabs = self.host.tabs_list()?;
-                    if tabs.len() <= 1 {
+                    let target_is_background = tabs.iter().find(|t| t.id == tab_id).is_some_and(|t| t.background);
+                    let main_tab_count = tabs.iter().filter(|t| !t.background).count();
+                    if !target_is_background && main_tab_count <= 1 {
                         return Ok((
                             None,
                             McpToolResult::err(format!("{raw} is the last tab; closing it would close the window.")),
@@ -2772,7 +2796,13 @@ mod tests {
         fn tabs_list(&self) -> Result<Vec<HostTabInfo>, String> {
             Ok(Vec::new())
         }
-        fn tab_open(&self, _: Option<&str>, _: bool, _: Option<u64>) -> Result<HostTabInfo, String> {
+        fn tab_open(
+            &self,
+            _: Option<&str>,
+            _: bool,
+            _: Option<u64>,
+            _: Option<(&str, u64, &str)>,
+        ) -> Result<HostTabInfo, String> {
             Err("no".into())
         }
         fn tab_switch(&self, _: u64, _: bool) -> Result<(), String> {
@@ -2984,6 +3014,8 @@ mod tests {
             loading: false,
             audible: true,
             muted: false,
+            background: false,
+            owner: None,
         };
 
         // 1. Paused at 0:01 after an ad (not advancing) -> catches false positive!

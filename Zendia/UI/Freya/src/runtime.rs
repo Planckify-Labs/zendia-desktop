@@ -822,6 +822,9 @@ impl BrowserRuntime {
         let startup_session = if should_restore_session {
             saved_session
         } else {
+            if let Some(ref file) = saved_session {
+                stub.restore_pinned_background_tabs_from_session(file);
+            }
             stub.set_last_session_file(saved_session);
             None
         };
@@ -966,8 +969,19 @@ impl BrowserRuntime {
                     self.core.restore_session_at_startup(&file)
                 }
             });
+        let had_restored = restored.is_some();
         self.core.note_spaces_are_here();
         self.hub_adapter.open_initial_tabs(restored);
+        if !had_restored
+            && self
+                .core
+                .model()
+                .tabs
+                .iter()
+                .all(|t| t.kind == zendia_browser_core::model::TabKind::Background)
+        {
+            let _ = self.hub_adapter.open_url_tab(None, None, true);
+        }
         // Reclaim transient JSON/session-file parsing buffers immediately after startup restore.
         trim_process_memory();
     }
@@ -1834,6 +1848,7 @@ impl BrowserRuntime {
             | CoreEvent::SpacesUpdated { .. }
             | CoreEvent::TabPinnedUrlsChanged { .. }
             | CoreEvent::EssentialsChanged { .. }
+            | CoreEvent::BackgroundTabsChanged { .. }
             | CoreEvent::FolderCreated { .. }
             | CoreEvent::FolderUpdated { .. }
             | CoreEvent::FolderDeleted { .. }

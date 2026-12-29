@@ -2483,6 +2483,51 @@ pub enum Command {
     },
     /// Open the Library on the Synced Tabs section.
     SyncedTabsOpen,
+    /// Toggle the floating Background Tabs view (`Ctrl+Shift+B`).
+    BackgroundTabsToggle,
+    /// Open the floating Background Tabs view, optionally focused on one tab or lane.
+    BackgroundTabsOpen {
+        select_tab: Option<TabId>,
+        scope: Option<crate::background_tabs::BackgroundTabsScope>,
+        collapse_rail: bool,
+    },
+    /// Dismiss the floating Background Tabs view.
+    BackgroundTabsClose,
+    /// Create a user-owned Background Tab outside the main tab list.
+    BackgroundTabNew {
+        url: Option<String>,
+        open_ui: bool,
+    },
+    /// Promote a Background Tab into the current Space's main tab list and activate it.
+    BackgroundTabPromote {
+        tab_id: TabId,
+    },
+    /// Move a main tab (or active tab) off the sidebar into `My Background Tabs`.
+    BackgroundTabDemote {
+        tab_id: Option<TabId>,
+    },
+    /// Toggle whether a Background Tab is explicitly pinned to persist across window closes and restarts.
+    BackgroundTabTogglePin {
+        tab_id: TabId,
+    },
+    /// Unload a Background Tab to free RAM while keeping it parked in Background Tabs.
+    BackgroundTabSleep {
+        tab_id: TabId,
+    },
+    /// Wake a sleeping Background Tab in place without activating it in the main viewport.
+    BackgroundTabWake {
+        tab_id: TabId,
+    },
+    /// Close a specific Background Tab without disturbing the main tab strip.
+    BackgroundTabClose {
+        tab_id: TabId,
+    },
+    /// Close all Background Tabs belonging to one agent conversation.
+    BackgroundTabsCloseAgentRun {
+        conversation_id: ConversationId,
+    },
+    /// Close all Background Tabs belonging to finished or ended agent runs.
+    BackgroundTabsCloseFinishedAgents,
     /// Extension point for commands registered by modules or not yet promoted to a typed variant.
     Custom {
         name: String,
@@ -3264,6 +3309,18 @@ impl Command {
             Self::TabSendToDevice { .. } => "tab.send_to_device",
             Self::TabCloseOnDevice { .. } => "tab.close_on_device",
             Self::SyncedTabsOpen => "synced_tabs.open",
+            Self::BackgroundTabsToggle => "background_tabs.toggle",
+            Self::BackgroundTabsOpen { .. } => "background_tabs.open",
+            Self::BackgroundTabsClose => "background_tabs.close",
+            Self::BackgroundTabNew { .. } => "background_tabs.new",
+            Self::BackgroundTabPromote { .. } => "background_tabs.promote",
+            Self::BackgroundTabDemote { .. } => "background_tabs.demote",
+            Self::BackgroundTabTogglePin { .. } => "background_tabs.toggle_pin",
+            Self::BackgroundTabSleep { .. } => "background_tabs.sleep",
+            Self::BackgroundTabWake { .. } => "background_tabs.wake",
+            Self::BackgroundTabClose { .. } => "background_tabs.close_tab",
+            Self::BackgroundTabsCloseAgentRun { .. } => "background_tabs.close_agent_run",
+            Self::BackgroundTabsCloseFinishedAgents => "background_tabs.close_finished",
             Self::Custom { name, .. } => name.as_str(),
         }
     }
@@ -6029,6 +6086,9 @@ impl Command {
                 }
                 if let Some(action) = crate::reader::ReaderAction::from_name_and_args(name, args)? {
                     return Ok(Self::Reader(action));
+                }
+                if let Some(cmd) = crate::background_tabs::parse_command(name, args)? {
+                    return Ok(cmd);
                 }
                 Ok(Self::vim_profile_alias(name, args)?.unwrap_or_else(|| Self::Custom {
                     name: name.to_string(),
@@ -11034,6 +11094,7 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
         arguments: Vec::new(),
     });
     descriptors.extend(crate::reader::ReaderAction::descriptors());
+    descriptors.extend(crate::background_tabs::command_descriptors());
     if !crate::captcha::captcha_subagent_allowed() {
         descriptors.retain(|d| !matches!(d.name.as_str(), "agent.summarize_captcha" | "agent.resume_captcha"));
     }

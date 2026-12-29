@@ -853,6 +853,7 @@ impl Component for LangSelectorField {
             self.border
         };
         let on_toggle = self.on_toggle.clone();
+        let pad = Gaps::new(0.0, 10.0, 0.0, 12.0);
         rect()
             .width(Size::fill())
             .spacing(4.0)
@@ -866,10 +867,10 @@ impl Component for LangSelectorField {
             .child(
                 liquid.attach(
                     rect()
-                        .child(liquid.lift(Corners::Fixed(8.0)))
+                        .child(liquid.lift_in(Corners::Fixed(8.0), pad))
                         .width(Size::fill())
                         .height(Size::px(34.0))
-                        .padding(Gaps::new(0.0, 10.0, 0.0, 12.0))
+                        .padding(pad)
                         .corner_radius(CornerRadius::new_all(8.0))
                         .background(self.field_bg)
                         .border(
@@ -935,12 +936,13 @@ impl Component for LangOptionRow {
         let hovered = feedback.is_hovered();
         let bg = if hovered { self.hover_bg } else { Color::TRANSPARENT };
         let on_press = self.on_press.clone();
+        let pad = Gaps::new(0.0, 8.0, 0.0, 8.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(6.0)))
+                .child(liquid.lift_in(Corners::Fixed(6.0), pad))
                 .width(Size::fill())
                 .height(Size::px(28.0))
-                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(6.0))
                 .background(bg)
                 .direction(Direction::Horizontal)
@@ -1014,11 +1016,12 @@ impl Component for PanelPillButton {
         let fg = if self.disabled { self.fg.with_a(140) } else { self.fg };
         let disabled = self.disabled;
         let on_press = self.on_press.clone();
+        let pad = Gaps::new(0.0, 14.0, 0.0, 14.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(8.0)))
+                .child(liquid.lift_in(Corners::Fixed(8.0), pad))
                 .height(Size::px(32.0))
-                .padding(Gaps::new(0.0, 14.0, 0.0, 14.0))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(8.0))
                 .background(bg)
                 .border(
@@ -1083,11 +1086,12 @@ impl Component for SettingsMenuCheckRow {
             theme.color(ThemeRole::Text)
         };
         let on_toggle = self.on_toggle.clone();
+        let pad = Gaps::new(6.0, 8.0, 6.0, 8.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(7.0)))
+                .child(liquid.lift_in(Corners::Fixed(7.0), pad))
                 .width(Size::fill())
-                .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(7.0))
                 .background(bg)
                 .direction(Direction::Horizontal)
@@ -1134,11 +1138,12 @@ impl Component for SettingsMenuActionRow {
         let hovered = feedback.is_hovered();
         let bg = if hovered { self.hover_bg } else { Color::TRANSPARENT };
         let on_press = self.on_press.clone();
+        let pad = Gaps::new(7.0, 8.0, 7.0, 8.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(7.0)))
+                .child(liquid.lift_in(Corners::Fixed(7.0), pad))
                 .width(Size::fill())
-                .padding(Gaps::new(7.0, 8.0, 7.0, 8.0))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(7.0))
                 .background(bg)
                 .direction(Direction::Horizontal)

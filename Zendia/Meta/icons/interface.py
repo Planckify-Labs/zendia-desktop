@@ -104,10 +104,13 @@ def chevron_right(g):
     return [L(g.line((9.5, 6), (15.5, 12), (9.5, 18)))]
 
 
-@icon("pop-out", "Move into its own tab or window")
+@icon("pop-out", "Move into its own tab or window", motion="Event")
 def pop_out(g):
     box = g.rect(3, 7, 14, 14, 3.5)
-    return [P(box), L(g.line((11, 13), (19.5, 4.5)) + g.line((13.5, 4.5), (19.5, 4.5), (19.5, 10.5)), "front")]
+    return [
+        P(box),
+        L(g.line((11, 13), (19.5, 4.5)) + g.line((13.5, 4.5), (19.5, 4.5), (19.5, 10.5)), "front", name="out"),
+    ]
 
 
 @icon("put-back", "Put it back where it came from")
@@ -376,6 +379,17 @@ def background_tab(g):
         P(_tab_shape(g, 2.5, 7.5, 13.5, 9.0)),
         L(_strip(g)),
         L(g.line((18.4, 2.6), (18.4, 9.4)) + g.line((15.0, 6.0), (21.8, 6.0)), "front"),
+    ]
+
+
+@icon("background-tabs", "Background tabs floating behind the main window", duotone=True, motion="Event")
+def background_tabs(g):
+    # A tucked background card rising neatly behind a foreground browser card.
+    bar_x0, bar_x1 = (6.8, 17.2) if g.small else (6.4, 17.6)
+    return [
+        S(g.rect(5.2, 2.6, 13.6, 8.6, 3.0), name="rise"),
+        F(g.rect(2.4, 7.6, 19.2, 13.6, 3.8)),
+        L(g.line((bar_x0, 12.2), (bar_x1, 12.2)), "hole"),
     ]
 
 
@@ -2779,11 +2793,17 @@ def recent_tabs(g):
     ]
 
 
-@icon("sleeping-tab", "A tab that is not loaded")
+@icon("sleeping-tab", "A tab that is not loaded", motion="StateChange")
 def sleeping_tab(g):
     # The moon is cut out of the tab, so the tab keeps its shape.
     moon = g.path("M12.500 6.900c.5-.1.8.4.5.8a3.000 3.000 0 0 0 3.300 4.500c.5-.1.9.4.6.8A4.500 4.500 0 1 1 12.500 6.900z")
     return [P(_tab_shape(g, 3.4, 3.6, 17.2, 13.4)), H(moon), L(_strip(g))]
+
+
+@icon("wake-tab", "Wake a sleeping tab", motion="StateChange")
+def wake_tab(g):
+    # Same tab silhouette as sleeping-tab, with a rounded play glyph cut out to resume it.
+    return [P(_tab_shape(g, 3.4, 3.6, 17.2, 13.4)), H(play_shape(g, 12.5, 10.3, 6.4)), L(_strip(g))]
 
 
 @icon("container", "A container: its own cookies and sign-ins")

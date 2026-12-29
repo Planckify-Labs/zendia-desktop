@@ -1026,7 +1026,22 @@ pub struct LocationBar {
 impl Component for LocationBar {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let raw_or_adapted_theme = use_theme();
+        let field_tokens = use_glass_tokens();
+        let glass_appearance = crate::ui::liquid_glass::use_glass_appearance();
+        // When floating inside `FloatingTopBar`, `LocationBar` builds its URL text and icon buttons before entering
+        // `floating_bar_glass(...)`, so solve its own theme against that glass's steady ink.
+        let theme = if self.floating && crate::ui::liquid_glass::ink::ink_enabled() {
+            let tokens = if glass_appearance.increase_contrast {
+                field_tokens.contrasted()
+            } else {
+                field_tokens
+            };
+            let ink = floating_bar_glass(Corners::Capsule).steady_ink(&tokens, &glass_appearance);
+            crate::ui::theme::ink::adapted_for(&raw_or_adapted_theme, &ink)
+        } else {
+            raw_or_adapted_theme
+        };
         let palette = ChromePalette::for_theme(&theme);
         let addr_state = try_use_address_bar_state();
         let drag_ctx = crate::ui::dnd::try_use_drag_context();
@@ -1318,20 +1333,21 @@ impl Component for LocationBar {
             } else {
                 Color::TRANSPARENT
             };
+            let pad = if is_pill {
+                Gaps::new(0.0, 6.0, 0.0, 5.0)
+            } else {
+                Gaps::new_all(0.0)
+            };
             KitTooltip::new(tip.clone()).child(
                 translate_btn_hovered_lp.attach(
                     rect()
-                        .child(translate_btn_hovered_lp.lift(Corners::Fixed(999.0)))
+                        .child(translate_btn_hovered_lp.lift_in(Corners::Capsule, pad))
                         .a11y_focusable(true)
                         .a11y_role(AccessibilityRole::Button)
                         .a11y_alt(tip)
                         .width(if is_pill { Size::auto() } else { Size::px(22.0) })
                         .height(Size::px(22.0))
-                        .padding(if is_pill {
-                            Gaps::new(0.0, 6.0, 0.0, 5.0)
-                        } else {
-                            Gaps::new_all(0.0)
-                        })
+                        .padding(pad)
                         .corner_radius(CornerRadius::new_all(999.0))
                         .background(btn_bg)
                         .direction(Direction::Horizontal)
@@ -1798,7 +1814,6 @@ impl Component for LocationBar {
 
         // The URL field is glass: elevated regular floating glass when hovering over the page in compact mode, or
         // glisse's non-elevated field glass when docked inside the window chrome.
-        let field_tokens = use_glass_tokens();
         let glass_shell = if self.floating {
             floating_bar_glass(Corners::Capsule).width(Size::fill())
         } else {
@@ -2330,6 +2345,7 @@ pub struct FloatingTopBar {
 
 impl Component for FloatingTopBar {
     fn render(&self) -> impl IntoElement {
+        let _ = crate::ui::theme::ink::use_raw_theme_surface();
         let presence = self.presence.clamp(0.0, 1.0);
         use_provide_glass_presence(presence);
 

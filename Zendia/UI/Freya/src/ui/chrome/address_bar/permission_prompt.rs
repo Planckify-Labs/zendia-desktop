@@ -586,12 +586,13 @@ impl Component for DeviceChoiceRow {
         };
         let on_press = self.on_press.clone();
 
+        let pad = Gaps::new(0.0, 8.0, 0.0, 8.0);
         hovered_lp.attach(
             rect()
-                .child(hovered_lp.lift(Corners::Fixed(6.0)))
+                .child(hovered_lp.lift_in(Corners::Fixed(6.0), pad))
                 .width(Size::fill())
                 .height(Size::px(28.0))
-                .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                .padding(pad)
                 .spacing(6.0)
                 .direction(Direction::Horizontal)
                 .content(Content::Flex)

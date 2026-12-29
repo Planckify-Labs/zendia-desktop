@@ -713,7 +713,10 @@ impl DockFrame {
 impl Component for DockFrame {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        // Side panels follow the user's resolved Light/Dark/System theme rather than the space chrome's ink polarity.
+        let panel_scheme = crate::ui::theme::ink::use_raw_theme().scheme;
+        crate::ui::liquid_glass::use_provide_glass_tokens(crate::ui::theme::glass_tokens_for(panel_scheme));
+        let theme = crate::ui::kit::use_surface_theme();
         let dock_state = try_use_dock_state();
         let page_ctx = try_consume_context::<PageSurfaceContext>();
 

@@ -205,6 +205,11 @@ impl Component for PageSurface {
         let address_bar_state = try_use_address_bar_state();
         let find_bar_state = try_consume_context::<FindBarState>();
         let extension_popup_state = try_use_extension_popup_state();
+        let background_tabs_state = crate::ui::background_tabs::try_use_background_tabs_state();
+        let surface_tab = match self.target {
+            SurfaceTarget::Tab(tab_id) => Some(tab_id),
+            SurfaceTarget::View(_) => None,
+        };
 
         let fallback_a11y_id = use_hook(AccessibilityId::new_unique);
         let a11y_id = self.a11y_id.unwrap_or(fallback_a11y_id);
@@ -433,9 +438,15 @@ impl Component for PageSurface {
                     } else {
                         let screen = device_point(e.global_location, dpr);
                         // The click that puts a focused Slide panel away isn't the website's. A panel's own page is a
-                        // `View`.
+                        // `View`. Background tabs live inside their own modal overlay above the main window, so a
+                        // hidden Slide panel underneath never intercepts their clicks or drags.
+                        let is_background_tab = matches!(
+                            target,
+                            SurfaceTarget::Tab(tab_id) if core.model().peek().is_background_tab(tab_id)
+                        );
                         let held = button == MouseButton::Left
                             && matches!(target, SurfaceTarget::Tab(_))
+                            && !is_background_tab
                             && dock_state.is_some_and(|mut ds| ds.hold_page_press(&core.model().peek()));
                         let mut tracker = page_ctx.tracker().borrow_mut();
                         if held {
@@ -448,10 +459,17 @@ impl Component for PageSurface {
                 dismiss_validation();
                 match target {
                     SurfaceTarget::Tab(tab_id) => {
-                        if core.model().peek().keyed_page.is_some() {
+                        let (keyed_some, should_activate) = {
+                            let model = core.model().peek();
+                            (
+                                model.keyed_page.is_some(),
+                                model.active_tab != Some(tab_id) && !model.is_background_tab(tab_id),
+                            )
+                        };
+                        if keyed_some {
                             core.invoke_or_log(Command::Vim(VimCommand::KeyedPageChanged { tab_id: None }));
                         }
-                        if core.model().peek().active_tab != Some(tab_id) {
+                        if should_activate {
                             core.invoke_or_log(Command::TabActivate { tab_id });
                         }
                     }
@@ -651,6 +669,16 @@ impl Component for PageSurface {
                             .as_ref()
                             .is_some_and(|popup| Some(popup.view_id) != view_id || e.code == Code::Escape)
                     })
+                    || background_tabs_state.is_some_and(|bg| {
+                        if !bg.is_open() {
+                            return false;
+                        }
+                        let accel = e.modifiers.contains(Modifiers::CONTROL) || e.modifiers.contains(Modifiers::META);
+                        let shift = e.modifiers.contains(Modifiers::SHIFT);
+                        (accel && shift && e.code == Code::KeyB)
+                            || (accel && !shift && matches!(e.code, Code::KeyL | Code::KeyT | Code::KeyW))
+                            || surface_tab != *bg.selected_tab.peek()
+                    })
                 {
                     keymap.consume_key_up(e.code);
                     return;
@@ -712,8 +740,11 @@ impl Component for PageSurface {
                 {
                     dismiss_validation();
                 }
-                // Never let Vim keymaps or chrome shortcuts steal keys while an IME preedit session is active.
-                if !model.ime.is_composing {
+                // Never let Vim keymaps or chrome shortcuts steal keys while an IME preedit session is active or
+                // while the Background Tabs overlay is open (its own shortcuts are gated above and `browser.rs` skips
+                // main-window keymaps while the overlay is open).
+                let bg_tabs_open = background_tabs_state.is_some_and(|bg| bg.is_open());
+                if !model.ime.is_composing && !bg_tabs_open {
                     let game_passthrough =
                         model.is_pointer_lock_passthrough() || model.is_dom_fullscreen_vim_passthrough();
                     if crate::ui::vim::surface_keeps_keys(&model)

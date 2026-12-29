@@ -46,22 +46,6 @@ impl ThemeContext {
     }
 }
 
-/// Freya context wrapper carrying the window shell's effective glass surface scheme (e.g. dark on a dark space or dark
-/// Vim-mode window backdrop) so sibling top-level overlays (menus, Site Data Panel, popovers) share the window's glass
-/// polarity instead of staying stuck in light glass.
-#[derive(Clone, PartialEq)]
-pub struct WindowSurfaceScheme(pub State<Option<ResolvedScheme>>);
-
-/// Installs [`WindowSurfaceScheme`] at the top of a browser window before [`use_provide_theme`].
-pub fn use_provide_window_surface_scheme() -> State<Option<ResolvedScheme>> {
-    use_provide_context(|| WindowSurfaceScheme(State::create(None))).0
-}
-
-/// Returns the nearest [`WindowSurfaceScheme`] state, if installed by the enclosing browser window.
-pub fn try_use_window_surface_scheme() -> Option<State<Option<ResolvedScheme>>> {
-    try_consume_context::<WindowSurfaceScheme>().map(|ctx| ctx.0)
-}
-
 /// Resolves the OS dark-mode preference, combining winit's live `PreferredTheme` with the desktop portal fallback on
 /// Linux compositors (e.g. Hyprland/Wayland) where `winit::window::Window::theme()` returns `None`.
 pub fn use_system_is_dark() -> bool {
@@ -116,10 +100,9 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
 
     use_provide_context(|| ThemeContext { theme });
     use_provide_context(|| ink::RawTheme(theme));
-    // Every piece of glass in the window (including top-level overlay menus that sit beside `WindowShell`) takes the
-    // window's resolved glass polarity so menus never stay in light mode over a dark window.
-    let window_surface_scheme = try_use_window_surface_scheme().and_then(|state| *state.read());
-    let scheme = window_surface_scheme.unwrap_or_else(|| theme.read().scheme);
+    // Every floating menu, popover, dialog, and overlay follows the user's resolved theme scheme (Light, Dark, or OS
+    // System), never overridden by a space gradient's chrome-ink polarity.
+    let scheme = theme.read().scheme;
     crate::ui::liquid_glass::use_provide_glass_tokens(glass_tokens_for(scheme));
     theme
 }

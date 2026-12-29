@@ -452,13 +452,14 @@ impl Component for ListTagChip {
             plate_color(&theme, Plate::Open),
         );
         let on_remove = self.on_remove.clone();
+        let pad = Gaps::new(5.0, 9.0, 5.0, 12.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(999.0)))
+                .child(liquid.lift_in(Corners::Fixed(999.0), pad))
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::center())
                 .spacing(5.0)
-                .padding(Gaps::new(5.0, 9.0, 5.0, 12.0))
+                .padding(pad)
                 .margin(Gaps::new(0.0, 0.0, 6.0, 0.0))
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(bg)

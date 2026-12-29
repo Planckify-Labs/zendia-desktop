@@ -68,6 +68,7 @@ impl App for GalleryApp {
         let menu_state = use_provide_menu_state();
         let sidebar_state = use_provide_sidebar_state();
         let address_bar_state = use_provide_address_bar_state();
+        let background_tabs_state = crate::ui::background_tabs::use_provide_background_tabs_state();
         let download_arc = use_provide_download_arc();
         let vim_statusline_state = use_provide_vim_statusline_state();
         let vim_picker_state = use_provide_vim_picker_state();
@@ -422,6 +423,19 @@ impl App for GalleryApp {
                     ViewRequest::SyncRemoteSpaceDeletePrompt => {
                         sync_ui_state.open_dialog(crate::ui::sync::SyncDialogKind::RemoteSpaceDelete);
                     }
+                    ViewRequest::BackgroundTabsToggle => {
+                        background_tabs_state.toggle();
+                    }
+                    ViewRequest::BackgroundTabsOpen {
+                        select_tab,
+                        scope,
+                        collapse_rail,
+                    } => {
+                        background_tabs_state.open(*select_tab, *scope, *collapse_rail);
+                    }
+                    ViewRequest::BackgroundTabsClose => {
+                        background_tabs_state.close();
+                    }
                 },
                 _ => {}
             }
@@ -704,6 +718,7 @@ impl App for GalleryApp {
                     )
                     .child(command_log_bar),
             )
+            .child(crate::ui::background_tabs::BackgroundTabsOverlay)
             .child(MenuLayer)
             .child(AddressBarLayer)
             .child(VimPickerOverlay)

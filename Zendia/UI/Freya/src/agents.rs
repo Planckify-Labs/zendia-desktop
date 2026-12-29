@@ -720,6 +720,13 @@ impl AgentAdapter {
                         let active = model.active_tab == Some(t.id);
                         let pinned = matches!(t.kind, TabKind::Pinned | TabKind::Essential);
                         let unloaded = model.is_tab_unloaded(t.id);
+                        let background = t.kind == TabKind::Background;
+                        let owner = model.background_tab_owner(t.id).map(|o| match o {
+                            zendia_browser_core::background_tabs::BackgroundTabOwner::User => "user".to_string(),
+                            zendia_browser_core::background_tabs::BackgroundTabOwner::Agent { agent_id, .. } => {
+                                format!("agent:{}", agent_id.0)
+                            }
+                        });
                         json!({
                             "id": t.id.0,
                             "title": t.display_title(),
@@ -730,6 +737,8 @@ impl AgentAdapter {
                             "loading": t.is_loading,
                             "audible": t.is_audible,
                             "muted": t.is_muted,
+                            "background": background,
+                            "owner": owner,
                         })
                     })
                     .collect();
@@ -743,10 +752,27 @@ impl AgentAdapter {
                     .map(|s| URL_URL::from_serialization(s.to_string()));
                 let background = args.get("background").and_then(Value::as_bool).unwrap_or(false);
                 let after = args.get("afterTab").and_then(Value::as_u64).map(TabId);
-                let tab_id = self
-                    .hub_adapter
-                    .open_url_tab_returning_id(url, after, !background)
-                    .map_err(|e| e.to_string())?;
+                let agent_owner = args
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .zip(args.get("conversationId").and_then(Value::as_u64))
+                    .map(|(aid, cid)| {
+                        let title = args.get("runTitle").and_then(Value::as_str).unwrap_or("").to_string();
+                        zendia_browser_core::background_tabs::BackgroundTabOwner::agent(
+                            AgentId::new(aid),
+                            ConversationId(cid),
+                            title,
+                        )
+                    });
+                let tab_id = if let Some(owner) = agent_owner {
+                    self.hub_adapter
+                        .open_background_tab_returning_id(url, owner, after)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    self.hub_adapter
+                        .open_url_tab_returning_id(url, after, !background)
+                        .map_err(|e| e.to_string())?
+                };
                 let model = self.core.model();
                 let tab = model.tab(tab_id);
                 Ok(json!({
@@ -759,6 +785,7 @@ impl AgentAdapter {
                     "loading": tab.is_some_and(|t| t.is_loading),
                     "audible": tab.is_some_and(|t| t.is_audible),
                     "muted": tab.is_some_and(|t| t.is_muted),
+                    "background": tab.is_some_and(|t| t.kind == TabKind::Background),
                 }))
             }
             "tab_switch" => {
@@ -1223,17 +1250,28 @@ impl AgentAdapter {
     }
 
     fn handle_captcha_to_front(&self, tab_id: TabId) -> Result<Value, String> {
-        let win = self.core.model().window_for_tab(tab_id);
-        let activate = Command::TabActivate { tab_id };
+        let model = self.core.model();
+        let win = model.window_for_tab(tab_id);
+        let is_bg = model.is_background_tab(tab_id);
+        drop(model);
+        let reveal = if is_bg {
+            Command::BackgroundTabsOpen {
+                select_tab: Some(tab_id),
+                scope: None,
+                collapse_rail: true,
+            }
+        } else {
+            Command::TabActivate { tab_id }
+        };
         let open_panel = Command::PanelOpen {
             panel_id: SidePanelId::new(AGENT_PANEL_ID),
             focus: false,
         };
         if let Some(wid) = win {
-            let _ = self.core.invoke_in(wid, activate);
+            let _ = self.core.invoke_in(wid, reveal);
             let _ = self.core.invoke_in(wid, open_panel);
         } else {
-            let _ = self.core.invoke(activate);
+            let _ = self.core.invoke(reveal);
             let _ = self.core.invoke(open_panel);
         }
         Ok(json!({ "ok": true }))

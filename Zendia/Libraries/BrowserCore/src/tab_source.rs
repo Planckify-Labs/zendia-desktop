@@ -103,6 +103,18 @@ pub trait TabSource: Send + Sync {
     fn unload_tab(&self, _tab_id: TabId) -> CommandResult {
         Ok(())
     }
+    /// Opens a new `TabKind::Background` tab in the engine without activating it in the main window.
+    fn new_background_tab(
+        &self,
+        _url: Option<&str>,
+        _owner: &crate::background_tabs::BackgroundTabOwner,
+    ) -> Result<TabId, CommandError> {
+        Err(CommandError::BackendUnavailable("new_background_tab".to_string()))
+    }
+    /// Wakes a sleeping/unloaded tab's engine view in place without activating it in the main viewport.
+    fn wake_tab(&self, _tab_id: TabId) -> CommandResult {
+        Ok(())
+    }
 
     /// Clicks the page at a point of its viewport, in CSS pixels, as the user's mouse would: a jump label's pick.
     fn click_at(&self, _tab_id: TabId, _x: f64, _y: f64) -> CommandResult {

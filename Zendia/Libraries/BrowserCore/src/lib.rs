@@ -22,6 +22,7 @@ pub mod agent;
 pub mod agent_source;
 pub mod autofill;
 pub mod autopush;
+pub mod background_tabs;
 pub mod bookmark_store;
 pub mod bookmarks;
 pub mod bounded;

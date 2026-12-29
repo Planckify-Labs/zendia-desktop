@@ -172,6 +172,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
     let menu_state = use_provide_menu_state();
     let sidebar_state = use_provide_sidebar_state();
     let address_bar_state = use_provide_address_bar_state();
+    let background_tabs_state = crate::ui::background_tabs::use_provide_background_tabs_state();
     let download_arc = use_provide_download_arc();
     let last_click_pos = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<(f32, f32)>)));
     let vim_statusline_state = use_provide_vim_statusline_state();
@@ -1341,6 +1342,31 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                     share_state.close();
                     devtools_modals.open_shortcuts();
                 }
+                ViewRequest::BackgroundTabsToggle => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    vim_picker_state.close();
+                    background_tabs_state.toggle();
+                    if !background_tabs_state.is_open() {
+                        page_ctx.request_focus_active_surface();
+                    }
+                }
+                ViewRequest::BackgroundTabsOpen {
+                    select_tab,
+                    scope,
+                    collapse_rail,
+                } => {
+                    menu_state.close_all();
+                    address_bar_state.close();
+                    address_bar_state.close_site_panel();
+                    vim_picker_state.close();
+                    background_tabs_state.open(*select_tab, *scope, *collapse_rail);
+                }
+                ViewRequest::BackgroundTabsClose => {
+                    background_tabs_state.close();
+                    page_ctx.request_focus_active_surface();
+                }
                 ViewRequest::TabMenu { tab_id } => {
                     address_bar_state.close();
                     address_bar_state.close_site_panel();
@@ -1932,7 +1958,6 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         }
     });
     *core_slot.borrow_mut() = Some(core.clone());
-    let _window_surface_scheme = crate::ui::theme::use_provide_window_surface_scheme();
     let _theme = use_provide_theme(&core);
     let last_page_scheme_dark = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<bool>)));
     {
@@ -2427,6 +2452,67 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
                 sync_ui_state.close_all();
                 return;
             }
+            if background_tabs_state.is_open() {
+                let accel = e.modifiers.contains(Modifiers::CONTROL) || e.modifiers.contains(Modifiers::META);
+                let shift = e.modifiers.contains(Modifiers::SHIFT);
+                if accel && shift && e.code == Code::KeyB {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    keymap.consume_key_up(e.code);
+                    background_tabs_state.close();
+                    page_ctx.request_focus_active_surface();
+                    return;
+                }
+                if matches!(e.key, Key::Named(NamedKey::Escape))
+                    && e.modifiers.is_empty()
+                    && !text_focus.is_any_focused()
+                {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    keymap.consume_key_up(e.code);
+                    background_tabs_state.close();
+                    page_ctx.request_focus_active_surface();
+                    return;
+                }
+                if accel && !shift {
+                    let has_any = !core.model().peek().background_tabs.is_empty();
+                    match e.code {
+                        Code::KeyL => {
+                            e.stop_propagation();
+                            e.prevent_default();
+                            keymap.consume_key_up(e.code);
+                            if has_any {
+                                background_tabs_state.focus_url_bar();
+                            } else {
+                                background_tabs_state.focus_empty_input();
+                            }
+                            return;
+                        }
+                        Code::KeyT => {
+                            e.stop_propagation();
+                            e.prevent_default();
+                            keymap.consume_key_up(e.code);
+                            core.invoke_or_log(Command::BackgroundTabNew {
+                                url: None,
+                                open_ui: true,
+                            });
+                            background_tabs_state.focus_empty_input();
+                            return;
+                        }
+                        Code::KeyW => {
+                            if let Some(tid) = *background_tabs_state.selected_tab.peek() {
+                                e.stop_propagation();
+                                e.prevent_default();
+                                keymap.consume_key_up(e.code);
+                                core.invoke_or_log(Command::BackgroundTabClose { tab_id: tid });
+                                return;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
             if vim_picker_state.is_open()
                 || region_picker_state.is_active()
                 || media_preview_state.is_open()
@@ -2724,6 +2810,7 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         } else {
             WindowShell::new(location, location_a11y_id, page_stage).into_element()
         })
+        .child(crate::ui::background_tabs::BackgroundTabsOverlay)
         .child(MenuLayer)
         .child(crate::ui::devtools::DevToolsModalLayer)
         .child(AddressBarLayer)

@@ -46,6 +46,7 @@ pub struct MenuLayer;
 
 impl Component for MenuLayer {
     fn render(&self) -> impl IntoElement {
+        let _ = crate::ui::theme::ink::use_raw_theme_surface();
         rect()
             .child(AppMenuOverlay)
             .child(ExtensionsMenuOverlay)

@@ -1550,7 +1550,14 @@ pub fn query_address_bar_with_autofill(
                     score: 800 + match_score + space_bonus,
                     heuristic: false,
                     shortcut_hint: None,
-                    badge_text: Some("Switch to Tab".to_string()),
+                    badge_text: Some(
+                        if tab.kind == crate::model::TabKind::Background {
+                            "Background Tab"
+                        } else {
+                            "Switch to Tab"
+                        }
+                        .to_string(),
+                    ),
                     badge_accent: None,
                 });
             }

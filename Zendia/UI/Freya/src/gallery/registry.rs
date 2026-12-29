@@ -944,6 +944,40 @@ pub const GALLERY_SECTIONS: &[GallerySectionSpec] = &[
         ],
     },
     GallerySectionSpec {
+        id: "background-tabs",
+        title: "Background Tabs",
+        phase: 7,
+        icon: "tabs",
+        summary: "Floating regular-view Liquid Glass workspace separating Agent Tabs (by agent and run) from My Background Tabs.",
+        states: &[
+            GalleryStateSpec {
+                id: "agent-driving",
+                label: "Agent Driving",
+                description: "Floating regular view with Agent Tabs grouped by agent/run, separated My Background Tabs, and active agent control glow.",
+            },
+            GalleryStateSpec {
+                id: "user-tab",
+                label: "My Background Tab",
+                description: "User-created background tab selected with audio mute control and My Background Tab ownership pill.",
+            },
+            GalleryStateSpec {
+                id: "sleeping-tab",
+                label: "Sleeping Tab",
+                description: "Unloaded background tab showing RAM-safe Wake card without auto-spawning WebContent.",
+            },
+            GalleryStateSpec {
+                id: "rail-collapsed",
+                label: "Rail Collapsed",
+                description: "Full-width floating regular view with collapsed rail and compact top-bar tab pill.",
+            },
+            GalleryStateSpec {
+                id: "empty",
+                label: "Empty State",
+                description: "Zero background tabs state with direct URL/search box to create a user background tab.",
+            },
+        ],
+    },
+    GallerySectionSpec {
         id: "webchat",
         title: "Web Chat",
         phase: 8,

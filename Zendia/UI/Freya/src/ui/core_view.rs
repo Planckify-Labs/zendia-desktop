@@ -345,6 +345,8 @@ fn event_slices(event: &Event) -> SliceMask {
         | Event::WebChatLanguagesChanged { .. }
         | Event::WebChatAccountsChanged { .. } => SliceMask::PANELS,
 
+        Event::BackgroundTabsChanged { .. } => SliceMask::TABS | SliceMask::PANELS,
+
         Event::ProfileManagerChanged { .. } => SliceMask::PROFILES,
 
         Event::PageLoadChanged { .. }

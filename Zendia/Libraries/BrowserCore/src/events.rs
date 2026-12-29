@@ -800,6 +800,11 @@ pub enum Event {
     SyncStateChanged {
         sync: Box<crate::sync::SyncState>,
     },
+    /// Ownership map (`User` vs `Agent`) and pinned set for `TabKind::Background` tabs changed.
+    BackgroundTabsChanged {
+        owners: std::collections::BTreeMap<TabId, crate::background_tabs::BackgroundTabOwner>,
+        pinned: std::collections::BTreeSet<TabId>,
+    },
 }
 
 /// A question to put to the user before `command` runs, for what cannot be undone.
@@ -1218,6 +1223,16 @@ pub enum ViewRequest {
     FolderSearch {
         folder_id: FolderId,
     },
+    /// Toggle the floating Background Tabs regular-view overlay.
+    BackgroundTabsToggle,
+    /// Open the floating Background Tabs overlay, optionally selecting a tab or scope.
+    BackgroundTabsOpen {
+        select_tab: Option<TabId>,
+        scope: Option<crate::background_tabs::BackgroundTabsScope>,
+        collapse_rail: bool,
+    },
+    /// Close the floating Background Tabs overlay.
+    BackgroundTabsClose,
 }
 
 /// Returned when the core's event bus has been dropped.

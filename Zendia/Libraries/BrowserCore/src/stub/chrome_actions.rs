@@ -421,7 +421,7 @@ impl StubBackend {
                 Some(TabKind::Normal) => {
                     let _ = self.handle_tab_pin(tab_id);
                 }
-                None => {}
+                Some(TabKind::Background) | None => {}
             }
         }
         self.sync_explorer_cursor_after_mutation();

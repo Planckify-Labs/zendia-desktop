@@ -2640,10 +2640,136 @@ impl HubTabAdapter {
         self.adopt_view_in_window(window_id, view_id, state, after, activate_tab, is_private)
     }
 
+    /// Adopts an existing Hub view as a Background Tab owned by `owner`.
+    ///
+    /// Background tabs never attach to a space or sidebar list and never steal active focus from the main window.
+    pub fn adopt_background_view_in_window(
+        &self,
+        window_id: WindowId,
+        view_id: u64,
+        state: &Hub_ViewState,
+        owner: zendia_browser_core::background_tabs::BackgroundTabOwner,
+        is_private: bool,
+    ) -> TabId {
+        if self.has_view(view_id) {
+            return self.tab_id_for_view(view_id);
+        }
+        let tab_id = self.core.allocate_tab_id_for_view(view_id);
+        self.view_to_tab
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id, tab_id);
+        self.set_up_view(view_id, !is_private);
+        self.record_capabilities(view_id, state);
+        let tab = Tab {
+            id: tab_id,
+            view_id: Some(view_id),
+            space_id: None,
+            folder_id: None,
+            split_group_id: None,
+            kind: TabKind::Background,
+            title: state.title.to_string_lossy(),
+            custom_title: None,
+            url: state.displayed_url.as_str().to_string(),
+            favicon: None,
+            favicon_image: None,
+            is_loading: state.is_loading,
+            can_navigate_back: state.can_navigate_back,
+            can_navigate_forward: state.can_navigate_forward,
+            can_undo: state.can_undo,
+            can_redo: state.can_redo,
+            is_node_picker_active: state.is_node_picker_active,
+            is_audible: state.plays_audio_indicator_visible,
+            is_muted: state.page_mute_state == Web_HTML_MuteState::Muted,
+            closing: false,
+        };
+        self.core.feed_background_tab_opened(window_id, tab, owner);
+        if let Some(display_id) = page_display_id() {
+            hub::connection().post_or_log(server::ViewSetDisplayMetadata {
+                view_id,
+                display_id: Some(display_id),
+                maximum_frames_per_second: page_frame_rate(),
+                high_dynamic_range_headroom: None,
+            });
+        }
+        self.sync_view_state_devtools(view_id, state);
+        tab_id
+    }
+
+    /// Creates a new Hub view, adopts it as a `TabKind::Background` tab owned by `owner`, and loads `url`.
+    /// Never changes the main window's active tab or inserts into the sidebar tab strip.
+    pub fn open_background_tab_returning_id(
+        &self,
+        url: Option<URL_URL>,
+        owner: zendia_browser_core::background_tabs::BackgroundTabOwner,
+        after: Option<TabId>,
+    ) -> Result<TabId, CommandError> {
+        let model = self.core.model();
+        let window_id = after
+            .and_then(|after_id| model.window_for_tab(after_id))
+            .unwrap_or_else(|| self.core.invoking_or_focused_window());
+        let is_private = model.window(window_id).is_some_and(|w| w.is_private);
+        drop(model);
+
+        let url = url.unwrap_or_else(|| URL_URL::from_serialization("about:blank".to_string()));
+        let upgraded = self.core.apply_https_only_upgrade(url.as_str(), is_private);
+        let url = if upgraded != url.as_str() {
+            URL_URL::from_serialization(upgraded)
+        } else {
+            url
+        };
+
+        self.notify_before_view_created();
+        let (_, device_pixel_ratio) = self.viewport();
+        let is_dark = self.page_color_scheme_is_dark();
+        let request = Hub_NewViewRequest {
+            is_private: if is_private {
+                WebView_IsPrivate::Yes
+            } else {
+                WebView_IsPrivate::No
+            },
+            device_pixel_ratio,
+            maximum_frames_per_second: page_frame_rate(),
+            display_id: page_display_id(),
+            high_dynamic_range_headroom: None,
+            system_theme: crate::page_style::system_theme(is_dark),
+            screen_rects: None,
+            owner_view_id: None,
+            page_host_id: None,
+            websites_prefer_dark: is_dark,
+            is_tab: true,
+        };
+        let container = if is_private {
+            None
+        } else {
+            self.container_for_new_tab(window_id, after)
+        };
+        let created = create_tab_view(request, container)
+            .map_err(|error| CommandError::Failed(format!("unable to create Hub view: {error}")))?;
+        let tab_id =
+            self.adopt_background_view_in_window(window_id, created.view_id, &created.state, owner, is_private);
+        if url.as_str() != "about:blank" {
+            load_in_hub(created.view_id, url);
+        }
+        Ok(tab_id)
+    }
+
     /// Adopts a view a page opened (`target=_blank`, `window.open`). One a pinned tab or an Essential opened stays in
     /// the background until its address shows whether it is another site's page, which opens in Glance instead, as
-    /// the old Zendia's `gZenGlanceManager.onTabOpen` did.
+    /// the old Zendia's `gZenGlanceManager.onTabOpen` did. Child views spawned from a Background Tab stay in
+    /// Background Tabs under the same owner.
     pub fn adopt_opened_view(&self, view_id: u64, state: &Hub_ViewState, opener: TabId, activate_tab: bool) {
+        if let Some(owner) = self.core.model().background_tab_owner(opener).cloned() {
+            let model = self.core.model();
+            let window_id = model
+                .window_for_tab(opener)
+                .unwrap_or_else(|| self.core.invoking_or_focused_window());
+            let is_private =
+                model.private_tabs.contains(&opener) || model.window(window_id).is_some_and(|w| w.is_private);
+            drop(model);
+            self.adopt_background_view_in_window(window_id, view_id, state, owner, is_private);
+            return;
+        }
         if self.core.opener_opens_in_glance(opener) {
             let tab_id = self.adopt_view(view_id, state, Some(opener), false);
             self.core.await_glance_url(tab_id, opener, activate_tab);
@@ -4042,6 +4168,22 @@ impl TabSource for HubTabAdapter {
         if self.core.model().active_tab.is_none() {
             hub.post_or_log(server::ActiveViewChanged { view_id: None });
         }
+        Ok(())
+    }
+
+    fn new_background_tab(
+        &self,
+        url: Option<&str>,
+        owner: &zendia_browser_core::background_tabs::BackgroundTabOwner,
+    ) -> Result<TabId, CommandError> {
+        let parsed = url
+            .filter(|s| !s.is_empty())
+            .map(|s| URL_URL::from_serialization(s.to_string()));
+        self.open_background_tab_returning_id(parsed, owner.clone(), None)
+    }
+
+    fn wake_tab(&self, tab_id: TabId) -> CommandResult {
+        let _ = self.wake_tab_view(tab_id, true)?;
         Ok(())
     }
 

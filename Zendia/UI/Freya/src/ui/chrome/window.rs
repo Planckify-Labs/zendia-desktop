@@ -41,6 +41,7 @@ use crate::ui::panels::{
     resolve_open_dock_panels, try_use_dock_state,
 };
 use crate::ui::spaces::{SpaceSwipeMode, SpaceTextureOverlay, try_use_space_editing_state};
+use crate::ui::theme::ink::RawThemeScope;
 use crate::ui::theme::{CHROME_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion};
 use crate::ui::vim::statusline::try_use_vim_statusline_state;
 use crate::ui::webchat::WebChatPanel;
@@ -609,6 +610,20 @@ impl Component for WindowShell {
                 .function(Function::Quad)
         });
 
+        let bg_tabs_open = crate::ui::background_tabs::try_use_background_tabs_state().is_some_and(|s| *s.open.read());
+        let mut bg_neutral_tr = use_transition(if bg_tabs_open { 1.0 } else { 0.0 });
+        let bg_neutral_target = if bg_tabs_open { 1.0 } else { 0.0 };
+        if bg_neutral_tr.target() != bg_neutral_target {
+            if glass_appearance.reduce_motion {
+                bg_neutral_tr.set(bg_neutral_target, 0.0, [0.0, 0.0, 1.0, 1.0]);
+            } else if bg_tabs_open {
+                bg_neutral_tr.set(1.0, 0.22, [0.2, 0.8, 0.2, 1.0]);
+            } else {
+                bg_neutral_tr.set(0.0, 0.18, [0.4, 0.0, 1.0, 1.0]);
+            }
+        }
+        let bg_neutral_t = bg_neutral_tr.value().clamp(0.0, 1.0);
+
         let t = crossfade.get().value().clamp(0.0, 1.0);
         let (mid_stop, overlay_stop) = if by_mode || is_private_window {
             (None, None)
@@ -626,9 +641,6 @@ impl Component for WindowShell {
             crate::ui::theme::ink::window_ink_enabled()
                 .then(|| window_ink_backdrop(base_target_endpoints, mid_stop, overlay_stop)),
         );
-        if let Some(mut surface_scheme) = crate::ui::theme::try_use_window_surface_scheme() {
-            surface_scheme.set_if_modified(Some(ink_surface.theme.scheme));
-        }
         let window_focused =
             !self.interactive_window_controls || *Platform::get().current_window().is_app_focused.read();
         if !window_focused && let Some(state) = sidebar_state {
@@ -642,6 +654,22 @@ impl Component for WindowShell {
         // A glass window keeps its colour (the space's, or the vim mode's) when another window takes focus: the user
         // wants the window to look the same whether it's focused or not.
         let inactive_dim = !window_focused && settings.grey_out_inactive_windows && !window_glass;
+        let bg_neutral_base = {
+            let base = match theme.scheme {
+                ResolvedScheme::Dark => Rgba::rgb(24, 26, 32),
+                ResolvedScheme::Light => Rgba::rgb(236, 238, 244),
+            };
+            if window_glass {
+                base.with_alpha(glass_alpha)
+            } else {
+                base
+            }
+        };
+        let bg_neutral_endpoints = BackdropEndpoints {
+            start: bg_neutral_base,
+            end: bg_neutral_base,
+            angle_deg: 135.0,
+        };
         let backdrop = if inactive_dim {
             let grey = match theme.scheme {
                 ResolvedScheme::Dark => Rgba::rgb(34, 34, 38),
@@ -660,20 +688,37 @@ impl Component for WindowShell {
             }
             .to_gradient()
         } else {
-            BackdropEndpoints::lerp(&from_endpoints.read(), &to_endpoints.read(), t).to_gradient_with_mid(mid_stop)
+            let raw_endpoints = BackdropEndpoints::lerp(&from_endpoints.read(), &to_endpoints.read(), t);
+            let effective_endpoints = if bg_neutral_t > 0.001 {
+                raw_endpoints.lerp(&bg_neutral_endpoints, bg_neutral_t)
+            } else {
+                raw_endpoints
+            };
+            let effective_mid = mid_stop.map(|m| {
+                if bg_neutral_t > 0.001 {
+                    m.mix(bg_neutral_base, bg_neutral_t)
+                } else {
+                    m
+                }
+            });
+            effective_endpoints.to_gradient_with_mid(effective_mid)
         };
-        let third_stop_overlay = (!inactive_dim).then_some(overlay_stop).flatten().map(|tint| {
-            let grad = LinearGradient::new()
-                .angle(180.0)
-                .stop((Color::from(tint), 0.0))
-                .stop((Color::from(tint.with_alpha(0.0)), 100.0));
-            rect()
-                .position(Position::new_absolute().left(0.0).top(0.0))
-                .width(Size::percent(100.0))
-                .height(Size::percent(100.0))
-                .interactive(Interactive::No)
-                .background(grad)
-        });
+        let third_stop_overlay = (!inactive_dim && bg_neutral_t < 0.995)
+            .then_some(overlay_stop)
+            .flatten()
+            .map(|tint| {
+                let tint = tint.with_alpha((tint.a as f32 / 255.0) * (1.0 - bg_neutral_t));
+                let grad = LinearGradient::new()
+                    .angle(180.0)
+                    .stop((Color::from(tint), 0.0))
+                    .stop((Color::from(tint.with_alpha(0.0)), 100.0));
+                rect()
+                    .position(Position::new_absolute().left(0.0).top(0.0))
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .interactive(Interactive::No)
+                    .background(grad)
+            });
         let slots = ToolbarSlots::resolve(&toolbar_items, &layout);
         let (mut card_top, mut card_right, mut card_bottom, mut card_left) = page_card_margins(&layout);
         if dom_fs || fs_autohide {
@@ -848,8 +893,8 @@ impl Component for WindowShell {
         };
 
         // With Glance open, the page behind it is the card that shrinks, with its own corners and shadow, and the
-        // Glance may spring past the card's edges, as in the old Zendia (`.zen-glance-background`).
-        // In a split, each pane is its own card with its own ring and shadow (`page_area.rs`), not one around them all.
+        // Glance card may spring past the card's edges, as in the old Zendia (`.zen-glance-background`). In a split,
+        // each pane is its own card with its own ring and shadow (`page_area.rs`), not one around them all.
         let page_border = if dom_fs || glance_open || active_in_split || (fs_autohide && page_focus_t <= 0.02) {
             Border::new().width(0.0).fill(Color::TRANSPARENT)
         } else {
@@ -936,17 +981,21 @@ impl Component for WindowShell {
             // On an empty tab the card is a whiter frost over the window's glass: a material, not glass of its own, as
             // content never is glass and glass never sits on glass (LiquidGlassResearch.md section 1).
             .background(if glass_page {
-                // Whiter than the chrome, but carrying its tint (the space's, or the vim mode's).
+                // Whiter than the chrome, but carrying its tint (the space's, or the vim mode's), neutralized while
+                // Background Tabs is open so the Space theme colour does not bleed behind its floating backdrop.
                 let tint = BackdropEndpoints::lerp(&from_endpoints.read(), &to_endpoints.read(), t).start;
                 let base = match theme.scheme {
                     ResolvedScheme::Dark => Rgba::rgb(40, 40, 44),
                     ResolvedScheme::Light => Rgba::rgb(255, 255, 255),
                 };
-                base.mix(tint.with_alpha(1.0), 0.3).with_alpha(pane_alpha).to_color()
+                base.mix(tint.with_alpha(1.0), 0.3 * (1.0 - bg_neutral_t))
+                    .with_alpha(pane_alpha)
+                    .to_color()
             } else {
                 Color::TRANSPARENT
             })
-            .child(self.page.clone())
+            .color(theme.color(ThemeRole::Text))
+            .child(RawThemeScope::new(self.page.clone()).key("shell-page-theme-scope"))
             .child(
                 AgentPageControlGlow::new(
                     !dom_fs && !active_in_split && agent_driving_active,
@@ -1048,7 +1097,10 @@ impl Component for WindowShell {
                     .height(Size::fill())
                     .child(stage_inner)
                     .children(if dom_fs { Vec::new() } else { overlay_panel_els })
-                    .maybe_child((!dom_fs && dock_state.is_some()).then_some(DockClosedPill))
+                    .maybe_child(
+                        (!dom_fs && dock_state.is_some())
+                            .then(|| RawThemeScope::new(DockClosedPill).key("shell-dock-closed-pill")),
+                    )
                     .children(slide_handle_els)
                     .maybe_child(load_bar),
             );
@@ -1079,7 +1131,7 @@ impl Component for WindowShell {
                 .key("shell-page-slot")
                 .width(Size::flex(1.0))
                 .height(Size::flex(1.0));
-            let dock_slot = crate::ui::devtools::DevToolsDockPane::new();
+            let dock_slot = RawThemeScope::new(crate::ui::devtools::DevToolsDockPane::new()).key("shell-devtools-dock");
             let row_or_col = rect()
                 .key("shell-page-and-devtools")
                 .width(Size::fill())
@@ -1121,9 +1173,16 @@ impl Component for WindowShell {
                     .opacity(chrome_opacity)
                     .child(bar)
             }))
-            .maybe_child((!dom_fs).then(crate::ui::devtools::DevToolsBanner::new))
-            .maybe_child((!dom_fs).then(crate::ui::devtools::PerformanceMonitorBar::new))
-            .maybe_child((!dom_fs).then(crate::ui::page::DrmNotificationBar::new))
+            .maybe_child(
+                (!dom_fs)
+                    .then(|| RawThemeScope::new(crate::ui::devtools::DevToolsBanner::new()).key("shell-devtools-bar")),
+            )
+            .maybe_child((!dom_fs).then(|| {
+                RawThemeScope::new(crate::ui::devtools::PerformanceMonitorBar::new()).key("shell-perf-monitor-bar")
+            }))
+            .maybe_child(
+                (!dom_fs).then(|| RawThemeScope::new(crate::ui::page::DrmNotificationBar::new()).key("shell-drm-bar")),
+            )
             .child(page_and_devtools)
             .maybe_child(floating_top_bar);
 
@@ -1199,7 +1258,7 @@ impl Component for WindowShell {
                         .top(card_top + FLOATING_TOP_BAR_TOP_INSET),
                 )
                 .offset_y(-12.0 * (1.0 - top_controls_t))
-                .child(
+                .child(RawThemeScope::new(
                     floating_bar_glass(Corners::Capsule)
                         .height(Size::px(FLOATING_TOP_BAR_HEIGHT))
                         .presence(top_controls_t)
@@ -1214,7 +1273,7 @@ impl Component for WindowShell {
                                     compact: false,
                                 }),
                         ),
-                )
+                ))
         });
 
         // XIX-04: offset toasts clear of any open side panels on the toast's corner side so panel header buttons stay clickable.
@@ -1236,30 +1295,32 @@ impl Component for WindowShell {
         } else {
             0.0
         };
-        let toasts = rect()
-            .key("shell-toasts")
-            .layer(Layer::OverlayLevel(CHROME_OVERLAY_LEVEL))
-            .position(match sidebar_side {
-                SidebarSide::Left => Position::new_absolute()
-                    .right(card_right + 12.0 + toast_panel_clearance)
-                    .top(card_top + 12.0 + in_flow_top_bar_height + floating_toast_clearance),
-                SidebarSide::Right => Position::new_absolute()
-                    .left(card_left + 12.0 + toast_panel_clearance)
-                    .top(card_top + 12.0 + in_flow_top_bar_height + floating_toast_clearance),
-            })
-            .spacing(6.0)
-            .cross_align(if sidebar_side == SidebarSide::Right {
-                Alignment::Start
-            } else {
-                Alignment::End
-            })
-            .child(ExtensionInstallCard)
-            .child(WebNotificationHost {
-                align_left: sidebar_side == SidebarSide::Right,
-            })
-            .child(ToastHost {
-                align_left: sidebar_side == SidebarSide::Right,
-            });
+        let toasts = RawThemeScope::new(
+            rect()
+                .layer(Layer::OverlayLevel(CHROME_OVERLAY_LEVEL))
+                .position(match sidebar_side {
+                    SidebarSide::Left => Position::new_absolute()
+                        .right(card_right + 12.0 + toast_panel_clearance)
+                        .top(card_top + 12.0 + in_flow_top_bar_height + floating_toast_clearance),
+                    SidebarSide::Right => Position::new_absolute()
+                        .left(card_left + 12.0 + toast_panel_clearance)
+                        .top(card_top + 12.0 + in_flow_top_bar_height + floating_toast_clearance),
+                })
+                .spacing(6.0)
+                .cross_align(if sidebar_side == SidebarSide::Right {
+                    Alignment::Start
+                } else {
+                    Alignment::End
+                })
+                .child(ExtensionInstallCard)
+                .child(WebNotificationHost {
+                    align_left: sidebar_side == SidebarSide::Right,
+                })
+                .child(ToastHost {
+                    align_left: sidebar_side == SidebarSide::Right,
+                }),
+        )
+        .key("shell-toasts");
 
         let docked_margin_factor = compact_margin_anim.get().value().clamp(0.0, 1.0);
         // Keep `side_slot` and `page_card` at stable keyed positions across normal, compact-animating,
@@ -1348,19 +1409,21 @@ impl Component for WindowShell {
                     .height(Size::fill())
                     .interactive(Interactive::No)
             };
-            let container = rect()
+            let mut container = rect()
                 .key("shell-docked-sidebar")
                 .position(sb_pos)
                 .width(Size::px(full_w))
                 .height(Size::percent(100.0))
                 .direction(Direction::Horizontal)
                 .offset_x(sidebar_offset_x)
-                .opacity(sidebar_opacity)
                 .interactive(if sidebar_interactive {
                     Interactive::Yes
                 } else {
                     Interactive::No
                 });
+            if sidebar_opacity < 0.999 {
+                container = container.opacity(sidebar_opacity);
+            }
             match layout.sidebar_side {
                 SidebarSide::Left => container.child(sidebar_slot).child(resize_slot),
                 SidebarSide::Right => container.child(resize_slot).child(sidebar_slot),
@@ -1416,6 +1479,7 @@ impl Component for WindowShell {
             || menu_open
             || site_panel_open
             || glance_open
+            || bg_tabs_open
             || library_open
             || panel_resizing;
 
@@ -1822,14 +1886,18 @@ impl Component for WindowShell {
             .on_wheel(on_window_wheel)
             .on_pointer_out(on_pointer_out)
             .maybe_child(third_stop_overlay.map(|r| r.key("shell-third-stop")))
-            .maybe_child(texture_overlay.map(|t| {
-                rect()
+            .maybe_child((bg_neutral_t < 0.995).then_some(texture_overlay).flatten().map(|t| {
+                let mut el = rect()
                     .key("shell-texture")
                     .position(Position::new_absolute().left(0.0).top(0.0))
                     .width(Size::percent(100.0))
                     .height(Size::percent(100.0))
                     .interactive(Interactive::No)
-                    .child(t)
+                    .child(t);
+                if bg_neutral_t > 0.001 {
+                    el = el.opacity(1.0 - bg_neutral_t);
+                }
+                el
             }))
             .maybe_child(top_drag_strip.map(|r| r.key("shell-top-drag")))
             .maybe_child(window_top_bar.map(|tb| {
@@ -1843,11 +1911,14 @@ impl Component for WindowShell {
             .child(toasts)
             .maybe_child(floating_sidebar)
             .maybe_child(floating_window_controls)
-            .child(match self.pin_fullscreen_notice {
-                Some(v) => FullscreenNoticeLayer::new().pinned(v),
-                None => FullscreenNoticeLayer::new(),
-            })
-            .child(crate::ui::dnd::DragOverlayLayer)
+            .child(
+                RawThemeScope::new(match self.pin_fullscreen_notice {
+                    Some(v) => FullscreenNoticeLayer::new().pinned(v),
+                    None => FullscreenNoticeLayer::new(),
+                })
+                .key("shell-fullscreen-notice"),
+            )
+            .child(RawThemeScope::new(crate::ui::dnd::DragOverlayLayer).key("shell-drag-overlay"))
             // A floating sidebar's tab drag is drawn here, so it stays with the pointer while the sidebar is away.
             .child(SidebarTabDragGhost {
                 floating: compact_sidebar,
@@ -2029,6 +2100,7 @@ struct SidebarTabDragGhost {
 
 impl Component for SidebarTabDragGhost {
     fn render(&self) -> impl IntoElement {
+        let _ = crate::ui::theme::ink::use_raw_theme_surface();
         let drag = crate::ui::chrome::sidebar::try_use_sidebar_state()
             .and_then(|state| state.drag_state.read().clone())
             .filter(|drag| self.floating && !drag.is_preview);

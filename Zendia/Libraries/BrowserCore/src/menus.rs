@@ -1961,6 +1961,15 @@ pub fn builtin_tab_context_entries_for_site(
         ),
         submenu_entry("zendia.tab.move_to_space", loc, "Move to Space", None, "organize", 15),
         menu_entry(
+            "zendia.tab.move_to_background",
+            loc,
+            "Move to Background Tabs",
+            None,
+            "background_tabs.demote",
+            "organize",
+            18,
+        ),
+        menu_entry(
             "zendia.tab.add_split",
             loc,
             "Add Split View...",
@@ -2229,6 +2238,15 @@ pub fn builtin_page_context_entries_for_site(
             "glance.open",
             "zendia",
             30,
+        ),
+        menu_entry(
+            "zendia.page.open_background",
+            loc,
+            "Open Link in Background Tabs",
+            None,
+            "background_tabs.new",
+            "zendia",
+            35,
         ),
     ]);
     entries
@@ -2559,7 +2577,7 @@ pub fn build_tab_context_menu_for_tabs(
                             item.label = "Pin Tab".to_string();
                             item.command = "tab.pin".to_string();
                         }
-                        TabKind::Essential => {
+                        TabKind::Essential | TabKind::Background => {
                             item.label = "Pin Tab".to_string();
                             item.command = "tab.pin".to_string();
                             item.enabled = false;
@@ -4108,7 +4126,7 @@ fn add_contributed_page_entries(
         scheme != "mailto" && scheme != "tel"
     });
     if !glanceable {
-        contributed.retain(|item| item.command != "glance.open");
+        contributed.retain(|item| item.command != "glance.open" && item.command != "background_tabs.new");
     }
     if request.webchat_ask_menu_hidden {
         contributed.retain(|item| item.id.as_str() != PAGE_ASK_MENU_ID);
@@ -4119,7 +4137,7 @@ fn add_contributed_page_entries(
             contextualize_page_ask_submenu(item, request);
             ask_idx = Some(idx);
         }
-        if item.command == "split.open_url" || item.command == "glance.open" {
+        if item.command == "split.open_url" || item.command == "glance.open" || item.command == "background_tabs.new" {
             match link_url {
                 Some(url) => {
                     item.command_args.push(("url".to_string(), url.to_string()));
@@ -4127,7 +4145,11 @@ fn add_contributed_page_entries(
                         item.label = "Open Link in Split View".to_string();
                     }
                 }
-                None => item.command = "split.new_empty".to_string(),
+                None => {
+                    if item.command == "split.open_url" {
+                        item.command = "split.new_empty".to_string();
+                    }
+                }
             }
         }
         if let Some(tab_id) = request.tab_id

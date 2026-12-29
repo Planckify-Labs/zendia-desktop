@@ -7,6 +7,7 @@
 //! Freya UI surfaces, theme, component kit, and the reactive view over `BrowserCore`.
 
 pub mod agent;
+pub mod background_tabs;
 pub mod chrome;
 pub mod confirm;
 pub mod core_view;

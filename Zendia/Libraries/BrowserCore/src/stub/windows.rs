@@ -592,6 +592,9 @@ impl StubBackend {
                 .tabs
                 .iter()
                 .filter(|tab| {
+                    if tab.kind == TabKind::Background && !state.model.is_background_tab_pinned(tab.id) {
+                        return false;
+                    }
                     tab.view_id.is_some()
                         && (state.model.tab_windows.get(&tab.id).copied() == Some(window_id)
                             || (is_last_synced
@@ -627,7 +630,12 @@ impl StubBackend {
                 .model
                 .tabs
                 .iter()
-                .filter(|tab| tab.view_id.is_some())
+                .filter(|tab| {
+                    if tab.kind == TabKind::Background && !state.model.is_background_tab_pinned(tab.id) {
+                        return false;
+                    }
+                    tab.view_id.is_some()
+                })
                 .map(|tab| tab.id)
                 .collect();
             if self.current_tab_source().is_some() && !tabs.is_empty() {
@@ -791,6 +799,7 @@ impl StubBackend {
                 .filter(|tab| {
                     tab.view_id.is_some()
                         && !state.model.private_tabs.contains(&tab.id)
+                        && !(tab.kind == TabKind::Background && !state.model.is_background_tab_pinned(tab.id))
                         && state.model.tab_windows.get(&tab.id).copied() == Some(window_id)
                 })
                 .map(|t| t.id)
@@ -798,7 +807,7 @@ impl StubBackend {
         };
         self.refresh_live_session_histories(&tabs_to_snapshot);
 
-        let (tabs_to_destroy, was_last_private, closed_windows_changed, remaining_empty, windows_event) = {
+        let (tabs_to_destroy, was_last_private, closed_windows_changed, bg_event, remaining_empty, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let Some(window) = state.model.window(window_id).cloned() else {
                 return Ok(());
@@ -832,6 +841,13 @@ impl StubBackend {
                 .tabs
                 .iter()
                 .filter(|tab| {
+                    let is_pinned_shared_bg = tab.kind == TabKind::Background
+                        && state.model.is_background_tab_pinned(tab.id)
+                        && !state.model.private_tabs.contains(&tab.id)
+                        && !state.model.tab_windows.contains_key(&tab.id);
+                    if is_pinned_shared_bg && (!is_last_synced || is_last_window) {
+                        return false;
+                    }
                     state.model.tab_windows.get(&tab.id).copied() == Some(window_id)
                         || (is_last_synced
                             && !state.model.tab_windows.contains_key(&tab.id)
@@ -845,13 +861,20 @@ impl StubBackend {
                 .filter(|id| state.model.tab(*id).is_some_and(|t| t.view_id.is_some()))
                 .collect();
 
+            let mut bg_changed = false;
             for &tid in &destroy_ids {
                 state.model.tabs.retain(|t| t.id != tid);
+                if state.model.background_tabs.remove(&tid).is_some() | state.model.pinned_background_tabs.remove(&tid)
+                {
+                    bg_changed = true;
+                }
                 state.model.tab_windows.remove(&tid);
                 state.model.private_tabs.remove(&tid);
                 state.model.unloaded_tabs.remove(&tid);
                 state.model.discarded_tabs.remove(&tid);
                 state.model.tab_session_history.remove(&tid);
+                state.model.driving_tabs.remove(&tid);
+                state.model.tab_captcha_findings.remove(&tid);
                 state.model.tab_zoom.remove(&tid);
                 state.model.page_dialogs.remove(&tid);
                 state.model.password_prompts.remove(&tid);
@@ -924,10 +947,16 @@ impl StubBackend {
                 state.model.close_warning = None;
             }
 
+            let bg_event = bg_changed.then(|| Event::BackgroundTabsChanged {
+                owners: state.model.background_tabs.clone(),
+                pinned: state.model.pinned_background_tabs.clone(),
+            });
+
             (
                 destroy_live,
                 was_last_private,
                 closed_windows_changed,
+                bg_event,
                 state.model.windows.is_empty(),
                 state.model.windows_changed_event(),
             )
@@ -949,6 +978,9 @@ impl StubBackend {
         if let Some(closed_windows) = closed_windows_changed {
             self.bus.publish(Event::ClosedWindowsChanged { closed_windows });
         }
+        if let Some(bg_event) = bg_event {
+            self.bus.publish(bg_event);
+        }
         self.bus.publish(Event::WindowClosed { window_id });
         self.bus.publish(windows_event);
         self.bus.publish(Event::ModelReplaced);
@@ -961,8 +993,39 @@ impl StubBackend {
 
     /// Finalizes quitting the application after warnings and `beforeunload` preflight have succeeded.
     pub fn complete_app_quit(&self) -> CommandResult {
-        let (normal_live_tabs, had_private) = {
-            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let (normal_live_tabs, had_private, unpinned_bg_live_tabs, bg_event, windows_event) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let had_private = state.model.windows.iter().any(|w| w.is_private) || !state.model.private_tabs.is_empty();
+            let unpinned_bg_ids: Vec<TabId> = state
+                .model
+                .tabs
+                .iter()
+                .filter(|t| t.kind == TabKind::Background && !state.model.is_background_tab_pinned(t.id))
+                .map(|t| t.id)
+                .collect();
+            let unpinned_bg_live: Vec<TabId> = unpinned_bg_ids
+                .iter()
+                .copied()
+                .filter(|id| state.model.tab(*id).is_some_and(|t| t.view_id.is_some()))
+                .collect();
+            for &tid in &unpinned_bg_ids {
+                state.model.tabs.retain(|t| t.id != tid);
+                state.model.background_tabs.remove(&tid);
+                state.model.pinned_background_tabs.remove(&tid);
+                state.model.tab_windows.remove(&tid);
+                state.model.private_tabs.remove(&tid);
+                state.model.unloaded_tabs.remove(&tid);
+                state.model.discarded_tabs.remove(&tid);
+                state.model.tab_session_history.remove(&tid);
+                state.model.driving_tabs.remove(&tid);
+                state.model.tab_captcha_findings.remove(&tid);
+            }
+            let bg_event = (!unpinned_bg_ids.is_empty()).then(|| Event::BackgroundTabsChanged {
+                owners: state.model.background_tabs.clone(),
+                pinned: state.model.pinned_background_tabs.clone(),
+            });
+            let windows_event = (!unpinned_bg_ids.is_empty()).then(|| state.model.windows_changed_event());
+
             let tabs: Vec<TabId> = state
                 .model
                 .tabs
@@ -970,9 +1033,19 @@ impl StubBackend {
                 .filter(|t| t.view_id.is_some() && !state.model.private_tabs.contains(&t.id))
                 .map(|t| t.id)
                 .collect();
-            let had_private = state.model.windows.iter().any(|w| w.is_private) || !state.model.private_tabs.is_empty();
-            (tabs, had_private)
+            (tabs, had_private, unpinned_bg_live, bg_event, windows_event)
         };
+        if let Some(source) = self.current_tab_source() {
+            for tab_id in unpinned_bg_live_tabs {
+                let _ = source.close_tab_immediately(tab_id);
+            }
+        }
+        if let Some(bg_event) = bg_event {
+            self.bus.publish(bg_event);
+        }
+        if let Some(windows_event) = windows_event {
+            self.bus.publish(windows_event);
+        }
         self.refresh_live_session_histories(&normal_live_tabs);
         if had_private {
             self.clear_private_translation_state();

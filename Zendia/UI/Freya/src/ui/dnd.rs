@@ -236,6 +236,16 @@ pub struct DropRects {
     pub drop_actions: Vec<DropActionRect>,
     /// The web chat panel's site icons.
     pub webchat_site_icons: Vec<WebChatSiteIconRect>,
+    /// Whether the floating Background Tabs modal overlay is currently open (shields underlying main-window targets).
+    pub background_tabs_open: bool,
+    /// Live mounted background tab page card bounds (accepts full-card `DropTarget::Page` with no split-edge rim).
+    pub background_tab_pane: Option<PagePaneDropRect>,
+    /// Blank (`about:newtab` / `about:blank`), sleeping, or empty Background Tabs stage bounds: `(bounds, selected_tab)`.
+    pub background_tabs_stage: Option<(RectBounds, Option<TabId>)>,
+    /// Floating URL bar inside Background Tabs: `(bounds, selected_tab)`.
+    pub background_tabs_url_bar: Option<(RectBounds, Option<TabId>)>,
+    /// Tab rows inside the Background Tabs side rail (`TabId -> bounds`).
+    pub background_tab_rows: HashMap<TabId, RectBounds>,
 }
 
 /// Which panel a drop's action rows belong to.
@@ -254,6 +264,12 @@ pub enum DropAction {
     Site(ChatSiteId),
     /// Add the drop to every web chat site's box.
     AllSites,
+    /// Open dropped file(s) / URL(s) as new background tab(s) from the empty Background Tabs hub or URL bar.
+    OpenBackgroundTabs,
+    /// Load dropped file(s) / URL(s) directly in the selected background tab from the Background Tabs URL bar.
+    LoadInBackgroundTab,
+    /// Drop onto the Background Tabs stage card (blank/sleeping tab or external link over a live background tab).
+    DropOnBackgroundStage,
 }
 
 /// A row of a panel's drop actions card, measured where it is drawn.
@@ -506,6 +522,180 @@ pub fn hit_test_drop_target(
     space_names: &HashMap<SpaceId, String>,
     library_open: bool,
 ) -> Option<ResolvedDropHit> {
+    // 0. Open Background Tabs modal overlay shields the entire underlying browser window.
+    if rects.background_tabs_open {
+        // 0a. Floating URL bar inside Background Tabs -> navigate selected background tab (never main active tab).
+        if let Some((r, selected_tab)) = rects.background_tabs_url_bar
+            && r.contains(px, py)
+        {
+            if !matches!(payload, DragPayload::Tabs { .. }) {
+                if let Some(tab_id) = selected_tab {
+                    let target = DropTarget::Tab { tab_id };
+                    if accepts_drop(&target, payload) {
+                        let count = payload.local_paths().len();
+                        let hint = if count > 1 {
+                            format!("Open {count} files in Background Tabs")
+                        } else if count == 1 {
+                            "Open file in this background tab".to_string()
+                        } else {
+                            "Open in this background tab".to_string()
+                        };
+                        return Some(ResolvedDropHit {
+                            target,
+                            highlight_rect: r,
+                            insertion_line_y: None,
+                            page_view_id: None,
+                            action: Some(DropAction::LoadInBackgroundTab),
+                            hint,
+                        });
+                    }
+                } else if payload.extract_address_bar_input(true).is_some() {
+                    let count = payload.local_paths().len();
+                    let hint = if count > 1 {
+                        format!("Open {count} files in Background Tabs")
+                    } else if count == 1 {
+                        "Open file in Background Tabs".to_string()
+                    } else {
+                        "Open in Background Tabs".to_string()
+                    };
+                    return Some(ResolvedDropHit {
+                        target: DropTarget::AddressBar,
+                        highlight_rect: r,
+                        insertion_line_y: None,
+                        page_view_id: None,
+                        action: Some(DropAction::OpenBackgroundTabs),
+                        hint,
+                    });
+                }
+            }
+            return None;
+        }
+
+        // 0b. Tab rows in the Background Tabs side rail -> upload files to that tab or load URL in it.
+        for (&tab_id, &r) in &rects.background_tab_rows {
+            if !r.contains(px, py) {
+                continue;
+            }
+            if matches!(payload, DragPayload::Tabs { .. }) {
+                return None;
+            }
+            let target = DropTarget::Tab { tab_id };
+            if accepts_drop(&target, payload) {
+                let hint = if !payload.local_paths().is_empty() {
+                    "Upload to this background tab"
+                } else {
+                    "Open in this background tab"
+                };
+                return Some(ResolvedDropHit {
+                    target,
+                    highlight_rect: r,
+                    insertion_line_y: None,
+                    page_view_id: None,
+                    action: None,
+                    hint: hint.to_string(),
+                });
+            }
+            return None;
+        }
+
+        // 0c. Live Background Tab page card -> full-card `DropTarget::Page` with no split-edge rim.
+        if let Some(pane) = rects.background_tab_pane
+            && pane.bounds.contains(px, py)
+        {
+            let has_local_files = !payload.local_paths().is_empty();
+            let has_raw_image = matches!(payload, DragPayload::Image { bytes: Some(bytes), .. } if !bytes.is_empty());
+            let is_text = matches!(payload, DragPayload::Text { .. });
+            let drops_into_page = has_local_files || has_raw_image || is_text;
+
+            if drops_into_page {
+                let page_target = DropTarget::Page { tab_id: pane.tab_id };
+                if accepts_drop(&page_target, payload) {
+                    let count = payload.local_paths().len();
+                    let hint = if is_text {
+                        "Drop into the page".to_string()
+                    } else if has_raw_image && count == 0 {
+                        "Drop image on page".to_string()
+                    } else if count > 1 {
+                        format!("Drop {count} files on page")
+                    } else {
+                        "Drop file on page".to_string()
+                    };
+                    return Some(ResolvedDropHit {
+                        target: page_target,
+                        highlight_rect: pane.bounds,
+                        insertion_line_y: None,
+                        page_view_id: pane.view_id,
+                        action: None,
+                        hint,
+                    });
+                }
+            } else if !matches!(payload, DragPayload::Tabs { .. }) {
+                let target = DropTarget::Tab { tab_id: pane.tab_id };
+                if accepts_drop(&target, payload) {
+                    return Some(ResolvedDropHit {
+                        target,
+                        highlight_rect: pane.bounds,
+                        insertion_line_y: None,
+                        page_view_id: pane.view_id,
+                        action: Some(DropAction::DropOnBackgroundStage),
+                        hint: "Open in this background tab".to_string(),
+                    });
+                }
+            }
+            return None;
+        }
+
+        // 0d. Blank (`about:newtab` / `about:blank`), sleeping, or empty Background Tabs stage.
+        if let Some((r, selected_tab)) = rects.background_tabs_stage
+            && r.contains(px, py)
+        {
+            if !matches!(payload, DragPayload::Tabs { .. }) {
+                if let Some(tab_id) = selected_tab {
+                    let target = DropTarget::Tab { tab_id };
+                    if accepts_drop(&target, payload) {
+                        let count = payload.local_paths().len();
+                        let hint = if count > 1 {
+                            format!("Open {count} files in Background Tabs")
+                        } else if count == 1 {
+                            "Open file in this background tab".to_string()
+                        } else {
+                            "Open in this background tab".to_string()
+                        };
+                        return Some(ResolvedDropHit {
+                            target,
+                            highlight_rect: r,
+                            insertion_line_y: None,
+                            page_view_id: None,
+                            action: Some(DropAction::DropOnBackgroundStage),
+                            hint,
+                        });
+                    }
+                } else if payload.extract_address_bar_input(true).is_some() {
+                    let count = payload.local_paths().len();
+                    let hint = if count > 1 {
+                        format!("Open {count} files in Background Tabs")
+                    } else if count == 1 {
+                        "Open file in Background Tabs".to_string()
+                    } else {
+                        "Open in Background Tabs".to_string()
+                    };
+                    return Some(ResolvedDropHit {
+                        target: DropTarget::AddressBar,
+                        highlight_rect: r,
+                        insertion_line_y: None,
+                        page_view_id: None,
+                        action: Some(DropAction::OpenBackgroundTabs),
+                        hint,
+                    });
+                }
+            }
+            return None;
+        }
+
+        // Everything else inside the open Background Tabs overlay shields the hidden main window underneath.
+        return None;
+    }
+
     // 1. Address bar (top toolbar or single-toolbar sidebar).
     if let Some(r) = rects.address_bar
         && r.contains(px, py)
@@ -555,6 +745,9 @@ pub fn hit_test_drop_target(
                 DropAction::Prompt(id) => zendia_browser_core::dnd::drop_ask_kind(payload)
                     .is_some_and(|kind| zendia_browser_core::dnd::drop_quick_actions(kind).contains(&id.as_str())),
                 DropAction::Site(_) | DropAction::AllSites => true,
+                DropAction::OpenBackgroundTabs
+                | DropAction::LoadInBackgroundTab
+                | DropAction::DropOnBackgroundStage => false,
             };
         if fits {
             return Some(ResolvedDropHit {
@@ -1244,6 +1437,45 @@ impl DragContextState {
         self.rects.borrow_mut().bookmarks_panel = rect;
     }
 
+    pub fn set_background_tabs_open(&self, open: bool) {
+        let mut rects = self.rects.borrow_mut();
+        rects.background_tabs_open = open;
+        if !open {
+            rects.background_tab_pane = None;
+            rects.background_tabs_stage = None;
+            rects.background_tabs_url_bar = None;
+            rects.background_tab_rows.clear();
+        }
+    }
+
+    pub fn register_background_tab_pane(&self, pane: Option<PagePaneDropRect>) {
+        let mut rects = self.rects.borrow_mut();
+        rects.background_tab_pane = pane;
+        if pane.is_some() {
+            rects.background_tabs_stage = None;
+        }
+    }
+
+    pub fn register_background_tabs_stage(&self, stage: Option<(RectBounds, Option<TabId>)>) {
+        let mut rects = self.rects.borrow_mut();
+        rects.background_tabs_stage = stage;
+        if stage.is_some() {
+            rects.background_tab_pane = None;
+        }
+    }
+
+    pub fn register_background_tabs_url_bar(&self, bar: Option<(RectBounds, Option<TabId>)>) {
+        self.rects.borrow_mut().background_tabs_url_bar = bar;
+    }
+
+    pub fn register_background_tab_row(&self, tab_id: TabId, rect: RectBounds) {
+        self.rects.borrow_mut().background_tab_rows.insert(tab_id, rect);
+    }
+
+    pub fn unregister_background_tab_row(&self, tab_id: TabId) {
+        self.rects.borrow_mut().background_tab_rows.remove(&tab_id);
+    }
+
     pub fn is_inside_bookmarks_panel(&self, px: f32, py: f32) -> bool {
         self.rects.borrow().bookmarks_panel.is_some_and(|r| r.contains(px, py))
     }
@@ -1283,10 +1515,41 @@ impl DragContextState {
             .read()
             .as_ref()
             .and_then(|s| s.hovered.as_ref())
+            .filter(|h| h.action.is_none())
             .and_then(|h| match h.target {
                 DropTarget::Tab { tab_id } => Some(tab_id),
                 _ => None,
             })
+    }
+
+    pub fn is_background_url_bar_hovered(&self) -> bool {
+        let url_bar_rect = self.rects.borrow().background_tabs_url_bar.map(|(r, _)| r);
+        self.session
+            .read()
+            .as_ref()
+            .and_then(|s| s.hovered.as_ref())
+            .is_some_and(|h| {
+                matches!(h.action, Some(DropAction::LoadInBackgroundTab))
+                    || (matches!(h.action, Some(DropAction::OpenBackgroundTabs))
+                        && url_bar_rect == Some(h.highlight_rect))
+            })
+    }
+
+    pub fn hovered_background_stage(&self) -> Option<String> {
+        let stage_rect = self.rects.borrow().background_tabs_stage.map(|(r, _)| r);
+        let pane_rect = self.rects.borrow().background_tab_pane.map(|p| p.bounds);
+        self.session
+            .read()
+            .as_ref()
+            .and_then(|s| s.hovered.as_ref())
+            .filter(|h| match h.action {
+                Some(DropAction::DropOnBackgroundStage) => true,
+                Some(DropAction::OpenBackgroundTabs) => {
+                    stage_rect == Some(h.highlight_rect) || pane_rect == Some(h.highlight_rect)
+                }
+                _ => false,
+            })
+            .map(|h| h.hint.clone())
     }
 
     pub fn hovered_folder(&self) -> Option<FolderId> {
@@ -2091,6 +2354,21 @@ impl DragContextState {
         core: &CoreView,
         page_ctx: Option<&PageSurfaceContext>,
     ) {
+        if matches!(hit.action, Some(DropAction::OpenBackgroundTabs)) {
+            if let Some(page_ctx) = page_ctx {
+                page_ctx.tracker().borrow_mut().send_drag_leave();
+            }
+            let search_engine = core.model().peek().search_engine.clone();
+            let mut urls = payload.extract_urls(&search_engine, true);
+            urls.extend(extra_urls.iter().cloned());
+            for (idx, url) in urls.into_iter().enumerate() {
+                core.invoke_or_log(Command::BackgroundTabNew {
+                    url: Some(url),
+                    open_ui: idx == 0,
+                });
+            }
+            return;
+        }
         match &hit.target {
             DropTarget::Page { .. } if matches!(payload, DragPayload::Text { .. }) => {
                 if let Some(page_ctx) = page_ctx {
@@ -2229,13 +2507,26 @@ impl DragContextState {
                     }
                 }
             }
-            // Files dropped on a sidebar tab go to that page's upload area (it is shown first); a page with none
-            // opens them, as before.
+            // Files dropped on a sidebar/rail tab go to that page's upload area (it is shown first); a page with none
+            // opens them, as before. Drops on the Background Tabs URL bar or a blank tab open the file(s) directly.
             DropTarget::Tab { tab_id } if !payload.local_paths().is_empty() => {
                 if let Some(page_ctx) = page_ctx {
                     page_ctx.tracker().borrow_mut().send_drag_leave();
                 }
-                crate::runtime::runtime().upload_files_to_tab(*tab_id, payload.clone());
+                let is_blank_tab = core
+                    .model()
+                    .peek()
+                    .tab(*tab_id)
+                    .is_some_and(|t| t.url.is_empty() || t.url == "about:blank" || t.url == "about:newtab");
+                if matches!(hit.action, Some(DropAction::LoadInBackgroundTab)) || is_blank_tab {
+                    core.invoke_or_log(Command::DndDrop {
+                        payload: payload.clone(),
+                        target: DropTarget::Tab { tab_id: *tab_id },
+                        in_background: false,
+                    });
+                } else {
+                    crate::runtime::runtime().upload_files_to_tab(*tab_id, payload.clone());
+                }
             }
             target => {
                 if let Some(page_ctx) = page_ctx {
@@ -2408,7 +2699,7 @@ impl Component for DragOverlayLayer {
             Some(
                 rect()
                     .position(Position::new_global().left(line_x).top((line_y - 3.0).max(0.0)))
-                    .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                    .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 2))
                     .interactive(Interactive::No)
                     .direction(Direction::Horizontal)
                     .cross_align(Alignment::center())
@@ -2463,7 +2754,7 @@ impl Component for DragOverlayLayer {
 
         let ghost_pill = rect()
             .position(Position::new_global().left(ghost_x).top(ghost_y))
-            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+            .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL + 2))
             .interactive(Interactive::No)
             .child(
                 surface_glass(12.0)
@@ -2967,5 +3258,107 @@ mod tests {
         assert_eq!(freya_winit::dnd::file_paths_for_platform_event(&parsed_png), None);
         let (png_payload, _, _) = payload_from_external(parsed_png).unwrap();
         assert_eq!(png_payload.webchat_attach_kind(), Some(WebChatAttachHintKind::Image));
+    }
+
+    #[test]
+    fn background_tabs_accepts_full_card_file_drops_and_shields_main_window() {
+        let (mut rects, names) = sample_rects();
+        rects.background_tabs_open = true;
+        rects.background_tab_pane = Some(PagePaneDropRect {
+            tab_id: TabId(55),
+            view_id: Some(550),
+            bounds: RectBounds {
+                x: 320.0,
+                y: 72.0,
+                width: 820.0,
+                height: 600.0,
+            },
+        });
+        rects.background_tabs_url_bar = Some((
+            RectBounds {
+                x: 420.0,
+                y: 16.0,
+                width: 520.0,
+                height: 40.0,
+            },
+            Some(TabId(55)),
+        ));
+        rects.background_tab_rows.insert(
+            TabId(56),
+            RectBounds {
+                x: 24.0,
+                y: 160.0,
+                width: 260.0,
+                height: 46.0,
+            },
+        );
+
+        let files = DragPayload::Files {
+            paths: vec![PathBuf::from("/tmp/report.pdf")],
+        };
+        let link = DragPayload::Link {
+            url: "https://example.org".into(),
+            title: None,
+        };
+        let text = DragPayload::Text { text: "hello".into() };
+
+        // File in interior of live background tab -> Page drop with its live view_id.
+        let center = hit_test_drop_target(600.0, 320.0, &files, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(center.target, DropTarget::Page { tab_id: TabId(55) });
+        assert_eq!(center.page_view_id, Some(550));
+        assert_eq!(center.hint, "Drop file on page");
+
+        // File right against the edge of the background tab card -> STILL Page drop (never SplitEdge!).
+        let edge = hit_test_drop_target(1135.0, 320.0, &files, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(edge.target, DropTarget::Page { tab_id: TabId(55) });
+        assert_eq!(edge.page_view_id, Some(550));
+
+        // Text in live background tab -> Page drop.
+        let text_hit = hit_test_drop_target(600.0, 320.0, &text, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(text_hit.target, DropTarget::Page { tab_id: TabId(55) });
+
+        // Link dropped onto live background tab -> navigates that background tab, preserving page_view_id self-drag guard.
+        let link_hit = hit_test_drop_target(600.0, 320.0, &link, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(link_hit.target, DropTarget::Tab { tab_id: TabId(55) });
+        assert_eq!(link_hit.page_view_id, Some(550));
+        assert_eq!(link_hit.action, Some(DropAction::DropOnBackgroundStage));
+
+        // File dropped onto background tab rail row -> Tab drop targeting that background tab.
+        let rail_hit = hit_test_drop_target(120.0, 180.0, &files, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(rail_hit.target, DropTarget::Tab { tab_id: TabId(56) });
+        assert_eq!(rail_hit.action, None);
+
+        // File dropped onto background tabs URL bar -> loads in selected background tab, NOT main address bar.
+        let bar_hit = hit_test_drop_target(600.0, 32.0, &files, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(bar_hit.target, DropTarget::Tab { tab_id: TabId(55) });
+        assert_eq!(bar_hit.action, Some(DropAction::LoadInBackgroundTab));
+
+        // Underlying main window address bar, main tab rows, and main page pane outside the background card are shielded!
+        assert_eq!(
+            hit_test_drop_target(100.0, 20.0, &files, &rects, Some(SpaceId(1)), &names, false),
+            None
+        );
+        assert_eq!(
+            hit_test_drop_target(80.0, 130.0, &files, &rects, Some(SpaceId(1)), &names, false),
+            None
+        );
+        assert_eq!(
+            hit_test_drop_target(260.0, 350.0, &files, &rects, Some(SpaceId(1)), &names, false),
+            None
+        );
+
+        // Empty hub stage (0 background tabs) -> OpenBackgroundTabs action.
+        rects.background_tab_pane = None;
+        rects.background_tabs_stage = Some((
+            RectBounds {
+                x: 24.0,
+                y: 72.0,
+                width: 1120.0,
+                height: 600.0,
+            },
+            None,
+        ));
+        let empty_hit = hit_test_drop_target(600.0, 320.0, &files, &rects, Some(SpaceId(1)), &names, false).unwrap();
+        assert_eq!(empty_hit.action, Some(DropAction::OpenBackgroundTabs));
     }
 }

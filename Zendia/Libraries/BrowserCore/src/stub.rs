@@ -45,6 +45,7 @@ use std::sync::{Arc, Mutex};
 
 mod agent;
 mod archives;
+mod background_tabs;
 mod bookmark_changes;
 mod chrome_actions;
 mod debrid;
@@ -1835,6 +1836,7 @@ impl StubBackend {
             closed_view_id,
             window_to_auto_close,
             windows_event,
+            bg_owners_event,
         ) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let index = state.model.tabs.iter().position(|tab| tab.id == tab_id)?;
@@ -1875,6 +1877,9 @@ impl StubBackend {
                 state.closed_kind_stack.push(crate::windows::ClosedItemKind::Tab);
                 closed_tabs_snapshot = Some(state.model.closed_tabs.clone());
             }
+            let closed_is_background = closed_tab.kind == TabKind::Background;
+            let closed_background_removed = state.model.background_tabs.remove(&tab_id).is_some()
+                | state.model.pinned_background_tabs.remove(&tab_id);
             state.model.tab_windows.remove(&tab_id);
             state.model.private_tabs.remove(&tab_id);
             state.model.tab_session_history.remove(&tab_id);
@@ -2003,26 +2008,35 @@ impl StubBackend {
             }
 
             // Close window when its last tab closes if `browser.tabs.closeWindowWithLastTab` is true OR it is a Blank window.
-            let window_to_auto_close = owner_window.filter(|&wid| {
-                let Some(win) = state.model.window(wid) else {
-                    return false;
-                };
-                let should_close_with_last =
-                    win.kind.closes_with_last_tab() || state.model.settings.close_window_with_last_tab;
-                if !should_close_with_last {
-                    return false;
-                }
-                let remaining_tabs = state
-                    .model
-                    .tabs
-                    .iter()
-                    .filter(|t| {
-                        state.model.is_tab_visible_in_window(t, wid)
-                            && !orphan_glances.contains(&t.id)
-                            && !state.model.is_glance_tab(t.id)
-                    })
-                    .count();
-                remaining_tabs == 0
+            // Closing a background tab never closes a browser window.
+            let window_to_auto_close = (!closed_is_background)
+                .then_some(owner_window)
+                .flatten()
+                .filter(|&wid| {
+                    let Some(win) = state.model.window(wid) else {
+                        return false;
+                    };
+                    let should_close_with_last =
+                        win.kind.closes_with_last_tab() || state.model.settings.close_window_with_last_tab;
+                    if !should_close_with_last {
+                        return false;
+                    }
+                    let remaining_tabs = state
+                        .model
+                        .tabs
+                        .iter()
+                        .filter(|t| {
+                            t.kind != TabKind::Background
+                                && state.model.is_tab_visible_in_window(t, wid)
+                                && !orphan_glances.contains(&t.id)
+                                && !state.model.is_glance_tab(t.id)
+                        })
+                        .count();
+                    remaining_tabs == 0
+                });
+            let bg_owners_event = closed_background_removed.then(|| Event::BackgroundTabsChanged {
+                owners: state.model.background_tabs.clone(),
+                pinned: state.model.pinned_background_tabs.clone(),
             });
             let windows_event = state.model.windows_changed_event();
             (
@@ -2034,6 +2048,7 @@ impl StubBackend {
                 closed_view_id,
                 window_to_auto_close,
                 windows_event,
+                bg_owners_event,
             )
         };
 
@@ -2044,6 +2059,9 @@ impl StubBackend {
                 self.bus.publish(ev);
             }
             self.bus.publish(Event::TabClosed { tab_id });
+            if let Some(bg_event) = bg_owners_event {
+                self.bus.publish(bg_event);
+            }
             self.bus.publish(windows_event);
             if glance_changed {
                 self.publish_glances(crate::split::GlanceTransition::Closed);
@@ -2432,6 +2450,9 @@ impl StubBackend {
     }
 
     fn handle_address_bar_switch_to_tab(&self, tab_id: TabId, tab_source: Option<Arc<dyn TabSource>>) -> CommandResult {
+        if self.model().is_background_tab(tab_id) {
+            return self.reveal_background_tab(tab_id, tab_source);
+        }
         let (pending_split, empty_pane) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             (
@@ -5222,7 +5243,7 @@ impl StubBackend {
                     space_id: Some(space_id),
                     index: state.model.pinned_tabs_in_space(space_id).len(),
                 },
-                TabKind::Normal | TabKind::Essential => TabMoveTarget::Normal {
+                TabKind::Normal | TabKind::Essential | TabKind::Background => TabMoveTarget::Normal {
                     space_id: Some(space_id),
                     index: state.model.normal_tabs_in_space(space_id).len(),
                 },
@@ -6630,6 +6651,18 @@ impl BrowserCore for StubBackend {
             | Command::TabSendToDevice { .. }
             | Command::TabCloseOnDevice { .. }
             | Command::SyncedTabsOpen) => self.handle_sync_command(command),
+            Command::BackgroundTabsToggle
+            | Command::BackgroundTabsOpen { .. }
+            | Command::BackgroundTabsClose
+            | Command::BackgroundTabNew { .. }
+            | Command::BackgroundTabPromote { .. }
+            | Command::BackgroundTabDemote { .. }
+            | Command::BackgroundTabTogglePin { .. }
+            | Command::BackgroundTabSleep { .. }
+            | Command::BackgroundTabWake { .. }
+            | Command::BackgroundTabClose { .. }
+            | Command::BackgroundTabsCloseAgentRun { .. }
+            | Command::BackgroundTabsCloseFinishedAgents => self.handle_background_tabs_command(command, tab_source),
             Command::TabClose { tab_id, force } => {
                 // The shown Glance is the page in front, so closing the tab closes it, with its animation (Zen's
                 // `manageTabClose`).
@@ -6655,7 +6688,7 @@ impl BrowserCore for StubBackend {
                         let has_active_tab = window.and_then(|w| w.active_tab).is_some();
                         let space = window.and_then(|w| w.active_space);
                         let has_list_tabs = model.tabs.iter().any(|tab| {
-                            tab.kind != TabKind::Essential
+                            !matches!(tab.kind, TabKind::Essential | TabKind::Background)
                                 && space.zip(tab.space_id).is_none_or(|(wanted, own)| wanted == own)
                                 && model.is_tab_visible_in_window(tab, wid)
                                 && !model.is_glance_tab(tab.id)
@@ -6692,6 +6725,9 @@ impl BrowserCore for StubBackend {
             }
             Command::TabActivate { tab_id } => {
                 let target = self.resolve_target_tab(Some(tab_id), &name)?;
+                if self.model().is_background_tab(target) {
+                    return self.reveal_background_tab(target, tab_source);
+                }
                 if let Some(source) = tab_source {
                     source.activate_tab(target)
                 } else {
@@ -8161,7 +8197,7 @@ fn loaded_list_tab(
     skip: &[TabId],
 ) -> Option<TabId> {
     let is_candidate = |tab: &Tab| {
-        tab.kind != TabKind::Essential
+        !matches!(tab.kind, TabKind::Essential | TabKind::Background)
             && space.zip(tab.space_id).is_none_or(|(wanted, own)| wanted == own)
             && !model.unloaded_tabs.contains(&tab.id)
             && !skip.contains(&tab.id)
@@ -9567,6 +9603,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         closed_windows: Vec::new(),
         close_warning: None,
         tab_session_history: BTreeMap::new(),
+        background_tabs: BTreeMap::new(),
+        pinned_background_tabs: std::collections::BTreeSet::new(),
         privacy: crate::privacy::PrivacyRuntimeState::default(),
         sync: crate::sync::SyncState::default(),
     }

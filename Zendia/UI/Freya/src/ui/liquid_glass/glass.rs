@@ -1179,6 +1179,7 @@ pub struct Glass {
     rests_at: f32,
     flips: bool,
     elevated: bool,
+    drop_shadow: bool,
     clarity: f32,
     pops_in: bool,
     children: Vec<Element>,
@@ -1274,6 +1275,7 @@ impl Glass {
             rests_at: 1.0,
             flips: true,
             elevated: false,
+            drop_shadow: true,
             clarity: 1.0,
             pops_in: false,
             children: Vec::new(),
@@ -1414,6 +1416,13 @@ impl Glass {
     /// let its shadow fade.
     pub fn elevated(mut self, elevated: bool) -> Self {
         self.elevated = elevated;
+        self
+    }
+
+    /// Controls whether glass paints an outer drop shadow and darkened edge halo outside its bounds. Set to `false`
+    /// for separated cards laid out inside clipped containers (such as scroll views) where outer shadows would clip.
+    pub fn drop_shadow(mut self, drop_shadow: bool) -> Self {
+        self.drop_shadow = drop_shadow;
         self
     }
 
@@ -1781,7 +1790,7 @@ impl Component for Glass {
         // auto-sized glass then grows a little more each frame (a right-anchored popover drifted left).
         let presence_drawn = material.presence;
         let mut around: Vec<Shadow> = Vec::new();
-        if presence_drawn > 0.0 && halo.edge > 0.0 {
+        if self.drop_shadow && presence_drawn > 0.0 && halo.edge > 0.0 {
             around.push(
                 Shadow::new()
                     .spread(1.0)
@@ -1794,7 +1803,7 @@ impl Component for Glass {
                     .color(rgb(0.0, 0.0, 0.0).with_alpha(halo.edge * 0.35 * presence_drawn).color()),
             );
         }
-        if presence_drawn > 0.0 && halo.dim > 0.0 {
+        if self.drop_shadow && presence_drawn > 0.0 && halo.dim > 0.0 {
             around.push(
                 Shadow::new()
                     .spread(6.0)
@@ -1830,14 +1839,19 @@ impl Component for Glass {
             }
         };
         let gone = presence <= 0.0 && !self.shown;
-        let shadow = glass_shadow(
-            &tokens,
-            &adaptation,
-            shorter,
-            &appearance,
-            material.presence,
-            self.elevated,
-        );
+        let shadow = self
+            .drop_shadow
+            .then(|| {
+                glass_shadow(
+                    &tokens,
+                    &adaptation,
+                    shorter,
+                    &appearance,
+                    material.presence,
+                    self.elevated,
+                )
+            })
+            .flatten();
         let fill_width = px_of(&self.width).is_some() || !matches!(self.width, Size::Inner);
         let fill_height = px_of(&self.height).is_some() || !matches!(self.height, Size::Inner);
 
