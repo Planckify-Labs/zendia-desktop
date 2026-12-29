@@ -13,7 +13,7 @@
 //! [`use_glass_appearance`], which also folds in the window's real focus. [`GlassAppearance::from_desktop`] reads what
 //! the desktop says about contrast and motion.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use freya::prelude::*;
 
@@ -84,21 +84,23 @@ impl GlassAppearance {
             if let Some(reduced) = desktop::reduced_motion() {
                 appearance.reduce_motion = reduced;
             }
-            let _ = DESKTOP_PREFERS_DARK.set(desktop::prefers_dark());
+            let prefers_dark = desktop::prefers_dark();
+            desktop_scheme().prefers_dark.get_or_insert(prefers_dark);
             appearance
         })
     }
 
     /// Returns the cached OS dark-mode preference if the desktop probe has already run (`None` = not yet probed;
-    /// `Some(None)` = probed, desktop stated no preference).
+    /// `Some(None)` = probed, desktop stated no preference). On Linux, [`Self::watch_desktop_prefers_dark`] keeps it
+    /// current.
     pub fn cached_desktop_prefers_dark() -> Option<Option<bool>> {
         #[cfg(target_os = "windows")]
         {
-            Some(*DESKTOP_PREFERS_DARK.get_or_init(desktop::prefers_dark))
+            Some(*desktop_scheme().prefers_dark.get_or_insert_with(desktop::prefers_dark))
         }
         #[cfg(not(target_os = "windows"))]
         {
-            DESKTOP_PREFERS_DARK.get().copied()
+            desktop_scheme().prefers_dark
         }
     }
 
@@ -108,7 +110,30 @@ impl GlassAppearance {
             return cached;
         }
         let _ = Self::load_from_desktop().await;
-        DESKTOP_PREFERS_DARK.get().copied().flatten()
+        Self::cached_desktop_prefers_dark().flatten()
+    }
+
+    /// Follows the desktop's dark-mode preference for as long as the browser runs, on the calling thread. winit reports
+    /// theme changes on Windows and macOS, but not on Linux.
+    #[cfg(target_os = "linux")]
+    pub fn watch_desktop_prefers_dark() {
+        let watched = zendia_browser_core::desktop::watch_system_color_scheme(|stated| {
+            // The portal states no preference for GNOME's default style, for one: ask the desktop's own settings, as
+            // the first read does.
+            set_desktop_prefers_dark(stated.or_else(desktop::prefers_dark));
+        });
+        if let Err(error) = watched {
+            eprintln!("zendia: Unable to watch the desktop's color scheme: {error}");
+        }
+    }
+
+    /// Gets a message after each change of [`Self::cached_desktop_prefers_dark`].
+    #[cfg(target_os = "linux")]
+    pub fn desktop_prefers_dark_changes() -> async_channel::Receiver<()> {
+        // NB: One waiting message is enough, since the receiver reads the newest value.
+        let (sender, receiver) = async_channel::bounded(1);
+        desktop_scheme().listeners.push(sender);
+        receiver
     }
 
     /// Returns the cached desktop glass appearance immediately if already queried, or on Windows where
@@ -145,7 +170,38 @@ impl GlassAppearance {
 }
 
 static DESKTOP_APPEARANCE: OnceLock<GlassAppearance> = OnceLock::new();
-static DESKTOP_PREFERS_DARK: OnceLock<Option<bool>> = OnceLock::new();
+
+/// What the desktop last said about dark mode.
+struct DesktopScheme {
+    /// `None` until the desktop has been asked; `Some(None)` when it states no preference.
+    prefers_dark: Option<Option<bool>>,
+    #[cfg(target_os = "linux")]
+    listeners: Vec<async_channel::Sender<()>>,
+}
+
+static DESKTOP_SCHEME: Mutex<DesktopScheme> = Mutex::new(DesktopScheme {
+    prefers_dark: None,
+    #[cfg(target_os = "linux")]
+    listeners: Vec::new(),
+});
+
+fn desktop_scheme() -> MutexGuard<'static, DesktopScheme> {
+    DESKTOP_SCHEME.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(target_os = "linux")]
+fn set_desktop_prefers_dark(prefers_dark: Option<bool>) {
+    let mut scheme = desktop_scheme();
+    if scheme.prefers_dark == Some(prefers_dark) {
+        return;
+    }
+    scheme.prefers_dark = Some(prefers_dark);
+    // A closed window's listener is closed too.
+    scheme.listeners.retain(|listener| !listener.is_closed());
+    for listener in &scheme.listeners {
+        let _ = listener.try_send(());
+    }
+}
 
 /// Provides glass settings to everything inside, starting from `initial`; returns the state to change them by.
 pub fn use_provide_glass_appearance(initial: impl FnOnce() -> GlassAppearance) -> State<GlassAppearance> {

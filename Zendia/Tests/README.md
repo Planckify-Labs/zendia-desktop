@@ -32,6 +32,9 @@ with thousands of custom properties, which Dark Reader inserts, do not take the 
 seconds, ten of which the page waits for the extension. `check-engine` runs it too, and `build` does not. Run it on every
 package as well.
 
+`Engine/color_scheme.py PREFIX` changes a hidden desktop between light and dark, and checks that pages, and with them
+Zendia's interface, follow while the browser runs, unless the user chose a theme. `check-engine` runs it too.
+
 ## Extensions
 
 - `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,

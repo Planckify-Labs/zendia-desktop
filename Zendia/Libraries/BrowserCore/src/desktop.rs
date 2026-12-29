@@ -2,9 +2,10 @@
 //
 // SPDX-License-Identifier: BSD-2-Clause
 
-//! The desktop around the browser, for downloads: notifications, the "finished" sound, overall progress on the
+//! The desktop around the browser. For downloads: notifications, the "finished" sound, overall progress on the
 //! taskbar or dock, running a program, sleep, hibernate and shut down, and timers that wake the computer. Linux talks
-//! to the session bus and systemd; elsewhere these say they are not available.
+//! to the session bus and systemd; elsewhere these say they are not available. For the theme, on Linux: the desktop's
+//! light or dark color scheme, as it changes.
 
 use crate::downloads::scheduler::{WhenDone, on_calendar};
 
@@ -20,12 +21,13 @@ fn app_id_for(flatpak_id: Option<String>) -> String {
         .unwrap_or_else(|| "zendia".to_owned())
 }
 
-/// Maps `org.freedesktop.appearance.color-scheme` values (`0` = no preference, `1` = dark, `2` = light).
+/// Maps `org.freedesktop.appearance color-scheme` values: `1` is dark and `2` is light. `0`, and by the portal's rules
+/// every value it does not define, states no preference.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn freedesktop_color_scheme_prefers_dark(scheme: u32) -> Option<bool> {
     match scheme {
         1 => Some(true),
-        0 | 2 => Some(false),
+        2 => Some(false),
         _ => None,
     }
 }
@@ -39,9 +41,11 @@ fn portal_prefers_dark(value: &zbus::zvariant::Value<'_>) -> Option<bool> {
     }
 }
 
-/// Reads and watches the desktop's color scheme. Run on a background thread for the lifetime of the browser.
+/// Watches the desktop's color scheme through the settings portal: `on_change` gets the scheme it states now, if it
+/// states one, and then every change, with `None` for no preference. Returns only when the session bus is gone, so
+/// run it on a background thread.
 #[cfg(target_os = "linux")]
-pub fn watch_system_color_scheme(mut on_change: impl FnMut(bool)) -> zbus::Result<()> {
+pub fn watch_system_color_scheme(mut on_change: impl FnMut(Option<bool>)) -> zbus::Result<()> {
     use zbus::blocking::Proxy;
     use zbus::zvariant::{OwnedValue, Value};
 
@@ -55,7 +59,8 @@ pub fn watch_system_color_scheme(mut on_change: impl FnMut(bool)) -> zbus::Resul
         "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.Settings",
     )?;
-    let changes = portal.receive_signal("SettingChanged")?;
+    // NB: Listening starts before the scheme is read, so a change in between is not lost.
+    let changes = portal.receive_signal_with_args("SettingChanged", &[(0, APPEARANCE), (1, COLOR_SCHEME)])?;
     let key = (APPEARANCE, COLOR_SCHEME);
     let initial = match portal.call::<_, _, OwnedValue>("ReadOne", &key) {
         Ok(value) => portal_prefers_dark(&value),
@@ -64,16 +69,14 @@ pub fn watch_system_color_scheme(mut on_change: impl FnMut(bool)) -> zbus::Resul
             Err(_) => None,
         },
     };
-    if let Some(dark) = initial {
-        on_change(dark);
+    if initial.is_some() {
+        on_change(initial);
     }
 
     for message in changes {
         let body = message.body();
-        if let Ok((APPEARANCE, COLOR_SCHEME, value)) = body.deserialize::<(&str, &str, Value<'_>)>()
-            && let Some(dark) = portal_prefers_dark(&value)
-        {
-            on_change(dark);
+        if let Ok((APPEARANCE, COLOR_SCHEME, value)) = body.deserialize::<(&str, &str, Value<'_>)>() {
+            on_change(portal_prefers_dark(&value));
         }
     }
     Ok(())
@@ -605,7 +608,7 @@ mod tests {
 
     #[test]
     fn freedesktop_color_scheme_maps_portal_values() {
-        assert_eq!(freedesktop_color_scheme_prefers_dark(0), Some(false));
+        assert_eq!(freedesktop_color_scheme_prefers_dark(0), None);
         assert_eq!(freedesktop_color_scheme_prefers_dark(1), Some(true));
         assert_eq!(freedesktop_color_scheme_prefers_dark(2), Some(false));
         assert_eq!(freedesktop_color_scheme_prefers_dark(3), None);
@@ -617,7 +620,7 @@ mod tests {
     fn portal_prefers_dark_unwraps_nested_variants() {
         use zbus::zvariant::Value;
 
-        assert_eq!(portal_prefers_dark(&Value::U32(0)), Some(false));
+        assert_eq!(portal_prefers_dark(&Value::U32(0)), None);
         assert_eq!(portal_prefers_dark(&Value::U32(1)), Some(true));
         assert_eq!(portal_prefers_dark(&Value::U32(2)), Some(false));
         assert_eq!(portal_prefers_dark(&Value::Value(Box::new(Value::U32(1)))), Some(true));

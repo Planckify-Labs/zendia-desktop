@@ -33,6 +33,7 @@ pub use data::{
 
 use crate::ui::core_view::{CoreView, SliceMask};
 use freya::prelude::*;
+use zendia_browser_core::commands::Command;
 
 /// Freya context wrapper carrying the reactive resolved theme.
 #[derive(Clone, PartialEq)]
@@ -46,21 +47,24 @@ impl ThemeContext {
     }
 }
 
-/// Resolves the OS dark-mode preference, combining winit's live `PreferredTheme` with the desktop portal fallback on
-/// Linux compositors (e.g. Hyprland/Wayland) where `winit::window::Window::theme()` returns `None`.
+/// Resolves the OS dark-mode preference and follows it: from winit's live `PreferredTheme`, and on Linux, where
+/// `winit::window::Window::theme()` returns `None`, from the desktop's settings portal.
 pub fn use_system_is_dark() -> bool {
     let preferred = Platform::get().current_window().preferred_theme;
     let initial_preferred = use_hook(|| *preferred.peek());
     let cached_desktop = crate::ui::liquid_glass::GlassAppearance::cached_desktop_prefers_dark();
     let desktop_dark = use_state(|| cached_desktop.flatten());
     use_hook(move || {
-        if cached_desktop.is_some() {
-            return;
-        }
         let mut desktop_dark = desktop_dark;
         spawn(async move {
-            let read = crate::ui::liquid_glass::GlassAppearance::load_desktop_prefers_dark().await;
-            desktop_dark.set_if_modified(read);
+            use crate::ui::liquid_glass::GlassAppearance;
+            #[cfg(target_os = "linux")]
+            let changes = GlassAppearance::desktop_prefers_dark_changes();
+            desktop_dark.set_if_modified(GlassAppearance::load_desktop_prefers_dark().await);
+            #[cfg(target_os = "linux")]
+            while changes.recv().await.is_ok() {
+                desktop_dark.set_if_modified(GlassAppearance::cached_desktop_prefers_dark().flatten());
+            }
         });
     });
 
@@ -89,6 +93,11 @@ pub fn use_system_is_dark() -> bool {
 pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
     let model = *core.model();
     let system_is_dark = use_system_is_dark();
+    // The core toggles dark mode against what the system uses.
+    let reporter = core.clone();
+    use_side_effect_with_deps(&system_is_dark, move |&prefers_dark| {
+        reporter.invoke_or_log(Command::ThemeSetSystemDark { prefers_dark });
+    });
 
     let mut theme = use_state(|| ResolvedTheme::resolve(&model.peek().theme, system_is_dark));
 

@@ -165,6 +165,14 @@ class Desktop:
                     raise
                 time.sleep(0.05)
 
+    def set_color_scheme(self, scheme: int) -> None:
+        """Changes the desktop's color scheme: 0 for no preference, 1 for dark, 2 for light."""
+        subprocess.run(
+            ["gdbus", "call", "--address", self.bus_address, "--dest", "org.freedesktop.portal.Desktop",
+             "--object-path", "/org/freedesktop/portal/desktop", "--method", "zendia.Test.SetColorScheme", str(scheme)],
+            check=True, stdout=subprocess.DEVNULL, timeout=10,
+        )  # fmt: skip
+
     def environment(self) -> dict[str, str]:
         return {
             "XDG_RUNTIME_DIR": str(self.runtime),

@@ -87,6 +87,9 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
     let (answer, desktop_settings) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = answer.send(GlassAppearance::from_desktop());
+        // The first read is done by now, so watching costs the startup nothing.
+        #[cfg(target_os = "linux")]
+        GlassAppearance::watch_desktop_prefers_dark();
     });
     // Run geolocation and OS capture permission checks concurrently with GPU probing so D-Bus / registry queries
     // overlap with Wayland/Vulkan/DXGI probing instead of adding serial boot latency.
@@ -733,17 +736,6 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     });
     if let Some(late_settings) = late_settings {
         send_late_settings(late_settings);
-    }
-    // On Linux the settings portal reports the desktop scheme for both Wayland and X11.
-    #[cfg(target_os = "linux")]
-    if let Err(error) = std::thread::Builder::new().name("zendia-appearance".into()).spawn(|| {
-        if let Err(error) = zendia_browser_core::desktop::watch_system_color_scheme(|prefers_dark| {
-            hub::connection().post_or_log(server::ZendiaSystemAppearanceChanged { prefers_dark });
-        }) {
-            eprintln!("zendia: Unable to watch desktop color scheme: {error}");
-        }
-    }) {
-        eprintln!("zendia: Unable to start desktop color scheme watcher: {error}");
     }
     Ok(Launch::Browser(child))
 }

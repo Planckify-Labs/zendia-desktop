@@ -376,11 +376,6 @@ void hub_ui_info_changed(Arguments::UiInfoChanged& arguments)
     Application::the().set_ui_info(move(info));
 }
 
-void hub_zendia_system_appearance_changed(bool prefers_dark)
-{
-    Application::the().set_system_color_scheme(prefers_dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light);
-}
-
 void hub_process_snapshots(void* reply)
 {
     auto snapshots = WebView::process_snapshots(Application::process_manager());

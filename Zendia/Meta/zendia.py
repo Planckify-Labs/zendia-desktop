@@ -55,14 +55,15 @@ def check_engine(*arguments: str) -> None:
 
 
 def check_browser(prefix: Path) -> None:
-    """Checks extensions in the whole browser, as the test runner of check_engine() does not have Zendia's own way to run
-    them. Not a part of `build`, which must stay quick: it is for merges, releases and whoever asks for it."""
+    """Checks what only the whole browser has, unlike the test runner of check_engine(): Zendia's own way to run
+    extensions, and its color scheme. Not a part of `build`, which must stay quick: it is for merges, releases and
+    whoever asks for it."""
     if shutil.which("kwin_wayland") is None:
-        print("SKIPPED the checks of extensions in the browser: they need KWin (kwin_wayland) for a hidden desktop")
+        print("SKIPPED the checks in the whole browser: they need KWin (kwin_wayland) for a hidden desktop")
         return
     if not (prefix / "zendia").is_file():
         sys.exit(f"There is no {prefix / 'zendia'} to check. Build it with: Zendia/Meta/zendia.py build")
-    for check in ("popups.py", "extension_delays.py"):
+    for check in ("popups.py", "extension_delays.py", "color_scheme.py"):
         run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / check), str(prefix)], SOURCE_ROOT)
 
 

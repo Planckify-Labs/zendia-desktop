@@ -109,8 +109,6 @@ reserves for user gestures without a synthetic click into the page. Only the emb
 `LibWebView::Application::update_website_color_scheme` falls back to virtual `interface_color_scheme()` (and
 `Services/Hub/Application::set_ui_info` propagates live `interface_color_scheme` updates to every view) so the embedder's
 chosen Light/Dark/System theme drives CSS `prefers-color-scheme` / `color-scheme` and `matchMedia` change events live.
-When no explicit theme answers, `zendia_system_appearance_changed` forwards the desktop's light/dark preference to
-`Application::set_system_color_scheme`.
 
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
