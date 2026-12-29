@@ -468,13 +468,17 @@ impl StubBackend {
                 state,
             } => {
                 let now_ms = crate::yank_webchat_actions::now_unix_ms();
-                let (published, handoff) = {
+                let (published, handoff, dismiss_hints) = {
                     let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let prev_active = st
+                        .captcha_watch
+                        .last_for(tab_id)
+                        .is_some_and(Self::is_captcha_record_active);
                     let (record, _changed) =
                         st.captcha_watch
                             .report(tab_id, &url, &detections, &state, frame_id, top, now_ms);
                     let handoff = Self::captcha_update_from_record(record.as_ref());
-                    let next_finding = record.as_ref().map(|r| r.text.clone());
+                    let next_finding = Self::actionable_captcha_finding(record.as_ref());
                     let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
                     let published = if next_finding != prev_finding {
                         if let Some(ref text) = next_finding {
@@ -486,8 +490,12 @@ impl StubBackend {
                     } else {
                         None
                     };
-                    (published, handoff)
+                    let dismiss_hints = Self::should_dismiss_captcha_hints(prev_active, record.as_ref());
+                    (published, handoff, dismiss_hints)
                 };
+                if dismiss_hints {
+                    self.dismiss_captcha_hints_for_tab(tab_id);
+                }
                 if let Some(finding) = published {
                     self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
                 }
@@ -497,11 +505,15 @@ impl StubBackend {
             }
             AutomationResponse::CaptchaWatchGone { frame_id } => {
                 let now_ms = crate::yank_webchat_actions::now_unix_ms();
-                let (published, handoff) = {
+                let (published, handoff, dismiss_hints) = {
                     let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    let prev_active = st
+                        .captcha_watch
+                        .last_for(tab_id)
+                        .is_some_and(Self::is_captcha_record_active);
                     let (record, _changed) = st.captcha_watch.drop_frame(tab_id, frame_id, now_ms);
                     let handoff = Self::captcha_update_from_record(record.as_ref());
-                    let next_finding = record.as_ref().map(|r| r.text.clone());
+                    let next_finding = Self::actionable_captcha_finding(record.as_ref());
                     let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
                     let published = if next_finding != prev_finding {
                         if let Some(ref text) = next_finding {
@@ -513,8 +525,12 @@ impl StubBackend {
                     } else {
                         None
                     };
-                    (published, handoff)
+                    let dismiss_hints = Self::should_dismiss_captcha_hints(prev_active, record.as_ref());
+                    (published, handoff, dismiss_hints)
                 };
+                if dismiss_hints {
+                    self.dismiss_captcha_hints_for_tab(tab_id);
+                }
                 if let Some(finding) = published {
                     self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
                 }
@@ -1007,6 +1023,21 @@ impl StubBackend {
     }
 
     fn start_jump_for_tab(&self, tab_id: TabId, kind: JumpKind, or_page: bool) -> CommandResult {
+        self.start_jump_for_tab_with_owner(
+            tab_id,
+            kind,
+            or_page,
+            matches!(kind, JumpKind::Captcha | JumpKind::Challenge),
+        )
+    }
+
+    fn start_jump_for_tab_with_owner(
+        &self,
+        tab_id: TabId,
+        kind: JumpKind,
+        or_page: bool,
+        captcha_owned: bool,
+    ) -> CommandResult {
         let page_mode = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state
@@ -1019,6 +1050,7 @@ impl StubBackend {
         let extend = kind != JumpKind::Land && page_mode == InputMode::Visual;
         let mut session = PageHintSession::new(tab_id, kind, extend);
         session.or_page = or_page;
+        session.captcha_owned = captcha_owned;
         session.awaiting = Some(String::new());
         self.set_page_hints_for_tab(tab_id, Some(session));
         if kind == JumpKind::Captcha {
@@ -1303,7 +1335,7 @@ impl StubBackend {
             current.awaiting = None;
             let found = !captcha_areas.is_empty();
             if !found && current.or_page {
-                let _ = self.start_jump_for_tab(tab_id, JumpKind::Hints, false);
+                let _ = self.start_jump_for_tab_with_owner(tab_id, JumpKind::Hints, false, true);
                 return;
             }
             let init_steps = current.open_cursor_pad(PointerPadOptions {
@@ -1473,6 +1505,10 @@ impl StubBackend {
                 session.switching = true;
             }
             session.typed.clear();
+            if item.purpose.as_deref() == Some("reload") {
+                session.board_places = None;
+                session.kept.clear();
+            }
 
             let board = if is_purpose_press {
                 None
@@ -1958,6 +1994,49 @@ impl StubBackend {
         self.sync_published_vim_state();
     }
 
+    /// Whether `record` represents a CAPTCHA that is currently visible and asking the user (not an invisible score
+    /// script, sensor, hidden challenge frame, auto-checking spinner, or already-solved widget).
+    fn is_captcha_record_active(record: &crate::captcha::CaptchaWatchRecord) -> bool {
+        crate::captcha::asks_user(&record.state) || (record.state == "none" && record.asks_on_page())
+    }
+
+    /// Returns the UI-facing finding text only when a CAPTCHA is actively shown/asking on the tab.
+    fn actionable_captcha_finding(record: Option<&crate::captcha::CaptchaWatchRecord>) -> Option<String> {
+        let record = record?;
+        Self::is_captcha_record_active(record).then(|| record.text.clone())
+    }
+
+    /// Whether the watch update indicates a CAPTCHA just cleared (solved in place or removed from the page) so any
+    /// active CAPTCHA jump labels / cursor overlay on that tab should be hidden immediately.
+    fn should_dismiss_captcha_hints(prev_active: bool, record: Option<&crate::captcha::CaptchaWatchRecord>) -> bool {
+        match record {
+            Some(r) if r.state == "solved" => true,
+            Some(r) => prev_active && r.state == "none" && !r.asks_on_page(),
+            None => prev_active,
+        }
+    }
+
+    /// Immediately clears any active CAPTCHA-owned jump labels or cursor pad on `tab_id` (releasing any held mouse drag
+    /// safely), leaving ordinary user page-jump sessions untouched.
+    pub(super) fn dismiss_captcha_hints_for_tab(&self, tab_id: TabId) {
+        let should_clear = {
+            let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            state
+                .vim
+                .pages
+                .get(&tab_id)
+                .and_then(|p| p.page_hints.as_ref())
+                .is_some_and(|session| {
+                    session.staying
+                        || session.captcha_owned
+                        || matches!(session.kind, JumpKind::Captcha | JumpKind::Challenge)
+                })
+        };
+        if should_clear {
+            self.set_page_hints_for_tab(tab_id, None);
+        }
+    }
+
     fn captcha_update_from_record(
         record: Option<&crate::captcha::CaptchaWatchRecord>,
     ) -> crate::agent_source::CaptchaStateUpdate {
@@ -1984,14 +2063,21 @@ impl StubBackend {
     /// Expires deferred subframe drops whose `REPLACE_WAIT_MS` window has elapsed and notifies subscribers + `AgentServer`.
     pub fn sweep_expired_captcha_drops(&self) {
         let now_ms = crate::yank_webchat_actions::now_unix_ms();
-        let (published, handoffs) = {
+        let (published, handoffs, dismiss_tabs) = {
             let mut st = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let prev_active_by_tab: std::collections::BTreeMap<TabId, bool> = st
+                .captcha_watch
+                .all_last()
+                .into_iter()
+                .map(|(tid, rec)| (tid, Self::is_captcha_record_active(&rec)))
+                .collect();
             let expired = st.captcha_watch.sweep_expired_drops(now_ms);
             let mut published = Vec::new();
             let mut handoffs = Vec::new();
+            let mut dismiss_tabs = Vec::new();
             for (tab_id, record) in expired {
                 let handoff = Self::captcha_update_from_record(record.as_ref());
-                let next_finding = record.as_ref().map(|r| r.text.clone());
+                let next_finding = Self::actionable_captcha_finding(record.as_ref());
                 let prev_finding = st.model.tab_captcha_findings.get(&tab_id).cloned();
                 if next_finding != prev_finding {
                     if let Some(ref text) = next_finding {
@@ -2001,10 +2087,17 @@ impl StubBackend {
                     }
                     published.push((tab_id, next_finding));
                 }
+                let prev_active = prev_active_by_tab.get(&tab_id).copied().unwrap_or(false);
+                if Self::should_dismiss_captcha_hints(prev_active, record.as_ref()) {
+                    dismiss_tabs.push(tab_id);
+                }
                 handoffs.push((tab_id, handoff));
             }
-            (published, handoffs)
+            (published, handoffs, dismiss_tabs)
         };
+        for tab_id in dismiss_tabs {
+            self.dismiss_captcha_hints_for_tab(tab_id);
+        }
         for (tab_id, finding) in published {
             self.bus.publish(Event::TabCaptchaFindingChanged { tab_id, finding });
         }
@@ -3022,5 +3115,225 @@ mod tests {
         assert!(core.model().scroll_focus.is_some());
         core.on_tab_navigated(tab1, Some("https://example.org/new-page"));
         assert!(core.model().scroll_focus.is_none());
+    }
+
+    #[test]
+    fn captcha_toolbar_refresh_clicks_directly_and_solve_hides_findings_and_labels() {
+        use zendia_automation::{CaptchaWatchDetection, CaptchaWatchStateReading};
+
+        struct RecordingTabSource {
+            requests: Mutex<Vec<AutomationRequest>>,
+        }
+        impl TabSource for RecordingTabSource {
+            fn new_tab(&self, _: Option<&str>, _: Option<TabId>, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn close_tab(&self, _: TabId, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn activate_tab(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn navigate_back(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn navigate_forward(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn reload(&self, _: TabId, _: bool) -> CommandResult {
+                Ok(())
+            }
+            fn stop_loading(&self, _: TabId) -> CommandResult {
+                Ok(())
+            }
+            fn load_url(&self, _: TabId, _: &str) -> CommandResult {
+                Ok(())
+            }
+            fn run_automation(&self, _: TabId, req: AutomationRequest) -> CommandResult {
+                self.requests.lock().unwrap().push(req);
+                Ok(())
+            }
+        }
+
+        let (core, tab_id) = vim_core();
+        let src = Arc::new(RecordingTabSource {
+            requests: Mutex::new(Vec::new()),
+        });
+        core.attach_tab_source(Arc::clone(&src) as Arc<dyn TabSource>);
+
+        // 1. Invisible score script / hidden widget does NOT populate `tab_captcha_findings`.
+        core.feed_automation_response(
+            tab_id,
+            AutomationResponse::CaptchaWatchReport {
+                frame_id: 0,
+                top: true,
+                url: "https://shop.example/".to_string(),
+                detections: vec![CaptchaWatchDetection {
+                    signal: "script".to_string(),
+                    name: Some("reCAPTCHA".to_string()),
+                    kind: Some("score".to_string()),
+                    challenge: false,
+                    hidden: false,
+                    detail: None,
+                }],
+                state: CaptchaWatchStateReading {
+                    state: "none".to_string(),
+                    name: None,
+                    how: None,
+                    audio: None,
+                },
+            },
+        );
+        assert!(
+            !core.model().tab_captcha_findings.contains_key(&tab_id),
+            "invisible score scripts must not show an active CAPTCHA badge"
+        );
+
+        // 2. Active challenge populates `tab_captcha_findings`.
+        core.feed_automation_response(
+            tab_id,
+            AutomationResponse::CaptchaWatchReport {
+                frame_id: 0,
+                top: true,
+                url: "https://shop.example/".to_string(),
+                detections: vec![CaptchaWatchDetection {
+                    signal: "frame".to_string(),
+                    name: Some("hCaptcha".to_string()),
+                    kind: Some("image".to_string()),
+                    challenge: true,
+                    hidden: false,
+                    detail: None,
+                }],
+                state: CaptchaWatchStateReading {
+                    state: "open".to_string(),
+                    name: Some("hCaptcha".to_string()),
+                    how: Some("challenge is open".to_string()),
+                    audio: None,
+                },
+            },
+        );
+        assert!(core.model().tab_captcha_findings.contains_key(&tab_id));
+
+        // 3. Pressing the hint label on a 1-row toolbar Refresh button (`purpose: reload`) clicks directly
+        //    instead of opening a bogus PointerPad lattice sub-grid.
+        core.invoke(Command::from_name_and_args("jump.captcha", &[]).unwrap())
+            .unwrap();
+        let mut menu_btn = challenge_target("menu", 16.0, 420.0, None);
+        menu_btn.width = 36.0;
+        menu_btn.height = 36.0;
+        let mut refresh_btn = challenge_target("refresh", 62.0, 420.0, Some("reload"));
+        refresh_btn.width = 36.0;
+        refresh_btn.height = 36.0;
+        let mut logo_btn = challenge_target("logo", 200.0, 420.0, None);
+        logo_btn.width = 36.0;
+        logo_btn.height = 36.0;
+        core.feed_automation_response(
+            tab_id,
+            AutomationResponse::Targets {
+                jump: JumpKind::Captcha,
+                pattern: String::new(),
+                targets: vec![menu_btn, refresh_btn, logo_btn],
+                captcha_tokens: 0,
+                captcha_areas: vec![ViewportRect {
+                    x: 10.0,
+                    y: 40.0,
+                    width: 360.0,
+                    height: 440.0,
+                }],
+                viewport: Some((1000.0, 700.0)),
+            },
+        );
+        let refresh_label = core
+            .model()
+            .page_hints
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .find(|i| i.id == "refresh")
+            .and_then(|i| i.label.clone())
+            .expect("refresh button should have a label");
+        for ch in refresh_label.chars() {
+            send_hint_key(&core, &ch.to_string());
+        }
+        assert!(
+            core.model().page_hints.as_ref().is_some_and(|h| h.cursor_pad.is_none()),
+            "pressing Refresh label must click directly, never open PointerPad lattice"
+        );
+        assert!(
+            src.requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| matches!(r, AutomationRequest::JumpPick { id, .. } if id == "refresh")),
+            "expected direct JumpPick for refresh button"
+        );
+
+        // 4. Transitioning to `solved` immediately clears `tab_captcha_findings` AND hides active CAPTCHA labels.
+        core.feed_automation_response(
+            tab_id,
+            AutomationResponse::CaptchaWatchReport {
+                frame_id: 0,
+                top: true,
+                url: "https://shop.example/".to_string(),
+                detections: vec![CaptchaWatchDetection {
+                    signal: "frame".to_string(),
+                    name: Some("hCaptcha".to_string()),
+                    kind: Some("checkbox".to_string()),
+                    challenge: false,
+                    hidden: false,
+                    detail: None,
+                }],
+                state: CaptchaWatchStateReading {
+                    state: "solved".to_string(),
+                    name: Some("hCaptcha".to_string()),
+                    how: Some("token filled".to_string()),
+                    audio: None,
+                },
+            },
+        );
+        assert!(
+            !core.model().tab_captcha_findings.contains_key(&tab_id),
+            "solved CAPTCHA must clear tab_captcha_findings immediately"
+        );
+        assert!(
+            core.model().page_hints.is_none(),
+            "solved CAPTCHA must dismiss on-page CAPTCHA labels immediately"
+        );
+
+        // 5. Ordinary user `s` (`JumpKind::Hints`, not captcha-owned) is NOT dismissed by a solved watch report.
+        core.invoke(Command::from_name_and_args("jump.hints", &[]).unwrap())
+            .unwrap();
+        core.feed_automation_response(
+            tab_id,
+            AutomationResponse::Targets {
+                jump: JumpKind::Hints,
+                pattern: String::new(),
+                targets: vec![target("link1", 40.0)],
+                captcha_tokens: 0,
+                captcha_areas: Vec::new(),
+                viewport: Some((1000.0, 700.0)),
+            },
+        );
+        assert!(core.model().page_hints.is_some());
+        core.feed_automation_response(
+            tab_id,
+            AutomationResponse::CaptchaWatchReport {
+                frame_id: 0,
+                top: true,
+                url: "https://shop.example/".to_string(),
+                detections: Vec::new(),
+                state: CaptchaWatchStateReading {
+                    state: "none".to_string(),
+                    name: None,
+                    how: None,
+                    audio: None,
+                },
+            },
+        );
+        assert!(
+            core.model().page_hints.is_some(),
+            "ordinary user hints must not be dismissed by unrelated watch updates"
+        );
     }
 }

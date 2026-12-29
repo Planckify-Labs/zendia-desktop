@@ -84,8 +84,31 @@ impl GlassAppearance {
             if let Some(reduced) = desktop::reduced_motion() {
                 appearance.reduce_motion = reduced;
             }
+            let _ = DESKTOP_PREFERS_DARK.set(desktop::prefers_dark());
             appearance
         })
+    }
+
+    /// Returns the cached OS dark-mode preference if the desktop probe has already run (`None` = not yet probed;
+    /// `Some(None)` = probed, desktop stated no preference).
+    pub fn cached_desktop_prefers_dark() -> Option<Option<bool>> {
+        #[cfg(target_os = "windows")]
+        {
+            Some(*DESKTOP_PREFERS_DARK.get_or_init(desktop::prefers_dark))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            DESKTOP_PREFERS_DARK.get().copied()
+        }
+    }
+
+    /// Reads the OS dark-mode preference asynchronously off the UI thread (reusing the same cached desktop probe).
+    pub async fn load_desktop_prefers_dark() -> Option<bool> {
+        if let Some(cached) = Self::cached_desktop_prefers_dark() {
+            return cached;
+        }
+        let _ = Self::load_from_desktop().await;
+        DESKTOP_PREFERS_DARK.get().copied().flatten()
     }
 
     /// Returns the cached desktop glass appearance immediately if already queried, or on Windows where
@@ -122,6 +145,7 @@ impl GlassAppearance {
 }
 
 static DESKTOP_APPEARANCE: OnceLock<GlassAppearance> = OnceLock::new();
+static DESKTOP_PREFERS_DARK: OnceLock<Option<bool>> = OnceLock::new();
 
 /// Provides glass settings to everything inside, starting from `initial`; returns the state to change them by.
 pub fn use_provide_glass_appearance(initial: impl FnOnce() -> GlassAppearance) -> State<GlassAppearance> {
@@ -259,6 +283,62 @@ mod desktop {
             "true" => Some(true),
             "false" => Some(false),
             _ => None,
+        }
+    }
+
+    /// Whether the desktop prefers a dark color scheme: `Some(true)` for dark, `Some(false)` for light, `None` when
+    /// the desktop states no preference or cannot be queried.
+    pub fn prefers_dark() -> Option<bool> {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+            let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+                .encode_utf16()
+                .collect();
+            let value_name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+            let mut data: u32 = 1;
+            let mut data_len = std::mem::size_of::<u32>() as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    value_name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    std::ptr::null_mut(),
+                    (&mut data as *mut u32).cast(),
+                    &mut data_len,
+                )
+            };
+            return (status == 0).then_some(data == 0);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            // org.freedesktop.appearance color-scheme: 0 = no preference, 1 = prefer dark, 2 = prefer light.
+            match portal("org.freedesktop.appearance", "color-scheme") {
+                Some(1) => return Some(true),
+                Some(2) => return Some(false),
+                _ => {}
+            }
+            if let Some(scheme) = run("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"]) {
+                let lower = scheme.to_ascii_lowercase();
+                if lower.contains("dark") {
+                    return Some(true);
+                }
+                if lower.contains("light") {
+                    return Some(false);
+                }
+            }
+            if let Some(theme) = run("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]) {
+                if theme.to_ascii_lowercase().contains("dark") {
+                    return Some(true);
+                }
+            }
+            if let Some(kde) = run("kreadconfig6", &["--group", "General", "--key", "ColorScheme"]) {
+                if kde.to_ascii_lowercase().contains("dark") {
+                    return Some(true);
+                }
+            }
+            None
         }
     }
 

@@ -1122,6 +1122,12 @@ impl AngleDriver {
         self.inner.gr_context.borrow_mut().purge_unlocked_resources(opts);
     }
 
+    pub fn on_minimized(&mut self) {
+        self.inner.ensure_current();
+        self.inner.gr_context.borrow_mut().flush_and_submit();
+        self.previous_frame_resources.clear();
+    }
+
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
         if size.width == 0 || size.height == 0 {
             return Ok(());
@@ -1129,6 +1135,10 @@ impl AngleDriver {
         if !self.inner.bind(self.surface)? {
             return Ok(());
         }
+        // Flush pending Skia GPU work and release previous D3D12/D3D11 shared-texture tokens before
+        // recreating the window framebuffer so rapid maximize/restore transitions never stall the GPU queue.
+        self.inner.gr_context.borrow_mut().flush_and_submit();
+        self.previous_frame_resources.clear();
         *self.skia_surface =
             wrap_window_framebuffer(&mut self.inner.gr_context.borrow_mut(), size).ok_or(DriverError::DeviceLost)?;
         Ok(())

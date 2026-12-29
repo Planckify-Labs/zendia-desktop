@@ -1542,10 +1542,11 @@ impl Component for DockClosedPill {
 
         let active_pill = {
             let model = core.model().read();
-            let server_running = model
-                .services
-                .iter()
-                .any(|s| s.service == ServiceId::AgentServer && matches!(s.status, ServiceStatus::Running));
+            let server_running = model.settings.ai_enabled
+                && model
+                    .services
+                    .iter()
+                    .any(|s| s.service == ServiceId::AgentServer && matches!(s.status, ServiceStatus::Running));
             if !server_running {
                 None
             } else {
@@ -2127,12 +2128,24 @@ pub fn build_dock_slide_handles(
         accent => accent,
     };
 
-    let mut candidate_ids: Vec<(SidePanelId, String)> = vec![
-        (SidePanelId::new(AGENT_PANEL_ID), "Agent panel".to_string()),
-        (SidePanelId::new(AGENTS_PANEL_ID), "Agents panel".to_string()),
-        (SidePanelId::new(WEBCHAT_PANEL_ID), "Web chat panel".to_string()),
-    ];
+    let mut candidate_ids: Vec<(SidePanelId, String)> = if model.settings.ai_enabled {
+        vec![
+            (SidePanelId::new(AGENT_PANEL_ID), "Agent panel".to_string()),
+            (SidePanelId::new(AGENTS_PANEL_ID), "Agents panel".to_string()),
+            (SidePanelId::new(WEBCHAT_PANEL_ID), "Web chat panel".to_string()),
+        ]
+    } else {
+        Vec::new()
+    };
     for contrib in &model.contributions.side_panels {
+        if !model.settings.ai_enabled
+            && matches!(
+                contrib.id.0.as_str(),
+                AGENT_PANEL_ID | AGENTS_PANEL_ID | WEBCHAT_PANEL_ID
+            )
+        {
+            continue;
+        }
         if !candidate_ids.iter().any(|(id, _)| id == &contrib.id) {
             candidate_ids.push((contrib.id.clone(), contrib.title.clone()));
         }

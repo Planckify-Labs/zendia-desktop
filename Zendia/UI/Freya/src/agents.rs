@@ -36,7 +36,7 @@ use zendia_browser_core::agent::{
     AGENT_PANEL_ID, AgentHtmlPage, AgentInstruction, AgentSelection, AgentTable, AgentTableRow, AttachmentKind,
     ContextChoice, InstructionAttachment, InstructionId, SteerStatus, WorkSummary,
 };
-use zendia_browser_core::agent_source::{AgentSource, CaptchaStateUpdate};
+use zendia_browser_core::agent_source::{AgentSource, AgentSyncSettings, CaptchaStateUpdate};
 use zendia_browser_core::commands::{Command, CommandError, CommandResult};
 use zendia_browser_core::contributions::SidePanelId;
 use zendia_browser_core::model::{
@@ -70,6 +70,9 @@ const CAPTCHA_LABELS_WAIT_MS: u64 = 2000;
 /// How long what a click opened in the page is given before it is shot, and one that shows no picture.
 const CAPTCHA_OPENED_SETTLE_MS: u64 = 1000;
 const CAPTCHA_OPENED_PICTURELESS_MS: u64 = 6000;
+/// Grace window after clicking an expired/retryable checkbox (e.g. reCAPTCHA "Verification expired. Check the
+/// checkbox again.") before treating a lingering `failed` banner as a hard failure.
+const CAPTCHA_EXPIRED_RETRY_GRACE_MS: u64 = 3000;
 /// Tells the page which shot a click on a checkbox is for.
 static CAPTCHA_OPEN_ROUND: AtomicU64 = AtomicU64::new(1);
 const CAPTCHA_LABELS_SETTLE_MS: u64 = 150;
@@ -284,7 +287,15 @@ impl AgentAdapter {
             live.child = Some(child);
         }
 
-        let (min_next_conv_id, loop_enabled, steal_focus, captcha_enabled, captcha_labels) = {
+        let (
+            min_next_conv_id,
+            loop_enabled,
+            steal_focus,
+            captcha_enabled,
+            captcha_labels,
+            captcha_agent,
+            captcha_model,
+        ) = {
             let model = self.core.model();
             let next_id = model.conversations.iter().map(|c| c.id.0).max().unwrap_or(0) + 1;
             (
@@ -293,10 +304,12 @@ impl AgentAdapter {
                 model.settings.agent_steal_focus,
                 model.settings.agent_captcha_enabled,
                 model.settings.agent_captcha_labels,
+                model.settings.agent_captcha_agent.clone(),
+                model.settings.agent_captcha_model.clone(),
             )
         };
 
-        let captcha_subagent_allowed = zendia_browser_core::updater::is_development_build();
+        let captcha_subagent_allowed = zendia_browser_core::captcha::captcha_subagent_allowed();
         let init_payload = json!({
             "op": "init",
             "dataDir": startup().data_directory.to_string_lossy(),
@@ -305,6 +318,8 @@ impl AgentAdapter {
             "stealFocus": steal_focus,
             "captchaEnabled": captcha_enabled,
             "captchaLabels": captcha_labels,
+            "captchaAgent": captcha_agent,
+            "captchaModel": captcha_model,
             "captchaSubagentAllowed": captcha_subagent_allowed,
         });
         if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
@@ -338,6 +353,20 @@ impl AgentAdapter {
     pub fn shutdown(&self) {
         self.devtools_network.shutdown();
         self.stop_child(true);
+    }
+
+    /// Stops `zendia-agent-server` when the user disables AI features without preventing a future restart if
+    /// AI features are re-enabled later in the same session.
+    pub fn stop_if_running(&self) {
+        if !self.is_started() {
+            return;
+        }
+        self.stop_child(false);
+        self.core.mark_agent_conversations_stopped();
+        self.core.feed_agent_driving_tabs(BTreeMap::new());
+        self.core.feed_agent_service_status(ServiceStatus::Stopped {
+            reason: Some("AI features are turned off.".to_string()),
+        });
     }
 
     fn stop_child(&self, permanent: bool) {
@@ -1135,8 +1164,8 @@ impl AgentAdapter {
                 self.handle_captcha_live_state(tab_id)
             }
             "captcha_to_front" => {
-                if !zendia_browser_core::updater::is_development_build() {
-                    return Err("CAPTCHA subagent is disabled in release builds".to_string());
+                if !zendia_browser_core::captcha::captcha_subagent_allowed() {
+                    return Err("CAPTCHA subagent is disabled in this build".to_string());
                 }
                 let tab_id = TabId(
                     args.get("tabId")
@@ -1146,8 +1175,8 @@ impl AgentAdapter {
                 self.handle_captcha_to_front(tab_id)
             }
             "captcha_capture" => {
-                if !zendia_browser_core::updater::is_development_build() {
-                    return Err("CAPTCHA subagent is disabled in release builds".to_string());
+                if !zendia_browser_core::captcha::captcha_subagent_allowed() {
+                    return Err("CAPTCHA subagent is disabled in this build".to_string());
                 }
                 let tab_id = TabId(
                     args.get("tabId")
@@ -1386,13 +1415,23 @@ impl AgentAdapter {
                         resolved = "passed";
                         break;
                     }
+                    let peek_checkbox = peek.get("checkbox").and_then(Value::as_bool).unwrap_or(false);
+                    checkbox |= peek_checkbox;
                     let failed = peek.get("failed").and_then(Value::as_bool).unwrap_or(false)
                         || peek.get("state").and_then(Value::as_str) == Some("failed");
-                    if failed {
+                    // An expired checkbox widget (e.g. reCAPTCHA "Verification expired. Check the checkbox again.")
+                    // still exposes an unchecked clickable checkbox: click it first instead of aborting as failed,
+                    // and allow a brief grace period after clicking while the old expired banner clears.
+                    let retryable_expired_checkbox = failed
+                        && peek_checkbox
+                        && (clicked.is_none()
+                            || clicked.as_ref().is_some_and(|(_, at)| {
+                                (at.elapsed().as_millis() as u64) < CAPTCHA_EXPIRED_RETRY_GRACE_MS
+                            }));
+                    if failed && !retryable_expired_checkbox {
                         resolved = "failed";
                         break;
                     }
-                    checkbox |= peek.get("checkbox").and_then(Value::as_bool).unwrap_or(false);
                 }
 
                 // A challenge frame still opening is waited on. Anything else that is drawn and holds still is what there
@@ -2013,13 +2052,15 @@ impl AgentSource for AgentAdapter {
         Ok(())
     }
 
-    fn sync_settings(&self, loop_enabled: bool, steal_focus: bool, captcha_enabled: bool, captcha_labels: bool) {
+    fn sync_settings(&self, settings: AgentSyncSettings) {
         self.send_op_if_running(json!({
             "op": "agent_set_prefs",
-            "loopEnabled": loop_enabled,
-            "stealFocus": steal_focus,
-            "captchaEnabled": captcha_enabled,
-            "captchaLabels": captcha_labels,
+            "loopEnabled": settings.loop_enabled,
+            "stealFocus": settings.steal_focus,
+            "captchaEnabled": settings.captcha_enabled,
+            "captchaLabels": settings.captcha_labels,
+            "captchaAgent": settings.captcha_agent,
+            "captchaModel": settings.captcha_model,
         }));
     }
 
@@ -2035,6 +2076,13 @@ impl AgentSource for AgentAdapter {
         self.devtools_network.unwatch_tab(tab_id);
         self.send_op_if_running(json!({
             "op": "tab_closed",
+            "tabId": tab_id.0,
+        }));
+    }
+
+    fn on_tab_activated(&self, tab_id: TabId) {
+        self.send_op_if_running(json!({
+            "op": "tab_activated",
             "tabId": tab_id.0,
         }));
     }
@@ -2064,7 +2112,7 @@ impl AgentSource for AgentAdapter {
     }
 
     fn summarize_captcha(&self, tab_id: Option<TabId>) -> CommandResult {
-        if !zendia_browser_core::updater::is_development_build() {
+        if !zendia_browser_core::captcha::captcha_subagent_allowed() {
             return Ok(());
         }
         let Some(target_tab) = tab_id.or_else(|| self.core.model().active_tab) else {
@@ -2087,6 +2135,19 @@ impl AgentSource for AgentAdapter {
             obj.insert("hasDetections".to_string(), json!(update.has_detections));
         }
         self.send_op(payload)
+    }
+
+    fn resume_captcha(&self, tab_id: Option<TabId>) -> CommandResult {
+        if !zendia_browser_core::captcha::captcha_subagent_allowed() {
+            return Ok(());
+        }
+        let Some(target_tab) = tab_id.or_else(|| self.core.model().active_tab) else {
+            return Ok(());
+        };
+        self.send_op(json!({
+            "op": "agent_resume_captcha",
+            "tabId": target_tab.0,
+        }))
     }
 }
 

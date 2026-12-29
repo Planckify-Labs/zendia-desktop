@@ -14,9 +14,10 @@ use crate::captcha_agent::{
     CHALLENGE_POLL_MS, CHECKING_WAIT_MS, CaptchaAgentState, CaptchaRecord, CapturedShot, GONE_SETTLE_MS, IDLE_POLL_MS,
     LiveReading, PromptContext, SEND_TRIES, SHOT_FALLBACK_WIDTH, SHOT_MAX_WIDTH, SOUND_SETTLE_MS, ShownCard, add_sound,
     asks_user, build_echo, build_prompt, build_shot_page, build_sound_page, cleared, is_cleared, page_without_fragment,
-    parse_captured_shot, parse_live_reading,
+    parse_captured_shot, parse_live_reading, response_mentions_captcha_block,
 };
-use crate::detect::{DetectedAgent, detect_agents, normalize_agent_id, spec_by_id};
+use crate::captcha_model::{SubagentResolveInput, resolve_captcha_subagent};
+use crate::detect::{DetectedAgent, detect_agents_fast, detect_agents_with_options, normalize_agent_id, spec_by_id};
 use crate::handoff::carry_on_prompt;
 use crate::harness::{
     AgentRun, AgentStreamEvent, AgentTurn, DiscoveredModel, driver_result_limit, ensure_agy_connected,
@@ -51,8 +52,8 @@ const ATTACH_MAX_FILES: usize = 10;
 const ATTACH_MAX_BYTES: u64 = 25 * 1024 * 1024;
 const ATTACH_KEEP_MS: u128 = 7 * 24 * 60 * 60 * 1000;
 const MODELS_CACHE_VERSION: u32 = 2;
-const MODELS_SYNC_MS: u64 = 2 * 60 * 1000;
 const MODELS_SYNC_EVERY_SECS: u64 = 30 * 60;
+const MODELS_SYNC_MS: u64 = MODELS_SYNC_EVERY_SECS * 1000;
 const DRAFT_REDRAW_MS: u64 = 150;
 const TEXT_EMIT_MS: u64 = 60;
 const STEER_YIELD_MS: u64 = 3000;
@@ -131,6 +132,10 @@ struct AgentPrefsDisk {
     captcha_enabled: bool,
     #[serde(default = "default_true")]
     captcha_labels: bool,
+    #[serde(default)]
+    captcha_agent: String,
+    #[serde(default)]
+    captcha_model: String,
 }
 
 impl Default for AgentPrefsDisk {
@@ -146,6 +151,8 @@ impl Default for AgentPrefsDisk {
             handoff_enabled: true,
             captcha_enabled: true,
             captcha_labels: true,
+            captcha_agent: String::new(),
+            captcha_model: String::new(),
         }
     }
 }
@@ -326,6 +333,18 @@ struct ConversationState {
     last_turn_by_user: bool,
     last_turn_error: Option<String>,
     side_turn: bool,
+    /// True during a side turn that targets a different agent or model so `conv.resume` / `conv.model_id` stay untouched.
+    preserve_session: bool,
+}
+
+#[derive(Clone, Debug)]
+struct TurnTargetOverride {
+    agent_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+    effort_in_id: bool,
+    context: Option<String>,
+    same_as_conv_session: bool,
 }
 
 impl ConversationState {
@@ -824,6 +843,8 @@ pub struct InitOptions {
     pub steal_focus: Option<bool>,
     pub captcha_enabled: Option<bool>,
     pub captcha_labels: Option<bool>,
+    pub captcha_agent: Option<String>,
+    pub captcha_model: Option<String>,
     pub captcha_subagent_allowed: bool,
 }
 
@@ -833,6 +854,7 @@ pub struct AgentService {
     mcp: Arc<McpServer>,
     network: Arc<Mutex<NetworkLog>>,
     steal_focus: Arc<AtomicBool>,
+    agy_connect_lock: Mutex<()>,
     data: Mutex<ServiceData>,
     idle_cv: Condvar,
 }
@@ -845,17 +867,6 @@ impl AgentService {
     ) -> Result<Arc<Self>, String> {
         let work_dir = data_dir.join("zendia").join("agent");
         let _ = fs::create_dir_all(&work_dir);
-        // Prune any stale temporary MCP config files left behind by a previous crashed AgentServer.
-        if let Ok(entries) = fs::read_dir(&work_dir) {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str()
-                    && name.starts_with("claude-mcp-")
-                    && name.ends_with(".json")
-                {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
         let mcp = Arc::new(McpServer::start().map_err(|e| format!("failed to start MCP server: {e}"))?);
         let steal_focus = Arc::new(AtomicBool::new(opts.steal_focus.unwrap_or(false)));
         let host: Arc<dyn BrowserHost> = Arc::new(IpcBrowserHost {
@@ -876,6 +887,12 @@ impl AgentService {
         if let Some(cap_lbl) = opts.captcha_labels {
             prefs.captcha_labels = cap_lbl;
         }
+        if let Some(cap_agent) = opts.captcha_agent {
+            prefs.captcha_agent = cap_agent;
+        }
+        if let Some(cap_model) = opts.captcha_model {
+            prefs.captcha_model = cap_model;
+        }
 
         let models_cache: ModelsCacheDisk = fs::read_to_string(work_dir.join("models-cache.json"))
             .ok()
@@ -885,16 +902,23 @@ impl AgentService {
 
         let instructions = InstructionStore::load(&work_dir);
 
+        // Zero-subprocess fast detection (< 3ms) from cache + env/registry PATH + standard toolchain dirs so the UI
+        // receives all installed agents & cached models immediately on startup without waiting for login shells,
+        // npm/pnpm/yarn/bun, or `--version` subprocesses.
+        let fast = detect_agents_fast(&work_dir);
+        let prune_dir = work_dir.clone();
+
         let service = Arc::new(Self {
             conn,
             host,
             mcp,
             network: Arc::new(Mutex::new(NetworkLog::default())),
             steal_focus,
+            agy_connect_lock: Mutex::new(()),
             data: Mutex::new(ServiceData {
                 work_dir,
-                agents: Vec::new(),
-                child_path: std::env::var("PATH").unwrap_or_default(),
+                agents: fast.result.agents,
+                child_path: fast.result.path,
                 prefs,
                 models_cache,
                 instructions,
@@ -913,9 +937,36 @@ impl AgentService {
             idle_cv: Condvar::new(),
         });
 
-        // Push initial instructions immediately, then detect CLIs and refresh models on background threads.
+        // Push initial instructions and fast-detected agent catalog immediately so the UI is ready right away.
         service.emit_instructions();
-        service.spawn_detect_and_sync(true);
+        service.emit_catalog();
+
+        // Prune stale temporary MCP config files off the startup critical path.
+        let _ = thread::Builder::new()
+            .name("zendia-agent-prune".to_string())
+            .spawn(move || {
+                if let Ok(entries) = fs::read_dir(&prune_dir) {
+                    for entry in entries.flatten() {
+                        if let Some(name) = entry.file_name().to_str()
+                            && name.starts_with("claude-mcp-")
+                            && name.ends_with(".json")
+                        {
+                            let _ = fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            });
+
+        // Refresh models in background right away using the fast-detected CLIs, and only run slow login-shell /
+        // package-manager / version probes in the background when needed.
+        if fast.needs_slow_env_probe || fast.needs_version_probe {
+            service.spawn_detect_and_sync(true, false);
+        } else {
+            service.refresh_models_bg(None, false);
+        }
+
+        // Pre-warm `agy mcp list` off the Turn 1 critical path whenever Antigravity is installed.
+        service.spawn_agy_prewarm();
 
         // 1-second live elapsed ticker for active runs so working clocks and rolling phrases update smoothly.
         let svc_ticker = Arc::downgrade(&service);
@@ -961,6 +1012,45 @@ impl AgentService {
             });
 
         Ok(service)
+    }
+
+    /// Checks (or registers) Antigravity's `zendia` MCP stdio proxy at most once per process, serializing concurrent
+    /// callers so Turn 1 joins any background pre-warm instead of spawning `agy mcp list` twice.
+    fn ensure_agy_ready(&self, executable: &str, child_path: &str) -> bool {
+        if self.data.lock().unwrap_or_else(|e| e.into_inner()).agy_connected {
+            return true;
+        }
+        let _guard = self.agy_connect_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.data.lock().unwrap_or_else(|e| e.into_inner()).agy_connected {
+            return true;
+        }
+        let ok = ensure_agy_connected(executable, child_path);
+        if ok {
+            self.data.lock().unwrap_or_else(|e| e.into_inner()).agy_connected = true;
+        }
+        ok
+    }
+
+    fn spawn_agy_prewarm(self: &Arc<Self>) {
+        let target = {
+            let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if st.agy_connected {
+                None
+            } else {
+                st.agent_by_id("antigravity")
+                    .filter(|a| a.installed)
+                    .and_then(|a| a.executable.clone())
+                    .map(|exe| (exe, st.child_path.clone()))
+            }
+        };
+        if let Some((exe, child_path)) = target {
+            let svc = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("zendia-agy-warm".to_string())
+                .spawn(move || {
+                    let _ = svc.ensure_agy_ready(&exe, &child_path);
+                });
+        }
     }
 
     fn send_ui_event(&self, payload: Value) {
@@ -1074,15 +1164,16 @@ impl AgentService {
         }
     }
 
-    fn spawn_detect_and_sync(self: &Arc<Self>, sync_models: bool) {
+    fn spawn_detect_and_sync(self: &Arc<Self>, sync_models: bool, force_env_probe: bool) {
         let svc = Arc::clone(self);
         let _ = thread::Builder::new()
             .name("zendia-agent-detect".to_string())
             .spawn(move || {
                 let work_dir = svc.data.lock().unwrap_or_else(|e| e.into_inner()).work_dir.clone();
-                let res = detect_agents(&work_dir, true);
-                let migrated_cids: Vec<u64> = {
+                let res = detect_agents_with_options(&work_dir, true, force_env_probe);
+                let (changed, migrated_cids): (bool, Vec<u64>) = {
                     let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                    let catalog_changed = st.agents != res.agents || st.child_path != res.path;
                     st.agents = res.agents;
                     st.child_path = res.path;
                     svc.idle_cv.notify_all();
@@ -1104,9 +1195,11 @@ impl AgentService {
                             }
                         }
                     }
-                    migrated
+                    (catalog_changed, migrated)
                 };
-                svc.emit_catalog();
+                if changed || force_env_probe {
+                    svc.emit_catalog();
+                }
                 for cid in migrated_cids {
                     svc.emit_conversation(cid);
                 }
@@ -1162,21 +1255,34 @@ impl AgentService {
                 if targets.is_empty() {
                     return;
                 }
+                // Fetch driver model catalogs concurrently so multi-agent startup pays `max` instead of `sum`.
+                let fetched: Vec<(String, Vec<DiscoveredModel>)> = std::thread::scope(|scope| {
+                    let handles: Vec<_> = targets
+                        .into_iter()
+                        .map(|(aid, exe, path)| {
+                            scope.spawn(move || {
+                                let models = fetch_driver_models(&aid, &exe, &path);
+                                (aid, models)
+                            })
+                        })
+                        .collect();
+                    handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                });
                 let mut changed = false;
-                for (aid, exe, path) in targets {
-                    let models = fetch_driver_models(&aid, &exe, &path);
+                {
                     let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
-                    st.refresh_models_in_flight.remove(&aid);
-                    if !models.is_empty() {
-                        st.models_cache.agents.insert(
-                            aid,
-                            ModelsCacheEntry {
-                                at_ms: now_ms(),
-                                models,
-                            },
-                        );
+                    let now = now_ms();
+                    for (aid, models) in fetched {
+                        st.refresh_models_in_flight.remove(&aid);
+                        if !models.is_empty() {
+                            st.models_cache
+                                .agents
+                                .insert(aid, ModelsCacheEntry { at_ms: now, models });
+                            changed = true;
+                        }
+                    }
+                    if changed {
                         st.save_models_cache();
-                        changed = true;
                     }
                 }
                 if changed {
@@ -1207,7 +1313,7 @@ impl AgentService {
             "instruction_set_file" => self.cmd_instruction_set_file(&frame.json),
             "agent_open_log" => self.cmd_open_log(&frame.json),
             "agent_refresh_agents" => {
-                self.spawn_detect_and_sync(true);
+                self.spawn_detect_and_sync(true, true);
                 Ok(json!({}))
             }
             "agent_refresh_models" => {
@@ -1220,6 +1326,12 @@ impl AgentService {
             "tab_closed" => {
                 if let Some(tid) = frame.json.get("tabId").and_then(Value::as_u64) {
                     self.on_tab_closed(tid);
+                }
+                Ok(json!({}))
+            }
+            "tab_activated" => {
+                if let Some(tid) = frame.json.get("tabId").and_then(Value::as_u64) {
+                    self.on_tab_activated(tid);
                 }
                 Ok(json!({}))
             }
@@ -1241,6 +1353,7 @@ impl AgentService {
                 Ok(json!({}))
             }
             "agent_summarize_captcha" => self.cmd_summarize_captcha(&frame.json),
+            "agent_resume_captcha" => self.cmd_resume_captcha(&frame.json),
             other => Err(format!("unknown AgentServer op `{other}`")),
         };
 
@@ -1265,7 +1378,9 @@ impl AgentService {
         let loop_en = args.get("loopEnabled").and_then(Value::as_bool);
         let cap_en = args.get("captchaEnabled").and_then(Value::as_bool);
         let cap_lbl = args.get("captchaLabels").and_then(Value::as_bool);
-        if loop_en.is_some() || cap_en.is_some() || cap_lbl.is_some() {
+        let cap_agent = args.get("captchaAgent").and_then(Value::as_str);
+        let cap_model = args.get("captchaModel").and_then(Value::as_str);
+        if loop_en.is_some() || cap_en.is_some() || cap_lbl.is_some() || cap_agent.is_some() || cap_model.is_some() {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(v) = loop_en {
                 st.prefs.loop_enabled = v;
@@ -1275,6 +1390,12 @@ impl AgentService {
             }
             if let Some(v) = cap_lbl {
                 st.prefs.captcha_labels = v;
+            }
+            if let Some(v) = cap_agent {
+                st.prefs.captcha_agent = v.trim().to_string();
+            }
+            if let Some(v) = cap_model {
+                st.prefs.captcha_model = v.trim().to_string();
             }
             st.save_prefs();
         }
@@ -1392,6 +1513,7 @@ impl AgentService {
                         last_turn_by_user: true,
                         last_turn_error: None,
                         side_turn: false,
+                        preserve_session: false,
                     },
                 );
                 let active_changed = tab_arg.map(|tid| {
@@ -1642,9 +1764,24 @@ impl AgentService {
         steered: bool,
         side_turn: bool,
     ) -> Option<mpsc::Receiver<()>> {
+        self.start_turn_with_override(conv_id, text, files, echo, steered, side_turn, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_turn_with_override(
+        self: &Arc<Self>,
+        conv_id: u64,
+        text: String,
+        files: Vec<String>,
+        echo: Option<Option<String>>,
+        steered: bool,
+        side_turn: bool,
+        target_override: Option<TurnTargetOverride>,
+    ) -> Option<mpsc::Receiver<()>> {
         let by_user = !side_turn && (echo.is_none() || steered);
         // The sent files' full paths: the panel shows their names, and pictures as themselves.
         let file_names: Vec<String> = files.clone();
+        let preserve_session = target_override.as_ref().is_some_and(|ov| !ov.same_as_conv_session);
 
         let agent_id = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -1665,6 +1802,7 @@ impl AgentService {
             conv.current_response_step = None;
             conv.last_turn_error = None;
             conv.side_turn = side_turn;
+            conv.preserve_session = preserve_session;
             if !side_turn {
                 conv.last_turn_by_user = by_user;
                 if let Some(ref mut w) = conv.work {
@@ -1699,7 +1837,10 @@ impl AgentService {
                 }
                 Some(None) => {}
             }
-            let aid = conv.agent_id.clone();
+            let aid = target_override
+                .as_ref()
+                .map(|ov| ov.agent_id.clone())
+                .unwrap_or_else(|| conv.agent_id.clone());
             if !side_turn {
                 let mut tabs = conv.tabs.clone();
                 if let Some(primary) = conv.tab_id
@@ -1707,7 +1848,7 @@ impl AgentService {
                 {
                     tabs.push(primary);
                 }
-                st.captcha.on_turn_started(&tabs);
+                st.captcha.on_turn_started(&tabs, by_user);
             }
             aid
         };
@@ -1719,11 +1860,21 @@ impl AgentService {
         let _ = thread::Builder::new()
             .name(format!("zendia-turn-{conv_id}"))
             .spawn(move || {
-                svc.run_turn_blocking(conv_id, agent_id, text, files, by_user, side_turn, turn_done_tx);
+                svc.run_turn_blocking(
+                    conv_id,
+                    agent_id,
+                    text,
+                    files,
+                    by_user,
+                    side_turn,
+                    target_override,
+                    turn_done_tx,
+                );
             });
         Some(turn_done_rx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_turn_blocking(
         self: &Arc<Self>,
         conv_id: u64,
@@ -1732,6 +1883,7 @@ impl AgentService {
         files: Vec<String>,
         by_user: bool,
         side_turn: bool,
+        target_override: Option<TurnTargetOverride>,
         turn_done_tx: mpsc::Sender<()>,
     ) {
         struct TurnDoneSignal(Option<mpsc::Sender<()>>);
@@ -1792,8 +1944,31 @@ impl AgentService {
                 self.abort_unstarted(conv_id, format!("{} is not installed.", agent.name));
                 return;
             };
-            let (model, effort, ctx, effort_in_id) = st.options_for(&agent_id);
-            let inputs = st.inputs_of(&agent_id);
+            let (model, effort, ctx, effort_in_id, stateless_resume) = if let Some(ref ov) = target_override {
+                (
+                    ov.model.clone(),
+                    ov.effort.clone(),
+                    ov.context.clone(),
+                    ov.effort_in_id,
+                    !ov.same_as_conv_session,
+                )
+            } else {
+                let (m, e, c, eii) = st.options_for(&agent_id);
+                (m, e, c, eii, false)
+            };
+            let inputs = if let Some(ref mid) = model {
+                if let Some(cache) = st.models_cache.agents.get(&agent_id)
+                    && let Some(m) = cache.models.iter().find(|m| m.id == *mid)
+                    && !m.input.is_empty()
+                {
+                    Some(m.input.clone())
+                } else {
+                    let guessed = crate::harness::guess_inputs(mid);
+                    (!guessed.is_empty()).then_some(guessed)
+                }
+            } else {
+                st.inputs_of(&agent_id)
+            };
             let instr = st.instructions.prompt_block();
             let instr_files = st.instructions.enabled_file_names();
             let logs_dir = st.work_dir.join("logs");
@@ -1814,9 +1989,10 @@ impl AgentService {
             conv.turns += 1;
             conv.active_turn_tabs.clear();
             let log = conv.log.clone().unwrap();
-            if let Some(ref m) = model {
+            if !stateless_resume && let Some(ref m) = model {
                 conv.model_id = m.clone();
             }
+            let resume_for_turn = if stateless_resume { None } else { conv.resume.clone() };
             let mut resumed_work = None;
             if by_user
                 && let Some(ref mut w) = conv.work
@@ -1840,7 +2016,7 @@ impl AgentService {
                 effort,
                 effort_in_id,
                 ctx,
-                conv.resume.clone(),
+                resume_for_turn,
                 conv.tab_id,
                 log,
                 instr,
@@ -1852,14 +2028,9 @@ impl AgentService {
             )
         };
 
-        if need_agy_connect {
-            let ok = ensure_agy_connected(&executable, &child_path);
-            if ok {
-                self.data.lock().unwrap_or_else(|e| e.into_inner()).agy_connected = true;
-            } else {
-                self.abort_unstarted(conv_id, format!("Could not add zendia to {agent_name}'s MCP servers"));
-                return;
-            }
+        if need_agy_connect && !self.ensure_agy_ready(&executable, &child_path) {
+            self.abort_unstarted(conv_id, format!("Could not add zendia to {agent_name}'s MCP servers"));
+            return;
         }
 
         // Check if stopped or discarded while preparing.
@@ -1893,19 +2064,23 @@ impl AgentService {
         };
         self.emit_driving_tabs();
         let mentioned = mentions::mentions(&text);
+        let tabs_snapshot = if !mentioned.is_empty() || tab_id_opt.is_some() {
+            self.host.tabs_list().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mention_block = if mentioned.is_empty() {
             None
         } else {
-            mentions::prompt_block(&mentioned, &self.host.tabs_list().unwrap_or_default(), &held)
+            mentions::prompt_block(&mentioned, &tabs_snapshot, &held)
         };
         let request = mentions::for_agent(&text);
 
         // Resolve tab title & url for prompt context.
         let (tab_title, tab_url) = if let Some(tid) = tab_id_opt {
-            self.host
-                .tabs_list()
-                .ok()
-                .and_then(|list| list.into_iter().find(|t| t.id == tid))
+            tabs_snapshot
+                .into_iter()
+                .find(|t| t.id == tid)
                 .map(|t| (t.title, t.url))
                 .unwrap_or_default()
         } else {
@@ -2116,12 +2291,13 @@ impl AgentService {
                 }
                 conv.current_response_step = None;
                 conv.text_dirty = false;
-                conv.active_turn_tabs.clear();
+                let touched_tabs = std::mem::take(&mut conv.active_turn_tabs);
                 conv.run = None;
                 conv.active_token = None;
                 conv.running = false;
                 conv.starting = false;
                 conv.side_turn = false;
+                conv.preserve_session = false;
                 conv.unseen = true;
                 conv.updated_at_ms = now_ms();
                 conv.last_turn_error = error.clone();
@@ -2134,14 +2310,32 @@ impl AgentService {
                 }
                 conv.status = conv.effective_status();
                 if !side_turn && error.is_none() && !conv.user_stopped {
-                    let tabs_ended = conv.tabs.clone();
+                    // Inspect the response text emitted during this turn (after the latest user prompt or system note)
+                    // so same-URL forms can distinguish "blocked on CAPTCHA" from "finished the user's request".
+                    let last_boundary = conv
+                        .steps
+                        .iter()
+                        .rposition(|s| matches!(s.kind, ConvStepKind::UserPrompt | ConvStepKind::Note))
+                        .map_or(0, |idx| idx + 1);
+                    let turn_response_text: String = conv.steps[last_boundary..]
+                        .iter()
+                        .filter(|s| matches!(s.kind, ConvStepKind::Response))
+                        .map(|s| s.summary.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let agent_stopped_on_captcha = response_mentions_captcha_block(&turn_response_text);
+                    let has_pending_work = conv.work.as_ref().is_some_and(|w| !w.complete());
+
+                    // Only hold on tabs actually worked during this turn (the primary tab plus any tabs claimed/handed
+                    // in this turn), not stale historical tabs from earlier turns.
                     let primary_tab = conv.tab_id;
-                    if tabs_ended.is_empty() {
-                        st.captcha.on_turn_ended(primary_tab);
-                    } else {
-                        for tid in tabs_ended {
-                            st.captcha.on_turn_ended(Some(tid));
-                        }
+                    let mut ended_tabs: BTreeSet<u64> = touched_tabs;
+                    if let Some(tid) = primary_tab {
+                        ended_tabs.insert(tid);
+                    }
+                    for tid in ended_tabs {
+                        st.captcha
+                            .on_turn_ended(Some(tid), by_user, agent_stopped_on_captcha, has_pending_work);
                     }
                 }
             }
@@ -2169,6 +2363,7 @@ impl AgentService {
                 conv.starting = false;
                 conv.running = false;
                 conv.side_turn = false;
+                conv.preserve_session = false;
                 conv.active_turn_tabs.clear();
                 conv.updated_at_ms = now_ms();
                 let stranded: Vec<SteerEntry> = std::mem::take(&mut conv.steers);
@@ -2199,7 +2394,9 @@ impl AgentService {
         match event {
             AgentStreamEvent::Session { id } => {
                 let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(conv) = st.conversations.get_mut(&conv_id) {
+                if let Some(conv) = st.conversations.get_mut(&conv_id)
+                    && !conv.preserve_session
+                {
                     conv.resume = Some(id);
                 }
             }
@@ -2605,7 +2802,11 @@ impl AgentService {
                             uniq.insert(tid);
                         }
                         uniq.into_iter()
-                            .filter(|&tid| (subagent_on && st.captcha.has_state(tid)) || st.captcha.is_held(tid))
+                            .filter(|&tid| {
+                                (subagent_on && st.captcha.has_state(tid))
+                                    || st.captcha.is_held(tid)
+                                    || st.captcha.pending_live_recheck.contains(&tid)
+                            })
                             .collect()
                     })
                     .unwrap_or_default()
@@ -2794,6 +2995,7 @@ impl AgentService {
                         last_turn_by_user: true,
                         last_turn_error: None,
                         side_turn: false,
+                        preserve_session: false,
                     },
                 );
                 if let Some(tid) = tab_id {
@@ -2906,8 +3108,7 @@ impl AgentService {
             let _ = std::thread::Builder::new()
                 .name("zendia-agy-connect".into())
                 .spawn(move || {
-                    if ensure_agy_connected(&exe, &child_path) {
-                        svc.data.lock().unwrap_or_else(|e| e.into_inner()).agy_connected = true;
+                    if svc.ensure_agy_ready(&exe, &child_path) {
                         svc.refresh_models_bg(Some("antigravity".to_string()), false);
                     }
                 });
@@ -2926,7 +3127,35 @@ impl AgentService {
             .map(str::to_string);
         let updated_cids: Vec<u64> = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            st.prefs.selections.entry(aid.clone()).or_default().model_id = model_id;
+            let cached_models = st
+                .models_cache
+                .agents
+                .get(&aid)
+                .map(|e| e.models.clone())
+                .unwrap_or_default();
+            let chosen_meta = model_id
+                .as_deref()
+                .and_then(|mid| cached_models.iter().find(|m| m.id == mid));
+            let agent_uses_effort_in_id = cached_models.iter().any(|m| m.effort_in_id);
+            let sel = st.prefs.selections.entry(aid.clone()).or_default();
+            sel.model_id = model_id;
+            // Clear stale effort / context choices that the newly selected model does not support so the UI chip,
+            // model card, and CLI arguments stay strictly in sync.
+            if let Some(meta) = chosen_meta {
+                if let Some(ref eff) = sel.effort
+                    && !meta.efforts.iter().any(|e| e == eff)
+                {
+                    sel.effort = None;
+                }
+                if let Some(ref ctx) = sel.context_id
+                    && !meta.contexts.iter().any(|c| c.id == *ctx)
+                {
+                    sel.context_id = None;
+                }
+            } else if sel.model_id.is_none() && agent_uses_effort_in_id {
+                sel.effort = None;
+                sel.context_id = None;
+            }
             st.save_prefs();
             let resolved_model = st.options_for(&aid).0.unwrap_or_default();
             let mut cids = Vec::new();
@@ -3476,6 +3705,7 @@ impl AgentService {
                         last_turn_by_user: true,
                         last_turn_error: None,
                         side_turn: false,
+                        preserve_session: false,
                     },
                 );
                 st.active_by_tab.insert(tab_id, cid);
@@ -3500,6 +3730,43 @@ impl AgentService {
         }
         self.schedule_captcha_step(tab_id, true);
         Ok(json!({ "started": true, "conversationId": conv_id }))
+    }
+
+    fn on_tab_activated(self: &Arc<Self>, tab_id: u64) {
+        let should_schedule = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let was_deferred = st.captcha.take_deferred_bg(tab_id);
+            let subagent_on = st.captcha_subagent_allowed && st.prefs.captcha_enabled;
+            was_deferred
+                && subagent_on
+                && st.prefs.handoff_enabled
+                && st.active_conv_for_tab(tab_id).is_some()
+                && st.captcha.rounds.get(&tab_id).is_some_and(|r| !r.shot && !r.cleared)
+        };
+        if should_schedule {
+            self.schedule_captcha_step(tab_id, false);
+        }
+    }
+
+    fn cmd_resume_captcha(self: &Arc<Self>, args: &Value) -> Result<Value, String> {
+        let tab_id = args
+            .get("tabId")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "missing tabId".to_string())?;
+        let conv_id = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let _was_held = st.captcha.mark_manually_solved(tab_id);
+            st.active_conv_for_tab(tab_id)
+        };
+        let Some(conv_id) = conv_id else {
+            return Ok(json!({ "resumed": false }));
+        };
+        let live = LiveReading {
+            state: "solved".to_string(),
+            how: Some("confirmed solved by the user".to_string()),
+        };
+        self.carry_on_captcha(tab_id, conv_id, live);
+        Ok(json!({ "resumed": true, "conversationId": conv_id }))
     }
 
     fn schedule_captcha_step(self: &Arc<Self>, tab_id: u64, force: bool) {
@@ -3637,6 +3904,21 @@ impl AgentService {
             return;
         }
 
+        // If the main agent just ended saying a CAPTCHA blocked it while watch state still looked cleared (stale
+        // 1.5s watch poll race, e.g. reCAPTCHA expired right before the user's follow-up prompt), check live now.
+        let need_live_recheck = {
+            let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            st.captcha.take_pending_live_recheck(tab_id)
+        };
+        if need_live_recheck {
+            let live = self.captcha_settled_state(tab_id);
+            if asks_user(&live.state) {
+                let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                st.captcha.held.insert(tab_id);
+                st.captcha.arm_fresh_round(tab_id);
+            }
+        }
+
         let round_record = {
             let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if !st.captcha_subagent_allowed || !st.prefs.captcha_enabled {
@@ -3650,6 +3932,7 @@ impl AgentService {
             }
         };
 
+        let mut auto_passed = false;
         if let Some(record) = round_record {
             let live = self.captcha_settled_state(tab_id);
             let forced_now = {
@@ -3664,27 +3947,46 @@ impl AgentService {
                 .unwrap_or_else(|| page_without_fragment(&record.url));
             let in_front = tab_info.as_ref().is_some_and(|t| t.active);
 
-            let (suppress_bg, should_deliver, forced_solved_note) = {
+            let steal_focus = self.steal_focus.load(Ordering::Relaxed);
+            let (defer_bg_toast, should_deliver, forced_solved_note) = {
                 let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
                 let held = st.captcha.is_held(tab_id);
-                let prev_shot_same_page = st.captcha.shot_on.get(&tab_id).is_some_and(|p| p == &page);
-                if asks && !forced_now && prev_shot_same_page && !held && !in_front {
-                    if let Some(r) = st.captcha.rounds.get_mut(&tab_id) {
-                        r.shot = true;
-                    }
-                    (true, false, None)
+                if asks && !forced_now && !held {
+                    // Do user request first -> only take over automatically when a main-agent turn stopped blocked on
+                    // this tab (`held == true`), or when the user explicitly clicked Guide (`forced_now == true`).
+                    // Idle tabs (e.g. an old CAPTCHA expiring 2 minutes after completion, or manual browsing) stay
+                    // quiet with the round left unshot for the next request.
+                    (None, false, None)
+                } else if asks && !forced_now && !in_front && !steal_focus {
+                    // Do not steal focus from the tab the user is actively working in; notify quietly and deliver as
+                    // soon as they switch to the tab (or click Summarize CAPTCHA).
+                    let first_defer = st.captcha.deferred_bg.insert(tab_id);
+                    let toast = first_defer.then(|| {
+                        let title = tab_info
+                            .as_ref()
+                            .map(|t| t.title.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("background tab");
+                        format!("CAPTCHA waiting on \"{title}\" — switch to the tab to complete it.")
+                    });
+                    (toast, false, None)
                 } else if asks {
                     if let Some(r) = st.captcha.rounds.get_mut(&tab_id) {
                         r.shot = true;
                     }
+                    if !forced_now {
+                        st.captcha.note_auto_delivery(tab_id, &page);
+                    }
                     st.captcha.clear_forced(tab_id);
+                    st.captcha.deferred_bg.remove(&tab_id);
                     st.captcha.shot_on.insert(tab_id, page);
-                    (false, true, None)
+                    (None, true, None)
                 } else if live.state == "solved" || (forced_now && is_cleared(&live.state)) {
                     if let Some(r) = st.captcha.rounds.get_mut(&tab_id) {
                         r.cleared = true;
                         r.clearing_gen = None;
                     }
+                    st.captcha.deferred_bg.remove(&tab_id);
                     let note = if forced_now {
                         st.captcha.clear_forced(tab_id);
                         Some(format!(
@@ -3694,16 +3996,20 @@ impl AgentService {
                     } else {
                         None
                     };
-                    (false, false, note)
+                    (None, false, note)
                 } else {
-                    (false, false, None)
+                    (None, false, None)
                 }
             };
-            let _ = suppress_bg;
-            if let Some(note) = forced_solved_note {
+            if let Some(message) = defer_bg_toast {
+                self.send_ui_event(json!({
+                    "event": "toast",
+                    "message": message,
+                }));
+            } else if let Some(note) = forced_solved_note {
                 self.push_note(conv_id, note);
             } else if should_deliver {
-                self.deliver_captcha(tab_id, conv_id, record, live);
+                auto_passed = self.deliver_captcha(tab_id, conv_id, record, live);
             }
         }
 
@@ -3717,13 +4023,13 @@ impl AgentService {
         if !self.wait_conversation_idle(conv_id, tab_id) {
             return;
         }
-        let live = self.captcha_live_state(tab_id);
+        let live = self.captcha_settled_state(tab_id);
         let ready_to_carry_on = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let state_rec = st.captcha.states.get(&tab_id).and_then(|s| s.record.as_ref());
             let round_cleared = st.captcha.rounds.get(&tab_id).is_none_or(|r| r.cleared);
             let gone = cleared(&live.state, state_rec) && round_cleared;
-            if st.captcha.is_held(tab_id) && (live.state == "solved" || gone) {
+            if st.captcha.is_held(tab_id) && (auto_passed || live.state == "solved" || gone) {
                 st.captcha.held.remove(&tab_id);
                 true
             } else {
@@ -3735,7 +4041,13 @@ impl AgentService {
         }
     }
 
-    fn deliver_captcha(self: &Arc<Self>, tab_id: u64, conv_id: u64, record: CaptchaRecord, mut live: LiveReading) {
+    fn deliver_captcha(
+        self: &Arc<Self>,
+        tab_id: u64,
+        conv_id: u64,
+        record: CaptchaRecord,
+        mut live: LiveReading,
+    ) -> bool {
         struct DeliveringGuard<'a> {
             svc: &'a AgentService,
             tab_id: u64,
@@ -3772,7 +4084,7 @@ impl AgentService {
                 conv_id,
                 "The CAPTCHA on this tab passed once its checkbox was ticked: nothing for you to do.".to_string(),
             );
-            return;
+            return true;
         }
 
         // The click on the checkbox opened the challenge: what was read before it no longer holds.
@@ -3784,6 +4096,7 @@ impl AgentService {
             live = self.captcha_live_state(tab_id);
         }
         self.guide_captcha(tab_id, conv_id, record, live, shot);
+        false
     }
 
     /// Shows a page at the end of the conversation, and tells its id.
@@ -3920,18 +4233,57 @@ impl AgentService {
         let shown = self.show_captcha_shot(tab_id, conv_id, &record, shot.as_ref());
         // What changed while the card was made is not in it yet.
         self.follow_captcha_sound(tab_id);
-        let (sees, held) = {
+        let has_any_image = shot.as_ref().or(shown.as_ref()).is_some_and(|s| {
+            s.image.is_some()
+                || s.parts
+                    .as_ref()
+                    .is_some_and(|p| p.area.is_some() || p.instruction.as_ref().is_some_and(|i| i.shot.is_some()))
+        });
+        let (resolved_target, held, resolved_agent_label) = {
             let st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            let sees = st
+            let held = st.captcha.is_held(tab_id);
+            let conv_agent = st
                 .conversations
                 .get(&conv_id)
-                .map(|c| {
-                    st.inputs_of(&c.agent_id)
-                        .is_none_or(|inputs| inputs.iter().any(|i| i == "image"))
-                })
-                .unwrap_or(true);
-            (sees, st.captcha.is_held(tab_id))
+                .map(|c| c.agent_id.clone())
+                .unwrap_or_else(|| st.default_agent_id().unwrap_or_default());
+            let conv_model = st.options_for(&conv_agent).0;
+            let models_by_agent: BTreeMap<String, Vec<DiscoveredModel>> = st
+                .models_cache
+                .agents
+                .iter()
+                .map(|(k, v)| (k.clone(), v.models.clone()))
+                .collect();
+            let user_model_by_agent: BTreeMap<String, Option<String>> = st
+                .prefs
+                .selections
+                .iter()
+                .map(|(k, v)| (k.clone(), v.model_id.clone()))
+                .collect();
+            let target = resolve_captcha_subagent(&SubagentResolveInput {
+                configured_agent: &st.prefs.captcha_agent,
+                configured_model: &st.prefs.captcha_model,
+                conv_agent_id: &conv_agent,
+                conv_model_id: conv_model.as_deref(),
+                has_image: has_any_image,
+                agents: &st.agents,
+                models_by_agent: &models_by_agent,
+                user_model_by_agent: &user_model_by_agent,
+            });
+            let label = target.as_ref().map(|t| {
+                let aname = st
+                    .agent_by_id(&t.agent_id)
+                    .map(|a| a.name.clone())
+                    .or_else(|| spec_by_id(&t.agent_id).map(|s| s.name.to_string()))
+                    .unwrap_or_else(|| t.agent_id.clone());
+                match t.model_display.as_deref().filter(|s| !s.is_empty()) {
+                    Some(m) => format!("{aname} · {m}"),
+                    None => aname,
+                }
+            });
+            (target, held, label)
         };
+        let sees = resolved_target.as_ref().map_or(true, |t| t.sees_images);
 
         let picture = if sees { shot.as_ref().or(shown.as_ref()) } else { None };
         let parts = picture.and_then(|p| p.parts.as_ref().filter(|parts| parts.area.is_some()));
@@ -3981,9 +4333,27 @@ impl AgentService {
             held,
             has_sound: shown.as_ref().is_some_and(|s| s.sound.is_some()),
         });
-        let echo = build_echo(&record, live.how.as_deref(), said);
+        let mut echo = build_echo(&record, live.how.as_deref(), said);
+        if let Some(ref target) = resolved_target {
+            if let Some(ref reason) = target.fallback_reason {
+                let via = resolved_agent_label.as_deref().unwrap_or(&target.agent_id);
+                echo.push_str(&format!(" (Using {via}: {reason}.)"));
+            } else if !target.same_as_conv_session
+                && let Some(ref via) = resolved_agent_label
+            {
+                echo.push_str(&format!(" (Via {via}.)"));
+            }
+        }
+        let target_override = resolved_target.map(|t| TurnTargetOverride {
+            agent_id: t.agent_id,
+            model: t.model,
+            effort: t.effort,
+            effort_in_id: t.effort_in_id,
+            context: t.context,
+            same_as_conv_session: t.same_as_conv_session,
+        });
         let file_paths = self.write_captcha_attachment_files(&raw_files);
-        let _ = self.send_captcha_side(conv_id, tab_id, prompt, file_paths, echo);
+        let _ = self.send_captcha_side(conv_id, tab_id, prompt, file_paths, echo, target_override);
     }
 
     fn send_captcha_side(
@@ -3993,15 +4363,17 @@ impl AgentService {
         prompt: String,
         files: Vec<String>,
         echo: String,
+        target_override: Option<TurnTargetOverride>,
     ) -> bool {
         for _ in 0..SEND_TRIES {
-            if let Some(done_rx) = self.start_turn(
+            if let Some(done_rx) = self.start_turn_with_override(
                 conv_id,
                 prompt.clone(),
                 files.clone(),
                 Some(Some(echo.clone())),
                 false,
                 true,
+                target_override.clone(),
             ) {
                 let _ = done_rx.recv();
                 return true;
@@ -4035,13 +4407,19 @@ impl AgentService {
             (request, work_pending)
         };
         let (request, work_opt) = plan;
-        let how = live.how.filter(|h| !h.is_empty()).unwrap_or_else(|| {
-            if live.state == "none" {
-                "it is gone from the page".to_string()
-            } else {
-                "it passed".to_string()
-            }
-        });
+        // Only surface `live.how` when `live.state` actually describes a cleared/solved state; never echo a stale
+        // `"unchecked"` / `"checkbox is not ticked"` message into the cleared handoff banner or resume prompt.
+        let how = if matches!(live.state.as_str(), "solved" | "none") {
+            live.how.filter(|h| !h.is_empty()).unwrap_or_else(|| {
+                if live.state == "none" {
+                    "it is gone from the page".to_string()
+                } else {
+                    "its checkbox is ticked".to_string()
+                }
+            })
+        } else {
+            "its checkbox is ticked".to_string()
+        };
         let (title, url) = self.tab_info(tab_id).map(|t| (t.title, t.url)).unwrap_or_default();
         let prompt = if let Some(ref work) = work_opt {
             format!(
@@ -4562,6 +4940,16 @@ pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
                             steal_focus: frame.json.get("stealFocus").and_then(Value::as_bool),
                             captcha_enabled: frame.json.get("captchaEnabled").and_then(Value::as_bool),
                             captcha_labels: frame.json.get("captchaLabels").and_then(Value::as_bool),
+                            captcha_agent: frame
+                                .json
+                                .get("captchaAgent")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            captcha_model: frame
+                                .json
+                                .get("captchaModel")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
                             captcha_subagent_allowed: frame
                                 .json
                                 .get("captchaSubagentAllowed")
@@ -4665,6 +5053,7 @@ mod tests {
             last_turn_by_user: true,
             last_turn_error: None,
             side_turn: false,
+            preserve_session: false,
         }
     }
 

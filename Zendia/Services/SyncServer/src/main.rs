@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use zendia_service::{ENV_UI_SOCKET_FD, take_inherited_stream};
 
 fn main() -> ExitCode {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let ui_stream = match take_inherited_stream(ENV_UI_SOCKET_FD) {
         Ok(stream) => stream,
         Err(error) => {

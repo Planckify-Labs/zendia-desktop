@@ -15,7 +15,7 @@ mod page_requests;
 mod passkeys;
 mod platform_extras;
 pub mod push;
-mod translation;
+pub mod translation;
 pub(crate) mod web_apis;
 
 pub use page_requests::{date_kind, rgba_of};
@@ -297,6 +297,8 @@ pub struct HubTabAdapter {
     devtools: Mutex<devtools::DevToolsBridgeState>,
     media_state: Mutex<media::MediaAdapterState>,
     select_dropdown_requests: Mutex<HashMap<u64, u64>>,
+    /// Current resolved dark-mode preference synced to Hub (`UiInfoChanged` + `ViewSetSystemTheme`).
+    page_color_scheme_dark: AtomicBool,
 }
 
 impl HubTabAdapter {
@@ -371,6 +373,11 @@ impl HubTabAdapter {
             devtools: Mutex::new(devtools::DevToolsBridgeState::default()),
             media_state: Mutex::new(media::MediaAdapterState::default()),
             select_dropdown_requests: Mutex::new(HashMap::new()),
+            page_color_scheme_dark: AtomicBool::new(
+                crate::ui::liquid_glass::GlassAppearance::cached_desktop_prefers_dark()
+                    .flatten()
+                    .unwrap_or(false),
+            ),
         }
     }
 
@@ -1482,6 +1489,60 @@ impl HubTabAdapter {
         }
     }
 
+    /// Whether web views currently prefer the dark color scheme (`prefers-color-scheme: dark`).
+    pub fn page_color_scheme_is_dark(&self) -> bool {
+        self.page_color_scheme_dark.load(Ordering::Acquire)
+    }
+
+    /// Propagates the resolved browser theme (`is_dark`) to Hub (`interface_color_scheme` / `prefers-color-scheme` /
+    /// CSS `color-scheme`) and updates `Gfx::SystemTheme` (`IsDark`) on every live web view.
+    pub fn set_page_color_scheme(&self, is_dark: bool) {
+        self.page_color_scheme_dark.store(is_dark, Ordering::Release);
+        let scheme = if is_dark {
+            Web_CSS_PreferredColorScheme::Dark
+        } else {
+            Web_CSS_PreferredColorScheme::Light
+        };
+        hub::update_ui_info(|info| {
+            if info.interface_color_scheme == scheme {
+                return false;
+            }
+            info.interface_color_scheme = scheme;
+            true
+        });
+
+        let mut views: HashSet<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
+        views.extend(
+            self.auxiliary_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied(),
+        );
+        views.extend(
+            self.dictation_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied(),
+        );
+        views.extend(
+            self.agent_ui_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .copied(),
+        );
+        let theme = crate::page_style::system_theme(is_dark);
+        let hub = hub::connection();
+        for view_id in views {
+            hub.post_or_log(server::ViewSetSystemTheme {
+                view_id,
+                theme: theme.clone(),
+            });
+        }
+    }
+
     /// Sets how often pages draw, in frames per second, and tells every open view (new views start at it).
     pub fn set_page_frame_rate(&self, frames_per_second: f64) {
         self.set_display_metadata(None, frames_per_second);
@@ -1496,6 +1557,7 @@ impl HubTabAdapter {
         } else {
             1.0
         };
+        let is_dark = self.page_color_scheme_is_dark();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
             request: Hub_NewViewRequest {
@@ -1504,11 +1566,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
         }) {
@@ -1555,6 +1617,7 @@ impl HubTabAdapter {
     /// takes the user's permission for the site.
     pub fn create_listening_view(&self, url: &str) -> Option<u64> {
         self.notify_before_view_created();
+        let is_dark = self.page_color_scheme_is_dark();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
             request: Hub_NewViewRequest {
@@ -1563,11 +1626,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
         }) {
@@ -1602,7 +1665,7 @@ impl HubTabAdapter {
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
                 // NB: Paper is light: the copy is drawn in the light scheme whatever the window's is.
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(false),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
@@ -2191,6 +2254,7 @@ impl HubTabAdapter {
         before_load: impl FnOnce(u64),
     ) -> Option<u64> {
         self.notify_before_view_created();
+        let is_dark = self.page_color_scheme_is_dark();
         let (_, device_pixel_ratio) = self.viewport();
         let created = match create_tab_view(
             Hub_NewViewRequest {
@@ -2199,11 +2263,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
             container.map(str::to_string),
@@ -2240,6 +2304,7 @@ impl HubTabAdapter {
     /// navigates it to `url`.
     pub fn create_extension_popup_view(&self, url: &str, before_load: impl FnOnce(u64)) -> Option<u64> {
         self.notify_before_view_created();
+        let is_dark = self.page_color_scheme_is_dark();
         let (_, device_pixel_ratio) = self.viewport();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
@@ -2249,11 +2314,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: Core_AnonymousBuffer::default(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
         }) {
@@ -2712,6 +2777,7 @@ impl HubTabAdapter {
 
         self.notify_before_view_created();
         let (_, device_pixel_ratio) = self.viewport();
+        let is_dark = self.page_color_scheme_is_dark();
         let request = Hub_NewViewRequest {
             is_private: if is_private {
                 WebView_IsPrivate::Yes
@@ -2722,11 +2788,11 @@ impl HubTabAdapter {
             maximum_frames_per_second: page_frame_rate(),
             display_id: page_display_id(),
             high_dynamic_range_headroom: None,
-            system_theme: crate::page_style::system_theme(),
+            system_theme: crate::page_style::system_theme(is_dark),
             screen_rects: None,
             owner_view_id: None,
             page_host_id: None,
-            websites_prefer_dark: false,
+            websites_prefer_dark: is_dark,
             is_tab: true,
         };
         let failed = |error: String| {
@@ -2775,6 +2841,7 @@ impl HubTabAdapter {
         } else {
             self.container_for_new_tab(window_id, after)
         };
+        let is_dark = self.page_color_scheme_is_dark();
         let created = create_tab_view(
             Hub_NewViewRequest {
                 is_private: if is_private {
@@ -2786,11 +2853,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: true,
             },
             container,
@@ -3067,6 +3134,7 @@ impl HubTabAdapter {
                 tab.space_id
                     .and_then(|space| container_of_space(&self.core.model(), space))
             };
+            let is_dark = self.page_color_scheme_is_dark();
             let created = create_tab_view(
                 Hub_NewViewRequest {
                     is_private: if is_private {
@@ -3078,11 +3146,11 @@ impl HubTabAdapter {
                     maximum_frames_per_second: page_frame_rate(),
                     display_id: page_display_id(),
                     high_dynamic_range_headroom: None,
-                    system_theme: crate::page_style::system_theme(),
+                    system_theme: crate::page_style::system_theme(is_dark),
                     screen_rects: None,
                     owner_view_id: None,
                     page_host_id: None,
-                    websites_prefer_dark: false,
+                    websites_prefer_dark: is_dark,
                     is_tab: true,
                 },
                 container,

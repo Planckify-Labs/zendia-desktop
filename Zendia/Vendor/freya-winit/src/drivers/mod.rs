@@ -712,6 +712,14 @@ impl GraphicsDriver {
         false
     }
 
+    /// Flushes pending GPU work and releases held frame resources when the window is minimized (`0×0`).
+    pub fn on_minimized(&mut self) {
+        #[cfg(all(target_os = "windows", feature = "gpu"))]
+        if let Self::Angle(angle) = self {
+            angle.on_minimized();
+        }
+    }
+
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
         match self {
             #[cfg(all(target_os = "windows", feature = "gpu"))]

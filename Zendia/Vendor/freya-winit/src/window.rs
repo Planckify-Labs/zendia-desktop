@@ -658,8 +658,13 @@ impl AppWindow {
             return;
         };
         self.window.set_visible(true);
-        // This changed the styles of the window, which can reset the frame margins and the backdrop it had while hidden.
-        let _ = crate::backdrop::apply_window_backdrop(&self.window, backdrop, self.window_attributes.transparent);
+        // Only re-apply DWM backdrop if `set_visible(true)` actually cleared it so Windows' open animation isn't
+        // interrupted by a redundant DirectComposition visual-tree rebuild.
+        let _ = crate::backdrop::ensure_window_backdrop_after_show(
+            &self.window,
+            backdrop,
+            self.window_attributes.transparent,
+        );
     }
 
     /// Whether nothing of the window can be seen, as Windows tells of a window in the taskbar: it has no size there.
@@ -680,7 +685,11 @@ impl AppWindow {
 
     /// Draws at `size` from now on, the size the window got.
     pub(crate) fn take_size(&mut self, size: winit::dpi::PhysicalSize<u32>) -> Result<(), crate::drivers::DriverError> {
-        if size.width == 0 || size.height == 0 || size == self.last_size {
+        if size.width == 0 || size.height == 0 {
+            self.driver.on_minimized();
+            return Ok(());
+        }
+        if size == self.last_size {
             return Ok(());
         }
         self.last_size = size;

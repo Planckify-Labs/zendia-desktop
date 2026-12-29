@@ -919,6 +919,17 @@ impl StubBackend {
                 if key == "vim.leader" {
                     self.refresh_active_vim_profile();
                 }
+                if matches!(key.as_str(), "ai.enabled" | "zendia.ai.enabled") && !settings.ai_enabled {
+                    for id in [
+                        crate::agent::AGENT_PANEL_ID,
+                        crate::agent::AGENTS_PANEL_ID,
+                        crate::webchat::WEBCHAT_PANEL_ID,
+                    ] {
+                        self.request_view(ViewRequest::PanelClose {
+                            panel_id: crate::contributions::SidePanelId::new(id),
+                        });
+                    }
+                }
                 if matches!(
                     key.as_str(),
                     "agent.loop_enabled"
@@ -927,14 +938,20 @@ impl StubBackend {
                         | "zendia.captcha.agent"
                         | "agent.captcha_labels"
                         | "zendia.captcha.agent.labels"
+                        | "agent.captcha_agent"
+                        | "zendia.captcha.agent.driver"
+                        | "agent.captcha_model"
+                        | "zendia.captcha.agent.model"
                 ) && let Some(source) = self.current_agent_source()
                 {
-                    source.sync_settings(
-                        settings.agent_loop_enabled,
-                        settings.agent_steal_focus,
-                        settings.agent_captcha_enabled,
-                        settings.agent_captcha_labels,
-                    );
+                    source.sync_settings(crate::agent_source::AgentSyncSettings {
+                        loop_enabled: settings.agent_loop_enabled,
+                        steal_focus: settings.agent_steal_focus,
+                        captcha_enabled: settings.agent_captcha_enabled,
+                        captcha_labels: settings.agent_captcha_labels,
+                        captcha_agent: settings.agent_captcha_agent.clone(),
+                        captcha_model: settings.agent_captcha_model.clone(),
+                    });
                 }
                 if key == "media.hardware_keys_enabled" {
                     self.sync_mpris();
@@ -1002,12 +1019,14 @@ impl StubBackend {
                 if group == SettingsGroupId::Agents
                     && let Some(source) = self.current_agent_source()
                 {
-                    source.sync_settings(
-                        settings.agent_loop_enabled,
-                        settings.agent_steal_focus,
-                        settings.agent_captcha_enabled,
-                        settings.agent_captcha_labels,
-                    );
+                    source.sync_settings(crate::agent_source::AgentSyncSettings {
+                        loop_enabled: settings.agent_loop_enabled,
+                        steal_focus: settings.agent_steal_focus,
+                        captcha_enabled: settings.agent_captcha_enabled,
+                        captcha_labels: settings.agent_captcha_labels,
+                        captcha_agent: settings.agent_captcha_agent.clone(),
+                        captcha_model: settings.agent_captcha_model.clone(),
+                    });
                 }
                 if group == SettingsGroupId::Permissions {
                     let defaults = {

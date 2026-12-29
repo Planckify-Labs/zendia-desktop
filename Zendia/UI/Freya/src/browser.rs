@@ -1932,7 +1932,16 @@ fn browser_window(window_id: WindowId) -> impl IntoElement {
         }
     });
     *core_slot.borrow_mut() = Some(core.clone());
+    let _window_surface_scheme = crate::ui::theme::use_provide_window_surface_scheme();
     let _theme = use_provide_theme(&core);
+    let last_page_scheme_dark = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(None::<bool>)));
+    {
+        let page_dark = _theme.read().scheme.is_dark();
+        if last_page_scheme_dark.get() != Some(page_dark) {
+            last_page_scheme_dark.set(Some(page_dark));
+            hub_adapter.set_page_color_scheme(page_dark);
+        }
+    }
     let _appearance = crate::ui::theme::use_browser_glass_appearance(&core);
     let devtools_session = {
         let adapter_claim = Arc::clone(&hub_adapter);

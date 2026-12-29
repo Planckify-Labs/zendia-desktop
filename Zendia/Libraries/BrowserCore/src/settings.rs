@@ -403,11 +403,17 @@ pub struct BrowserSettings {
     pub vim_leader: String,
     pub vim_timeoutlen: u64,
 
-    // Agents (`AGK-03`)
+    // Agents & AI (`ai.*`, `AGK-03`)
+    /// Master switch for all built-in AI features (Agents, Web Chat, Ask menus, CAPTCHA assistant, and AgentServer).
+    pub ai_enabled: bool,
     pub agent_steal_focus: bool,
     pub agent_loop_enabled: bool,
     pub agent_captcha_enabled: bool,
     pub agent_captcha_labels: bool,
+    /// Optional agent CLI id (`""` or `"auto"` for smart selection) used for CAPTCHA subagent turns.
+    pub agent_captcha_agent: String,
+    /// Optional model id (`""` or `"auto"` for fast vision selection) used for CAPTCHA subagent turns.
+    pub agent_captcha_model: String,
     pub dictation_hold_key: String,
     pub dictation_debug: bool,
     pub dictation_preload: bool,
@@ -531,7 +537,7 @@ pub struct BrowserSettings {
     pub translations_prefer_higher_quality: bool,
     /// Whether the user has ever completed a page translation (switches intro header to standard header).
     pub translations_has_ever_translated: bool,
-    /// Ordered preferred website languages (`intl.accept_languages` / Hub `languages`, default `["en"]`).
+    /// Ordered preferred website languages (`intl.accept_languages` / Hub `languages`; empty = follow OS locale).
     pub preferred_languages: Vec<String>,
 
     // General: Updates (`app.update.auto` & `zen.updates.show-update-notification` in Firefox / old Zendia)
@@ -627,10 +633,13 @@ impl Default for BrowserSettings {
             vim_leader: "<Space>".to_string(),
             vim_timeoutlen: 300,
 
+            ai_enabled: true,
             agent_steal_focus: false,
             agent_loop_enabled: true,
             agent_captcha_enabled: true,
             agent_captcha_labels: true,
+            agent_captcha_agent: String::new(),
+            agent_captcha_model: String::new(),
             dictation_hold_key: "<A-Space>".to_string(),
             dictation_debug: false,
             dictation_preload: true,
@@ -694,7 +703,7 @@ impl Default for BrowserSettings {
             translations_automatically_popup: crate::translation::DEFAULT_AUTOMATICALLY_POPUP,
             translations_prefer_higher_quality: false,
             translations_has_ever_translated: false,
-            preferred_languages: vec!["en".to_string()],
+            preferred_languages: Vec::new(),
 
             updates_auto_install: true,
             updates_show_notification: true,
@@ -1399,6 +1408,15 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         .keywords(&["agents", "roster", "dock", "float", "slide", "split"])
         .command("panel.set_layout"),
         SettingEntry::new(
+            "ai.enabled",
+            SettingsGroupId::Agents,
+            "AI Features",
+            "Enable AI features",
+            "Show Agents, Web Chat, and Ask menus, and allow Zendia to start AgentServer in the background.",
+            SettingControl::Toggle,
+        )
+        .keywords(&["ai", "agents", "web chat", "ask", "disable", "turn off", "llm", "chatbot"]),
+        SettingEntry::new(
             "agent.steal_focus",
             SettingsGroupId::Agents,
             "Automation",
@@ -1434,6 +1452,32 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingControl::Toggle,
         )
         .keywords(&["agent", "captcha", "labels", "jump", "vim", "keyboard"]),
+        SettingEntry::new(
+            "agent.captcha_agent",
+            SettingsGroupId::Agents,
+            "Automation",
+            "CAPTCHA subagent CLI",
+            "Choose which installed agent CLI handles CAPTCHA guidance, or leave on Auto to pick a vision-capable agent automatically.",
+            SettingControl::Choice(vec![
+                opt("", "Auto (smart)"),
+                opt("claude", "Claude Code"),
+                opt("codex", "Codex"),
+                opt("antigravity", "Antigravity"),
+                opt("cursor", "Cursor"),
+                opt("opencode", "OpenCode"),
+                opt("kiro", "Kiro"),
+            ]),
+        )
+        .keywords(&["agent", "captcha", "subagent", "cli", "claude", "codex", "antigravity", "kiro", "cursor", "opencode"]),
+        SettingEntry::new(
+            "agent.captcha_model",
+            SettingsGroupId::Agents,
+            "Automation",
+            "CAPTCHA subagent model",
+            "Choose a specific model for CAPTCHA guidance, or leave on Auto to select a fast vision-capable model with automatic fallback.",
+            SettingControl::Choice(vec![opt("", "Auto (fast vision)")]),
+        )
+        .keywords(&["agent", "captcha", "subagent", "model", "vision", "fallback"]),
         // --- Web Chat ---
         SettingEntry::new(
             "webchat.panel_layout",
@@ -2058,8 +2102,13 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["profile", "profiles", "user", "account", "about:profiles"]),
     ];
-    if !crate::updater::is_development_build() {
-        entries.retain(|entry| !matches!(entry.key.as_str(), "agent.captcha_enabled" | "agent.captcha_labels"));
+    if !crate::captcha::captcha_subagent_allowed() {
+        entries.retain(|entry| {
+            !matches!(
+                entry.key.as_str(),
+                "agent.captcha_enabled" | "agent.captcha_labels" | "agent.captcha_agent" | "agent.captcha_model"
+            )
+        });
     }
     entries
 }
@@ -2158,6 +2207,7 @@ pub fn setting_bool_value(model: &BrowserModel, key: &str) -> Option<bool> {
         "glance.enabled" => Some(s.glance_enabled),
         "vim.enabled" => Some(model.vim_mode_enabled),
         "vim.statusline_enabled" => Some(model.statusline.enabled),
+        "ai.enabled" | "zendia.ai.enabled" => Some(s.ai_enabled),
         "agent.steal_focus" => Some(s.agent_steal_focus),
         "agent.loop_enabled" => Some(s.agent_loop_enabled),
         "agent.captcha_enabled" | "zendia.captcha.agent" => Some(s.agent_captcha_enabled),
@@ -2645,10 +2695,34 @@ pub fn apply_browser_setting(settings: &mut BrowserSettings, key: &str, value: &
                 .map_err(|_| format!("expected non-negative milliseconds for `{key}`, got `{value}`"))?;
             settings.vim_timeoutlen = ms.clamp(10, 10_000);
         }
+        "ai.enabled" | "zendia.ai.enabled" => settings.ai_enabled = bool_val(value)?,
         "agent.steal_focus" => settings.agent_steal_focus = bool_val(value)?,
         "agent.loop_enabled" => settings.agent_loop_enabled = bool_val(value)?,
         "agent.captcha_enabled" | "zendia.captcha.agent" => settings.agent_captcha_enabled = bool_val(value)?,
         "agent.captcha_labels" | "zendia.captcha.agent.labels" => settings.agent_captcha_labels = bool_val(value)?,
+        "agent.captcha_agent" | "zendia.captcha.agent.driver" => {
+            let trimmed = value.trim();
+            let normalized = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                String::new()
+            } else if trimmed.eq_ignore_ascii_case("claude-code") {
+                "claude".to_string()
+            } else {
+                trimmed.to_ascii_lowercase()
+            };
+            if settings.agent_captcha_agent != normalized {
+                settings.agent_captcha_agent = normalized;
+                // Reset explicit model when switching target agent CLI so an incompatible model id never lingers.
+                settings.agent_captcha_model.clear();
+            }
+        }
+        "agent.captcha_model" | "zendia.captcha.agent.model" => {
+            let trimmed = value.trim();
+            settings.agent_captcha_model = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                String::new()
+            } else {
+                trimmed.to_string()
+            };
+        }
         "agent.dictation_hold_key" | "zendia.dictation.hold-key" => {
             let trimmed = value.trim();
             if trimmed.is_empty() {
@@ -2847,10 +2921,13 @@ pub fn reset_browser_settings_group(settings: &mut BrowserSettings, group: Setti
             settings.vim_timeoutlen = defaults.vim_timeoutlen;
         }
         SettingsGroupId::Agents => {
+            settings.ai_enabled = defaults.ai_enabled;
             settings.agent_steal_focus = defaults.agent_steal_focus;
             settings.agent_loop_enabled = defaults.agent_loop_enabled;
             settings.agent_captcha_enabled = defaults.agent_captcha_enabled;
             settings.agent_captcha_labels = defaults.agent_captcha_labels;
+            settings.agent_captcha_agent = defaults.agent_captcha_agent;
+            settings.agent_captcha_model = defaults.agent_captcha_model;
             settings.dictation_hold_key = defaults.dictation_hold_key;
             settings.dictation_debug = defaults.dictation_debug;
             settings.dictation_preload = defaults.dictation_preload;

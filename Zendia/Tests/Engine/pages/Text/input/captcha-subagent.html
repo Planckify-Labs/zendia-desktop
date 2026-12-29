@@ -1069,5 +1069,210 @@
       println(`One below the view is scrolled to: ${below.found && scrollY > 1000 && below.candidate.height >= 80}`);
       scrollTo(0, 0);
     }
+
+    // 23. GeeTest SVG 3x3 rotating grid, hCaptcha 3x3 canvas grid, stacked +Move drag cards, wavy click canvas,
+    //     placeholder token filtering, and in-page agent_observe redaction.
+    {
+      // 23a. GeeTest SVG 3x3 rotating choice grid inside a cursor:pointer wrapper gets 9 direct tile labels.
+      clearStage();
+      const box = document.createElement("div");
+      box.className = "geetest_box";
+      box.style.cssText = "width:320px;height:380px;background:#fff;padding:12px;box-sizing:border-box";
+      const gridCells = Array.from({ length: 9 }, (_, i) =>
+        `<div class="geetest_item" data-idx="${i}" style="width:86px;height:86px;background:#eceef2;border-radius:6px;display:flex;align-items:center;justify-content:center">` +
+        `<svg class="spin" width="46" height="46" viewBox="0 0 40 40" style="transform:rotate(${i * 15}deg)"><rect x="8" y="8" width="24" height="24" fill="#6b3fa0"/></svg></div>`
+      ).join("");
+      box.innerHTML =
+        `<div class="geetest_header"><div class="geetest_title">Select 1 images with</div></div>` +
+        `<div class="geetest_grid" style="cursor:pointer;display:grid;grid-template-columns:repeat(3,86px);gap:6px;width:270px;height:270px">${gridCells}</div>` +
+        `<div class="geetest_footer" style="margin-top:8px"><button type="button" aria-label="Refresh">R</button></div>`;
+      stage.appendChild(box);
+      const scan = { op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false };
+      const svgTargets = (await ask(scan)).targets || [];
+      const svgTiles = svgTargets.filter(t => !t.picture && !t.drag && !t.purpose && t.width >= 70 && t.width <= 100);
+      const svgPics = svgTargets.filter(t => t.picture);
+      const p1 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data.candidate.parts;
+      for (const s of box.querySelectorAll("svg.spin")) s.style.transform = "rotate(43deg)";
+      const p2 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data.candidate.parts;
+      println(
+        `GeeTest SVG 3x3 rotating grid gets 9 direct tile labels: ${
+          svgTiles.length === 9 && svgPics.length === 0 && !!p1 && p1.still === p2.still
+        }`
+      );
+
+      // 23b. hCaptcha single-canvas 3x3 grid ("Find all items that are hollow") gets 9 direct tile targets & clicks.
+      clearStage();
+      const gridFrame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&id=1",
+        `<div style="width:370px"><h2 style="margin:0 0 8px">Find all items that are hollow</h2>` +
+          `<canvas id="hc-grid" width="370" height="250" style="width:370px;height:250px;display:block"></canvas></div>`
+      );
+      gridFrame.style.cssText = "width:400px;height:340px";
+      const gCtx = gridFrame.contentDocument.getElementById("hc-grid").getContext("2d");
+      gCtx.fillStyle = "#dadada";
+      gCtx.fillRect(0, 0, 370, 250);
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) {
+          gCtx.fillStyle = `rgb(${50 + r * 60}, ${80 + c * 50}, ${140 - r * 20})`;
+          gCtx.fillRect(50 + c * 92, 6 + r * 82, 84, 74);
+        }
+      }
+      const gridTargets = (await ask(scan)).targets || [];
+      const canvasTiles = gridTargets.filter(t => !t.picture && !t.drag && !t.purpose && t.width >= 60 && t.width <= 100);
+      const cellPick = canvasTiles[4]
+        ? await ask({ op: "jump_pick", id: canvasTiles[4].id, new_tab: false, extend: false })
+        : null;
+      println(
+        `hCaptcha 3x3 single-canvas grid gets 9 direct tile labels: ${
+          canvasTiles.length === 9 && gridTargets.filter(t => t.picture).length === 0 && !!cellPick && cellPick.kind === "press"
+        }`
+      );
+
+      // 23c. hCaptcha stacked "+ Move" cards separated by dark tray slits & top-clipped 3rd pill all get centered drag labels.
+      clearStage();
+      const dragFrame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&id=2",
+        `<div style="width:370px"><h2 style="margin:0 0 8px">Drag TWO characters to their matching pair</h2>` +
+          `<canvas id="hc-drag" width="370" height="260" style="width:370px;height:260px;display:block"></canvas></div>`
+      );
+      dragFrame.style.cssText = "width:400px;height:340px";
+      const dCtx = dragFrame.contentDocument.getElementById("hc-drag").getContext("2d");
+      dCtx.fillStyle = "#e8e8e8";
+      dCtx.fillRect(0, 0, 370, 260);
+      dCtx.fillStyle = "#35353a";
+      dCtx.fillRect(8, 12, 108, 240);
+      dCtx.fillStyle = "#5a7a62";
+      dCtx.fillRect(116, 12, 244, 240);
+      const cardYs = [16, 94, 172];
+      for (let i = 0; i < 3; i++) {
+        const cy = cardYs[i];
+        dCtx.fillStyle = "#888a8e";
+        dCtx.fillRect(22, cy, 74, 72);
+        // Dark character outline touching bottom of pill 1
+        dCtx.fillStyle = "#262832";
+        dCtx.fillRect(46, cy + 6, 18, 26);
+        const py = i === 2 ? cy - 8 : cy - 8;
+        dCtx.fillStyle = "#262c38";
+        dCtx.fillRect(36, py, 46, i === 2 ? 12 : 16);
+        dCtx.fillStyle = "#ffffff";
+        dCtx.font = "700 10px sans-serif";
+        dCtx.fillText("+ Move", 40, py + (i === 2 ? 9 : 12));
+        if (i === 2) {
+          // Card 2 overlaps top 3px of pill 3
+          dCtx.fillStyle = "#888a8e";
+          dCtx.fillRect(22, py - 2, 74, 4);
+        }
+      }
+      const dAt = frameBoxOf(dragFrame);
+      const dragTargets = ((await ask(scan)).targets || [])
+        .filter(t => t.drag)
+        .map(t => Object.assign({}, t, { y: t.y - dAt.top }))
+        .sort((a, b) => a.y - b.y);
+      const centersOk =
+        dragTargets.length === 3 &&
+        dragTargets.every((t, idx) => {
+          const midY = t.y + t.height / 2;
+          return midY >= cardYs[idx] && midY <= cardYs[idx] + 78;
+        });
+      println(`hCaptcha stacked +Move cards keep 3 centered drag labels: ${centersOk}`);
+
+      // 23d. Placeholder tokens (.FETCHING / .EXPIRED / null) are not counted as solved tokens.
+      clearStage();
+      stage.innerHTML =
+        `<input type="hidden" name="cf-turnstile-response" value=".FETCHING">` +
+        `<input type="hidden" name="g-recaptcha-response" value=".EXPIRED">` +
+        `<input type="hidden" name="h-captcha-response" value="null">`;
+      const zeroTokens = (await ask({ op: "captcha_tokens" })).tokens;
+      stage.querySelector("input[name='cf-turnstile-response']").value = "0.real_solved_token_abc123";
+      const oneToken = (await ask({ op: "captcha_tokens" })).tokens;
+      println(`Placeholder CAPTCHA tokens do not count as solved: ${zeroTokens === 0 && oneToken === 1}`);
+
+      // 23e. agent_observe redacts in-page CAPTCHA widget controls and reports captcha banner.
+      clearStage();
+      stage.innerHTML =
+        `<button id="outside-btn" type="button">Continue shopping</button>` +
+        `<div class="geetest_box" style="width:280px;height:200px"><div class="geetest_title">Slide to complete the puzzle</div>` +
+        `<button id="inside-cap-btn" type="button">Verify</button></div>`;
+      const obs = (await ask({ op: "agent_observe", max_elements: 50 })).data;
+      const labels = (obs.elements || []).map(e => e.label || "");
+      const obsOk =
+        labels.includes("Continue shopping") && !labels.includes("Verify") && !!obs.captcha && obs.captcha.state === "shown";
+      println(`agent_observe redacts in-page CAPTCHA controls and emits handoff notice: ${obsOk}`);
+    }
+
+    // 24. Universal expiration detection & auto-retry across reCAPTCHA, Turnstile, in-page widgets, and challenge frames.
+    {
+      // 24a. Expired reCAPTCHA checkbox ("Verification expired. Check the checkbox again.")
+      clearStage();
+      const rcFrame = await makeFramedDoc(
+        "https://www.google.com/recaptcha/api2/anchor?k=demo",
+        `<div style="color:red">Verification expired. Check the checkbox again.</div>` +
+          `<div id="recaptcha-anchor" role="checkbox" aria-checked="false" style="width:28px;height:28px;cursor:pointer"></div>` +
+          `<div>I'm not a robot</div><div>This site is exceeding reCAPTCHA Enterprise free quota.</div>`
+      );
+      let rcClicks = 0;
+      rcFrame.contentDocument.getElementById("recaptcha-anchor").addEventListener("click", () => rcClicks++);
+      const rcLive = (await ask({ op: "captcha_live_state" })).data;
+      const rcOpen = (await ask({ op: "captcha_open", round: 241, skip: false })).data;
+      println(
+        `Expired reCAPTCHA is detected as expired and auto-retryable: ${
+          rcLive.state === "failed" && rcLive.expired === true && rcLive.checkbox === true && /expired/i.test(rcLive.how || "") && rcClicks === 1 && rcOpen.opened.length === 1
+        }`
+      );
+
+      // 24b. Expired Cloudflare Turnstile with clickable Refresh button in closed shadow DOM
+      clearStage();
+      let tsClicks = 0;
+      await makeFramedDoc(
+        "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/v0/api",
+        `<div id="host"></div>`,
+        "",
+        (win, childShadows) => {
+          const host = win.document.getElementById("host");
+          const sr = host.attachShadow({ mode: "closed" });
+          childShadows.set(host, sr);
+          sr.innerHTML = `<span>Expired</span><button id="ts-retry" type="button" style="width:70px;height:24px">Refresh</button>`;
+          sr.getElementById("ts-retry").addEventListener("click", () => tsClicks++);
+        }
+      );
+      const tsLive = (await ask({ op: "captcha_live_state" })).data;
+      const tsOpen = (await ask({ op: "captcha_open", round: 242, skip: false })).data;
+      println(
+        `Expired Turnstile is detected as expired and retries via Refresh: ${
+          tsLive.state === "failed" && tsLive.expired === true && tsLive.checkbox === true && /expired/i.test(tsLive.how || "") && tsClicks === 1 && tsOpen.opened.length === 1
+        }`
+      );
+
+      // 24c. Expired in-page widget (Friendly Captcha / GeeTest / Altcha) with Retry button
+      clearStage();
+      stage.innerHTML =
+        `<div class="frc-captcha" data-state="expired" style="width:280px;height:70px">` +
+        `<span>Anti-robot verification expired</span><button id="frc-retry" class="frc-button" type="button" style="width:70px;height:26px">Retry</button></div>`;
+      let frcClicks = 0;
+      stage.querySelector("#frc-retry").addEventListener("click", () => frcClicks++);
+      const frcLive = (await ask({ op: "captcha_live_state" })).data;
+      const frcOpen = (await ask({ op: "captcha_open", round: 243, skip: false })).data;
+      println(
+        `Expired in-page widget is detected as expired and retries via Retry: ${
+          frcLive.state === "failed" && frcLive.expired === true && frcLive.checkbox === true && /expired/i.test(frcLive.how || "") && frcClicks === 1 && frcOpen.opened.length === 1
+        }`
+      );
+
+      // 24d. Expired open challenge iframe (hCaptcha #frame=challenge) overrides generic open & retries via Refresh
+      clearStage();
+      const hcExpFrame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&id=9",
+        `<div>Challenge expired</div><button id="hc-refresh" type="button" aria-label="Refresh Challenge." style="width:36px;height:36px">R</button>`
+      );
+      let hcClicks = 0;
+      hcExpFrame.contentDocument.getElementById("hc-refresh").addEventListener("click", () => hcClicks++);
+      const hcLive = (await ask({ op: "captcha_live_state" })).data;
+      const hcOpen = (await ask({ op: "captcha_open", round: 244, skip: false })).data;
+      println(
+        `Expired challenge iframe is detected as expired and retries via Refresh: ${
+          hcLive.state === "failed" && hcLive.expired === true && hcLive.checkbox === true && /expired/i.test(hcLive.how || "") && hcClicks === 1 && hcOpen.opened.length === 1
+        }`
+      );
+    }
   });
 </script>

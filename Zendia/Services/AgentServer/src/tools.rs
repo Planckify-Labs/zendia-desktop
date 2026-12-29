@@ -272,6 +272,15 @@ fn quote(s: &str) -> String {
 }
 
 fn captcha_name_of(url: &str) -> Option<&'static str> {
+    static SERVICE_SITES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)^https?://www\.(?:hcaptcha|arkoselabs|geetest|mtcaptcha|friendlycaptcha|leminnow|keycaptcha)\.(?:com|cn|eu)/",
+        )
+        .unwrap()
+    });
+    if SERVICE_SITES.is_match(url) {
+        return None;
+    }
     static RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         vec![
             (
@@ -293,7 +302,7 @@ fn captcha_name_of(url: &str) -> Option<&'static str> {
             ),
             (
                 "HUMAN",
-                Regex::new(r"(?i)px-cdn\.net/|px-cloud\.net/|perimeterx\.(?:net|com)/").unwrap(),
+                Regex::new(r"(?i)px-cdn\.net/|px-cloud\.net/|perimeterx\.(?:net|com)/|human\.com/captcha").unwrap(),
             ),
             ("DataDome", Regex::new(r"(?i)captcha-delivery\.com/").unwrap()),
             (
@@ -318,6 +327,26 @@ fn captcha_name_of(url: &str) -> Option<&'static str> {
             ),
             ("AWS WAF", Regex::new(r"(?i)awswaf\.com/").unwrap()),
             ("Lemin", Regex::new(r"(?i)leminnow\.com/").unwrap()),
+            ("KeyCAPTCHA", Regex::new(r"(?i)keycaptcha\.com/").unwrap()),
+            (
+                "Alibaba Cloud Captcha",
+                Regex::new(
+                    r"(?i)g\.alicdn\.com/sd/ncpc/|alicdn\.com/(?:AWSC|captcha-frontend)/|captcha-open\.aliyuncs\.com/",
+                )
+                .unwrap(),
+            ),
+            (
+                "ByteDance Captcha",
+                Regex::new(
+                    r"(?i)bytedance\.com/captcha|byteoversea\.com/captcha|verify\.snssdk\.com/|captcha\.tiktokv\.com/|verify\.byteintl\.com/",
+                )
+                .unwrap(),
+            ),
+            ("Capy Puzzle", Regex::new(r"(?i)capy\.me/puzzle/").unwrap()),
+            (
+                "Vercel Security Checkpoint",
+                Regex::new(r"(?i)/\.well-known/vercel/security/").unwrap(),
+            ),
         ]
     });
     for (name, re) in RULES.iter() {
@@ -856,9 +885,21 @@ fn frame_lines(page: &Value, parent_prefix: &str) -> Vec<String> {
         };
         lines.push(format!("Frame {full_id}{name_part} at {x},{y} {w}x{h}{url_part}"));
         if let Some(captcha) = captcha_name_of(url) {
-            lines.push(format!(
-                "This is a {captcha} challenge, a check made for the user. Do not click in it or try to solve it. Tell the user to complete it and end your turn: you are told to carry on once it is cleared."
-            ));
+            let cap_state = frame.get("captcha_state").and_then(Value::as_str);
+            if cap_state == Some("solved") {
+                let how = frame
+                    .get("captcha_how")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("its checkbox is ticked");
+                lines.push(format!(
+                    "This {captcha} check is already completed ({how}). Do not click in it; carry on with the rest of the page (for example, submitting the form)."
+                ));
+            } else {
+                lines.push(format!(
+                    "This is a {captcha} challenge, a check made for the user. Do not click in it or try to solve it. Tell the user to complete it and end your turn: you are told to carry on once it is cleared."
+                ));
+            }
         } else if frame.get("skipped").and_then(Value::as_bool) == Some(true) {
             lines.push("(not read: too many frames)".to_string());
         } else if let Some(fp) = frame_page.filter(|p| p.is_object()) {
@@ -928,6 +969,19 @@ pub fn format_observation(page: &Value, tab_label: Option<&str>) -> String {
             quote(heading),
             quote(message)
         ));
+    }
+    if let Some(cap) = page.get("captcha").and_then(Value::as_object) {
+        let state = cap.get("state").and_then(Value::as_str).unwrap_or("");
+        let how = cap.get("how").and_then(Value::as_str).unwrap_or("a CAPTCHA is shown");
+        if state == "solved" {
+            lines.push(format!(
+                "CAPTCHA ON THIS PAGE IS ALREADY COMPLETED ({how}): Do not click in it; carry on with the rest of the page."
+            ));
+        } else {
+            lines.push(format!(
+                "CAPTCHA ON THIS PAGE ({how}): This is a check made for the user. Do not click in it or try to solve it. Tell the user to complete it and end your turn: you are told to carry on once it is cleared."
+            ));
+        }
     }
     lines.push(String::new());
     lines.extend(media_lines(page));
@@ -3130,5 +3184,76 @@ mod tests {
         assert_eq!(actions[6]["action"], "click");
         assert_eq!(actions[6]["x"], 42);
         assert_eq!(actions[6]["y"], 84);
+    }
+
+    #[test]
+    fn observation_includes_in_page_captcha_banner_and_service_site_exclusion() {
+        assert_eq!(captcha_name_of("https://www.hcaptcha.com/privacy"), None);
+        assert_eq!(captcha_name_of("https://www.geetest.com/en/"), None);
+        assert_eq!(captcha_name_of("https://www.keycaptcha.com/"), None);
+        assert_eq!(captcha_name_of("https://www.human.com/captcha/v1"), Some("HUMAN"));
+        assert_eq!(
+            captcha_name_of("https://backs.keycaptcha.com/swfs/widget"),
+            Some("KeyCAPTCHA")
+        );
+        assert_eq!(
+            captcha_name_of("https://o.alicdn.com/captcha-frontend/index.html"),
+            Some("Alibaba Cloud Captcha")
+        );
+        assert_eq!(
+            captcha_name_of("https://verify.snssdk.com/captcha/index.html"),
+            Some("ByteDance Captcha")
+        );
+        assert_eq!(
+            captcha_name_of("https://www.capy.me/puzzle/iframe"),
+            Some("Capy Puzzle")
+        );
+        assert_eq!(
+            captcha_name_of("https://shop.example/.well-known/vercel/security/challenge"),
+            Some("Vercel Security Checkpoint")
+        );
+
+        let obs = format_observation(
+            &json!({
+                "title": "Checkout",
+                "url": "https://shop.example/pay",
+                "scroll": { "y": 0, "height": 800, "viewport": 800 },
+                "captcha": {
+                    "state": "open",
+                    "name": "GeeTest",
+                    "how": "challenge is open"
+                },
+                "elements": [
+                    { "id": "e1", "role": "button", "label": "Back" }
+                ]
+            }),
+            Some("t1"),
+        );
+        assert!(obs.contains("CAPTCHA ON THIS PAGE (challenge is open)"));
+        assert!(obs.contains("Do not click in it or try to solve it"));
+        assert!(obs.contains("[e1] button \"Back\""));
+
+        // Completed CAPTCHA frame tells the agent to carry on with the rest of the page instead of stopping again.
+        let solved_obs = format_observation(
+            &json!({
+                "title": "Create Account",
+                "url": "https://fastssh.com/page/create",
+                "scroll": { "y": 0, "height": 800, "viewport": 800 },
+                "elements": [
+                    { "id": "e1", "role": "button", "label": "Create Account" }
+                ],
+                "frames": [{
+                    "id": 1,
+                    "src": "https://www.google.com/recaptcha/enterprise/anchor?k=abc",
+                    "rect": { "x": 100, "y": 200, "w": 304, "h": 78 },
+                    "captcha_state": "solved",
+                    "captcha_how": "reCAPTCHA's checkbox is ticked"
+                }]
+            }),
+            Some("t1"),
+        );
+        assert!(solved_obs.contains("This reCAPTCHA check is already completed (reCAPTCHA's checkbox is ticked)"));
+        assert!(solved_obs.contains("carry on with the rest of the page"));
+        assert!(!solved_obs.contains("Tell the user to complete it"));
     }
 }

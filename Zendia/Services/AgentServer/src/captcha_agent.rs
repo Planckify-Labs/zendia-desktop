@@ -140,19 +140,19 @@ pub fn keys_reference(key: Option<&str>) -> String {
 - `.`: the virtual cursor over the challenge, for what no tag names: a point to click in a picture. `,`: the same, holding the mouse down after its first jump, to drag from that point.\n\
 - `Esc`: leave the labels{reopen}.\n\
 The virtual cursor (an arrow with a grid of tags over the picture; a tag on a whole picture opens it too):\n\
-- Type a grid tag: the cursor jumps there; its last letter as a capital clicks there.\n\
+- Type a grid tag: the cursor jumps there; its last letter as a capital clicks there. When opened from a picture tag (click-order / point-click mode), lowercase grid tags click directly, Capital moves without clicking, and `Backspace` removes the last marker.\n\
 - `h` `j` `k` `l` move it 2px, `H` `J` `K` `L` 10px, the arrows 1px; a count first repeats it (`12l`).\n\
 - `Space` clicks, or lets go while holding. `v` presses and holds, or lets go.\n\
-- `Enter` lets go while holding; otherwise it presses the challenge's Verify button.\n\
+- `Enter` lets go while holding; otherwise it presses the challenge's Verify, Next or Skip button.\n\
 - `Tab` switches the tags: grid, ruler, none. `Esc` puts a drag back, or returns to the labels.\n\
 Recipes:\n\
-- Pick images: type the tag on each matching tile, then `Enter`.\n\
+- Pick images (including 3x3 / 4x4 grids): type the tag on each matching tile, then `Enter`.\n\
 - Type characters: `Tab`, type them, `Esc`, `Enter`.\n\
 - Audio: `Ctrl+A`, `Ctrl+P` to listen, `Tab`, type what is said, `Esc`, `Enter`.\n\
 - Slide a piece to a gap: type the handle's tag; a ruler of one-letter tags lies over the piece's row; type the letter under the gap, nudge with `h`/`l` (`H`/`L` for more) until the piece fits, then `Space`.\n\
-- Drag a piece to its place: type the tag on the piece, which holds it by its middle; type the grid tag nearest the place, nudge with `h``j``k``l`, then `Space` lets go; then `Enter`.\n\
+- Drag pieces to their matching targets (e.g. `+ Move` characters): type the tag on a piece to grab it, type the destination grid tag (or its capital to drop directly, or nudge with `h``j``k``l` then `Space`), repeat for any remaining pieces, then `Enter`.\n\
 - Rotate: type the rotate button's tag until the picture is upright, then `Enter`.\n\
-- Click points or icons in order: `.`, then for each in turn a grid tag near it, `h``j``k``l` onto it, `Space`; then `Enter`.\n\
+- Click points, odd-one-out objects, or icons in order: type the picture's tag (or `.`) to open the fine click-grid, type each target's lowercase grid tag to click directly (Capital moves to refine), then `Enter` (for multi-round challenges, repeat once the next round loads).\n\
 - Press and hold: type the button's tag, wait while it fills, then `Space` when it is done.\n\
 - A checkbox: type its tag."
     )
@@ -535,9 +535,16 @@ pub fn build_prompt(ctx: &PromptContext<'_>) -> String {
                 .push("The check went through by itself while it was being opened: there is likely nothing left for the user to do.".to_string());
         }
         Some("failed") => {
-            sections.push(
-                "The check failed or expired (the widget says so): give no steps to solve it. Say so in one sentence, and tell the user to try it again with the widget's own retry link, or by reloading the page if it has none.".to_string(),
-            );
+            let is_expired = ctx.live_how.is_some_and(|h| h.to_ascii_lowercase().contains("expired"));
+            if is_expired {
+                sections.push(
+                    "The check expired (the widget says so): give no steps to solve an expired challenge. Say in one sentence that it expired, and tell the user to check the box again or use the widget's retry/refresh control (or reload the page if it has none).".to_string(),
+                );
+            } else {
+                sections.push(
+                    "The check failed or expired (the widget says so): give no steps to solve it. Say so in one sentence, and tell the user to try it again with the widget's own retry link, or by reloading the page if it has none.".to_string(),
+                );
+            }
         }
         Some("timeout") => {
             let key_hint = key
@@ -607,6 +614,38 @@ pub fn build_echo(record: &CaptchaRecord, live_how: Option<&str>, said: Option<&
     )
 }
 
+/// Maximum automatic same-URL CAPTCHA subagent rounds per user request (prevents runaway loops on broken forms).
+pub const MAX_SAME_PAGE_AUTO_ROUNDS: u8 = 3;
+
+/// Heuristic check for whether a main-agent final response explicitly notes that a CAPTCHA / human-verification check
+/// blocked progress on the page.
+pub fn response_mentions_captcha_block(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "captcha",
+        "recaptcha",
+        "hcaptcha",
+        "turnstile",
+        "funcaptcha",
+        "geetest",
+        "arkose",
+        "not a robot",
+        "human verification",
+        "verify you are human",
+        "verify that you're human",
+        "security check",
+        "verification expired",
+        "checkbox again",
+        "complete the verification",
+        "complete the challenge",
+        "solve the challenge",
+        "bot check",
+        "anti-bot",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 /// Per-tab state machine of the CAPTCHA subagent (`ZendiaCaptchaAgentService`).
 #[derive(Default)]
 pub struct CaptchaAgentState {
@@ -617,6 +656,13 @@ pub struct CaptchaAgentState {
     pub again: BTreeSet<u64>,
     pub forced: BTreeSet<u64>,
     pub delivering: BTreeSet<u64>,
+    /// Tabs whose CAPTCHA delivery was deferred while the tab was in the background (to avoid stealing focus mid-typing).
+    pub deferred_bg: BTreeSet<u64>,
+    /// Tabs where a main-agent turn ended mentioning a CAPTCHA while watch state still looked cleared (stale poll
+    /// race, e.g. reCAPTCHA expired right before the user prompted again).
+    pub pending_live_recheck: BTreeSet<u64>,
+    /// Automatic subagent deliveries counted on the same URL within the current user request.
+    pub same_page_rounds: BTreeMap<u64, (String, u8)>,
     pub shot_on: BTreeMap<u64, String>,
     /// The sound each tab's challenge can be heard as now, by its key.
     sounds: BTreeMap<u64, String>,
@@ -768,6 +814,7 @@ impl CaptchaAgentState {
             }
             outcome
         } else if state == "solved" {
+            self.deferred_bg.remove(&tab_id);
             if let Some(round) = self.rounds.get_mut(&tab_id)
                 && !round.cleared
             {
@@ -809,6 +856,7 @@ impl CaptchaAgentState {
         round.clearing_gen = None;
         if still_cleared {
             round.cleared = true;
+            self.deferred_bg.remove(&tab_id);
             true
         } else {
             false
@@ -843,26 +891,132 @@ impl CaptchaAgentState {
             })
     }
 
-    /// Called when a non-side main-agent turn starts on `tabs`: clears held flags.
-    pub fn on_turn_started(&mut self, tabs: &[u64]) {
+    /// Called when a non-side main-agent turn starts on `tabs`: clears held flags and resets same-URL loop budget on a
+    /// fresh user request (`by_user == true`).
+    pub fn on_turn_started(&mut self, tabs: &[u64], by_user: bool) {
         for &tid in tabs {
             self.held.remove(&tid);
+            self.pending_live_recheck.remove(&tid);
+            if by_user {
+                self.same_page_rounds.remove(&tid);
+            }
         }
     }
 
-    /// Called when a non-side main-agent turn ends normally: marks tabs with an active CAPTCHA as held.
-    pub fn on_turn_ended(&mut self, primary_tab: Option<u64>) {
-        if let Some(tab_id) = primary_tab
-            && self.captcha_holds(tab_id)
-        {
-            self.held.insert(tab_id);
+    /// Arms a fresh unshot round for `tab_id` from its current watch record (if any).
+    pub fn arm_fresh_round(&mut self, tab_id: u64) -> bool {
+        let Some(rec) = self.states.get(&tab_id).and_then(|s| s.record.clone()) else {
+            return false;
+        };
+        self.shown.remove(&tab_id);
+        self.deferred_bg.remove(&tab_id);
+        self.rounds.insert(
+            tab_id,
+            CaptchaRound {
+                shot: false,
+                cleared: false,
+                clearing_gen: None,
+                record: rec,
+            },
+        );
+        true
+    }
+
+    /// Records one automatic subagent delivery on `page` for `tab_id` and returns the new count on that page.
+    pub fn note_auto_delivery(&mut self, tab_id: u64, page: &str) -> u8 {
+        let next = match self.same_page_rounds.get(&tab_id) {
+            Some((prev_page, count)) if prev_page == page => count.saturating_add(1),
+            _ => 1,
+        };
+        self.same_page_rounds.insert(tab_id, (page.to_string(), next));
+        next
+    }
+
+    /// How many automatic subagent deliveries have already happened on `page` during this user request.
+    pub fn auto_deliveries_on(&self, tab_id: u64, page: &str) -> u8 {
+        self.same_page_rounds
+            .get(&tab_id)
+            .filter(|(prev_page, _)| prev_page == page)
+            .map_or(0, |(_, count)| *count)
+    }
+
+    /// Called when a non-side main-agent turn ends normally on `tab_id`.
+    ///
+    /// Implements the "do user request first -> stop on CAPTCHA -> subagent takes over -> hand back -> smartly stop"
+    /// loop:
+    /// - On a new URL (`!prev_shot_same_page`), any active CAPTCHA holds the tab and arms a fresh round.
+    /// - On the same URL (`prev_shot_same_page`), only holds & re-arms if the main agent actually stopped on a CAPTCHA
+    ///   (`agent_stopped_on_captcha`) or still has pending work-list items (`has_pending_work`), and (for auto
+    ///   continuation turns) is within [`MAX_SAME_PAGE_AUTO_ROUNDS`]. This lets post-success forms with a fresh empty
+    ///   CAPTCHA (or unrelated user questions on the same page) stop cleanly without runaway loops, while follow-up
+    ///   requests like "more account please" reliably hand off to the subagent.
+    /// - If watch state momentarily still looks cleared (e.g. expired right before the turn ended) while the agent
+    ///   explicitly reported a CAPTCHA block, queues `pending_live_recheck` so `run_captcha_step` polls live.
+    pub fn on_turn_ended(
+        &mut self,
+        primary_tab: Option<u64>,
+        by_user: bool,
+        agent_stopped_on_captcha: bool,
+        has_pending_work: bool,
+    ) {
+        let Some(tab_id) = primary_tab else {
+            return;
+        };
+        if !self.captcha_holds(tab_id) {
+            if agent_stopped_on_captcha && self.has_state(tab_id) {
+                self.pending_live_recheck.insert(tab_id);
+            }
+            return;
         }
+        let current_state = self.states.get(&tab_id).map(|s| s.state.as_str()).unwrap_or("none");
+        let current_page = self
+            .states
+            .get(&tab_id)
+            .and_then(|s| s.record.as_ref())
+            .map(|r| page_without_fragment(&r.url))
+            .unwrap_or_default();
+        let prev_shot_same_page =
+            !current_page.is_empty() && self.shot_on.get(&tab_id).is_some_and(|p| p == &current_page);
+
+        // Smart-stop condition: only take over when the main agent actually paused on the CAPTCHA
+        // (`agent_stopped_on_captcha`), still has an unfinished work list (`has_pending_work`), or an open
+        // modal/interstitial challenge (`state == "open"`) is actively blocking a fresh URL. Passive checkboxes on
+        // completed tasks (e.g. "Summarize this article" with a footer reCAPTCHA, or a post-submit result page with a
+        // fresh empty form) stop cleanly without hijacking.
+        let blocked_by_captcha =
+            agent_stopped_on_captcha || has_pending_work || (!prev_shot_same_page && current_state == "open");
+        if !blocked_by_captcha {
+            return;
+        }
+        if prev_shot_same_page
+            && !by_user
+            && self.auto_deliveries_on(tab_id, &current_page) >= MAX_SAME_PAGE_AUTO_ROUNDS
+        {
+            return;
+        }
+
+        self.held.insert(tab_id);
+        // Always arm a fresh unshot round on same-URL follow-ups or when no unshot round exists yet so expired,
+        // reappeared, or previously suppressed CAPTCHAs reliably trigger the subagent.
+        let needs_round = prev_shot_same_page
+            || self
+                .rounds
+                .get(&tab_id)
+                .is_none_or(|r| r.cleared || (by_user && r.shot));
+        if needs_round {
+            self.arm_fresh_round(tab_id);
+        }
+    }
+
+    pub fn take_pending_live_recheck(&mut self, tab_id: u64) -> bool {
+        self.pending_live_recheck.remove(&tab_id)
     }
 
     /// Starts a fresh unshot round for an explicit "Summarize CAPTCHA" (`runNow`) request.
     pub fn force_new_round(&mut self, tab_id: u64) -> Option<CaptchaRecord> {
         let rec = self.states.get(&tab_id).and_then(|s| s.record.clone())?;
         self.shown.remove(&tab_id);
+        self.deferred_bg.remove(&tab_id);
         self.rounds.insert(
             tab_id,
             CaptchaRound {
@@ -873,6 +1027,22 @@ impl CaptchaAgentState {
             },
         );
         Some(rec)
+    }
+
+    /// Marks `tab_id`'s active round as cleared by explicit user confirmation and returns `true` if the tab was held.
+    pub fn mark_manually_solved(&mut self, tab_id: u64) -> bool {
+        self.deferred_bg.remove(&tab_id);
+        self.forced.remove(&tab_id);
+        if let Some(round) = self.rounds.get_mut(&tab_id) {
+            round.cleared = true;
+            round.clearing_gen = None;
+        }
+        self.held.remove(&tab_id)
+    }
+
+    /// Clears any deferred background-tab flag when the user activates `tab_id`, returning `true` if a delivery was waiting.
+    pub fn take_deferred_bg(&mut self, tab_id: u64) -> bool {
+        self.deferred_bg.remove(&tab_id)
     }
 
     /// Attempts to claim the per-tab worker slot. Returns `true` if the caller should spawn the worker loop.
@@ -918,6 +1088,9 @@ impl CaptchaAgentState {
         self.again.remove(&tab_id);
         self.forced.remove(&tab_id);
         self.delivering.remove(&tab_id);
+        self.deferred_bg.remove(&tab_id);
+        self.pending_live_recheck.remove(&tab_id);
+        self.same_page_rounds.remove(&tab_id);
         self.shot_on.remove(&tab_id);
         self.sounds.remove(&tab_id);
         self.shown.remove(&tab_id);
@@ -1014,7 +1187,7 @@ mod tests {
         assert!(!st.rounds[&1].cleared);
 
         // Turn ending while held marks tab held.
-        st.on_turn_ended(Some(1));
+        st.on_turn_ended(Some(1), true, true, false);
         assert!(st.is_held(1));
 
         // Disappearing triggers a gone-settle generation rather than clearing immediately.
@@ -1050,7 +1223,7 @@ mod tests {
         assert!(st.rounds[&1].cleared);
 
         // Starting a new main turn clears `held`.
-        st.on_turn_started(&[1]);
+        st.on_turn_started(&[1], true);
         assert!(!st.is_held(1));
     }
 
@@ -1332,5 +1505,148 @@ mod tests {
             echo,
             "CAPTCHA on this tab: hCaptcha (image) (checkbox is not ticked). It asks: \"Click the bikes\" You complete the challenge; the assistant tells you how."
         );
+    }
+
+    #[test]
+    fn same_url_followup_rearms_expired_captcha_and_smartly_stops_after_completion() {
+        let mut st = CaptchaAgentState::default();
+        let url = "https://www.fastssh.com/page/create-vless-account/server/1".to_string();
+
+        // 1. Round 1: reCAPTCHA detected, main agent stops on it, subagent takes over and passes.
+        st.on_watch_state(
+            1,
+            url.clone(),
+            "reCAPTCHA (checkbox)".into(),
+            Some("unchecked".into()),
+            Some("checkbox is not ticked".into()),
+            true,
+            true,
+        );
+        st.on_turn_ended(Some(1), true, true, false);
+        assert!(st.is_held(1));
+        assert!(st.rounds.get(&1).is_some_and(|r| !r.shot && !r.cleared));
+
+        // Subagent delivers on this URL and auto-passes.
+        st.rounds.get_mut(&1).unwrap().shot = true;
+        st.rounds.get_mut(&1).unwrap().cleared = true;
+        st.shot_on.insert(1, url.clone());
+        st.note_auto_delivery(1, &url);
+        st.held.remove(&1);
+
+        // Main agent carries on (`by_user = false`), submits form, and finishes account creation.
+        // Page reloads the same URL showing success + a fresh unchecked reCAPTCHA for future accounts.
+        st.on_turn_started(&[1], false);
+        st.on_watch_state(
+            1,
+            url.clone(),
+            "reCAPTCHA (checkbox)".into(),
+            Some("unchecked".into()),
+            Some("checkbox is not ticked".into()),
+            true,
+            true,
+        );
+        // Main agent replies with VLESS credentials (does NOT mention a CAPTCHA block, no pending work).
+        let done_reply = "Your OBFS ASIA SG account has been created using username obfsfast26.";
+        assert!(!response_mentions_captcha_block(done_reply));
+        st.on_turn_ended(Some(1), false, response_mentions_captcha_block(done_reply), false);
+        // Smart stop: must NOT hold or auto-loop on the post-success form!
+        assert!(!st.is_held(1));
+
+        // 2. Later, reCAPTCHA expires ("Verification expired. Check the checkbox again.") while idle,
+        //    and the user asks "more account please" (`by_user = true`).
+        st.on_watch_state(
+            1,
+            url.clone(),
+            "reCAPTCHA (checkbox)".into(),
+            Some("failed".into()),
+            Some("reCAPTCHA says the check expired".into()),
+            true,
+            true,
+        );
+        // Suppose an earlier round was already marked shot; new user turn starts and stops on the reCAPTCHA.
+        st.rounds.get_mut(&1).unwrap().shot = true;
+        st.on_turn_started(&[1], true);
+        let blocked_reply =
+            "A reCAPTCHA on the FastSSH form stopped me—please complete the reCAPTCHA so I can continue.";
+        assert!(response_mentions_captcha_block(blocked_reply));
+        st.on_turn_ended(Some(1), true, response_mentions_captcha_block(blocked_reply), false);
+        assert!(
+            st.is_held(1),
+            "follow-up user request blocked by expired reCAPTCHA must hold"
+        );
+        assert!(
+            st.rounds.get(&1).is_some_and(|r| !r.shot && !r.cleared),
+            "follow-up user request must arm a fresh unshot round"
+        );
+
+        // 3. Stale watch state race: watch still reports "solved", yet main agent reports a CAPTCHA block.
+        st.on_watch_state(
+            1,
+            url.clone(),
+            "reCAPTCHA (checkbox)".into(),
+            Some("solved".into()),
+            None,
+            false,
+            true,
+        );
+        st.on_turn_started(&[1], true);
+        st.on_turn_ended(Some(1), true, true, false);
+        assert!(
+            st.take_pending_live_recheck(1),
+            "stale solved watch state with CAPTCHA-blocked reply must trigger live recheck"
+        );
+
+        // 4. Same-URL auto-loop cap prevents runaway loops on broken forms during auto-continuations.
+        st.on_watch_state(
+            1,
+            url.clone(),
+            "reCAPTCHA (checkbox)".into(),
+            Some("failed".into()),
+            Some("reCAPTCHA says the check expired".into()),
+            true,
+            true,
+        );
+        st.same_page_rounds.insert(1, (url.clone(), MAX_SAME_PAGE_AUTO_ROUNDS));
+        st.on_turn_started(&[1], false);
+        st.on_turn_ended(Some(1), false, true, false);
+        assert!(
+            !st.is_held(1),
+            "same-URL auto continuation beyond cap must smartly stop"
+        );
+
+        // 5. Passive unchecked footer reCAPTCHA on an unrelated request ("Summarize this article") smartly stops,
+        //    whereas an open challenge interstitial on a fresh URL still takes over.
+        st.on_watch_state(
+            2,
+            "https://blog.example/post".into(),
+            "reCAPTCHA (checkbox)".into(),
+            Some("unchecked".into()),
+            Some("checkbox is not ticked".into()),
+            true,
+            true,
+        );
+        st.on_turn_started(&[2], true);
+        st.on_turn_ended(
+            Some(2),
+            true,
+            response_mentions_captcha_block("Here is the summary."),
+            false,
+        );
+        assert!(
+            !st.is_held(2),
+            "completed Q&A on a page with an unrelated footer checkbox must not hijack"
+        );
+        st.on_watch_state(
+            3,
+            "https://protected.example/gate".into(),
+            "hCaptcha (image)".into(),
+            Some("open".into()),
+            Some("challenge is open".into()),
+            true,
+            true,
+        );
+        st.on_turn_started(&[3], true);
+        st.on_turn_ended(Some(3), true, false, false);
+        assert!(st.is_held(3), "open interstitial challenge on a fresh URL must hold");
     }
 }

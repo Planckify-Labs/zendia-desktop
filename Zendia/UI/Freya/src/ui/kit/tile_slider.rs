@@ -26,16 +26,22 @@ const LOWEST_FILL: f32 = 0.3;
 const MOST_STRETCH: f32 = 0.08;
 
 /// The share of a [`FillSlider`] filled at setting `index` of `count`.
-fn fill_at(index: usize, count: usize) -> f32 {
+fn fill_at(index: usize, count: usize, empty_when_zero: bool) -> f32 {
     if count < 2 {
         return 1.0;
+    }
+    if empty_when_zero && index == 0 {
+        return 0.0;
     }
     LOWEST_FILL + (1.0 - LOWEST_FILL) * index.min(count - 1) as f32 / (count - 1) as f32
 }
 
 /// The setting nearest a fill of `share`.
-fn setting_at(share: f32, count: usize) -> usize {
+fn setting_at(share: f32, count: usize, empty_when_zero: bool) -> usize {
     if count < 2 {
+        return 0;
+    }
+    if empty_when_zero && share < LOWEST_FILL * 0.5 {
         return 0;
     }
     let along = ((share - LOWEST_FILL) / (1.0 - LOWEST_FILL)).clamp(0.0, 1.0);
@@ -51,6 +57,7 @@ pub struct FillSlider {
     selected: usize,
     disabled: bool,
     live: bool,
+    empty_when_zero: bool,
     width: f32,
     height: f32,
     on_select: EventHandler<usize>,
@@ -79,6 +86,7 @@ impl FillSlider {
             selected,
             disabled: false,
             live: false,
+            empty_when_zero: false,
             width: 74.0,
             height: 128.0,
             on_select: on_select.into(),
@@ -95,6 +103,12 @@ impl FillSlider {
     /// changing while it is held.
     pub fn live(mut self, live: bool) -> Self {
         self.live = live;
+        self
+    }
+
+    /// Shows an empty (`0%`) track at setting index `0` (used for sliders whose lowest stop is `"Off"`).
+    pub fn empty_when_zero(mut self, empty: bool) -> Self {
+        self.empty_when_zero = empty;
         self
     }
 
@@ -130,16 +144,19 @@ impl Component for FillSlider {
         }
         let resting = asked.read().unwrap_or(selected);
 
-        let mut fill = use_spring_spec(fill_at(resting, count), feel::FOLLOW);
-        if held.read().is_none() && fill.peek().target != fill_at(resting, count) {
+        let empty_when_zero = self.empty_when_zero;
+        let min_fill = if empty_when_zero { 0.0 } else { LOWEST_FILL };
+        let resting_fill = fill_at(resting, count, empty_when_zero);
+        let mut fill = use_spring_spec(resting_fill, feel::FOLLOW);
+        if held.read().is_none() && fill.peek().target != resting_fill {
             fill.spec(feel::SELECT.motion(reduce_motion));
-            fill.set(fill_at(resting, count), reduce_motion, None);
+            fill.set(resting_fill, reduce_motion, None);
         }
         let mut pull = use_spring_spec(0.0, feel::FOLLOW);
         let shown = fill.value().clamp(0.0, 1.0);
         let stretch = pull.value();
         let reads = if held.read().is_some() {
-            setting_at(fill.peek().target, count)
+            setting_at(fill.peek().target, count, empty_when_zero)
         } else {
             resting
         };
@@ -148,11 +165,11 @@ impl Component for FillSlider {
         let mut follow = move |y: f32| {
             let share = 1.0 - y / height;
             fill.spec(feel::FOLLOW);
-            fill.set(share.clamp(LOWEST_FILL, 1.0), reduce_motion, None);
+            fill.set(share.clamp(min_fill, 1.0), reduce_motion, None);
             let past = if share > 1.0 {
                 share - 1.0
             } else {
-                (share - LOWEST_FILL).min(0.0)
+                (share - min_fill).min(0.0)
             };
             let given = if reduce_motion {
                 0.0
@@ -249,7 +266,7 @@ impl Component for FillSlider {
                     .on_global_pointer_move(move |e: Event<PointerEventData>| {
                         if let Some(top) = *held.peek() {
                             follow(e.global_location().y as f32 - top);
-                            let setting = setting_at(fill.peek().target, count);
+                            let setting = setting_at(fill.peek().target, count, empty_when_zero);
                             if live && asked.peek().unwrap_or(selected) != setting {
                                 asked.set(Some(setting));
                                 on_live_select.call(setting);
@@ -260,7 +277,7 @@ impl Component for FillSlider {
                         if held.peek().is_none() {
                             return;
                         }
-                        let setting = setting_at(fill.peek().target, count);
+                        let setting = setting_at(fill.peek().target, count, empty_when_zero);
                         held.set(None);
                         pull.spec(feel::REBOUND.motion(reduce_motion));
                         pull.set(0.0, reduce_motion, None);
@@ -575,14 +592,20 @@ mod tests {
 
     #[test]
     fn a_fill_slider_rests_on_the_setting_it_shows() {
-        for count in 1..12 {
-            for index in 0..count {
-                assert_eq!(setting_at(fill_at(index, count), count), index);
+        for empty_when_zero in [false, true] {
+            for count in 1..12 {
+                for index in 0..count {
+                    assert_eq!(
+                        setting_at(fill_at(index, count, empty_when_zero), count, empty_when_zero),
+                        index
+                    );
+                }
             }
+            assert_eq!(setting_at(-1.0, 7, empty_when_zero), 0);
+            assert_eq!(setting_at(2.0, 7, empty_when_zero), 6);
+            assert_eq!(fill_at(6, 7, empty_when_zero), 1.0);
         }
-        assert_eq!(setting_at(-1.0, 7), 0);
-        assert_eq!(setting_at(2.0, 7), 6);
-        assert_eq!(fill_at(6, 7), 1.0);
+        assert_eq!(fill_at(0, 17, true), 0.0);
     }
 
     #[test]

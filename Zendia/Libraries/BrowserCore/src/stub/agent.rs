@@ -27,6 +27,22 @@ pub const AGENT_PANEL_ID: &str = "zendia.agent";
 pub const AGENTS_PANEL_ID: &str = "zendia.agents";
 
 impl StubBackend {
+    pub(super) fn is_ai_panel(panel_id: &SidePanelId) -> bool {
+        matches!(
+            panel_id.as_str(),
+            AGENT_PANEL_ID | AGENTS_PANEL_ID | crate::webchat::WEBCHAT_PANEL_ID
+        )
+    }
+
+    fn ai_features_enabled(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model
+            .settings
+            .ai_enabled
+    }
+
     fn active_tab_for_invoking_window_locked(model: &crate::model::BrowserModel) -> Option<TabId> {
         let wid = Self::resolve_window_locked(model);
         model.window(wid).and_then(|w| w.active_tab).or(model.active_tab)
@@ -40,18 +56,41 @@ impl StubBackend {
             Command::PanelSetSide { panel_id, side } => self.handle_panel_set_side(panel_id, side),
             Command::PanelSetWidth { panel_id, width } => self.handle_panel_set_width(panel_id, width),
             Command::PanelResetWidth { panel_id } => self.handle_panel_reset_width(panel_id),
-            Command::AgentToggle => self.handle_panel_toggle(SidePanelId::new(AGENT_PANEL_ID)),
-            Command::AgentAsk => self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true),
+            Command::AgentToggle => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_panel_toggle(SidePanelId::new(AGENT_PANEL_ID))
+            }
+            Command::AgentAsk => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true)
+            }
             Command::AgentSendWithFiles {
                 conversation_id,
                 agent_id,
                 prompt,
                 files,
-            } => self.handle_agent_send_with_files(conversation_id, agent_id, prompt, files),
+            } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_agent_send_with_files(conversation_id, agent_id, prompt, files)
+            }
             Command::AgentStop { conversation_id } => self.handle_agent_stop(conversation_id),
-            Command::AgentNew { tab_id, agent_id } => self.handle_agent_new(tab_id, agent_id),
+            Command::AgentNew { tab_id, agent_id } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_agent_new(tab_id, agent_id)
+            }
             Command::AgentSelect { agent_id } => self.handle_agent_select(agent_id),
             Command::AgentSelectAndOpen { agent_id } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
                 self.handle_agent_select(Some(agent_id))?;
                 self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true)
             }
@@ -69,6 +108,9 @@ impl StubBackend {
             }
             Command::AgentMarkSeen { conversation_id } => self.handle_agent_mark_seen(conversation_id),
             Command::AgentOpenInstructions => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
                 self.request_view(ViewRequest::PanelOpen {
                     panel_id: SidePanelId::new(AGENT_PANEL_ID),
                     focus: true,
@@ -85,13 +127,37 @@ impl StubBackend {
             } => self.handle_instruction_update(id, enabled, title, text),
             Command::AgentInstructionRemove { id } => self.handle_instruction_remove(id),
             Command::AgentInstructionSetFile { id, file } => self.handle_instruction_set_file(id, file),
-            Command::AgentSummarizeCaptcha { tab_id } => self.handle_summarize_captcha(tab_id),
+            Command::AgentSummarizeCaptcha { tab_id } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_summarize_captcha(tab_id)
+            }
+            Command::AgentResumeCaptcha { tab_id } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_resume_captcha(tab_id)
+            }
             Command::AgentLog { tab_id } => self.handle_agent_log(tab_id),
-            Command::AgentList => self.handle_panel_toggle(SidePanelId::new(AGENTS_PANEL_ID)),
+            Command::AgentList => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_panel_toggle(SidePanelId::new(AGENTS_PANEL_ID))
+            }
             Command::AgentRefresh => self.handle_agent_refresh(),
             Command::AgentDismiss { conversation_id } => self.handle_agent_dismiss(conversation_id),
-            Command::AgentMention { tab_ids } => self.handle_agent_mention(tab_ids),
+            Command::AgentMention { tab_ids } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_agent_mention(tab_ids)
+            }
             Command::AgentCaptureRegion { tab_id } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
                 self.start_region_pick(tab_id, crate::region::RegionCaptureTarget::Agent)
             }
             Command::AgentObserve { .. }
@@ -147,6 +213,9 @@ impl StubBackend {
 
     fn handle_panel_open(&self, panel_id: SidePanelId, focus: bool) -> CommandResult {
         self.ensure_known_panel(&panel_id, "panel.open")?;
+        if Self::is_ai_panel(&panel_id) && !self.ai_features_enabled() {
+            return Ok(());
+        }
         self.enforce_panel_open_rules(&panel_id);
         if panel_id.as_str() == AGENT_PANEL_ID {
             let (updated_conv, seen_id) = {
@@ -736,8 +805,28 @@ impl StubBackend {
                     target: format!("model {}", mid.0),
                 });
             }
+            let chosen_meta = model_id.as_ref().and_then(|mid| {
+                state
+                    .model
+                    .models_for_agent(&target_agent)
+                    .iter()
+                    .find(|m| &m.id == mid)
+                    .cloned()
+            });
             let entry = state.model.agent_selections.entry(target_agent.clone()).or_default();
             entry.model_id = model_id.clone();
+            if let Some(meta) = &chosen_meta {
+                if let Some(eff) = entry.effort
+                    && !meta.efforts.contains(&eff)
+                {
+                    entry.effort = None;
+                }
+                if let Some(ref ctx) = entry.context_id
+                    && !meta.context_choices.iter().any(|c| c.id == *ctx)
+                {
+                    entry.context_id = None;
+                }
+            }
 
             let effective_model = model_id
                 .or_else(|| state.model.models.first().map(|m| m.id.clone()))
@@ -1009,7 +1098,7 @@ impl StubBackend {
     }
 
     fn handle_summarize_captcha(&self, tab_id: Option<TabId>) -> CommandResult {
-        if !crate::updater::is_development_build() {
+        if !crate::captcha::captcha_subagent_allowed() {
             return Ok(());
         }
         let target_tab = tab_id.or_else(|| {
@@ -1022,22 +1111,41 @@ impl StubBackend {
                 state
                     .captcha_watch
                     .last_for(tid)
+                    .filter(|r| crate::captcha::holds_up(&r.state) || r.asks_on_page())
                     .map(|r| r.text.clone())
                     .or_else(|| state.model.tab_captcha_findings.get(&tid).cloned())
             })
         };
         if let Some(source) = self.current_agent_source() {
             if finding.is_none() {
-                self.show_toast("No CAPTCHA detected on this tab.".to_string(), None, None);
+                self.show_toast("No active CAPTCHA detected on this tab.".to_string(), None, None);
                 return Ok(());
             }
             let _ = self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), false);
             return source.summarize_captcha(target_tab);
         }
-        let summary = finding.unwrap_or_else(|| "No CAPTCHA detected on this tab.".to_string());
+        let summary = finding.unwrap_or_else(|| "No active CAPTCHA detected on this tab.".to_string());
         let _ = self.handle_panel_open(SidePanelId::new(AGENT_PANEL_ID), true);
         let prompt = format!("Summarize CAPTCHA: {summary}");
         self.handle_agent_send_with_files(None, None, prompt, Vec::new())
+    }
+
+    fn handle_resume_captcha(&self, tab_id: Option<TabId>) -> CommandResult {
+        if !crate::captcha::captcha_subagent_allowed() {
+            return Ok(());
+        }
+        let target_tab = tab_id.or_else(|| {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            Self::active_tab_for_invoking_window_locked(&state.model)
+        });
+        if let Some(tid) = target_tab {
+            // Dismiss any active CAPTCHA jump labels on that tab too.
+            self.dismiss_captcha_hints_for_tab(tid);
+        }
+        if let Some(source) = self.current_agent_source() {
+            return source.resume_captcha(target_tab);
+        }
+        Ok(())
     }
 
     fn handle_agent_log(&self, tab_id: Option<TabId>) -> CommandResult {

@@ -398,6 +398,7 @@ struct WindowsSubclassState {
     in_size_move: bool,
     initiated_os_drag: bool,
     reapplying_backdrop: bool,
+    was_minimized: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -490,6 +491,7 @@ unsafe fn ensure_windows_subclass(hwnd: windows_sys::Win32::Foundation::HWND) ->
         in_size_move: false,
         initiated_os_drag: false,
         reapplying_backdrop: false,
+        was_minimized: false,
     }));
     let ok = unsafe {
         SetWindowSubclass(
@@ -522,10 +524,9 @@ unsafe extern "system" fn zendia_win_subclass(
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, PostMessageW, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_RESTORED, STYLESTRUCT,
+        GWL_STYLE, PostMessageW, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, STYLESTRUCT,
         WM_DWMCOMPOSITIONCHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONUP,
-        WM_NCDESTROY, WM_SIZE, WM_STYLECHANGED, WM_STYLECHANGING, WM_SYSCOMMAND, WM_THEMECHANGED,
-        WS_SYSMENU,
+        WM_NCDESTROY, WM_SIZE, WM_STYLECHANGING, WM_SYSCOMMAND, WM_THEMECHANGED, WS_SYSMENU,
     };
 
     let state = ref_data as *mut WindowsSubclassState;
@@ -583,30 +584,90 @@ unsafe extern "system" fn zendia_win_subclass(
 
     let res = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
 
-    // Re-assert DWM frame extension & Acrylic/Mica after style, theme, DWM composition, or maximize/restore
-    // transitions so `set_visible(true)`, maximize/restore, or DWM resets never drop Acrylic to solid.
-    if !state.is_null()
-        && matches!(
-            msg,
-            WM_DWMCOMPOSITIONCHANGED | WM_THEMECHANGED | WM_STYLECHANGED
-                | WM_SIZE if msg != WM_SIZE || matches!(wparam as u32, SIZE_RESTORED | SIZE_MAXIMIZED)
-        )
-    {
-        unsafe {
-            if (*state).backdrop_type != 0 && !(*state).reapplying_backdrop {
-                (*state).reapplying_backdrop = true;
-                let _ = apply_windows_backdrop_raw(
-                    hwnd,
-                    (*state).backdrop_type,
-                    (*state).dark_mode,
-                    (*state).fallback_acrylic,
-                );
-                (*state).reapplying_backdrop = false;
+    // Track minimize state so we only re-check DWM backdrop when restoring from minimized or on explicit
+    // DWM/theme broadcasts. Re-applying `DWMWA_SYSTEMBACKDROP_TYPE` on every `WM_SIZE` / `WM_STYLECHANGED`
+    // synchronously tears down DWM's DirectComposition visual tree mid-resize/maximize, breaking open/close
+    // animations and starving the GPU queue (NVIDIA TDR Event ID 153).
+    if !state.is_null() {
+        let should_reapply = match msg {
+            WM_SIZE if wparam as u32 == SIZE_MINIMIZED => {
+                unsafe { (*state).was_minimized = true };
+                false
+            }
+            WM_SIZE if matches!(wparam as u32, SIZE_RESTORED | SIZE_MAXIMIZED) => {
+                let came_from_minimized = unsafe { core::mem::replace(&mut (*state).was_minimized, false) };
+                came_from_minimized
+                    && unsafe { (*state).backdrop_type != 0 && !windows_backdrop_matches(hwnd, (*state).backdrop_type) }
+            }
+            WM_DWMCOMPOSITIONCHANGED | WM_THEMECHANGED => unsafe { (*state).backdrop_type != 0 },
+            _ => false,
+        };
+        if should_reapply {
+            unsafe {
+                if !(*state).reapplying_backdrop {
+                    (*state).reapplying_backdrop = true;
+                    let _ = apply_windows_backdrop_raw(
+                        hwnd,
+                        (*state).backdrop_type,
+                        (*state).dark_mode,
+                        (*state).fallback_acrylic,
+                    );
+                    (*state).reapplying_backdrop = false;
+                }
             }
         }
     }
 
     res
+}
+
+/// Checks whether DWM already reports `expected_backdrop_type` on `hwnd`, avoiding redundant backdrop resets.
+#[cfg(target_os = "windows")]
+unsafe fn windows_backdrop_matches(hwnd: windows_sys::Win32::Foundation::HWND, expected_backdrop_type: u32) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
+    let mut current: u32 = 0;
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &mut current as *mut u32 as *mut core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr >= 0 && current == expected_backdrop_type
+}
+
+/// Re-applies `backdrop` after `set_visible(true)` only if Win32 actually cleared the DWM backdrop attribute,
+/// keeping Windows' native open animation smooth without tearing down an intact DirectComposition visual tree.
+#[cfg(target_os = "windows")]
+pub(crate) fn ensure_window_backdrop_after_show(
+    window: &Window,
+    backdrop: WindowBackdrop,
+    transparent: bool,
+) -> BackdropOutcome {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+
+    let (expected_type, fallback_acrylic) = match backdrop.resolve_for_os(transparent, "windows") {
+        ResolvedBackdrop::WindowsAcrylic { .. } => (DWMSBT_TRANSIENTWINDOW, false),
+        ResolvedBackdrop::WindowsMica {
+            fallback_acrylic, ..
+        } => (DWMSBT_MAINWINDOW, fallback_acrylic),
+        _ => return BackdropOutcome::NotRequested,
+    };
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+    {
+        let hwnd = win32.hwnd.get() as HWND;
+        // SAFETY: `hwnd` is a valid Win32 window handle owned by winit on the UI thread.
+        if unsafe {
+            windows_backdrop_matches(hwnd, expected_type)
+                || (fallback_acrylic && windows_backdrop_matches(hwnd, DWMSBT_TRANSIENTWINDOW))
+        } {
+            return BackdropOutcome::Applied;
+        }
+    }
+    apply_window_backdrop(window, backdrop, transparent)
 }
 
 #[cfg(target_os = "windows")]

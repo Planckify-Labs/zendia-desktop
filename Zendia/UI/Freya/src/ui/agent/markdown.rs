@@ -16,11 +16,17 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{AnimatedIcon, Icon, IconSize, KitTooltip, focus_ring_border, use_interactive_feedback};
+use crate::ui::kit::surface_glass;
+use crate::ui::kit::{
+    AnimatedIcon, FieldPressListener, Icon, IconSize, KitTooltip, focus_ring_border, try_use_text_focus,
+    use_interactive_feedback,
+};
 use crate::ui::liquid_glass::Corners;
-use crate::ui::theme::{ResolvedTheme, ThemeRole, motion, use_theme};
+use crate::ui::panels::try_use_dock_state;
+use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedTheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
+use freya::text_edit::{EditableConfig, EditableEvent, EditorLine, TextEditor, use_editable};
 use std::time::{Duration, Instant};
 use zendia_browser_core::agent::{VeilTracker, veil_alpha};
 use zendia_browser_core::commands::Command;
@@ -472,7 +478,7 @@ fn render_inline_paragraph(
     let mut links: Vec<(String, String)> = Vec::new();
     let mut code_highlights: Vec<(usize, usize)> = Vec::new();
     let mut utf16_offset = 0usize;
-    let mut p = paragraph().width(Size::fill()).line_height(line_height);
+    let mut spans: Vec<Span<'static>> = Vec::new();
     let mut ctx = SpanRenderCtx {
         theme,
         links: &mut links,
@@ -481,13 +487,16 @@ fn render_inline_paragraph(
         veil,
         char_cursor,
     };
-    append_spans(&mut p, &inlines, style, &mut ctx);
+    append_spans(&mut spans, &inlines, style, &mut ctx);
 
-    if !code_highlights.is_empty() {
-        p = p
-            .highlight_color(theme.rgba(ThemeRole::MdCodeBackground).with_alpha(0.85).to_color())
-            .highlights(Some(code_highlights));
-    }
+    let p = SelectableMarkdownParagraph {
+        spans,
+        line_height,
+        code_highlights,
+        fill_width: true,
+        max_lines: None,
+        key: DiffKey::None,
+    };
 
     if links.is_empty() {
         p.into_element()
@@ -530,6 +539,587 @@ fn render_inline_paragraph(
                     .child(link_row),
             )
             .into_element()
+    }
+}
+
+/// Extracts the selected UTF-16 slice from `full_text` and removes only the synthetic `\u{00A0}` padding characters
+/// added around inline-code spans (`code_highlights`).
+pub(crate) fn clean_copied_markdown_selection(
+    full_text: &str,
+    sel_start_u16: usize,
+    sel_end_u16: usize,
+    code_highlights: &[(usize, usize)],
+) -> String {
+    let lo = sel_start_u16.min(sel_end_u16);
+    let hi = sel_start_u16.max(sel_end_u16);
+    if lo == hi {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut u16_pos = 0usize;
+    for ch in full_text.chars() {
+        let len = ch.len_utf16();
+        let next_pos = u16_pos + len;
+        if u16_pos >= lo && next_pos <= hi {
+            let is_code_pad = ch == '\u{00A0}'
+                && code_highlights
+                    .iter()
+                    .any(|&(cs, ce)| ce > cs + 1 && (u16_pos == cs || u16_pos + 1 == ce));
+            if !is_code_pad {
+                out.push(ch);
+            }
+        }
+        u16_pos = next_pos;
+    }
+    out
+}
+
+/// Computes a double-click selection range `(start_u16, end_u16)` around `cursor_u16`.
+/// Clicking inside an inline-code highlight selects the entire code token (minus its `\u{00A0}` padding); otherwise
+/// selects the surrounding word/token.
+pub(crate) fn word_bounds_at_utf16(
+    full_text: &str,
+    cursor_u16: usize,
+    code_highlights: &[(usize, usize)],
+) -> Option<(usize, usize)> {
+    for &(cs, ce) in code_highlights {
+        if cursor_u16 >= cs && cursor_u16 <= ce && ce > cs + 2 {
+            return Some((cs + 1, ce - 1));
+        }
+    }
+    let chars: Vec<(usize, usize, char)> = {
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        for ch in full_text.chars() {
+            let len = ch.len_utf16();
+            out.push((pos, pos + len, ch));
+            pos += len;
+        }
+        out
+    };
+    if chars.is_empty() {
+        return None;
+    }
+    let idx = chars
+        .iter()
+        .position(|&(s, e, _)| cursor_u16 >= s && cursor_u16 < e)
+        .unwrap_or_else(|| chars.len().saturating_sub(1));
+    let is_word = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':' | '@' | '#');
+    let target_word = is_word(chars[idx].2);
+    if chars[idx].2.is_whitespace() {
+        let mut start = idx;
+        while start > 0 && chars[start - 1].2.is_whitespace() {
+            start -= 1;
+        }
+        let mut end = idx + 1;
+        while end < chars.len() && chars[end].2.is_whitespace() {
+            end += 1;
+        }
+        return Some((chars[start].0, chars[end - 1].1));
+    }
+    let mut start = idx;
+    while start > 0 && is_word(chars[start - 1].2) == target_word && !chars[start - 1].2.is_whitespace() {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < chars.len() && is_word(chars[end].2) == target_word && !chars[end].2.is_whitespace() {
+        end += 1;
+    }
+    Some((chars[start].0, chars[end - 1].1))
+}
+
+/// Returns `true` when `e` is a standard Copy shortcut (`Ctrl+C`, `Cmd+C`, or `Ctrl+Insert`, excluding
+/// `Ctrl+Shift+C` so DevTools inspector shortcuts remain undisturbed).
+fn is_copy_shortcut(e: &KeyboardEventData) -> bool {
+    let ctrl_or_meta = e.modifiers.intersects(Modifiers::CONTROL | Modifiers::META)
+        && !e.modifiers.contains(Modifiers::ALT)
+        && !e.modifiers.contains(Modifiers::SHIFT);
+    (ctrl_or_meta
+        && (e.code == Code::KeyC || matches!(&e.key, Key::Character(c) if c.eq_ignore_ascii_case("c") || c == "\u{3}")))
+        || (e.modifiers == Modifiers::CONTROL && e.code == Code::Insert)
+}
+
+/// Read-only selectable styled paragraph used across Agent panel Markdown replies, fenced code blocks, and user
+/// messages. Preserves inline-code background highlights at rest, supports drag-select, double-click token/code-span
+/// select, triple-click select-all, `Ctrl+C` / `Cmd+C` (stripping synthetic inline-code NBSP padding), `Ctrl+A`,
+/// and a right-click Copy / Select All menu.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SelectableMarkdownParagraph {
+    pub spans: Vec<Span<'static>>,
+    pub line_height: f32,
+    pub code_highlights: Vec<(usize, usize)>,
+    pub fill_width: bool,
+    pub max_lines: Option<usize>,
+    pub key: DiffKey,
+}
+
+impl KeyExt for SelectableMarkdownParagraph {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl SelectableMarkdownParagraph {
+    pub fn plain(
+        text: impl Into<String>,
+        size: f32,
+        color: Color,
+        line_height: f32,
+        font_family: Option<&'static str>,
+        fill_width: bool,
+    ) -> Self {
+        let mut sp = Span::new(text.into()).font_size(size).color(color);
+        if let Some(ff) = font_family {
+            sp = sp.font_family(ff);
+        }
+        Self {
+            spans: vec![sp],
+            line_height,
+            code_highlights: Vec::new(),
+            fill_width,
+            max_lines: None,
+            key: DiffKey::None,
+        }
+    }
+
+    fn editor_text(&self) -> String {
+        let mut out = String::new();
+        for sp in &self.spans {
+            out.push_str(sp.text.as_ref());
+        }
+        out
+    }
+}
+
+impl Component for SelectableMarkdownParagraph {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let text_focus = try_use_text_focus();
+        let dock_state = try_use_dock_state();
+        let press_listener = try_consume_context::<FieldPressListener>();
+        let value = self.editor_text();
+        let holder = use_state(ParagraphHolder::default);
+        let mut editable = use_editable(
+            || value.clone(),
+            || {
+                EditableConfig::new()
+                    .with_allow_changes(false)
+                    .with_allow_write_clipboard(false)
+            },
+        );
+        let a11y_id = use_a11y();
+        let focus = use_focus(a11y_id);
+        let mut text_area = use_state(Area::default);
+        let mut is_dragging = use_state(|| false);
+        let mut was_focused = use_state(|| false);
+        let mut last_click = use_state(|| None::<(Instant, u8, (f64, f64))>);
+        let mut ctx_menu_pos = use_state(|| None::<(f32, f32)>);
+
+        if value.as_str() != editable.editor().read().rope() {
+            let mut editor = editable.editor_mut().write();
+            editor.set(value.as_str());
+            editor.editor_history_mut().clear();
+        }
+
+        let is_focused = focus().is_focused();
+        if *was_focused.peek() != is_focused {
+            was_focused.set(is_focused);
+            if is_focused {
+                if let Some(tf) = text_focus {
+                    tf.mark_focused(a11y_id);
+                }
+            } else {
+                if let Some(tf) = text_focus {
+                    tf.mark_unfocused(a11y_id);
+                }
+                editable.editor_mut().write().clear_selection();
+                ctx_menu_pos.set_if_modified(None);
+            }
+        }
+
+        use_drop(move || {
+            if let Some(tf) = text_focus {
+                tf.mark_unfocused(a11y_id);
+            }
+        });
+
+        let selection = editable
+            .editor()
+            .read()
+            .get_visible_selection(EditorLine::SingleParagraph);
+
+        let code_highlights_down = self.code_highlights.clone();
+        let value_down = value.clone();
+        let press_listener_down = press_listener.clone();
+        let on_pointer_down = move |e: Event<PointerEventData>| {
+            if e.button() == Some(MouseButton::Right) {
+                e.stop_propagation();
+                e.prevent_default();
+                if let Some(mut ds) = dock_state {
+                    ds.mark_panel_text_selection();
+                }
+                if let Some(listener) = &press_listener_down {
+                    listener.0.call(());
+                }
+                a11y_id.request_focus();
+                let gl = e.global_location();
+                ctx_menu_pos.set(Some((gl.x as f32, gl.y as f32)));
+                return;
+            }
+            if !e.data().is_primary() {
+                return;
+            }
+            e.stop_propagation();
+            ctx_menu_pos.set_if_modified(None);
+            if let Some(mut ds) = dock_state {
+                ds.mark_panel_text_selection();
+            }
+            if let Some(listener) = &press_listener_down {
+                listener.0.call(());
+            }
+            let now = Instant::now();
+            let gl = e.global_location();
+            let click_count = match *last_click.peek() {
+                Some((prev_t, prev_n, (px, py)))
+                    if now.duration_since(prev_t) <= Duration::from_millis(380)
+                        && (gl.x - px).hypot(gl.y - py) <= 6.0 =>
+                {
+                    if prev_n >= 3 {
+                        1
+                    } else {
+                        prev_n + 1
+                    }
+                }
+                _ => 1,
+            };
+            last_click.set(Some((now, click_count, (gl.x, gl.y))));
+
+            editable.process_event(EditableEvent::Down {
+                location: e.element_location(),
+                editor_line: EditorLine::SingleParagraph,
+                holder: &holder.peek(),
+            });
+            if click_count == 2 {
+                let cursor_u16 = editable.editor().peek().cursor_pos();
+                if let Some((s, end)) = word_bounds_at_utf16(&value_down, cursor_u16, &code_highlights_down) {
+                    editable.editor_mut().write().set_selection((s, end));
+                }
+                is_dragging.set_if_modified(false);
+            } else if click_count == 3 {
+                let total_u16 = value_down.encode_utf16().count();
+                if total_u16 > 0 {
+                    editable.editor_mut().write().set_selection((0, total_u16));
+                }
+                is_dragging.set_if_modified(false);
+            } else {
+                is_dragging.set_if_modified(true);
+            }
+            a11y_id.request_focus();
+        };
+
+        let on_global_pointer_move = move |e: Event<PointerEventData>| {
+            if *is_dragging.peek() {
+                let area = text_area.peek().to_f64();
+                let location = (e.global_location() - area.min()).to_point();
+                editable.process_event(EditableEvent::Move {
+                    location,
+                    editor_line: EditorLine::SingleParagraph,
+                    holder: &holder.peek(),
+                });
+            }
+        };
+
+        let on_global_pointer_down = move |e: Event<PointerEventData>| {
+            let bounds = *text_area.peek();
+            let pt = e.global_location().to_f32();
+            if bounds.width() > 0.0 && bounds.height() > 0.0 && !bounds.contains(pt) {
+                is_dragging.set_if_modified(false);
+                if editable.editor().peek().get_selection_range().is_some() {
+                    editable.editor_mut().write().clear_selection();
+                }
+                if a11y_id.is_focused() {
+                    a11y_id.request_unfocus();
+                }
+            }
+        };
+
+        let on_global_pointer_up = move |_: Event<PointerEventData>| {
+            if *is_dragging.peek() {
+                editable.process_event(EditableEvent::Release);
+                is_dragging.set(false);
+            }
+        };
+
+        let code_highlights_global_copy = self.code_highlights.clone();
+        let value_global_copy = value.clone();
+        let on_global_copy_key = move |e: Event<KeyboardEventData>| {
+            if !is_copy_shortcut(&e) {
+                return;
+            }
+            if let Some((s, end)) = editable.editor().peek().get_selection_range() {
+                let cleaned = clean_copied_markdown_selection(&value_global_copy, s, end, &code_highlights_global_copy);
+                if !cleaned.is_empty() {
+                    copy_to_clipboard(&cleaned);
+                }
+                e.stop_propagation();
+                e.prevent_default();
+            }
+        };
+
+        let value_key = value.clone();
+        let on_key_down = move |e: Event<KeyboardEventData>| {
+            if is_copy_shortcut(&e) {
+                if editable.editor().peek().get_selection_range().is_some() {
+                    e.stop_propagation();
+                    e.prevent_default();
+                }
+                return;
+            }
+            let ctrl_or_meta = e.modifiers.intersects(Modifiers::CONTROL | Modifiers::META)
+                && !e.modifiers.contains(Modifiers::ALT)
+                && !e.modifiers.contains(Modifiers::SHIFT);
+            let is_select_all = ctrl_or_meta
+                && (e.code == Code::KeyA
+                    || matches!(&e.key, Key::Character(c) if c.eq_ignore_ascii_case("a") || c == "\u{1}"));
+            if is_select_all {
+                let total_u16 = value_key.encode_utf16().count();
+                if total_u16 > 0 {
+                    editable.editor_mut().write().set_selection((0, total_u16));
+                }
+                e.stop_propagation();
+                e.prevent_default();
+                return;
+            }
+            if matches!(&e.key, Key::Named(NamedKey::Escape)) {
+                ctx_menu_pos.set_if_modified(None);
+                if editable.editor().peek().get_selection_range().is_some() {
+                    editable.editor_mut().write().clear_selection();
+                    a11y_id.request_unfocus();
+                    if let Some(mut ds) = dock_state {
+                        ds.mark_escape_handled();
+                    }
+                    e.stop_propagation();
+                    e.prevent_default();
+                }
+                return;
+            }
+            if matches!(
+                &e.key,
+                Key::Named(
+                    NamedKey::ArrowLeft
+                        | NamedKey::ArrowRight
+                        | NamedKey::ArrowUp
+                        | NamedKey::ArrowDown
+                        | NamedKey::Home
+                        | NamedKey::End
+                )
+            ) && e.modifiers.contains(Modifiers::SHIFT)
+            {
+                e.stop_propagation();
+                e.prevent_default();
+                editable.process_event(EditableEvent::KeyDown {
+                    key: &e.key,
+                    modifiers: e.modifiers,
+                    editor_line: Some(EditorLine::SingleParagraph),
+                    holder: Some(&holder.peek()),
+                });
+            }
+        };
+
+        let on_key_up = move |e: Event<KeyboardEventData>| {
+            editable.process_event(EditableEvent::KeyUp { key: &e.key });
+        };
+
+        let (active_highlights, highlight_col) = if let Some(sel) = selection {
+            (
+                Some(vec![sel]),
+                theme.rgba(ThemeRole::Accent).with_alpha(0.32).to_color(),
+            )
+        } else if !self.code_highlights.is_empty() {
+            (
+                Some(self.code_highlights.clone()),
+                theme.rgba(ThemeRole::MdCodeBackground).with_alpha(0.85).to_color(),
+            )
+        } else {
+            (None, theme.rgba(ThemeRole::Accent).with_alpha(0.32).to_color())
+        };
+
+        let mut p = paragraph()
+            .line_height(self.line_height)
+            .holder(holder.read().clone())
+            .cursor(CursorIcon::Text)
+            .cursor_color(Color::TRANSPARENT)
+            .highlight_color(highlight_col)
+            .highlights(active_highlights)
+            .on_sized(move |e: Event<SizedEventData>| {
+                text_area.set_if_modified(e.area);
+            })
+            .on_pointer_down(on_pointer_down);
+        if self.fill_width {
+            p = p.width(Size::fill());
+        }
+        if let Some(ml) = self.max_lines {
+            p = p.max_lines(ml);
+        }
+        for sp in &self.spans {
+            p = p.span(sp.clone());
+        }
+
+        let menu_overlay = (*ctx_menu_pos.read()).map(|(mx, my)| {
+            let root_size = *Platform::get().current_window().root_size.read();
+            let win_w = root_size.width.max(320.0);
+            let win_h = root_size.height.max(240.0);
+            let menu_w = 152.0f32;
+            let has_selection = selection.is_some();
+            let menu_h = if has_selection { 66.0 } else { 38.0 };
+            let left = mx.clamp(8.0, (win_w - menu_w - 8.0).max(8.0));
+            let top = my.clamp(8.0, (win_h - menu_h - 8.0).max(8.0));
+            let value_copy = value.clone();
+            let code_highlights_copy = self.code_highlights.clone();
+            let value_all = value.clone();
+            let hover_bg = theme.rgba(ThemeRole::Accent).with_alpha(0.18).to_color();
+
+            rect()
+                .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
+                .position(Position::new_global().top(0.0).left(0.0))
+                .width(Size::window_percent(100.0))
+                .height(Size::window_percent(100.0))
+                .child(
+                    rect()
+                        .layer(Layer::Relative(0))
+                        .position(Position::new_absolute().top(0.0).left(0.0))
+                        .width(Size::percent(100.0))
+                        .height(Size::percent(100.0))
+                        .on_pointer_down(move |e: Event<PointerEventData>| {
+                            e.stop_propagation();
+                            ctx_menu_pos.set(None);
+                        }),
+                )
+                .child(
+                    rect()
+                        .layer(Layer::Relative(4))
+                        .position(Position::new_global().left(left).top(top))
+                        .child(
+                            surface_glass(12.0).child(
+                                rect()
+                                    .width(Size::px(menu_w))
+                                    .padding(Gaps::new_all(5.0))
+                                    .spacing(2.0)
+                                    .corner_radius(CornerRadius::new_all(12.0))
+                                    .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                                    .maybe_child(has_selection.then(|| SelectionContextMenuRow {
+                                        icon: "copy",
+                                        label: "Copy",
+                                        shortcut: "Ctrl+C",
+                                        hover_bg,
+                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                            e.stop_propagation();
+                                            if let Some((s, end)) = editable.editor().peek().get_selection_range() {
+                                                let cleaned = clean_copied_markdown_selection(
+                                                    &value_copy,
+                                                    s,
+                                                    end,
+                                                    &code_highlights_copy,
+                                                );
+                                                if !cleaned.is_empty() {
+                                                    copy_to_clipboard(&cleaned);
+                                                }
+                                            }
+                                            ctx_menu_pos.set(None);
+                                        }),
+                                    }))
+                                    .child(SelectionContextMenuRow {
+                                        icon: "check",
+                                        label: "Select All",
+                                        shortcut: "Ctrl+A",
+                                        hover_bg,
+                                        on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                            e.stop_propagation();
+                                            let total_u16 = value_all.encode_utf16().count();
+                                            if total_u16 > 0 {
+                                                editable.editor_mut().write().set_selection((0, total_u16));
+                                            }
+                                            a11y_id.request_focus();
+                                            ctx_menu_pos.set(None);
+                                        }),
+                                    }),
+                            ),
+                        ),
+                )
+        });
+
+        let mut wrap = rect()
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
+            .on_global_pointer_move(on_global_pointer_move)
+            .on_global_pointer_down(on_global_pointer_down)
+            .on_global_pointer_up(on_global_pointer_up)
+            .on_key_down(on_key_down)
+            .on_key_up(on_key_up)
+            .on_global_key_down(on_global_copy_key);
+        if self.fill_width {
+            wrap = wrap.width(Size::fill());
+        }
+        wrap.child(p).maybe_child(menu_overlay).into_element()
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct SelectionContextMenuRow {
+    icon: &'static str,
+    label: &'static str,
+    shortcut: &'static str,
+    hover_bg: Color,
+    on_press: EventHandler<Event<PressEventData>>,
+}
+
+impl Component for SelectionContextMenuRow {
+    fn render(&self) -> impl IntoElement {
+        let theme = use_theme();
+        let fb = use_interactive_feedback(true);
+        let bg = fb.background(Color::TRANSPARENT, self.hover_bg, self.hover_bg);
+        let on_press = self.on_press.clone();
+
+        rect()
+            .a11y_role(AccessibilityRole::MenuItem)
+            .a11y_alt(self.label)
+            .width(Size::fill())
+            .height(Size::px(26.0))
+            .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+            .corner_radius(CornerRadius::new_all(6.0))
+            .background(bg)
+            .direction(Direction::Horizontal)
+            .content(Content::Flex)
+            .cross_align(Alignment::center())
+            .main_align(Alignment::SpaceBetween)
+            .spacing(8.0)
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_over(fb.on_pointer_over())
+            .on_pointer_out(fb.on_pointer_out())
+            .on_press(move |e: Event<PressEventData>| on_press.call(e))
+            .child(
+                rect()
+                    .direction(Direction::Horizontal)
+                    .cross_align(Alignment::center())
+                    .spacing(7.0)
+                    .child(Icon::new(self.icon).size(IconSize::Small).role(ThemeRole::TextMuted))
+                    .child(
+                        label()
+                            .text(self.label)
+                            .font_size(12.0)
+                            .color(theme.color(ThemeRole::Text)),
+                    ),
+            )
+            .child(
+                label()
+                    .text(self.shortcut)
+                    .font_size(10.5)
+                    .color(theme.color(ThemeRole::TextMuted)),
+            )
     }
 }
 
@@ -622,7 +1212,7 @@ struct SpanRenderCtx<'a> {
 }
 
 fn push_veiled_text_spans(
-    p: &mut Paragraph,
+    spans: &mut Vec<Span<'static>>,
     text: &str,
     style: SpanStyle,
     font_family: Option<&'static str>,
@@ -648,7 +1238,7 @@ fn push_veiled_text_spans(
         } else if underline {
             sp = sp.text_decoration(TextDecoration::Underline);
         }
-        *p = std::mem::take(p).span(sp);
+        spans.push(sp);
         return;
     }
 
@@ -675,21 +1265,21 @@ fn push_veiled_text_spans(
         } else if underline {
             sp = sp.text_decoration(TextDecoration::Underline);
         }
-        *p = std::mem::take(p).span(sp);
+        spans.push(sp);
         seg_start = seg_end;
     }
 }
 
-fn append_spans(p: &mut Paragraph, inlines: &[MdInline], style: SpanStyle, ctx: &mut SpanRenderCtx<'_>) {
+fn append_spans(spans: &mut Vec<Span<'static>>, inlines: &[MdInline], style: SpanStyle, ctx: &mut SpanRenderCtx<'_>) {
     for node in inlines {
         match node {
             MdInline::Text(text) => {
-                push_veiled_text_spans(p, text, style, None, false, ctx);
+                push_veiled_text_spans(spans, text, style, None, false, ctx);
             }
             MdInline::Break => {
                 *ctx.utf16_offset += 1;
                 *ctx.char_cursor += 1;
-                *p = std::mem::take(p).span(Span::new("\n").font_size(style.size));
+                spans.push(Span::new("\n").font_size(style.size));
             }
             MdInline::Strong(children) => {
                 let child_style = SpanStyle {
@@ -697,7 +1287,7 @@ fn append_spans(p: &mut Paragraph, inlines: &[MdInline], style: SpanStyle, ctx: 
                     weight: FontWeight::BOLD,
                     ..style
                 };
-                append_spans(p, children, child_style, ctx);
+                append_spans(spans, children, child_style, ctx);
             }
             MdInline::Em(children) => {
                 let child_style = SpanStyle {
@@ -705,7 +1295,7 @@ fn append_spans(p: &mut Paragraph, inlines: &[MdInline], style: SpanStyle, ctx: 
                     slant: FontSlant::Italic,
                     ..style
                 };
-                append_spans(p, children, child_style, ctx);
+                append_spans(spans, children, child_style, ctx);
             }
             MdInline::Del(children) => {
                 let child_style = SpanStyle {
@@ -713,7 +1303,7 @@ fn append_spans(p: &mut Paragraph, inlines: &[MdInline], style: SpanStyle, ctx: 
                     strike: true,
                     ..style
                 };
-                append_spans(p, children, child_style, ctx);
+                append_spans(spans, children, child_style, ctx);
             }
             MdInline::Code(code) => {
                 // MD-02: Inline code span highlighted with MdCodeBackground 85% via Paragraph::highlights.
@@ -725,7 +1315,7 @@ fn append_spans(p: &mut Paragraph, inlines: &[MdInline], style: SpanStyle, ctx: 
                     color: ctx.theme.color(ThemeRole::MdCode),
                     ..style
                 };
-                push_veiled_text_spans(p, &padded, code_style, Some("monospace"), false, ctx);
+                push_veiled_text_spans(spans, &padded, code_style, Some("monospace"), false, ctx);
                 ctx.code_highlights.push((start_u16, *ctx.utf16_offset));
             }
             MdInline::Link { children, href } => {
@@ -738,7 +1328,7 @@ fn append_spans(p: &mut Paragraph, inlines: &[MdInline], style: SpanStyle, ctx: 
                     weight: FontWeight::MEDIUM,
                     ..style
                 };
-                push_veiled_text_spans(p, &link_text, link_style, None, true, ctx);
+                push_veiled_text_spans(spans, &link_text, link_style, None, true, ctx);
             }
         }
     }
@@ -815,15 +1405,8 @@ impl Component for MarkdownCodeBlock {
         let max_line_chars = self.code.lines().map(|l| l.chars().count()).max().unwrap_or(1);
         let code_min_w = (max_line_chars as f32 * 7.2 + 12.0).max(200.0);
         let code_est_h = (line_count as f32 * 17.2 + 4.0).max(20.0);
-        // A finished block drags out as its code (into a page's field, web chat, another app).
-        let drag_source = crate::ui::dnd::use_text_drag_source(if self.streaming {
-            String::new()
-        } else {
-            self.code.clone()
-        });
 
-        drag_source
-            .attach(rect())
+        rect()
             .width(Size::fill())
             .corner_radius(CornerRadius::new_all(10.0))
             .overflow(Overflow::Clip)
@@ -854,14 +1437,14 @@ impl Component for MarkdownCodeBlock {
                         est_height: code_est_h,
                         child: rect()
                             .min_width(Size::px(code_min_w))
-                            .child(
-                                label()
-                                    .text(self.code.clone())
-                                    .font_size(12.0)
-                                    .font_family("monospace")
-                                    .line_height(1.4)
-                                    .color(theme.color(ThemeRole::Text)),
-                            )
+                            .child(SelectableMarkdownParagraph::plain(
+                                self.code.clone(),
+                                12.0,
+                                theme.color(ThemeRole::Text),
+                                1.4,
+                                Some("monospace"),
+                                false,
+                            ))
                             .into_element(),
                         key: DiffKey::None,
                     }),
@@ -943,4 +1526,46 @@ pub fn copy_to_clipboard(text: &str) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clean_copied_markdown_selection, word_bounds_at_utf16};
+
+    #[test]
+    fn clean_copied_markdown_selection_strips_only_inline_code_padding_nbsp() {
+        // "Use \u{00A0}vless://abc\u{00A0} now"
+        let full = "Use \u{00A0}vless://abc\u{00A0} now";
+        let code_start = "Use ".encode_utf16().count();
+        let code_end = "Use \u{00A0}vless://abc\u{00A0}".encode_utf16().count();
+        let highlights = vec![(code_start, code_end)];
+
+        let copied_code = clean_copied_markdown_selection(full, code_start, code_end, &highlights);
+        assert_eq!(copied_code, "vless://abc");
+
+        let copied_all = clean_copied_markdown_selection(full, 0, full.encode_utf16().count(), &highlights);
+        assert_eq!(copied_all, "Use vless://abc now");
+
+        // Regular non-breaking space outside inline-code boundaries is preserved.
+        let with_nbsp = "foo\u{00A0}bar";
+        assert_eq!(
+            clean_copied_markdown_selection(with_nbsp, 0, with_nbsp.encode_utf16().count(), &[]),
+            with_nbsp
+        );
+    }
+
+    #[test]
+    fn word_bounds_selects_full_inline_code_token_on_double_click() {
+        let full = "Link \u{00A0}vless://8b6c7f30@asia1.fufo.org:443?type=ws\u{00A0} ready";
+        let cs = "Link ".encode_utf16().count();
+        let ce = "Link \u{00A0}vless://8b6c7f30@asia1.fufo.org:443?type=ws\u{00A0}"
+            .encode_utf16()
+            .count();
+        let bounds = word_bounds_at_utf16(full, cs + 10, &[(cs, ce)]).unwrap();
+        assert_eq!(bounds, (cs + 1, ce - 1));
+        assert_eq!(
+            clean_copied_markdown_selection(full, bounds.0, bounds.1, &[(cs, ce)]),
+            "vless://8b6c7f30@asia1.fufo.org:443?type=ws"
+        );
+    }
 }

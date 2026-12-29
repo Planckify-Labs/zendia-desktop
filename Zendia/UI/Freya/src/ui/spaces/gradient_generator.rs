@@ -925,6 +925,7 @@ impl Component for Strengths {
                         set_texture,
                     )
                     .live(true)
+                    .empty_when_zero(true)
                     .size(SLIDER.0, SLIDER.1),
                 ),
             )
@@ -1070,7 +1071,8 @@ impl Component for CustomColours {
     }
 }
 
-/// Subtle procedural grain/sand/denim/tweed overlay painted over the window shell backdrop when a space enables texture.
+/// Procedural surface texture overlay (`Grain`, `Sand`, `Denim`, `Tweed`, `Hexagon`) tiled over the window shell
+/// backdrop via a cached seamless Skia shader.
 #[derive(Clone, PartialEq)]
 pub struct SpaceTextureOverlay {
     pub kind: TextureKind,
@@ -1095,6 +1097,7 @@ impl Component for SpaceTextureOverlay {
             .position(Position::new_absolute().left(0.0).top(0.0))
             .width(Size::percent(100.0))
             .height(Size::percent(100.0))
+            .interactive(Interactive::No)
             .background(Fill::Callback(cb))
             .into_element()
     }
@@ -1632,81 +1635,267 @@ fn paint_preset_swatch(canvas: &Canvas, width: f32, height: f32, preset: Gradien
     }
 }
 
+fn texture_hash(x: u32, y: u32, seed: u32) -> u32 {
+    let mut h = x
+        .wrapping_mul(374_761_393)
+        .wrapping_add(y.wrapping_mul(668_265_263))
+        .wrapping_add(seed.wrapping_mul(1_442_695_041));
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    h ^ (h >> 16)
+}
+
+fn premul_pixel(lum: u8, alpha: u8) -> [u8; 4] {
+    let p = ((lum as u16 * alpha as u16 + 127) / 255) as u8;
+    [p, p, p, alpha]
+}
+
+/// Builds a seamless premultiplied RGBA tile `(width, height, bytes)` for `kind` at full strength (`amount = 1.0`).
+fn build_texture_tile_pixels(kind: TextureKind, is_dark: bool) -> (usize, usize, Vec<u8>) {
+    let (light_gain, dark_gain) = if is_dark { (1.0f32, 0.85f32) } else { (0.85f32, 1.0f32) };
+    let write_signed = |signed: f32, max_alpha: f32| -> [u8; 4] {
+        let s = signed.clamp(-1.0, 1.0);
+        if s >= 0.0 {
+            let a = (s * max_alpha * light_gain).round().clamp(0.0, 255.0) as u8;
+            premul_pixel(255, a)
+        } else {
+            let a = (-s * max_alpha * dark_gain).round().clamp(0.0, 255.0) as u8;
+            premul_pixel(0, a)
+        }
+    };
+
+    match kind {
+        TextureKind::None => (1, 1, vec![0, 0, 0, 0]),
+        TextureKind::Grain => {
+            // Fine organic photographic film grain (64×64 seamless tile).
+            let (w, h) = (64usize, 64usize);
+            let mut buf = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let n1 = (texture_hash(x as u32, y as u32, 11) & 0xFF) as f32 / 255.0;
+                    let n2 = (texture_hash(x as u32, y as u32, 29) & 0xFF) as f32 / 255.0;
+                    // Triangular distribution centered at 0 for smooth, non-blocky film grain.
+                    let signed = (n1 + n2 - 1.0) * 1.15;
+                    let px = write_signed(signed, 74.0);
+                    let i = (y * w + x) * 4;
+                    buf[i..i + 4].copy_from_slice(&px);
+                }
+            }
+            (w, h, buf)
+        }
+        TextureKind::Sand => {
+            // Coarser matte mineral sandstone stipple (64×64 seamless tile with 2×2 clustered grains).
+            let (w, h) = (64usize, 64usize);
+            let mut buf = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let cx = (x / 2) as u32;
+                    let cy = (y / 2) as u32;
+                    let coarse = (texture_hash(cx, cy, 47) & 0xFF) as f32 / 255.0 * 2.0 - 1.0;
+                    let fine = (texture_hash(x as u32, y as u32, 83) & 0xFF) as f32 / 255.0 * 2.0 - 1.0;
+                    let raw = coarse * 0.72 + fine * 0.36;
+                    // Emphasize mineral speckles over smooth voids.
+                    let signed = if raw.abs() < 0.16 { 0.0 } else { raw };
+                    let px = write_signed(signed, 92.0);
+                    let i = (y * w + x) * 4;
+                    buf[i..i + 4].copy_from_slice(&px);
+                }
+            }
+            (w, h, buf)
+        }
+        TextureKind::Denim => {
+            // Authentic 45° diagonal twill weave (24×24 seamless tile; 24 is divisible by twill period 6).
+            let (w, h) = (24usize, 24usize);
+            let mut buf = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let diag = (x + y) % 6;
+                    let twill = match diag {
+                        0 => 0.78,
+                        1 => 0.42,
+                        2 => -0.10,
+                        3 => -0.68,
+                        4 => -0.35,
+                        _ => 0.18,
+                    };
+                    let warp = if y % 2 == 0 { 0.14 } else { -0.14 };
+                    let slub = ((texture_hash(x as u32, (y / 2) as u32, 131) & 0xFF) as f32 / 255.0 - 0.5) * 0.32;
+                    let px = write_signed(twill + warp + slub, 74.0);
+                    let i = (y * w + x) * 4;
+                    buf[i..i + 4].copy_from_slice(&px);
+                }
+            }
+            (w, h, buf)
+        }
+        TextureKind::Tweed => {
+            // Classic woven basket/herringbone tweed (32×32 seamless tile of interlocking 4×4 yarn blocks).
+            let (w, h) = (32usize, 32usize);
+            let mut buf = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let bx = (x / 4) % 2;
+                    let by = (y / 4) % 2;
+                    let lx = x % 4;
+                    let ly = y % 4;
+                    let (along, across) = if (bx ^ by) == 0 { (lx, ly) } else { (ly, lx) };
+                    // Yarn strand crown in middle rows, shadow groove between strands, soft taper at weave crossing.
+                    let strand = match across {
+                        0 => -0.78,
+                        1 => 0.58,
+                        2 => 0.72,
+                        _ => -0.18,
+                    };
+                    let crossing = if along == 0 || along == 3 { 0.72 } else { 1.0 };
+                    let wool = ((texture_hash(x as u32, y as u32, 197) & 0xFF) as f32 / 255.0 - 0.5) * 0.28;
+                    let px = write_signed(strand * crossing + wool, 78.0);
+                    let i = (y * w + x) * 4;
+                    buf[i..i + 4].copy_from_slice(&px);
+                }
+            }
+            (w, h, buf)
+        }
+        TextureKind::Hexagon => {
+            // Crisp 2× supersampled periodic pointy-top hexagonal tile (28×48 texels, drawn at 0.5× = 14×24 logical px)
+            // with clean transparent gaps between individual beveled micro-hexagon cells.
+            let (w, h) = (28usize, 48usize);
+            let apothem = 14.0f32;
+            let row_h = 24.0f32;
+            // Leave a ~3.4px logical gap (6.8 texels wall-to-wall) between neighboring hexagons.
+            let inner_apothem = 10.6f32;
+            let y_aspect = (apothem * 3.0_f32.sqrt()) / row_h;
+            let sqrt3_half = 0.866_025_4_f32;
+            let mut buf = vec![0u8; w * h * 4];
+
+            for y in 0..h {
+                for x in 0..w {
+                    let px = x as f32 + 0.5;
+                    let py = y as f32 + 0.5;
+                    let mut best_d = f32::INFINITY;
+                    let mut best_dx = 0.0f32;
+                    let mut best_dy = 0.0f32;
+                    let mut best_row = 0i32;
+
+                    for r in -1i32..=3i32 {
+                        let cy = r as f32 * row_h;
+                        let x_shift = if r.rem_euclid(2) == 1 { apothem } else { 0.0 };
+                        for c in -1i32..=2i32 {
+                            let cx = c as f32 * (apothem * 2.0) + x_shift;
+                            let dx = px - cx;
+                            let dy = (py - cy) * y_aspect;
+                            let adx = dx.abs();
+                            let ady = dy.abs();
+                            let hex_d = adx.max(0.5 * adx + sqrt3_half * ady);
+                            if hex_d < best_d {
+                                best_d = hex_d;
+                                best_dx = dx;
+                                best_dy = dy;
+                                best_row = r.rem_euclid(2);
+                            }
+                        }
+                    }
+
+                    // Smooth anti-aliased edge around each spaced hexagon; pure transparent gap outside.
+                    let aa = 0.85f32;
+                    let mask = ((inner_apothem + aa - best_d) / (2.0 * aa)).clamp(0.0, 1.0);
+                    let px_bytes = if mask <= 0.001 {
+                        [0, 0, 0, 0]
+                    } else {
+                        let inset = (inner_apothem - best_d).max(0.0);
+                        let rim = (1.0 - (inset / 2.2)).clamp(0.0, 1.0);
+                        let bevel = ((-best_dx - best_dy) / (inner_apothem * 1.35)).clamp(-1.0, 1.0);
+                        let row_tint = if best_row == 0 { 0.08 } else { -0.05 };
+                        let base = if is_dark {
+                            0.30 + row_tint + 0.18 * bevel + (0.48 + 0.24 * bevel) * rim
+                        } else {
+                            -0.28 + row_tint + 0.16 * bevel + (-0.46 + 0.22 * bevel) * rim
+                        };
+                        write_signed(base * mask, 96.0)
+                    };
+                    let i = (y * w + x) * 4;
+                    buf[i..i + 4].copy_from_slice(&px_bytes);
+                }
+            }
+            (w, h, buf)
+        }
+    }
+}
+
+fn cached_texture_tile(kind: TextureKind, is_dark: bool) -> Option<Image> {
+    thread_local! {
+        static CACHE: RefCell<std::collections::HashMap<(TextureKind, bool), Image>> =
+            RefCell::new(std::collections::HashMap::new());
+    }
+    CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(img) = map.get(&(kind, is_dark)) {
+            return Some(img.clone());
+        }
+        let (w, h, pixels) = build_texture_tile_pixels(kind, is_dark);
+        let img = image_from_premul(w, h, &pixels)?;
+        map.insert((kind, is_dark), img.clone());
+        Some(img)
+    })
+}
+
 /// A texture as it looks on a disc `side` across.
 fn paint_texture_sample(canvas: &Canvas, side: f32, kind: TextureKind, is_dark: bool) {
-    let step = match kind {
-        TextureKind::None => return,
-        TextureKind::Grain => 2.2,
-        TextureKind::Sand => 3.0,
-        TextureKind::Denim => 2.6,
-        TextureKind::Tweed => 3.4,
+    if kind == TextureKind::None {
+        return;
+    }
+    let Some(tile) = cached_texture_tile(kind, is_dark) else {
+        return;
     };
-    let radius = side * 0.5 - 3.5;
+    let radius = side * 0.5 - 3.0;
     let middle = side * 0.5;
     let save = canvas.save();
     let mut circle = PathBuilder::new();
     circle.add_circle(SkPoint::new(middle, middle), radius, None);
     canvas.clip_path(&circle.detach(), None, true);
 
-    let alpha = if is_dark { 60 } else { 84 };
-    let mut speck = Paint::default();
-    speck.set_style(PaintStyle::Fill);
-    let count = (radius * 2.0 / step).ceil() as u32;
-    for row in 0..=count {
-        for column in 0..=count {
-            let hash = (row.wrapping_mul(374_761_393) ^ column.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
-            if (hash >> 16).is_multiple_of(3) {
-                continue;
-            }
-            let shade = if (hash >> 24) & 1 == 0 { 255 } else { 0 };
-            speck.set_color(SkColor::from_argb(alpha, shade, shade, shade));
-            let left = middle - radius + column as f32 * step;
-            let top = middle - radius + row as f32 * step;
-            canvas.draw_rect(SkRect::from_xywh(left, top, 1.4, 1.4), &speck);
-        }
-    }
+    let scale = match kind {
+        TextureKind::Hexagon => 0.34,
+        TextureKind::Tweed | TextureKind::Denim => 0.85,
+        _ => 1.0,
+    };
+    let mut matrix = Matrix::new_identity();
+    matrix.set_scale((scale, scale), None);
+    let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::None);
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    paint.set_shader(tile.to_shader((TileMode::Repeat, TileMode::Repeat), sampling, &matrix));
+    // Preview discs render at crisp full contrast so each texture pattern is immediately recognizable.
+    paint.set_alpha_f(1.0);
+    canvas.draw_rect(SkRect::from_wh(side, side), &paint);
+    // Double-pass subtle boost in the tiny disc swatch so delicate textures read clearly at 38px.
+    paint.set_alpha_f(0.65);
+    canvas.draw_rect(SkRect::from_wh(side, side), &paint);
+
     canvas.restore_to_count(save);
 }
 
 fn paint_backdrop_texture(canvas: &Canvas, width: f32, height: f32, kind: TextureKind, amount: f32, is_dark: bool) {
-    let spacing = match kind {
-        TextureKind::Grain => 7.0,
-        TextureKind::Sand => 9.0,
-        TextureKind::Denim => 8.0,
-        TextureKind::Tweed => 11.0,
-        TextureKind::None => return,
-    };
-    let alpha = ((if is_dark { 22.0 } else { 18.0 }) * amount.clamp(0.0, 1.0)).round() as u8;
-    if alpha == 0 {
+    if kind == TextureKind::None || width <= 0.5 || height <= 0.5 {
         return;
     }
-
-    let mut light_paint = Paint::default();
-    light_paint.set_style(PaintStyle::Fill);
-    light_paint.set_color(SkColor::from_argb(alpha, 255, 255, 255));
-    let mut dark_paint = Paint::default();
-    dark_paint.set_style(PaintStyle::Fill);
-    dark_paint.set_color(SkColor::from_argb(alpha, 0, 0, 0));
-
-    let mut row = 0u32;
-    let mut y = 2.0;
-    while y < height {
-        let mut col = 0u32;
-        let mut x = 2.0;
-        while x < width {
-            let h = (row.wrapping_mul(2_654_435_761) ^ col.wrapping_mul(2_246_822_519)).wrapping_mul(326_648_991);
-            if (h >> 28) & 1 == 1 {
-                let p = if (h >> 27) & 1 == 0 { &light_paint } else { &dark_paint };
-                let jitter_x = ((h >> 16) & 3) as f32;
-                let jitter_y = ((h >> 20) & 3) as f32;
-                canvas.draw_rect(SkRect::from_xywh(x + jitter_x, y + jitter_y, 1.5, 1.5), p);
-            }
-            x += spacing;
-            col += 1;
-        }
-        y += spacing;
-        row += 1;
+    let strength = amount.clamp(0.0, 1.0);
+    if strength <= 0.005 {
+        return;
     }
+    let Some(tile) = cached_texture_tile(kind, is_dark) else {
+        return;
+    };
+    let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::None);
+    let mut matrix = Matrix::new_identity();
+    if kind == TextureKind::Hexagon {
+        // 2× supersampled tile drawn at 0.5× for crisp ~10.6px micro-hexagons with ~3.4px gaps.
+        matrix.set_scale((0.5, 0.5), None);
+    }
+    let mut paint = Paint::default();
+    paint.set_anti_alias(false);
+    paint.set_shader(tile.to_shader((TileMode::Repeat, TileMode::Repeat), sampling, &matrix));
+    // Single GPU-tiled draw call across the whole window backdrop; calibrated so textures are clearly visible
+    // over both dark and light Liquid Glass without hurting chrome readability.
+    paint.set_alpha_f(strength);
+    canvas.draw_rect(SkRect::from_wh(width, height), &paint);
 }
 
 #[cfg(test)]
@@ -1762,5 +1951,43 @@ mod tests {
         assert_eq!(stepped(16, 16, 1.0), None);
         assert_eq!(stepped(0, 16, -1.0), None);
         assert_eq!(stepped(4, 16, 0.05), None);
+    }
+
+    #[test]
+    fn every_texture_kind_produces_distinct_non_empty_tile() {
+        let mut tiles = Vec::new();
+        for kind in [
+            TextureKind::Grain,
+            TextureKind::Sand,
+            TextureKind::Denim,
+            TextureKind::Tweed,
+            TextureKind::Hexagon,
+        ] {
+            let (w, h, pixels) = build_texture_tile_pixels(kind, true);
+            assert!(w >= 16 && h >= 16);
+            assert_eq!(pixels.len(), w * h * 4);
+            let non_zero_alpha = pixels.chunks_exact(4).filter(|p| p[3] > 0).count();
+            assert!(
+                non_zero_alpha > (w * h) / 4,
+                "{kind:?} tile should be visibly populated"
+            );
+            if kind == TextureKind::Hexagon {
+                let transparent_gap = pixels.chunks_exact(4).filter(|p| p[3] == 0).count();
+                assert!(
+                    transparent_gap > (w * h) / 4,
+                    "Hexagon tile should leave visible transparent gaps between cells"
+                );
+            }
+            tiles.push((kind, pixels));
+        }
+        for i in 0..tiles.len() {
+            for j in (i + 1)..tiles.len() {
+                assert_ne!(
+                    tiles[i].1, tiles[j].1,
+                    "{:?} and {:?} must render distinct patterns",
+                    tiles[i].0, tiles[j].0
+                );
+            }
+        }
     }
 }

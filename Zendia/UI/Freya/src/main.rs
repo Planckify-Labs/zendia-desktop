@@ -19,6 +19,7 @@ use libipc_rust::wire::Utf8String;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use zendia::hub_adapter::translation::{expand_preferred_languages_for_web, system_locale};
 use zendia::single_instance::{self, RunningUi};
 use zendia::ui::liquid_glass::appearance::GlassAppearance;
 use zendia::ui::startup_notice::{self, StartupNotice};
@@ -41,26 +42,6 @@ fn shader_cache_folder() -> Option<PathBuf> {
     Some(caches?.join("shader-cache"))
 }
 
-fn system_locale() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
-        let mut buf = [0u16; 85];
-        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-        if len > 1 {
-            let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)]).trim().to_string();
-            if !tag.is_empty() {
-                return tag;
-            }
-        }
-    }
-    std::env::var("LANG")
-        .ok()
-        .and_then(|lang| lang.split('.').next().map(|tag| tag.replace('_', "-")))
-        .filter(|tag| !tag.is_empty() && tag != "C" && tag != "POSIX")
-        .unwrap_or_else(|| "en-US".to_string())
-}
-
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn to_hub_capture_auth(perm: zendia_browser_core::permissions::OsCapturePermission) -> WebView_CaptureAuthorization {
     match perm {
@@ -69,6 +50,28 @@ fn to_hub_capture_auth(perm: zendia_browser_core::permissions::OsCapturePermissi
         zendia_browser_core::permissions::OsCapturePermission::NotDetermined => {
             WebView_CaptureAuthorization::NotDetermined
         }
+    }
+}
+
+fn system_preferred_languages(locale: &str) -> Vec<Utf8String> {
+    expand_preferred_languages_for_web(&[locale.to_string()])
+        .into_iter()
+        .map(Utf8String::from)
+        .collect()
+}
+
+fn initial_interface_color_scheme() -> Web_CSS_PreferredColorScheme {
+    let saved = zendia_browser_core::settings::browser_settings_profile_path()
+        .and_then(|path| zendia_browser_core::settings::load_browser_settings(&path))
+        .map(|s| s.theme_scheme.trim().to_ascii_lowercase());
+    match saved.as_deref() {
+        Some("dark") => Web_CSS_PreferredColorScheme::Dark,
+        Some("light") => Web_CSS_PreferredColorScheme::Light,
+        _ => match GlassAppearance::cached_desktop_prefers_dark().flatten() {
+            Some(true) => Web_CSS_PreferredColorScheme::Dark,
+            Some(false) => Web_CSS_PreferredColorScheme::Light,
+            None => Web_CSS_PreferredColorScheme::Auto,
+        },
     }
 }
 
@@ -153,7 +156,7 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         browser_shortcuts: Vec::new(),
         ui_font_family: None,
         system_font_family: None,
-        interface_color_scheme: Web_CSS_PreferredColorScheme::Auto,
+        interface_color_scheme: initial_interface_color_scheme(),
         supports_picture_in_picture: true,
         has_location_source,
         has_translator: true,
@@ -177,7 +180,7 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         scrollbar_track_press_jumps: false,
         prefers_reduced_motion: desktop.reduce_motion,
         prefers_more_contrast: desktop.increase_contrast,
-        preferred_languages: vec![Utf8String::from(locale)],
+        preferred_languages: system_preferred_languages(locale),
         presentation_gpu_device,
         presentation_render_node,
         presentation_drm_format_modifiers,
@@ -186,17 +189,34 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
 }
 
 /// Tells the Hub the desktop's settings once they come, if they aren't what it was started with.
-fn send_late_settings(late_settings: LateDesktopSettings, mut info: Hub_UIInfo) {
+fn send_late_settings(late_settings: LateDesktopSettings) {
     std::thread::spawn(move || {
         let Ok(desktop) = late_settings.recv() else {
             return;
         };
-        let started_with = (info.prefers_reduced_motion, info.prefers_more_contrast);
-        if (desktop.reduce_motion, desktop.increase_contrast) != started_with {
-            info.prefers_reduced_motion = desktop.reduce_motion;
-            info.prefers_more_contrast = desktop.increase_contrast;
-            hub::connection().post_or_log(server::UiInfoChanged { info });
-        }
+        let desktop_dark = GlassAppearance::cached_desktop_prefers_dark().flatten();
+        hub::update_ui_info(|info| {
+            let mut changed = false;
+            if info.prefers_reduced_motion != desktop.reduce_motion {
+                info.prefers_reduced_motion = desktop.reduce_motion;
+                changed = true;
+            }
+            if info.prefers_more_contrast != desktop.increase_contrast {
+                info.prefers_more_contrast = desktop.increase_contrast;
+                changed = true;
+            }
+            if info.interface_color_scheme == Web_CSS_PreferredColorScheme::Auto
+                && let Some(is_dark) = desktop_dark
+            {
+                info.interface_color_scheme = if is_dark {
+                    Web_CSS_PreferredColorScheme::Dark
+                } else {
+                    Web_CSS_PreferredColorScheme::Light
+                };
+                changed = true;
+            }
+            changed
+        });
     });
 }
 
@@ -686,6 +706,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
         Web_NavigatorCompatibilityMode::Gecko => zendia_browser_core::devtools::NavigatorCompatMode::Gecko,
         Web_NavigatorCompatibilityMode::WebKit => zendia_browser_core::devtools::NavigatorCompatMode::WebKit,
     };
+    hub::set_ui_info(info);
     hub::set_startup(hub::Startup {
         connection,
         incoming: receiver,
@@ -711,7 +732,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
         auto_accept_extension_prompts: cli.auto_accept_extension_prompts,
     });
     if let Some(late_settings) = late_settings {
-        send_late_settings(late_settings, info);
+        send_late_settings(late_settings);
     }
     Ok(Launch::Browser(child))
 }
@@ -850,6 +871,7 @@ fn main() {
         libc::signal(libc::SIGTTOU, libc::SIG_IGN);
     }
 
+    zendia_browser_core::install_default_rustls_provider();
     zendia::perf::mark("main");
     zendia::setup_handoff::read_environment();
     if let Some(error) = std::env::var_os(CRASH_NOTICE_ENV) {

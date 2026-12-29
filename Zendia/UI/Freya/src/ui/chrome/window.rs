@@ -626,6 +626,9 @@ impl Component for WindowShell {
             crate::ui::theme::ink::window_ink_enabled()
                 .then(|| window_ink_backdrop(base_target_endpoints, mid_stop, overlay_stop)),
         );
+        if let Some(mut surface_scheme) = crate::ui::theme::try_use_window_surface_scheme() {
+            surface_scheme.set_if_modified(Some(ink_surface.theme.scheme));
+        }
         let window_focused =
             !self.interactive_window_controls || *Platform::get().current_window().is_app_focused.read();
         if !window_focused && let Some(state) = sidebar_state {
@@ -900,7 +903,7 @@ impl Component for WindowShell {
                     }
                     if let Some(mut ds) = dock_state {
                         ds.set_focus(None);
-                        ds.model_card_open.set_if_modified(false);
+                        ds.close_popovers();
                     }
                     if let Some(lib) = library_state
                         && *lib.open.peek()
@@ -1819,7 +1822,15 @@ impl Component for WindowShell {
             .on_wheel(on_window_wheel)
             .on_pointer_out(on_pointer_out)
             .maybe_child(third_stop_overlay.map(|r| r.key("shell-third-stop")))
-            .maybe_child(texture_overlay)
+            .maybe_child(texture_overlay.map(|t| {
+                rect()
+                    .key("shell-texture")
+                    .position(Position::new_absolute().left(0.0).top(0.0))
+                    .width(Size::percent(100.0))
+                    .height(Size::percent(100.0))
+                    .interactive(Interactive::No)
+                    .child(t)
+            }))
             .maybe_child(top_drag_strip.map(|r| r.key("shell-top-drag")))
             .maybe_child(window_top_bar.map(|tb| {
                 rect()

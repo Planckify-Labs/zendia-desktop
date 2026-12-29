@@ -281,7 +281,7 @@ pub fn open_hub_context_menu(
                 .as_ref()
                 .is_some_and(|pb| pb.ready && pb.tab_id == tid)
         })),
-        webchat_ask_menu_hidden: !model.settings.webchat_ask_menu,
+        webchat_ask_menu_hidden: !model.settings.ai_enabled || !model.settings.webchat_ask_menu,
         webchat_active_language: model.webchat_recent_languages.first().cloned(),
         // The page tells it once the menu is open (`WindowInboxMsg::ContextMenuLinkText`).
         link_text: None,

@@ -667,6 +667,25 @@
     { name: "AWS WAF", frame: /awswaf\.com\//, challenge: /./, kind: "puzzle" },
     { name: "Lemin", frame: /leminnow\.com\//, challenge: /./, kind: "puzzle" },
     { name: "KeyCAPTCHA", frame: /keycaptcha\.com\//, challenge: /./, kind: "puzzle" },
+    {
+      name: "Alibaba Cloud Captcha",
+      frame: /(?:g\.alicdn\.com\/sd\/ncpc\/|alicdn\.com\/(?:AWSC|captcha-frontend)\/|captcha-open\.aliyuncs\.com\/)/,
+      challenge: /./,
+      kind: "slider",
+    },
+    {
+      name: "ByteDance Captcha",
+      frame: /(?:bytedance\.com\/captcha|byteoversea\.com\/captcha|verify\.snssdk\.com\/|captcha\.tiktokv\.com\/|verify\.byteintl\.com\/)/,
+      challenge: /./,
+      kind: "slider",
+    },
+    { name: "Capy Puzzle", frame: /capy\.me\/puzzle\//, challenge: /./, kind: "puzzle" },
+    {
+      name: "Vercel Security Checkpoint",
+      frame: /\/\.well-known\/vercel\/security\//,
+      challenge: null,
+      kind: "managed",
+    },
   ];
 
   const WIDGETS = [
@@ -679,6 +698,8 @@
     ".lemin-captcha-popup",
     "altcha-widget",
     ".altcha",
+    "cap-widget",
+    "#anubis_challenge",
     ".mtcaptcha",
     "#mtcaptcha",
     ".mcaptcha__widget-container",
@@ -687,11 +708,16 @@
     ".gt_popup",
     "[class*='yidun']",
     "[id*='tcaptcha']",
+    ".nc-container",
+    "#aliyunCaptcha-window-popup",
+    ".captcha_verify_container",
+    ".capy-captcha",
     "form[action*='validateCaptcha']",
     "#px-captcha",
     "#cf-challenge-running",
     "#challenge-stage",
     "#challenge-form",
+    "#vercel-challenge",
     "#amzn-captcha-verify-button",
     ".amzn-captcha-modal",
     "awswaf-captcha",
@@ -701,11 +727,14 @@
     ".frc-captcha",
     "altcha-widget",
     ".altcha",
+    "cap-widget",
+    "#anubis_challenge",
     ".mcaptcha__widget-container",
     ".cf-turnstile",
     "#cf-challenge-running",
     "#challenge-stage",
     "#challenge-form",
+    "#vercel-challenge",
     ".mtcaptcha",
     "#mtcaptcha",
     ".g-recaptcha",
@@ -769,6 +798,19 @@
       kind: "puzzle",
     },
     { name: "Kasada", script: /\/ips\.js(?:[?#]|$)/, kind: "sensor" },
+    { name: "Cap.js", script: /@cap\.js\/widget|\/cap(?:\.min)?\.js(?:[?#]|$)/, kind: "proof-of-work" },
+    {
+      name: "Alibaba Cloud Captcha",
+      script: /(?:g\.alicdn\.com\/sd\/ncpc\/|alicdn\.com\/AWSC\/|o\.alicdn\.com\/captcha-frontend\/)/,
+      kind: "slider",
+    },
+    {
+      name: "ByteDance Captcha",
+      script: /(?:verify\.snssdk\.com\/|bytedance\.com\/captcha|byteoversea\.com\/captcha)/,
+      kind: "slider",
+    },
+    { name: "Capy Puzzle", script: /capy\.me\/puzzle\//, kind: "puzzle" },
+    { name: "Vercel Security Checkpoint", script: /\/\.well-known\/vercel\/security\//, kind: "managed" },
   ];
 
   const TOKEN_FIELDS = [
@@ -781,10 +823,13 @@
     "aws-waf-token",
     "fc-token",
     "altcha",
+    "cap-token",
     "geetest_challenge",
     "geetest_validate",
     "geetest_seccode",
     "lemin_answer",
+    "capy_challengekey",
+    "capy_answer",
   ];
   const TOKEN_PLACEHOLDER = /^\.([A-Z][A-Z_]*)$/;
   const PLACEHOLDER_FAILED = /(?:^|_)(?:EXPIRED|ERROR|TIMEOUT|RESET|DESTROYED|FAILED)$/;
@@ -804,7 +849,7 @@
   const CHALLENGE_PROMPTS = [
     [
       "image",
-      /^(?:please )?(?:select|click|tap|pick)(?: on)?(?: all| each| every| any)?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes)\b/i,
+      /^(?:please )?(?:select|click|tap|pick|find)(?: on)?(?: all| each| every| any| \d+| (?:one|two|three|four|five))?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes|items?)\b/i,
     ],
     [
       "text",
@@ -812,12 +857,12 @@
     ],
     [
       "slider",
-      /^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify)|right)\b/i,
+      /^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify|(?:their|its|the) (?:matching|target|correct|proper|right)|match|place|slot|pair|position|outline|shadow)|right|onto|matching pair)\b/i,
     ],
     ["rotate", /^(?:please )?(?:rotate|turn) the (?:image|picture|object)\b/i],
     [
       "click",
-      /^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?))? (?:in|with) (?:the |this )?(?:following |given )?order\b/i,
+      /^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?|items?|shapes?|animals?|one))? (?:(?:in|with) (?:the |this )?(?:following |given )?order\b|that (?:breaks?|matches?|does not|doesn't|differs?|is (?:different|unique|odd|missing))\b)/i,
     ],
     ["math", /^(?:what is|solve|calculate|how much is) \d+ ?[-+x×*÷/] ?\d+/i],
     ["behavioral", /^press (?:&|and) hold\b/i],
@@ -831,6 +876,7 @@
     "click",
     "tap",
     "pick",
+    "find",
     "type",
     "enter",
     "slide",
@@ -1486,7 +1532,7 @@
       let element = text.parentElement;
       if (!element) continue;
       const kind = promptKind(text.data) || promptKind(element.textContent);
-      if (!kind || element.closest(WATCH_NOT_PROMPT)) continue;
+      if (!kind || element.closest(WATCH_NOT_PROMPT) || element.closest(WIDGETS)) continue;
       if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
       if (!checkVisibleStrict(element)) continue;
       const matched = element;
@@ -1676,12 +1722,18 @@
   const CHECKBOX_NAMES = /(?:^|[-_])(?:check(?:box)?|cb|tick)(?:$|[-_])/i;
   const CHECKED_NAMES = /(?:^|[-_])(?:checked|is-checked|done|success|verified|passed|solved)(?:$|[-_])/i;
   const WATCH_CLICKABLE = "button, [role=button], [role=checkbox], label, [tabindex], [onclick]";
-  const MANAGED_PASSED = /^(?:success!?|verified|you are verified)$/i;
-  const MANAGED_FAILED = /^(?:verification (?:failed|expired)|failed|expired|error)\b/i;
+  const MANAGED_PASSED =
+    /^(?:success!?|verified|you are verified|验证成功|验证通过|已验证|проверка пройдена|подтверждено|認証成功|確認済み|verificado|vérifié|verifiziert|인증 완료|확인됨)$/i;
+  const MANAGED_FAILED =
+    /^(?:verification (?:failed|expired)|failed|expired|error|验证失败|验证已过期|已过期|ошибка|проверка не пройдена|истекло|認証に失敗|期限切れ|verificación fallida|échec|fehlgeschlagen|falha|인증 실패|만료됨)\b/i;
   const SELF_READ_KINDS = new Set(["checkbox", "managed", "proof-of-work", "score", "invisible"]);
   const STATUS_TEXT_MAX = 80;
-  const EXPIRED_WORDS = /^(?:\S+\s+){0,3}?(?:expired|timed\s+out|time-?out)\b/i;
-  const FAILED_WORDS = /^(?:\S+\s+){0,3}?(?:failed|failure|error)\b/i;
+  const EXPIRED_WORDS =
+    /^(?:\S+\s+){0,5}?(?:expired|timed\s+out|time-?out|已过期|超时|истек|期限切れ|caducado|expiré|abgelaufen|만료)\b/i;
+  const RETRY_WORDS =
+    /\b(?:retry|try again|refresh|reload|start again|verify again|check again|reset|new challenge)\b|重试|刷新|再试|повтор|обновить|再試行|やり直/i;
+  const FAILED_WORDS =
+    /^(?:\S+\s+){0,3}?(?:failed|failure|error|验证失败|失败|ошибка|не пройдена|失敗|fallida|échec|fehlgeschlagen|falha|실패)\b/i;
   const EXPIRED_NAMES = /(?:^|[-_])(?:expired?|expiry|timeout|timed-?out)(?:$|[-_])/i;
   const FAILED_NAMES = /(?:^|[-_])(?:fail|failed|failure|error)(?:$|[-_])/i;
   const PASSED_NAMES = /(?:^|[-_])(?:success|verified|passed|solved)(?:$|[-_])/i;
@@ -1866,18 +1918,60 @@
     );
   }
 
+  function retryControlOf(root) {
+    for (const element of deepElements(root)) {
+      if (!watchClickable(element)) continue;
+      if (
+        !element.matches("button, [role=button], a[href], input[type=button], input[type=submit], [tabindex]")
+      ) {
+        continue;
+      }
+      if (purposeOfElement(element) === "reload") return element;
+      const label = [
+        element.getAttribute("aria-label"),
+        element.getAttribute("title"),
+        element.innerText || element.textContent,
+        element.id,
+        element.getAttribute("class"),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 200);
+      if (RETRY_WORDS.test(label)) return element;
+    }
+    return null;
+  }
+
   function managedCheckbox(peek, name) {
     let control = null;
+    let passed = false;
+    let expired = false;
+    let failed = false;
     for (const element of deepElements(document)) {
       if (element.localName === "input" && element.type === "checkbox" && !control) {
         const holder = element.closest("label") || element;
         if (watchClickable(holder)) control = holder;
       } else if (element.childElementCount === 0 && checkVisibleStrict(element)) {
         const words = cleanText(element.textContent);
-        if (MANAGED_PASSED.test(words)) return { passed: true };
-        if (MANAGED_FAILED.test(words)) return { done: true };
+        if (MANAGED_PASSED.test(words)) {
+          passed = true;
+          break;
+        }
+        if (EXPIRED_WORDS.test(words)) expired = true;
+        else if (MANAGED_FAILED.test(words)) failed = true;
       }
     }
+    if (passed) return { passed: true };
+    if (expired) {
+      const retry = control || retryControlOf(document);
+      if (retry) {
+        if (peek) return { checkbox: true, done: true, expired: true };
+        retry.click();
+        return { opened: true, name };
+      }
+      return { done: true, expired: true };
+    }
+    if (failed) return { done: true };
     if (!control) return null;
     if (peek) return { checkbox: true };
     control.click();
@@ -1896,12 +1990,26 @@
     const url = document.documentURI || location.href || "";
     const name = nameOfUrl(url);
     const kind = kindOfUrl(url);
-    if (!name || isChallengeUrl(url) || (kind !== "checkbox" && kind !== "managed")) return null;
+    if (!name) return null;
+    if (isChallengeUrl(url)) {
+      if (statusOf(document, false) === "expired") {
+        const retry = retryControlOf(document);
+        if (retry) {
+          if (peek) return { checkbox: true, done: true, expired: true };
+          retry.click();
+          return { opened: true, name };
+        }
+        return { done: true, expired: true };
+      }
+      return null;
+    }
+    if (kind !== "checkbox" && kind !== "managed") return null;
     if (kind === "managed") return managedCheckbox(peek, name);
     const control = checkboxOfFrame();
     if (!control) return null;
-    if (control.getAttribute("aria-checked") === "true") return { passed: true };
-    if (peek) return { checkbox: true };
+    if (isCheckedBox(control) || statusOf(document, false) === "passed") return { passed: true };
+    const expired = statusOf(document, false) === "expired";
+    if (peek) return expired ? { checkbox: true, expired: true } : { checkbox: true };
     control.click();
     return { opened: true, name };
   }
@@ -1933,13 +2041,29 @@
   function pageCheckbox(peek) {
     if (isCaptchaFrame()) return null;
     const own = ownChallenges();
+    const shownWidgets = widgetsOf(false).filter(
+      widget => watchIsShown(widget) && !widget.querySelector("iframe, frame")
+    );
+    // Expired in-page widgets (including proof-of-work widgets like Friendly Captcha / Altcha / Cap.js normally
+    // in `NOT_OPENED`, plus GeeTest / custom widgets) may show a clickable Retry button or unchecked checkbox.
+    for (const widget of shownWidgets) {
+      if (statusOf(widget, false) !== "expired") continue;
+      const control =
+        (widget.matches("button, [role=button], input[type=button]") ? widget : null) ||
+        checkboxOf(widget) ||
+        retryControlOf(widget);
+      if (!control) continue;
+      if (peek) return { checkbox: true, expired: true };
+      control.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      control.click();
+      return { opened: true, name: "widget" };
+    }
+    const widgets = shownWidgets.filter(widget => !widget.matches(NOT_OPENED));
     if (own.some(({ kind }) => kind !== "checkbox")) return null;
     if (openWidget()) return null;
     const roots = [
       ...own.map(({ box }) => ({ root: box, name: "page" })),
-      ...widgetsOf(false)
-        .filter(widget => watchIsShown(widget) && !widget.matches(NOT_OPENED) && !widget.querySelector("iframe, frame"))
-        .map(widget => ({ root: widget, name: "widget" })),
+      ...widgets.map(widget => ({ root: widget, name: "widget" })),
     ];
     for (const { root, name } of roots) {
       const control = root.matches("button, [role=button], input[type=button]") ? root : checkboxOf(root);
@@ -2021,7 +2145,13 @@
   function frameState() {
     const url = document.documentURI || location.href || "";
     const name = nameOfUrl(url);
-    if (isChallengeUrl(url)) return { state: "none" };
+    if (isChallengeUrl(url)) {
+      const challengeStatus = statusOf(document, false);
+      if (challengeStatus === "expired") {
+        return { state: "failed", name, how: `${name} says the challenge expired` };
+      }
+      return { state: "none" };
+    }
     const kind = kindOfUrl(url);
     const answer = frameCheckbox(true);
     if (kind === "checkbox" && answer && answer.passed) {
@@ -2045,7 +2175,11 @@
       };
     }
     if (answer && answer.done) {
-      return { state: "failed", name, how: `${name} says the check failed or expired` };
+      return {
+        state: "failed",
+        name,
+        how: answer.expired ? `${name} says the check expired` : `${name} says the check failed or expired`,
+      };
     }
     if (answer && answer.checkbox) {
       return { state: "unchecked", name, how: `${name}'s checkbox is not ticked` };
@@ -2088,8 +2222,30 @@
     if (popup && !holdsFrame(popup, frames)) {
       take({ state: "open", name: "widget", how: "a CAPTCHA's popup is open" });
     }
+    let widgetExpired = false;
+    for (const widget of widgetsOf(false)) {
+      if (!watchIsShown(widget) || holdsFrame(widget, frames)) continue;
+      const status = statusOf(widget, false);
+      if (status === "expired") {
+        widgetExpired = true;
+        best = { state: "failed", name: "widget", how: "its widget says the check expired" };
+        break;
+      }
+      if (status === "failed") {
+        take({ state: "failed", name: "widget", how: "its widget says the check failed" });
+      }
+    }
+    if (!widgetExpired) {
+      for (const { box } of own) {
+        if (box && statusOf(box, false) === "expired") {
+          widgetExpired = true;
+          best = { state: "failed", name: "page", how: "the page's CAPTCHA says the check expired" };
+          break;
+        }
+      }
+    }
     const checkbox = pageCheckbox(true);
-    if (checkbox && checkbox.checkbox) {
+    if (checkbox && checkbox.checkbox && !widgetExpired) {
       take({ state: "unchecked", name: "page", how: "its checkbox is not ticked" });
     } else if (checkbox && checkbox.passed) {
       take({ state: "solved", name: "page", how: "its checkbox is ticked" });
@@ -2101,16 +2257,15 @@
       if (filled === "solved") {
         take({ state: "solved", how: `its answer field ${fieldName} is filled` });
       } else if (filled === "failed") {
-        take({ state: "failed", how: `its answer field ${fieldName} says the check expired or failed` });
+        const isExpiredToken = /EXPIRED/i.test(String(field.value || ""));
+        take({
+          state: "failed",
+          how: isExpiredToken
+            ? `its answer field ${fieldName} expired`
+            : `its answer field ${fieldName} says the check failed`,
+        });
       } else if (filled === "checking") {
         take({ state: "checking", how: `its answer field ${fieldName} says the check is running` });
-      }
-    }
-    for (const widget of widgetsOf(false)) {
-      if (!watchIsShown(widget) || holdsFrame(widget, frames)) continue;
-      const status = statusOf(widget, false);
-      if (status === "expired" || status === "failed") {
-        take({ state: "failed", name: "widget", how: `its widget says the check ${status}` });
       }
     }
     const marked = [];
@@ -2705,7 +2860,9 @@
     return {
       area: pad(areaRect, told),
       loading: watchLoading(root),
-      still: pictures
+      // Anchor `still` on the post-board `area` rects (rather than raw individual rotating `<svg>` icons)
+      // so animated/rotating SVG choice grids (e.g. GeeTest SVG) settle immediately.
+      still: area
         .map(({ rect }) => [rect.left, rect.top, rect.width, rect.height].map(Math.round).join())
         .join("|"),
       instruction: said,
@@ -2786,23 +2943,56 @@
     const peek = openChallenge(true);
     let passed = !!(peek && peek.passed) || best.state === "solved";
     let failed = !!(peek && peek.done) || best.state === "failed";
+    let expired = !!(peek && peek.expired) || /expired/i.test(best.how || "");
     let checkbox = !!(peek && peek.checkbox);
     let ticked = !!(peek && peek.ticked);
+    let solvedReading =
+      best.state === "solved"
+        ? { state: "solved", name: best.name || null, how: best.how || null }
+        : null;
+    const inCaptchaFrame = isCaptchaFrame();
+    const visibleFrames = inCaptchaFrame
+      ? allFrames()
+      : allFrames().filter(frame => watchIsShown(frame));
     const childResults = await Promise.all(
-      allFrames().map(async frame => {
+      visibleFrames.map(async frame => {
         const res = await evalInFrame(frame, { op: "captcha_live_state" });
         return res && res.kind === "agent_result" ? res.data : null;
       })
     );
     for (const sub of childResults) {
       if (!sub) continue;
-      if (sub.state && sub.state !== best.state && strongerState(best.state, sub.state) === sub.state) {
+      if (sub.state === "solved" || sub.passed) {
+        if (!solvedReading) {
+          solvedReading = {
+            state: "solved",
+            name: sub.name || best.name || null,
+            how: sub.how || (sub.name ? `${sub.name}'s checkbox is ticked` : "its checkbox is ticked"),
+          };
+        }
+      }
+      if (sub.expired && best.state === "open") {
+        // An open challenge iframe reporting expiration overrides generic "challenge is open".
+        best = {
+          state: "failed",
+          name: sub.name || best.name || null,
+          how: sub.how || `${sub.name || best.name || "CAPTCHA"} says the challenge expired`,
+        };
+      } else if (sub.state && sub.state !== best.state && strongerState(best.state, sub.state) === sub.state) {
         best = { state: sub.state, name: sub.name || null, how: sub.how || null };
       }
       passed = passed || !!sub.passed || best.state === "solved";
       failed = failed || !!sub.failed || best.state === "failed";
+      expired = expired || !!sub.expired || /expired/i.test(sub.how || "");
       checkbox = checkbox || !!sub.checkbox;
       ticked = ticked || !!sub.ticked;
+    }
+    // If the page's token field or a visible checkbox already confirmed the CAPTCHA passed and no active challenge
+    // popup or failure/expiry is shown, a stale or secondary `unchecked` / `shown` frame must not clobber `solved`.
+    if (solvedReading && !failed && !expired && best.state !== "open" && best.state !== "solved") {
+      best = solvedReading;
+      passed = true;
+      checkbox = false;
     }
     return {
       state: best.state || "none",
@@ -2810,6 +3000,7 @@
       how: best.how || null,
       passed,
       failed,
+      expired,
       checkbox,
       ticked,
     };
@@ -3408,26 +3599,56 @@
   }
 
   // What a challenge draws in a canvas is nothing that a page can point at, so it is told by its pixels: which part of the
-  // canvas has a picture (hCaptcha's lies under the question too, with nothing drawn there), and where the pieces are that
-  // can be moved. A piece has a pill above its middle that says so ("Move"), and takes it along when it moves.
-  const PILL = { minWidth: 30, maxWidth: 190, minHeight: 12, maxHeight: 40, darkest: 96, near: 10, light: 190 };
+  // canvas has a picture (hCaptcha's lies under the question too, with nothing drawn there), where the pieces are that
+  // can be moved (each with a dark "+ Move" pill above its card), and whether a canvas/image draws a separated M x N
+  // choice grid (e.g. hCaptcha 3x3 canvas or GeeTest 3x3 SVG/canvas).
+  const PILL = { minWidth: 28, maxWidth: 190, minHeight: 10, maxHeight: 42, darkest: 100, near: 25, light: 150 };
   // A piece is drawn on a pale panel that starts behind the middle of its pill. In pixels, but for the last two: how much
   // lighter the panel has to be than what is around it, and how large a piece is if no panel is found, in pill heights.
   const PANEL = { least: 48, most: 260, above: 8, below: 2, step: 7, guess: 3.2 };
   const PIECES_MAX = 24;
   const pieceMemory = new WeakMap();
 
-  function canvasPixels(canvas) {
-    const rect = canvas.getBoundingClientRect();
+  // Stacked sibling `<canvas>` layers sharing the same bounding box (e.g. KonvaJS / hCaptcha multi-layer challenges).
+  function stackedCanvasesOf(canvas) {
+    const parent = composedParent(canvas);
+    if (!parent) return [canvas];
+    const base = canvas.getBoundingClientRect();
+    const layers = [];
+    for (const child of parent.children || []) {
+      if (child.localName !== "canvas" || !child.width || !child.height || !isRendered(child)) continue;
+      const r = child.getBoundingClientRect();
+      if (
+        Math.abs(r.left - base.left) <= 6 &&
+        Math.abs(r.top - base.top) <= 6 &&
+        Math.abs(r.width - base.width) <= 8 &&
+        Math.abs(r.height - base.height) <= 8
+      ) {
+        layers.push(child);
+      }
+    }
+    return layers.length > 1 ? layers : [canvas];
+  }
+
+  function canvasPixels(element) {
+    const rect = element.getBoundingClientRect();
     const width = Math.round(rect.width);
     const height = Math.round(rect.height);
-    if (width < 1 || height < 1 || width * height > 4000000 || !canvas.width || !canvas.height) return null;
+    if (width < 1 || height < 1 || width * height > 4000000) return null;
+    if (element.localName === "canvas" && (!element.width || !element.height)) return null;
+    if (element.localName === "img" && (!element.complete || !element.naturalWidth || !element.naturalHeight)) return null;
     try {
       const copy = document.createElement("canvas");
       copy.width = width;
       copy.height = height;
       const context = copy.getContext("2d", { willReadFrequently: true });
-      context.drawImage(canvas, 0, 0, width, height);
+      if (element.localName === "canvas") {
+        for (const layer of stackedCanvasesOf(element)) {
+          context.drawImage(layer, 0, 0, width, height);
+        }
+      } else {
+        context.drawImage(element, 0, 0, width, height);
+      }
       return { rect, width, height, data: context.getImageData(0, 0, width, height).data };
     } catch (_) {
       // A picture from elsewhere keeps its pixels to itself.
@@ -3478,66 +3699,186 @@
     return true;
   }
 
-  // The pills in a picture: one dark colour in a wide box, with light words inside it and its own colour all around them.
+  // The "+ Move" pills in a canvas: horizontal dark cap/base bars with light text sandwiched inside.
+  // Detecting horizontal dark cap bars instead of 4-neighbor flood-fill prevents leaking into touching dark
+  // cartoon outlines (below the pill) or dark tray slits between stacked cards, and handles top-clipped pills.
   function pillsIn(pixels) {
     const { width, height, data } = pixels;
-    const seen = new Uint8Array(width * height);
+    const isDark = (x, y) => {
+      const o = (y * width + x) * 4;
+      return data[o + 3] > 200 && Math.max(data[o], data[o + 1], data[o + 2]) < PILL.darkest;
+    };
+    const caps = [];
+    for (let y = 0; y < height; y++) {
+      let x = 0;
+      while (x < width) {
+        if (!isDark(x, y)) {
+          x++;
+          continue;
+        }
+        const s = x;
+        while (x < width && isDark(x, y)) x++;
+        const e = x - 1;
+        const sw = e - s + 1;
+        if (sw >= PILL.minWidth && sw <= PILL.maxWidth) {
+          const midO = (y * width + ((s + e) >> 1)) * 4;
+          const mr = data[midO];
+          const mg = data[midO + 1];
+          const mb = data[midO + 2];
+          let uniform = 0;
+          for (let xx = s + 2; xx <= e - 2; xx++) {
+            const o = (y * width + xx) * 4;
+            if (Math.abs(data[o] - mr) <= 22 && Math.abs(data[o + 1] - mg) <= 22 && Math.abs(data[o + 2] - mb) <= 22) {
+              uniform++;
+            }
+          }
+          if (uniform >= Math.max(1, (sw - 4) * 0.85)) {
+            caps.push({ y, s, e, r: mr, g: mg, b: mb });
+          }
+        }
+      }
+    }
+    const bars = [];
+    const used = new Uint8Array(caps.length);
+    for (let i = 0; i < caps.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      const base = caps[i];
+      let top = base.y;
+      let bottom = base.y;
+      let left = base.s;
+      let right = base.e;
+      let w0 = right - left + 1;
+      let c0 = (left + right) * 0.5;
+      for (let j = i + 1; j < caps.length; j++) {
+        if (used[j]) continue;
+        const next = caps[j];
+        if (next.y > bottom + 1) {
+          if (next.y > bottom + 2) break;
+          continue;
+        }
+        if (next.y === bottom) continue;
+        const wj = next.e - next.s + 1;
+        const cj = (next.s + next.e) * 0.5;
+        if (
+          Math.abs(cj - c0) <= 6 &&
+          wj >= 0.7 * w0 &&
+          wj <= 1.45 * w0 &&
+          Math.abs(next.r - base.r) <= PILL.near &&
+          Math.abs(next.g - base.g) <= PILL.near &&
+          Math.abs(next.b - base.b) <= PILL.near
+        ) {
+          used[j] = 1;
+          bottom = next.y;
+          if (next.s < left) left = next.s;
+          if (next.e > right) right = next.e;
+          if (wj > w0) {
+            w0 = wj;
+            c0 = cj;
+          }
+        }
+      }
+      bars.push({ top, bottom, left, right, r: base.r, g: base.g, b: base.b });
+    }
+
+    const candidates = [];
+    const barUsed = new Uint8Array(bars.length);
+    for (let i = 0; i < bars.length; i++) {
+      if (barUsed[i]) continue;
+      const b1 = bars[i];
+      const w1 = b1.right - b1.left + 1;
+      const c1 = (b1.left + b1.right) * 0.5;
+      let paired = -1;
+      for (let j = i + 1; j < bars.length; j++) {
+        if (barUsed[j]) continue;
+        const b2 = bars[j];
+        const totalH = b2.bottom - b1.top + 1;
+        if (totalH > PILL.maxHeight) break;
+        const gap = b2.top - b1.bottom - 1;
+        if (gap < 2) continue;
+        const w2 = b2.right - b2.left + 1;
+        const c2 = (b2.left + b2.right) * 0.5;
+        if (
+          Math.abs(c2 - c1) <= 6 &&
+          w2 >= 0.75 * w1 &&
+          w2 <= 1.35 * w1 &&
+          Math.abs(b2.r - b1.r) <= PILL.near &&
+          Math.abs(b2.g - b1.g) <= PILL.near &&
+          Math.abs(b2.b - b1.b) <= PILL.near
+        ) {
+          paired = j;
+          break;
+        }
+      }
+      if (paired >= 0) {
+        barUsed[i] = 1;
+        barUsed[paired] = 1;
+        const b2 = bars[paired];
+        candidates.push({
+          left: Math.min(b1.left, b2.left),
+          top: b1.top,
+          right: Math.max(b1.right, b2.right),
+          bottom: b2.bottom,
+          r: b1.r,
+          g: b1.g,
+          b: b1.b,
+        });
+      } else if (b1.bottom - b1.top + 1 >= 2 && w1 >= 34) {
+        // Bottom base bar of a top-clipped pill (e.g. stacked card overlapping top of "+ Move" pill).
+        candidates.push({
+          left: b1.left,
+          top: Math.max(0, b1.top - 8),
+          right: b1.right,
+          bottom: b1.bottom,
+          r: b1.r,
+          g: b1.g,
+          b: b1.b,
+        });
+      }
+    }
+
     const pills = [];
-    const isDark = at => data[at * 4 + 3] > 200 && Math.max(data[at * 4], data[at * 4 + 1], data[at * 4 + 2]) < PILL.darkest;
-    for (let start = 0; start < seen.length && pills.length < PIECES_MAX; start++) {
-      if (seen[start] || !isDark(start)) continue;
-      const [r, g, b] = [data[start * 4], data[start * 4 + 1], data[start * 4 + 2]];
-      const isSame = at =>
-        isDark(at) &&
-        Math.abs(data[at * 4] - r) <= PILL.near &&
-        Math.abs(data[at * 4 + 1] - g) <= PILL.near &&
-        Math.abs(data[at * 4 + 2] - b) <= PILL.near;
-      const column = start % width;
-      let along = 0;
-      while (along < PILL.minWidth && column + along < width && isSame(start + along)) along++;
-      // The top edge of a pill is without a word, and its ends are round.
-      if (along < PILL.minWidth / 2) continue;
-      const area = [start];
-      seen[start] = 1;
-      let [left, right, top, bottom] = [column, column, (start / width) | 0, (start / width) | 0];
-      for (let next = 0; next < area.length; next++) {
-        const at = area[next];
-        const x = at % width;
-        const y = (at / width) | 0;
-        left = Math.min(left, x);
-        right = Math.max(right, x);
-        top = Math.min(top, y);
-        bottom = Math.max(bottom, y);
-        for (const near of [x > 0 ? at - 1 : -1, x < width - 1 ? at + 1 : -1, at - width, at + width]) {
-          if (near < 0 || near >= seen.length || seen[near] || !isSame(near)) continue;
-          seen[near] = 1;
-          area.push(near);
+    for (const cand of candidates) {
+      if (pills.length >= PIECES_MAX) break;
+      const pw = cand.right - cand.left + 1;
+      const ph = cand.bottom - cand.top + 1;
+      if (pw < 30 || pw > PILL.maxWidth || ph < PILL.minHeight || ph > PILL.maxHeight || pw < ph * 1.5) continue;
+      let darkCnt = 0;
+      let lightCnt = 0;
+      for (let yy = cand.top; yy <= cand.bottom; yy++) {
+        for (let xx = cand.left; xx <= cand.right; xx++) {
+          const o = (yy * width + xx) * 4;
+          if (data[o + 3] <= 200) continue;
+          const r = data[o];
+          const g = data[o + 1];
+          const b = data[o + 2];
+          if (
+            Math.max(r, g, b) < PILL.darkest + 5 &&
+            Math.abs(r - cand.r) <= 30 &&
+            Math.abs(g - cand.g) <= 30 &&
+            Math.abs(b - cand.b) <= 30
+          ) {
+            darkCnt++;
+          } else if (Math.min(r, g, b) > PILL.light) {
+            lightCnt++;
+          }
         }
       }
-      const w = right - left + 1;
-      const h = bottom - top + 1;
-      if (w < PILL.minWidth || w > PILL.maxWidth || h < PILL.minHeight || h > PILL.maxHeight || w < h * 1.5) continue;
-      if (area.length < w * h * 0.5) continue;
-      let light = 0;
-      let framed = 0;
-      for (let y = top; y <= bottom; y++) {
-        for (let x = left; x <= right; x++) {
-          const at = (y * width + x) * 4;
-          if (Math.min(data[at], data[at + 1], data[at + 2]) > PILL.light && y > top + 1 && y < bottom - 1) light++;
-        }
-      }
-      for (let x = left + Math.round(h / 2); x <= right - Math.round(h / 2); x++) {
-        if (isSame((top + 1) * width + x)) framed++;
-        if (isSame((bottom - 1) * width + x)) framed++;
-      }
-      if (light < w * h * 0.03 || light > w * h * 0.45 || framed < (w - h) * 2 * 0.9) continue;
-      pills.push({ left, top, width: w, height: h });
+      const total = pw * ph;
+      if (darkCnt < total * 0.42 || lightCnt < total * 0.04 || lightCnt > total * 0.45) continue;
+      const chkY = Math.max(cand.top, cand.bottom - 2);
+      const outL = cand.left >= 3 && !isDark(cand.left - 3, chkY);
+      const outR = cand.right + 3 < width && !isDark(cand.right + 3, chkY);
+      if (!outL || !outR) continue;
+      if (pills.some(p => Math.abs(p.left - cand.left) < 10 && Math.abs(p.top - cand.top) < 10)) continue;
+      pills.push({ left: cand.left, top: cand.top, width: pw, height: ph });
     }
     return pills;
   }
 
-  // The piece under a pill: held by its middle, it goes where the cursor goes.
-  function pieceUnder(pixels, pill) {
+  // The piece under a pill: held by its middle, it goes where the cursor goes. `maxBottom` prevents vertically
+  // stacked cards from scanning past the next card's pill.
+  function pieceUnder(pixels, pill, maxBottom) {
     const { width, height, data } = pixels;
     const lightness = (x, y) => {
       const at = (y * width + x) * 4;
@@ -3546,10 +3887,11 @@
     const middle = pill.left + pill.width / 2;
     const top = Math.round(pill.top + pill.height / 2);
     const under = pill.top + pill.height + 2;
+    const ceiling = maxBottom ? Math.min(height - 2, Math.round(maxBottom)) : height - 2;
     // The edge at which the panel is most plainly lighter than what is outside it, on both its sides at once.
     let side = 0;
     let best = PANEL.step;
-    const rows = Math.min(height, top + PANEL.least) - under;
+    const rows = Math.min(ceiling, top + PANEL.least) - under;
     for (let half = PANEL.least / 2; half <= PANEL.most / 2 && rows > 0; half++) {
       const left = Math.round(middle - half);
       const right = Math.round(middle + half);
@@ -3571,7 +3913,8 @@
     best = PANEL.step;
     const from = Math.max(0, Math.round(middle - half * 0.9));
     const to = Math.min(width - 1, Math.round(middle + half * 0.9));
-    for (let y = top + PANEL.least; side && y < Math.min(height - 2, top + PANEL.most); y++) {
+    const scanEnd = Math.min(ceiling, top + PANEL.most);
+    for (let y = top + PANEL.least; side && y < scanEnd; y++) {
       let step = 0;
       for (let x = from; x <= to; x++) step += lightness(x, y - 2) - lightness(x, y + 1);
       step /= 3 * (to - from + 1);
@@ -3580,7 +3923,8 @@
         bottom = y;
       }
     }
-    const tall = bottom ? bottom - top - PANEL.above - PANEL.below : guess;
+    const maxTall = maxBottom ? Math.max(PANEL.least * 0.8, maxBottom - top - PANEL.above - PANEL.below) : Infinity;
+    const tall = Math.min(bottom ? bottom - top - PANEL.above - PANEL.below : maxBottom ? maxTall : guess, maxTall);
     return {
       left: middle - half + PANEL.above / 2,
       top: top + PANEL.above,
@@ -3608,8 +3952,19 @@
     const pixels = canvasPixels(canvas);
     if (!pixels) return [];
     const { rect } = pixels;
-    const boxes = pillsIn(pixels).map(pill => {
-      const box = pieceUnder(pixels, pill);
+    const pills = pillsIn(pixels);
+    const boxes = pills.map(pill => {
+      const cx = pill.left + pill.width / 2;
+      let nextBelow = 0;
+      for (const other of pills) {
+        if (other === pill) continue;
+        const ocx = other.left + other.width / 2;
+        if (Math.abs(ocx - cx) < Math.max(pill.width, 60) && other.top > pill.top + pill.height) {
+          const cap = other.top + other.height / 2;
+          if (!nextBelow || cap < nextBelow) nextBelow = cap;
+        }
+      }
+      const box = pieceUnder(pixels, pill, nextBelow || 0);
       return Object.assign(box, { left: rect.left + box.left, top: rect.top + box.top });
     });
     const before = pieceMemory.get(canvas) || [];
@@ -3638,6 +3993,258 @@
       id: `${controlId(canvas)}:piece${names[index]}`,
       rect: Object.assign(box, { right: box.left + box.width, bottom: box.top + box.height }),
     }));
+  }
+
+  // Expands a large CAPTCHA container (e.g. GeeTest SVG 3x3 grid whose wrapper has `cursor: pointer`, or a bare
+  // `<svg>` grid) into its M x N individual clickable tile elements so each tile receives a direct 1-letter label.
+  function expandGridTiles(container) {
+    if (!container || container.localName === "canvas" || container.localName === "img") return null;
+    const cRect = container.getBoundingClientRect();
+    if (!isPictureRect(cRect)) return null;
+
+    const visibleKids = node =>
+      [...(node.children || [])].filter(ch => {
+        if (!ch || !isRendered(ch)) return false;
+        const tag = ch.localName;
+        if (tag === "defs" || tag === "style" || tag === "title" || tag === "desc" || tag === "script") return false;
+        const r = ch.getBoundingClientRect();
+        return r.width >= 32 && r.height >= 32;
+      });
+
+    const candidateSets = [];
+    const direct = visibleKids(container);
+    if (direct.length >= 4 && direct.length <= 25) candidateSets.push(direct);
+    if (direct.length === 1) {
+      const lvl2 = visibleKids(direct[0]);
+      if (lvl2.length >= 4 && lvl2.length <= 25) candidateSets.push(lvl2);
+      else if (lvl2.length === 1) {
+        const lvl3 = visibleKids(lvl2[0]);
+        if (lvl3.length >= 4 && lvl3.length <= 25) candidateSets.push(lvl3);
+      }
+    }
+    // Rows of cells (e.g. `<table><tbody><tr><td>...` or flex rows holding 3 cells each).
+    if (direct.length >= 2 && direct.length <= 5) {
+      const cells = [];
+      for (const row of direct) {
+        const rk = visibleKids(row);
+        if (rk.length >= 2 && rk.length <= 5) cells.push(...rk);
+      }
+      if (cells.length >= 4 && cells.length <= 25) candidateSets.push(cells);
+    }
+    const tds = [...container.querySelectorAll("td")].filter(td => {
+      if (!isRendered(td)) return false;
+      const r = td.getBoundingClientRect();
+      return r.width >= 32 && r.height >= 32;
+    });
+    if (tds.length >= 4 && tds.length <= 25) candidateSets.push(tds);
+
+    const clusterCenters = vals => {
+      const sorted = [...vals].sort((a, b) => a - b);
+      const groups = [];
+      for (const v of sorted) {
+        if (!groups.length || v - groups[groups.length - 1] > 18) groups.push(v);
+      }
+      return groups;
+    };
+
+    for (const set of candidateSets) {
+      if (set.some(el => purposeOfElement(el) !== null || el.querySelector?.("input, textarea, select"))) continue;
+      const entries = set.map(el => {
+        const r = el.getBoundingClientRect();
+        // Layout size stays constant even when an SVG/div tile is continuously rotating.
+        const lw = el.offsetWidth >= 32 ? el.offsetWidth : r.width;
+        const lh = el.offsetHeight >= 32 ? el.offsetHeight : r.height;
+        return { el, r, lw, lh, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      });
+      const ws = entries.map(e => e.lw).sort((a, b) => a - b);
+      const hs = entries.map(e => e.lh).sort((a, b) => a - b);
+      const medW = ws[ws.length >> 1];
+      const medH = hs[hs.length >> 1];
+      if (medW < 36 || medH < 36) continue;
+      if (entries.some(e => Math.abs(e.lw - medW) > medW * 0.35 || Math.abs(e.lh - medH) > medH * 0.35)) continue;
+      // Non-overlapping tiles.
+      let overlaps = false;
+      for (let i = 0; i < entries.length && !overlaps; i++) {
+        for (let j = i + 1; j < entries.length; j++) {
+          const a = entries[i].r;
+          const b = entries[j].r;
+          const ow = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const oh = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ow > 0 && oh > 0 && ow * oh > medW * medH * 0.25) {
+            overlaps = true;
+            break;
+          }
+        }
+      }
+      if (overlaps) continue;
+      const cols = clusterCenters(entries.map(e => e.cx));
+      const rows = clusterCenters(entries.map(e => e.cy));
+      if (cols.length < 2 || rows.length < 2 || cols.length > 5 || rows.length > 5) continue;
+      if (entries.length < cols.length * rows.length * 0.75) continue;
+      const sumArea = entries.reduce((acc, e) => acc + e.lw * e.lh, 0);
+      if (sumArea < cRect.width * cRect.height * 0.45) continue;
+      return entries.map(({ el, r }) => ({ el, rect: r }));
+    }
+    return null;
+  }
+
+  // Detects a regular M x N choice grid drawn on a single `<canvas>` or same-origin `<img>` separated by
+  // uniform-color horizontal & vertical gutters (e.g. hCaptcha 3x3 "Find all items..." canvas or GeeTest 3x3).
+  function canvasGridCellsOf(element) {
+    const pixels = canvasPixels(element);
+    if (!pixels) return [];
+    const { rect, width, height, data } = pixels;
+    if (width < 140 || height < 100) return [];
+
+    const lineStats = (isRow, idx) => {
+      const inner = isRow ? width : height;
+      const step = Math.max(1, Math.floor(inner / 40));
+      const rs = [];
+      const gs = [];
+      const bs = [];
+      for (let j = 2; j < inner - 2; j += step) {
+        const o = ((isRow ? idx : j) * width + (isRow ? j : idx)) * 4;
+        if (data[o + 3] < 16) continue;
+        rs.push(data[o]);
+        gs.push(data[o + 1]);
+        bs.push(data[o + 2]);
+      }
+      if (rs.length < 8) return null;
+      const sR = [...rs].sort((a, b) => a - b);
+      const sG = [...gs].sort((a, b) => a - b);
+      const sB = [...bs].sort((a, b) => a - b);
+      const mid = rs.length >> 1;
+      return { rs, gs, bs, med: [sR[mid], sG[mid], sB[mid]] };
+    };
+
+    const checkMode = (refColor, tol) => {
+      const findSegs = isRow => {
+        const outer = isRow ? height : width;
+        const isGutter = new Uint8Array(outer);
+        const lineCols = new Array(outer);
+        for (let i = 0; i < outer; i++) {
+          const st = lineStats(isRow, i);
+          if (!st) continue;
+          const [gr, gg, gb] = refColor || st.med;
+          let close = 0;
+          for (let k = 0; k < st.rs.length; k++) {
+            if (Math.abs(st.rs[k] - gr) <= tol && Math.abs(st.gs[k] - gg) <= tol && Math.abs(st.bs[k] - gb) <= tol) {
+              close++;
+            }
+          }
+          if (close >= st.rs.length * 0.9) isGutter[i] = 1;
+          lineCols[i] = st.med;
+        }
+        const runs = [];
+        let i = 0;
+        while (i < outer) {
+          if (!isGutter[i]) {
+            i++;
+            continue;
+          }
+          const s = i;
+          while (i < outer && isGutter[i]) i++;
+          runs.push([s, i - 1]);
+        }
+        const segs = [];
+        let cur = 0;
+        for (const [gs, ge] of runs) {
+          if (gs - cur >= 28) segs.push([cur, gs - 1]);
+          cur = ge + 1;
+        }
+        if (outer - cur >= 28) segs.push([cur, outer - 1]);
+        if (segs.length < 2 || segs.length > 5) return null;
+        const sizes = segs.map(([a, b]) => b - a + 1);
+        const med = [...sizes].sort((a, b) => a - b)[sizes.length >> 1];
+        if (med < 36 || sizes.some(s => Math.abs(s - med) > med * 0.18)) return null;
+        const gcols = [];
+        for (let k = 0; k < segs.length - 1; k++) {
+          const gap = segs[k + 1][0] - segs[k][1] - 1;
+          if (gap < 2 || gap > 26) return null;
+          const col = lineCols[(segs[k][1] + segs[k + 1][0]) >> 1];
+          if (!col) return null;
+          gcols.push(col);
+        }
+        const [gr, gg, gb] = gcols[0];
+        if (gcols.some(c => Math.abs(c[0] - gr) > 22 || Math.abs(c[1] - gg) > 22 || Math.abs(c[2] - gb) > 22)) {
+          return null;
+        }
+        return { segs, color: [gr, gg, gb] };
+      };
+
+      const rows = findSegs(true);
+      const cols = findSegs(false);
+      if (!rows || !cols) return null;
+      const [gr, gg, gb] = rows.color;
+      if (
+        Math.abs(gr - cols.color[0]) > 24 ||
+        Math.abs(gg - cols.color[1]) > 24 ||
+        Math.abs(gb - cols.color[2]) > 24
+      ) {
+        return null;
+      }
+      const cells = [];
+      for (let ri = 0; ri < rows.segs.length; ri++) {
+        const [rs, re] = rows.segs[ri];
+        for (let ci = 0; ci < cols.segs.length; ci++) {
+          const [cs, ce] = cols.segs[ci];
+          const cw = ce - cs + 1;
+          const ch = re - rs + 1;
+          let nonG = 0;
+          let tot = 0;
+          const yStep = Math.max(1, Math.floor(ch / 10));
+          const xStep = Math.max(1, Math.floor(cw / 10));
+          for (let y = rs + 4; y <= re - 4; y += yStep) {
+            for (let x = cs + 4; x <= ce - 4; x += xStep) {
+              const o = (y * width + x) * 4;
+              tot++;
+              if (Math.abs(data[o] - gr) > 12 || Math.abs(data[o + 1] - gg) > 12 || Math.abs(data[o + 2] - gb) > 12) {
+                nonG++;
+              }
+            }
+          }
+          if (!tot || nonG < tot * 0.15) return null;
+          const left = rect.left + cs;
+          const top = rect.top + rs;
+          cells.push({
+            id: `${controlId(element)}:cell${ri}_${ci}`,
+            relX: (cs + cw / 2) / width,
+            relY: (rs + ch / 2) / height,
+            rect: { left, top, right: left + cw, bottom: top + ch, width: cw, height: ch },
+          });
+        }
+      }
+      return cells;
+    };
+
+    const mode1 = checkMode(null, 16);
+    if (mode1) return mode1;
+    let bestRatio = 0;
+    let bestCol = null;
+    for (const isRow of [true, false]) {
+      const outer = isRow ? height : width;
+      for (let i = Math.floor(outer / 8); i < outer - Math.floor(outer / 8); i++) {
+        const st = lineStats(isRow, i);
+        if (!st) continue;
+        const [mr, mg, mb] = st.med;
+        let close = 0;
+        for (let k = 0; k < st.rs.length; k++) {
+          if (Math.abs(st.rs[k] - mr) <= 10 && Math.abs(st.gs[k] - mg) <= 10 && Math.abs(st.bs[k] - mb) <= 10) {
+            close++;
+          }
+        }
+        const ratio = close / st.rs.length;
+        if (ratio > bestRatio) {
+          bestRatio = ratio;
+          bestCol = st.med;
+        }
+      }
+    }
+    if (bestCol && bestRatio >= 0.9) {
+      const mode2 = checkMode(bestCol, 12);
+      if (mode2) return mode2;
+    }
+    return [];
   }
 
   function isUncoveredCenter(element, rect) {
@@ -3822,7 +4429,7 @@
     let count = 0;
     try {
       for (const field of document.querySelectorAll("input[name], textarea[name]")) {
-        if (field.value && isTokenField(field.name)) count++;
+        if (isTokenField(field.name) && tokenStateOf(field.value) === "solved") count++;
       }
       for (const widget of document.querySelectorAll(SOLVED_MARKS)) {
         const state = widget.dataset ? widget.dataset.state || "" : "";
@@ -3845,13 +4452,84 @@
     const offered = new Map();
     const controls = findControls();
     const items = [];
+    const expandedGrids = new Set();
     for (const element of controls) {
       const inCap = inPageCaptcha(element, own);
-      if ((inCap || isCaptchaFrame()) && (isQuestionOfField(element) || holdsAnswers(element))) continue;
+      const isCap = inCap || isCaptchaFrame();
+      if (isCap && (isQuestionOfField(element) || holdsAnswers(element))) continue;
+      const field = isField(element);
+      const rawBox = element.getBoundingClientRect();
+      if (isCap && !field && isPictureRect(rawBox)) {
+        const tiles = expandGridTiles(element);
+        if (tiles) {
+          expandedGrids.add(element);
+          for (const { el, rect } of tiles) {
+            const tid = controlId(el);
+            offered.set(tid, { control: el });
+            items.push({
+              id: tid,
+              text: textOf(el),
+              x: rect.left,
+              y: rect.top,
+              width: rect.width,
+              height: rect.height,
+              field: false,
+              href: null,
+              captcha: inCap,
+              challenge: false,
+              drag: false,
+              slider: false,
+              track: null,
+              canvas: false,
+              tile: true,
+              purpose: null,
+            });
+          }
+          continue;
+        }
+        const gridPic =
+          element.localName === "canvas" || element.localName === "img"
+            ? element
+            : element.querySelector?.("canvas, img");
+        if (gridPic) {
+          const gr = gridPic.getBoundingClientRect();
+          const fills = gr.width * gr.height >= rawBox.width * rawBox.height * 0.7;
+          const hasPieces = gridPic.localName === "canvas" && drawnPiecesOf(gridPic).length > 0;
+          if (fills && !hasPieces) {
+            const cells = canvasGridCellsOf(gridPic);
+            if (cells.length) {
+              expandedGrids.add(element);
+              expandedGrids.add(gridPic);
+              for (const cell of cells) {
+                offered.set(cell.id, { canvasCell: gridPic, relX: cell.relX, relY: cell.relY });
+                items.push({
+                  id: cell.id,
+                  text: "",
+                  x: cell.rect.left,
+                  y: cell.rect.top,
+                  width: cell.rect.width,
+                  height: cell.rect.height,
+                  field: false,
+                  href: null,
+                  captcha: inCap,
+                  challenge: false,
+                  drag: false,
+                  slider: false,
+                  track: null,
+                  canvas: false,
+                  tile: true,
+                  purpose: null,
+                });
+              }
+              continue;
+            }
+          }
+        }
+      }
       const id = controlId(element);
       offered.set(id, { control: element });
-      let box = element.getBoundingClientRect();
-      if (isPictureRect(box)) box = inCap || isCaptchaFrame() ? pictureRectOf(element) : visibleElementRect(element);
+      let box = rawBox;
+      if (isPictureRect(box)) box = isCap ? pictureRectOf(element) : visibleElementRect(element);
       const slider = isSlider(element);
       const tr = slider ? trackOf(element) : null;
       items.push({
@@ -3861,7 +4539,7 @@
         y: box.top,
         width: box.width,
         height: box.height,
-        field: isField(element),
+        field,
         href: element.localName === "a" && element.href ? element.href : null,
         captcha: inCap,
         challenge: false,
@@ -3875,13 +4553,17 @@
     const known = new Set(items.map(i => i.id));
     const pictureCandidates = [
       ...findPictures("canvas", document),
-      ...(isCaptchaFrame() ? findPictures("img", document) : []),
+      ...(isCaptchaFrame() ? findPictures("img, svg", document) : []),
       ...(isCaptchaFrame() ? findBackgroundPictures(document) : []),
     ];
     for (const pic of pictureCandidates) {
+      if (expandedGrids.has(pic)) continue;
       const isAsked = isCaptchaFrame() || inPageCaptcha(pic, own);
+      let hasPieces = false;
       if (pic.localName === "canvas" && isAsked) {
-        for (const { id, rect } of drawnPiecesOf(pic)) {
+        const pieces = drawnPiecesOf(pic);
+        hasPieces = pieces.length > 0;
+        for (const { id, rect } of pieces) {
           offered.set(id, { pictureOnly: pic });
           items.push({
             id,
@@ -3905,6 +4587,64 @@
       }
       const id = controlId(pic);
       if (known.has(id) || controls.some(each => each.contains(pic))) continue;
+      if (isAsked && !hasPieces) {
+        const tiles = expandGridTiles(pic);
+        if (tiles) {
+          known.add(id);
+          for (const { el, rect } of tiles) {
+            const tid = controlId(el);
+            offered.set(tid, { control: el });
+            items.push({
+              id: tid,
+              text: textOf(el),
+              x: rect.left,
+              y: rect.top,
+              width: rect.width,
+              height: rect.height,
+              field: false,
+              href: null,
+              captcha: true,
+              challenge: false,
+              drag: false,
+              slider: false,
+              track: null,
+              canvas: false,
+              tile: true,
+              purpose: null,
+            });
+          }
+          continue;
+        }
+        if (pic.localName === "canvas" || pic.localName === "img") {
+          const cells = canvasGridCellsOf(pic);
+          if (cells.length) {
+            known.add(id);
+            for (const cell of cells) {
+              offered.set(cell.id, { canvasCell: pic, relX: cell.relX, relY: cell.relY });
+              items.push({
+                id: cell.id,
+                text: "",
+                x: cell.rect.left,
+                y: cell.rect.top,
+                width: cell.rect.width,
+                height: cell.rect.height,
+                field: false,
+                href: null,
+                captcha: true,
+                challenge: false,
+                drag: false,
+                slider: false,
+                track: null,
+                canvas: false,
+                tile: true,
+                purpose: null,
+              });
+            }
+            continue;
+          }
+        }
+      }
+      if (pic.localName === "svg") continue;
       known.add(id);
       offered.set(id, { pictureOnly: pic });
       const box = isAsked ? pictureRectOf(pic) : visibleElementRect(pic);
@@ -3959,6 +4699,7 @@
           track: mappedTrack ? { x: mappedTrack.x, y: mappedTrack.y, width: mappedTrack.width, height: mappedTrack.height } : null,
           canvas: item.canvas === true,
           piece: item.piece === true,
+          tile: item.tile === true,
           purpose: PURPOSES.includes(item.purpose) ? item.purpose : null,
         });
       }
@@ -3976,16 +4717,75 @@
     const targets = [];
     const offered = new Map();
     const localControls = findControls();
+    const expandedGrids = new Set();
     for (const element of localControls) {
       const inCap = inPageCaptcha(element, own);
       const field = isField(element);
       if (modeScope !== "all" && !inCap) continue;
       if (inCap && (isQuestionOfField(element) || holdsAnswers(element))) continue;
       if (fields !== "include" && field !== (fields === "only")) continue;
+      const rawRect = element.getBoundingClientRect();
+      if (inCap && !field && !pattern && isPictureRect(rawRect)) {
+        const tiles = expandGridTiles(element);
+        if (tiles) {
+          expandedGrids.add(element);
+          for (const { el, rect } of tiles) {
+            const tid = controlId(el);
+            offered.set(tid, { control: el });
+            targets.push(
+              target(tid, rect, "control", {
+                nexts: [],
+                distance: distance(rect, from),
+                href: null,
+                challenge: true,
+                drag: false,
+                slider: false,
+                track: null,
+                picture: false,
+                purpose: null,
+              })
+            );
+          }
+          continue;
+        }
+        const gridPic =
+          element.localName === "canvas" || element.localName === "img"
+            ? element
+            : element.querySelector?.("canvas, img");
+        if (gridPic) {
+          const gr = gridPic.getBoundingClientRect();
+          const fills = gr.width * gr.height >= rawRect.width * rawRect.height * 0.7;
+          const hasPieces = gridPic.localName === "canvas" && drawnPiecesOf(gridPic).length > 0;
+          if (fills && !hasPieces) {
+            const cells = canvasGridCellsOf(gridPic);
+            if (cells.length) {
+              expandedGrids.add(element);
+              expandedGrids.add(gridPic);
+              for (const cell of cells) {
+                offered.set(cell.id, { canvasCell: gridPic, relX: cell.relX, relY: cell.relY });
+                targets.push(
+                  target(cell.id, cell.rect, "control", {
+                    nexts: [],
+                    distance: distance(cell.rect, from),
+                    href: null,
+                    challenge: true,
+                    drag: false,
+                    slider: false,
+                    track: null,
+                    picture: false,
+                    purpose: null,
+                  })
+                );
+              }
+              continue;
+            }
+          }
+        }
+      }
       const text = pattern ? textOf(element) : "";
       const found = pattern ? findMatches(text, pattern) : [];
       if (pattern && !found.length) continue;
-      let rect = element.getBoundingClientRect();
+      let rect = rawRect;
       if (inCap && isPictureRect(rect)) rect = pictureRectOf(element);
       const id = controlId(element);
       offered.set(id, { control: element });
@@ -4006,17 +4806,20 @@
       );
     }
     if (modeScope !== "all" && fields !== "only" && !pattern) {
-      const seen = new Set(localControls);
+      const seen = new Set([...localControls, ...expandedGrids]);
       const pieced = new Set();
       const roots = [...own];
       try {
         roots.push(...document.querySelectorAll(WIDGETS));
       } catch (_) {}
       for (const root of roots) {
-        for (const pic of [...findPictures("img, canvas", root), ...findBackgroundPictures(root)]) {
+        for (const pic of [...findPictures("img, canvas, svg", root), ...findBackgroundPictures(root)]) {
+          let hasPieces = false;
           if (pic.localName === "canvas" && !pieced.has(pic)) {
             pieced.add(pic);
-            for (const { id, rect } of drawnPiecesOf(pic)) {
+            const pieces = drawnPiecesOf(pic);
+            hasPieces = pieces.length > 0;
+            for (const { id, rect } of pieces) {
               offered.set(id, { pictureOnly: pic });
               targets.push(
                 target(id, rect, "control", {
@@ -4033,6 +4836,48 @@
           }
           if (seen.has(pic) || localControls.some(each => each.contains(pic))) continue;
           seen.add(pic);
+          if (!hasPieces) {
+            const tiles = expandGridTiles(pic);
+            if (tiles) {
+              for (const { el, rect } of tiles) {
+                const tid = controlId(el);
+                offered.set(tid, { control: el });
+                targets.push(
+                  target(tid, rect, "control", {
+                    distance: distance(rect, from),
+                    challenge: true,
+                    drag: false,
+                    slider: false,
+                    track: null,
+                    picture: false,
+                    purpose: null,
+                  })
+                );
+              }
+              continue;
+            }
+            if (pic.localName === "canvas" || pic.localName === "img") {
+              const cells = canvasGridCellsOf(pic);
+              if (cells.length) {
+                for (const cell of cells) {
+                  offered.set(cell.id, { canvasCell: pic, relX: cell.relX, relY: cell.relY });
+                  targets.push(
+                    target(cell.id, cell.rect, "control", {
+                      distance: distance(cell.rect, from),
+                      challenge: true,
+                      drag: false,
+                      slider: false,
+                      track: null,
+                      picture: false,
+                      purpose: null,
+                    })
+                  );
+                }
+                continue;
+              }
+            }
+          }
+          if (pic.localName === "svg") continue;
           const rect = pictureRectOf(pic);
           const id = controlId(pic);
           offered.set(id, { pictureOnly: pic });
@@ -4092,7 +4937,7 @@
             drag: !!item.drag && inCap,
             slider,
             track: mappedTrack ? { x: mappedTrack.x, y: mappedTrack.y, width: mappedTrack.width, height: mappedTrack.height } : null,
-            picture: inCap && !item.piece && (!!item.canvas || isPictureRect(mapped)),
+            picture: inCap && !item.piece && !item.tile && (!!item.canvas || isPictureRect(mapped)),
             purpose: inCap && PURPOSES.includes(item.purpose) ? item.purpose : null,
           })
         );
@@ -7290,6 +8135,23 @@
       }
       return sub;
     }
+    if (entry.canvasCell) {
+      const element = entry.canvasCell;
+      if (!element.isConnected) return { kind: "ok" };
+      const pinnedEl = activePinnedElement();
+      if (pinnedEl && !composedContains(pinnedEl, element)) {
+        clearPinnedScroller("auto_clear", true);
+      } else if (pinnedFrame) {
+        clearPinnedScroller("auto_clear", true);
+      }
+      const rect = element.getBoundingClientRect();
+      return {
+        kind: "press",
+        x: rect.left + rect.width * entry.relX,
+        y: rect.top + rect.height * entry.relY,
+        ctrl: !!newTab,
+      };
+    }
     if (entry.control) {
       const element = entry.control;
       if (!element.isConnected) return { kind: "ok" };
@@ -8843,30 +9705,9 @@
     cmd: { key: "Meta", code: "MetaLeft", keyCode: 91, flag: "metaKey" },
   };
 
-  // CAPTCHA URL detection (matching ZendiaCaptcha.nameOf) so agent_observe skips CAPTCHA frames.
-  const AGENT_CAPTCHA_FRAME_RULES = [
-    ["reCAPTCHA", /google\.com\/recaptcha\/|recaptcha\.net\//i],
-    ["hCaptcha", /hcaptcha\.com\//i],
-    ["Cloudflare Turnstile", /challenges\.cloudflare\.com\/|\/cdn-cgi\/challenge-platform\//i],
-    ["Arkose", /arkoselabs\.com\/|funcaptcha\.com\/|octocaptcha\.com\//i],
-    ["GeeTest", /geetest\.com\/|geevisit\.com\/|geetest\.cn\//i],
-    ["HUMAN", /px-cdn\.net\/|px-cloud\.net\/|perimeterx\.(?:net|com)\/|human\.com\/captcha/i],
-    ["DataDome", /captcha-delivery\.com\//i],
-    ["Yandex SmartCaptcha", /smartcaptcha\.yandexcloud\.net\/|smartcaptcha\.cloud\.yandex\.\w+\/(?:checkbox|advanced|backend)\b|captcha\.yandex\./i],
-    ["Tencent Captcha", /captcha\.qcloud\.com\/|turing\.captcha\.gtimg\.com\//i],
-    ["NetEase Yidun", /(?:c|captcha)\.dun\.163\.com\//i],
-    ["MTCaptcha", /mtcaptcha\.com\//i],
-    ["Friendly Captcha", /\bfrcapi\.com\/|\b(?:eu-)?api\.friendlycaptcha\.(?:com|eu)\//i],
-    ["AWS WAF", /awswaf\.com\//i],
-    ["Lemin", /leminnow\.com\//i],
-  ];
-
+  // CAPTCHA URL detection (unified with `nameOfUrl` so watch, jump, and agent_observe stay in sync).
   function agentCaptchaOfUrl(url) {
-    const s = String(url || "");
-    for (const [name, pattern] of AGENT_CAPTCHA_FRAME_RULES) {
-      if (pattern.test(s)) return name;
-    }
-    return null;
+    return nameOfUrl(url);
   }
 
   let agentNextId = 1;
@@ -9888,6 +10729,37 @@
         return { error: e.message };
       }
     }
+    // Detect active in-page CAPTCHAs (widgets & page-drawn challenges, beyond iframe services) so `page_observe`
+    // redacts their inner controls and tells the main agent to hand off cleanly to the user + CAPTCHA subagent.
+    const inPageCaptchaBoxes = [];
+    let activeInPageCaptcha = null;
+    let pageCapState = null;
+    if (!scope) {
+      try {
+        const capState = captchaState();
+        pageCapState = capState;
+        if (capState && ["open", "unchecked", "failed", "shown", "checking"].includes(capState.state)) {
+          const capFrames = watchFramesOf();
+          for (const widget of widgetsOf(false)) {
+            if (watchIsShown(widget) && !holdsFrame(widget, capFrames)) {
+              inPageCaptchaBoxes.push(widget);
+            }
+          }
+          for (const { box } of ownChallenges()) {
+            if (box && watchIsShown(box)) {
+              inPageCaptchaBoxes.push(box);
+            }
+          }
+          if (inPageCaptchaBoxes.length > 0 || capState.name === "page" || capState.name === "widget") {
+            activeInPageCaptcha = {
+              state: capState.state,
+              name: capState.name || "page",
+              how: capState.how || "a CAPTCHA is shown",
+            };
+          }
+        }
+      } catch (_) {}
+    }
     const elements = [];
     const pagers = [];
     let omitted = 0;
@@ -9895,6 +10767,12 @@
     for (const element of agentControls(root)) {
       if (seen.has(element)) continue;
       seen.add(element);
+      if (
+        inPageCaptchaBoxes.length > 0 &&
+        inPageCaptchaBoxes.some(box => composedContains(box, element))
+      ) {
+        continue;
+      }
       const listed = agentListable(element, !!scope);
       if (!listed) {
         if (!scope && pagers.length < AGENT_MAX_PAGERS) {
@@ -9948,6 +10826,25 @@
           if (sub && sub.data && !sub.data.error) {
             entry.page = sub.data;
           }
+        } else if (isCaptcha) {
+          // Read-only status check so `page_observe` distinguishes an already-completed checkbox/token from an
+          // active blocking challenge without exposing or interacting with the widget's inner controls.
+          const sub = await evalInFrame(frame.element, { op: "captcha_live_state" });
+          const live = sub && sub.kind === "agent_result" ? sub.data : null;
+          const liveSolved = !!(live && (live.state === "solved" || live.passed));
+          const pageSolved =
+            !!(pageCapState && pageCapState.state === "solved") &&
+            !(live && (live.state === "open" || live.state === "failed" || live.expired));
+          if (liveSolved) {
+            entry.captcha_state = "solved";
+            entry.captcha_how = live.how || (pageCapState && pageCapState.how) || "its checkbox is ticked";
+          } else if (pageSolved) {
+            entry.captcha_state = "solved";
+            entry.captcha_how = pageCapState.how || "its answer field is filled";
+          } else if (live && live.state) {
+            entry.captcha_state = live.state;
+            if (live.how) entry.captcha_how = live.how;
+          }
         }
         framesOut.push(entry);
       }
@@ -9965,6 +10862,9 @@
     });
     if (media && (media.items.length || media.session)) {
       out.media = media;
+    }
+    if (activeInPageCaptcha) {
+      out.captcha = activeInPageCaptcha;
     }
     if (!scope) {
       out.data = agentDataRegions();

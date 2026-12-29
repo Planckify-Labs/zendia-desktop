@@ -341,9 +341,11 @@ impl Component for PickerList {
                     (top, VIM_ROW_HEIGHT, content)
                 } else {
                     let stride = ROW_HEIGHT + ROW_GAP;
+                    // Include vertical list padding around the highlighted row so scrolling keeps breathing room
+                    // above/below it instead of clipping the adjacent edge against the divider.
                     (
-                        LIST_PAD_TOP + index as f32 * stride,
-                        ROW_HEIGHT,
+                        index as f32 * stride,
+                        ROW_HEIGHT + LIST_PAD_TOP * 2.0,
                         self.items.len() as f32 * stride + LIST_PAD_VERTICAL,
                     )
                 };
@@ -508,11 +510,33 @@ impl Component for PickerList {
         // Estimate exact height (44px row + 2px spacing + 16px vertical padding) so rows never clip mid-line.
         let estimated_height = self.items.len() as f32 * (ROW_HEIGHT + ROW_GAP) + LIST_PAD_VERTICAL;
         let container_height = estimated_height.min(self.max_height);
+        let needs_scroll = estimated_height > self.max_height;
+        let scrollbar_base = theme.rgba(ThemeRole::Scrollbar);
+        let sb_thumb = scrollbar_base.with_alpha(0.45).to_color();
+        let sb_hover = scrollbar_base.with_alpha(0.75).to_color();
+        let sb_active = scrollbar_base.with_alpha(0.90).to_color();
 
         ScrollView::new_controlled(scroll)
             .width(Size::fill())
             .height(Size::px(container_height))
-            .show_scrollbar(false)
+            .show_scrollbar(needs_scroll)
+            .auto_hide_scrollbars(false)
+            .scrollbar(move |context: ScrollBarContext| {
+                ScrollBar::new(context)
+                    .theme(ScrollBarThemePartial {
+                        background: Some(Preference::Specific(Color::TRANSPARENT)),
+                        thumb_background: Some(Preference::Specific(sb_thumb)),
+                        hover_thumb_background: Some(Preference::Specific(sb_hover)),
+                        active_thumb_background: Some(Preference::Specific(sb_active)),
+                        thumb_cross_size: Some(Preference::Specific(3.5)),
+                        expanded_thumb_cross_size: Some(Preference::Specific(5.5)),
+                        opacity: Some(Preference::Specific(1.0)),
+                        expanded_opacity: Some(Preference::Specific(1.0)),
+                        cross_gap: Some(Preference::Specific(2.0)),
+                        expanded_cross_gap: Some(Preference::Specific(2.0)),
+                    })
+                    .into_element()
+            })
             .child(
                 rect()
                     .a11y_role(AccessibilityRole::ListBox)

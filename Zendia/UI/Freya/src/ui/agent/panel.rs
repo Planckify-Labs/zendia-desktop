@@ -20,7 +20,7 @@ use crate::ui::agent::dictation_ui::try_use_dictation_ui;
 use crate::ui::agent::follow::{ConversationFollow, JumpToLatest, use_conversation_follow};
 use crate::ui::agent::home::{AgentHero, Face, HomeStage, PagePrompts, StartAgentTiles, Startable};
 use crate::ui::agent::instructions::{AgentInstructionsPage, estimate_autogrow_height};
-use crate::ui::agent::markdown::{MarkdownView, copy_to_clipboard};
+use crate::ui::agent::markdown::{MarkdownView, SelectableMarkdownParagraph, copy_to_clipboard};
 use crate::ui::agent::mentions::{MentionChip, MentionPicker, MentionRow, TabFace, chip_rows};
 use crate::ui::agent::model_card::{AgentModelCard, short_model_name};
 use crate::ui::agent::motion::{
@@ -316,6 +316,10 @@ impl Component for AgentPanel {
             let models = model.models_for_agent(&agent_id).to_vec();
             let sel = model.selection_for_agent(&agent_id);
             let explicit_model_id = sel.and_then(|s| s.model_id.clone());
+            let selected_model_known = explicit_model_id
+                .as_ref()
+                .is_some_and(|mid| models.iter().any(|m| &m.id == mid))
+                || (explicit_model_id.is_none() && !models.is_empty());
             let selected_model = if let Some(ref mid) = explicit_model_id {
                 models.iter().find(|m| &m.id == mid).cloned().unwrap_or_else(|| {
                     let (inputs_known, supports_images, supports_video, supports_audio, supports_pdf) =
@@ -338,20 +342,34 @@ impl Component for AgentPanel {
             } else {
                 model.effective_model_for_agent(&agent_id).cloned().unwrap_or_else(|| {
                     ModelInfo::simple(
-                        ModelId::new("claude-sonnet-4"),
-                        "Claude Sonnet 4.6",
-                        "Anthropic",
-                        1_000_000,
-                        ModelEffort::High,
+                        ModelId::new("default"),
+                        "Default",
+                        agent_name.clone(),
+                        0,
+                        ModelEffort::Medium,
                     )
                 })
             };
-            let explicit_effort = sel.and_then(|s| s.effort);
-            let effective_effort = explicit_effort.unwrap_or(selected_model.effort);
-            let active_context_id = sel.and_then(|s| s.context_id.clone());
+            let explicit_effort = sel.and_then(|s| s.effort).filter(|eff| {
+                if selected_model.efforts.len() > 1 {
+                    selected_model.efforts.contains(eff)
+                } else {
+                    !selected_model_known && explicit_model_id.is_some()
+                }
+            });
+            let effective_effort = explicit_effort.unwrap_or_else(|| {
+                if selected_model.efforts.is_empty() || selected_model.efforts.contains(&selected_model.effort) {
+                    selected_model.effort
+                } else {
+                    selected_model.efforts.first().copied().unwrap_or(selected_model.effort)
+                }
+            });
+            let active_context_id = sel
+                .and_then(|s| s.context_id.clone())
+                .filter(|cid| selected_model.context_choices.iter().any(|c| c.id == *cid));
             let instructions = model.agent_instructions.clone();
             let enabled_instruction_count = model.active_instruction_count();
-            let captcha_finding = if zendia_browser_core::updater::is_development_build() {
+            let captcha_finding = if zendia_browser_core::captcha::captcha_subagent_allowed() {
                 active_tab_id.and_then(|tid| model.tab_captcha_findings.get(&tid).cloned())
             } else {
                 None
@@ -395,6 +413,30 @@ impl Component for AgentPanel {
         // it into the previous conversation's draft.
         let current_conv_id = active_conv.as_ref().map(|c| c.id);
         let current_draft_key = (active_tab_id, current_conv_id);
+        let mut last_menu_context = use_state(|| {
+            (
+                active_tab_id,
+                current_conv_id,
+                self.resolved.prefs.side,
+                self.resolved.effective_layout,
+            )
+        });
+        let cur_menu_context = (
+            active_tab_id,
+            current_conv_id,
+            self.resolved.prefs.side,
+            self.resolved.effective_layout,
+        );
+        if *last_menu_context.peek() != cur_menu_context {
+            last_menu_context.set(cur_menu_context);
+            agent_picker_open.set_if_modified(false);
+            others_picker_open.set_if_modified(false);
+            if let Some(mut ds) = dock_state {
+                ds.model_card_open.set_if_modified(false);
+                ds.model_card_list_view.set_if_modified(false);
+                ds.model_card_submenu_open.set_if_modified(false);
+            }
+        }
         if *last_draft_conv.peek() != Some(current_draft_key) {
             if let Some(prev_key) = *last_draft_conv.peek() {
                 let same_tab_new_conv = prev_key.0.is_some()
@@ -509,7 +551,12 @@ impl Component for AgentPanel {
             instructions_open,
         );
         use_side_effect_with_deps(&focus_composer_dep, move |(focused, _, mc, instr)| {
-            if *focused && !*mc && !*instr && !static_snapshot {
+            if *focused
+                && !*mc
+                && !*instr
+                && !static_snapshot
+                && !dock_state.is_some_and(|ds| ds.recently_selected_panel_text())
+            {
                 composer_a11y_id.request_focus();
             }
         });
@@ -517,6 +564,7 @@ impl Component for AgentPanel {
         let theme_accent = theme.color(ThemeRole::Accent);
 
         let is_service_down = !matches!(agent_server_status, ServiceStatus::Running);
+        let is_service_stopped = matches!(agent_server_status, ServiceStatus::Stopped { .. });
         let service_reason = match &agent_server_status {
             ServiceStatus::Stopped { reason } => reason
                 .clone()
@@ -874,7 +922,7 @@ impl Component for AgentPanel {
                             .maybe_child(captcha_finding.as_ref().map(|_| {
                                 let tab_for_cap = active_tab_id;
                                 PanelHeaderButton::new(
-                                    "captcha",
+                                    "subagent",
                                     "Summarize the CAPTCHA found on this tab",
                                     move |e: Event<PressEventData>| {
                                         e.stop_propagation();
@@ -893,8 +941,8 @@ impl Component for AgentPanel {
                     }),
             );
 
-        // --- Service-down banner ---
-        let service_banner = is_service_down.then(|| {
+        // --- Service-down banner (only when stopped/crashed, never flashing red during normal startup) ---
+        let service_banner = is_service_stopped.then(|| {
             let core_restart = core.clone();
             rect()
                 .width(Size::fill())
@@ -961,6 +1009,106 @@ impl Component for AgentPanel {
                     key: DiffKey::None,
                 })
         });
+
+        // --- Active CAPTCHA banner (only shown while a CAPTCHA is actively asking on this tab) ---
+        let captcha_banner = (!is_service_down && !available_agents.is_empty())
+            .then(|| {
+                captcha_finding.as_ref().map(|finding| {
+                    let core_sum = core.clone();
+                    let core_resume = core.clone();
+                    let tab_for_banner = active_tab_id;
+                    let can_resume = active_conv.is_some() && !is_working;
+                    let subtitle = if can_resume {
+                        "Solve it on the page, or resume manually once done"
+                    } else {
+                        "Active challenge on this tab"
+                    };
+                    rect()
+                        .width(Size::fill())
+                        .margin(Gaps::new(8.0, 12.0, 0.0, 12.0))
+                        .padding(Gaps::new(8.0, 10.0, 8.0, 10.0))
+                        .corner_radius(CornerRadius::new_all(10.0))
+                        .background(theme.rgba(ThemeRole::Warning).with_alpha(0.12).to_color())
+                        .border(
+                            Border::new()
+                                .width(1.0)
+                                .alignment(BorderAlignment::Inner)
+                                .fill(theme.rgba(ThemeRole::Warning).with_alpha(0.38).to_color()),
+                        )
+                        .direction(Direction::Horizontal)
+                        .content(Content::Flex)
+                        .cross_align(Alignment::center())
+                        .main_align(Alignment::SpaceBetween)
+                        .spacing(8.0)
+                        .child(
+                            rect()
+                                .width(Size::flex(1.0))
+                                .direction(Direction::Horizontal)
+                                .content(Content::Flex)
+                                .cross_align(Alignment::center())
+                                .spacing(8.0)
+                                .child(Icon::new("subagent").size(IconSize::Regular).role(ThemeRole::Warning))
+                                .child(
+                                    rect()
+                                        .width(Size::flex(1.0))
+                                        .overflow(Overflow::Clip)
+                                        .spacing(2.0)
+                                        .child(
+                                            label()
+                                                .width(Size::fill())
+                                                .text(finding.clone())
+                                                .font_size(12.0)
+                                                .font_weight(FontWeight::SEMI_BOLD)
+                                                .color(theme.color(ThemeRole::Text))
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis),
+                                        )
+                                        .child(
+                                            label()
+                                                .width(Size::fill())
+                                                .text(subtitle)
+                                                .font_size(11.0)
+                                                .color(theme.color(ThemeRole::TextMuted))
+                                                .max_lines(1)
+                                                .text_overflow(TextOverflow::Ellipsis),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            rect()
+                                .direction(Direction::Horizontal)
+                                .cross_align(Alignment::center())
+                                .spacing(6.0)
+                                .child(SmallActionButton {
+                                    label: "Guide".to_string(),
+                                    tooltip: Some("Summarize the CAPTCHA found on this tab".to_string()),
+                                    primary: !can_resume,
+                                    max_label_width: 90.0,
+                                    on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        core_sum
+                                            .invoke_or_log(Command::AgentSummarizeCaptcha { tab_id: tab_for_banner });
+                                    }),
+                                    key: DiffKey::None,
+                                })
+                                .maybe_child(can_resume.then(|| SmallActionButton {
+                                    label: "Solved".to_string(),
+                                    tooltip: Some(
+                                        "I solved the CAPTCHA — dismiss labels and resume the agent".to_string(),
+                                    ),
+                                    primary: true,
+                                    max_label_width: 90.0,
+                                    on_press: EventHandler::new(move |e: Event<PressEventData>| {
+                                        e.stop_propagation();
+                                        core_resume
+                                            .invoke_or_log(Command::AgentResumeCaptcha { tab_id: tab_for_banner });
+                                    }),
+                                    key: DiffKey::None,
+                                })),
+                        )
+                })
+            })
+            .flatten();
 
         // --- Main Body (No agents `AP-04` / Empty `AP-05` / Conversation log `AP-06..08`, `AP-15`) ---
         let body: Element = if available_agents.is_empty() {
@@ -1574,8 +1722,9 @@ impl Component for AgentPanel {
 
         let mut send_for_key = send_action.clone();
         let mut send_for_btn = send_action;
-        let stop_for_key = stop_action.clone();
+        let stop_for_global_key = stop_action.clone();
         let stop_for_btn = stop_action;
+        let panel_focused = self.resolved.focused;
         let core_key = core.clone();
         let eff_layout = self.resolved.effective_layout;
 
@@ -1729,12 +1878,17 @@ impl Component for AgentPanel {
                                     true
                                 }
                             }
-                            Key::Character(ch)
-                                if ctrl && !alt && !meta && ch.eq_ignore_ascii_case("c") && is_stoppable =>
+                            _ if ctrl
+                                && !alt
+                                && !meta
+                                && !shift
+                                && (e.code == Code::Period || matches!(&e.key, Key::Character(c) if c == "."))
+                                && is_stoppable =>
                             {
+                                // Handled once by the panel-wide `Ctrl+.` Stop handler below; suppress `.` insertion
+                                // in the composer while keeping `Ctrl+C` free for copying selected text.
                                 e.stop_propagation();
                                 e.prevent_default();
-                                stop_for_key();
                                 false
                             }
                             _ if (ctrl
@@ -1875,9 +2029,9 @@ impl Component for AgentPanel {
             "close"
         };
         let default_hint = if pending_confirm.is_some() {
-            "y allow \u{00b7} n deny \u{00b7} Ctrl+C stop \u{00b7} Esc hide".to_string()
+            "y allow \u{00b7} n deny \u{00b7} Ctrl+. stop \u{00b7} Esc hide".to_string()
         } else if is_working {
-            "Enter steer \u{00b7} Ctrl+C stop \u{00b7} Esc hide, it keeps working".to_string()
+            "Enter steer \u{00b7} Ctrl+. stop \u{00b7} Esc hide, it keeps working".to_string()
         } else {
             format!("Enter send \u{00b7} Shift+Enter new line \u{00b7} Tab switch agent \u{00b7} Esc {esc_label}")
         };
@@ -2259,9 +2413,17 @@ impl Component for AgentPanel {
             composer_a11y_id,
             on_select: EventHandler::new({
                 let core_sel = core.clone();
+                let cur_agent = active_agent_id.clone();
                 move |aid: AgentId| {
                     agent_picker_open.set(false);
-                    core_sel.invoke_or_log(Command::AgentSelect { agent_id: Some(aid) });
+                    if is_working && !same_agent_id(&aid.0, &cur_agent.0) {
+                        core_sel.invoke_or_log(Command::AgentNew {
+                            tab_id: active_tab_id,
+                            agent_id: Some(aid),
+                        });
+                    } else {
+                        core_sel.invoke_or_log(Command::AgentSelect { agent_id: Some(aid) });
+                    }
                     composer_a11y_id.request_focus();
                 }
             }),
@@ -2437,6 +2599,17 @@ impl Component for AgentPanel {
             })
             .on_pointer_down(on_panel_press)
             .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                let is_stop_shortcut = e.modifiers.contains(Modifiers::CONTROL)
+                    && !e
+                        .modifiers
+                        .intersects(Modifiers::ALT | Modifiers::META | Modifiers::SHIFT)
+                    && (e.code == Code::Period || matches!(&e.key, Key::Character(c) if c == "."));
+                if panel_focused && is_stoppable && is_stop_shortcut {
+                    e.stop_propagation();
+                    e.prevent_default();
+                    stop_for_global_key();
+                    return;
+                }
                 if has_live_dictation {
                     return;
                 }
@@ -2473,6 +2646,7 @@ impl Component for AgentPanel {
             .child(header)
             .child(WorkingHeaderBeam::new(is_working, agent_accent).static_snapshot(static_snapshot))
             .maybe_child(service_banner)
+            .maybe_child(captcha_banner)
             .child(body)
             .child(composer_card)
             .child(agent_picker_overlay)
@@ -3475,19 +3649,18 @@ impl Component for UserMessageBubble {
         let has_mentions = pieces.iter().any(|piece| matches!(piece, Segment::Mention { .. }));
         let (request_el, mention_el) = if has_mentions {
             let accent = theme.color(ThemeRole::Accent);
-            let mut request = paragraph()
-                .font_size(13.0)
-                .line_height(1.48)
-                .color(theme.color(ThemeRole::Text));
+            let text_col = theme.color(ThemeRole::Text);
+            let mut spans: Vec<Span<'static>> = Vec::new();
             let mut chips: Vec<MentionChip> = Vec::new();
             let mut seen: Vec<TabId> = Vec::new();
             let model = core.model().read();
             for piece in pieces {
                 match piece {
-                    Segment::Text(text) => request = request.span(text.to_string()),
+                    Segment::Text(text) => spans.push(Span::new(text.to_string()).font_size(13.0).color(text_col)),
                     Segment::Mention { label, tab_id } => {
-                        request = request.span(
+                        spans.push(
                             Span::new(format!("@{label}"))
+                                .font_size(13.0)
                                 .color(accent)
                                 .font_weight(FontWeight::SEMI_BOLD),
                         );
@@ -3517,6 +3690,14 @@ impl Component for UserMessageBubble {
                     }
                 }
             }
+            let request = SelectableMarkdownParagraph {
+                spans,
+                line_height: 1.48,
+                code_highlights: Vec::new(),
+                fill_width: false,
+                max_lines: None,
+                key: DiffKey::None,
+            };
             let chips = rect().margin(Gaps::new(6.0, 0.0, 0.0, 0.0)).child(chip_rows(
                 chips,
                 self.max_files_width.max(120.0),
@@ -3524,11 +3705,14 @@ impl Component for UserMessageBubble {
             ));
             (request.into_element(), Some(chips.into_element()))
         } else {
-            let request = label()
-                .text(self.text.clone())
-                .font_size(13.0)
-                .line_height(1.48)
-                .color(theme.color(ThemeRole::Text));
+            let request = SelectableMarkdownParagraph::plain(
+                self.text.clone(),
+                13.0,
+                theme.color(ThemeRole::Text),
+                1.48,
+                None,
+                false,
+            );
             (request.into_element(), None)
         };
 
@@ -3642,16 +3826,8 @@ impl Component for AnswerMessageView {
         };
         let btn_border = focus_ring_border(matches!(btn_focus(), Focus::Keyboard), &theme, btn_base_border);
         let copy_opacity = opacity_anim.get().value().clamp(rest_opacity, 1.0);
-        // A finished answer drags out as its text (into a page's field, web chat, another app); a code block in it
-        // drags out as its code.
-        let drag_source = crate::ui::dnd::use_text_drag_source(if self.streaming {
-            String::new()
-        } else {
-            self.text.clone()
-        });
 
-        drag_source
-            .attach(rect())
+        rect()
             .width(Size::fill())
             .spacing(4.0)
             .on_pointer_over(move |_| msg_hovered.set_if_modified(true))
@@ -4064,79 +4240,93 @@ impl Component for AgentSwitcherPopover {
             });
         }
 
+        let on_close_backdrop = self.on_close.clone();
         rect()
             .layer(Layer::OverlayLevel(crate::ui::theme::POPUP_OVERLAY_LEVEL))
             .position(Position::new_absolute().top(HEAD_POPOVER_TOP).left(HEAD_PAD))
+            .maybe_child(self.open.then(|| {
+                rect()
+                    .layer(Layer::Relative(0))
+                    .position(Position::new_global().top(0.0).left(0.0))
+                    .width(Size::window_percent(100.0))
+                    .height(Size::window_percent(100.0))
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        e.stop_propagation();
+                        on_close_backdrop.call(());
+                    })
+            }))
             .child(
-                PopupPresence::inline(self.open).child(
-                    surface_glass(14.0).child(
-                        rect()
-                            .width(Size::px(236.0))
-                            .padding(Gaps::new_all(6.0))
-                            .corner_radius(CornerRadius::new_all(12.0))
-                            .overflow(Overflow::Clip)
-                            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                                if !is_open {
-                                    return;
-                                }
-                                let selectable: Vec<usize> = agents_for_key
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, a)| a.available)
-                                    .map(|(i, _)| i)
-                                    .collect();
-                                match classify_list_key(&e, ListNavConfig::menu()) {
-                                    Some(ListNavAction::MoveNext) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
-                                            cursor.set(selectable[(pos + 1) % selectable.len()]);
-                                        } else if let Some(&first) = selectable.first() {
-                                            cursor.set(first);
+                rect().layer(Layer::Relative(4)).child(
+                    PopupPresence::inline(self.open).child(
+                        surface_glass(14.0).child(
+                            rect()
+                                .width(Size::px(236.0))
+                                .padding(Gaps::new_all(6.0))
+                                .corner_radius(CornerRadius::new_all(12.0))
+                                .overflow(Overflow::Clip)
+                                .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                                .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                                    if !is_open {
+                                        return;
+                                    }
+                                    let selectable: Vec<usize> = agents_for_key
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, a)| a.available)
+                                        .map(|(i, _)| i)
+                                        .collect();
+                                    match classify_list_key(&e, ListNavConfig::menu()) {
+                                        Some(ListNavAction::MoveNext) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
+                                                cursor.set(selectable[(pos + 1) % selectable.len()]);
+                                            } else if let Some(&first) = selectable.first() {
+                                                cursor.set(first);
+                                            }
                                         }
-                                    }
-                                    Some(ListNavAction::MovePrev) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
-                                            cursor.set(selectable[(pos + selectable.len() - 1) % selectable.len()]);
-                                        } else if let Some(&last) = selectable.last() {
-                                            cursor.set(last);
+                                        Some(ListNavAction::MovePrev) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            if let Some(pos) = selectable.iter().position(|&i| i == *cursor.peek()) {
+                                                cursor.set(selectable[(pos + selectable.len() - 1) % selectable.len()]);
+                                            } else if let Some(&last) = selectable.last() {
+                                                cursor.set(last);
+                                            }
                                         }
-                                    }
-                                    Some(ListNavAction::First) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        if let Some(&first) = selectable.first() {
-                                            cursor.set(first);
+                                        Some(ListNavAction::First) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            if let Some(&first) = selectable.first() {
+                                                cursor.set(first);
+                                            }
                                         }
-                                    }
-                                    Some(ListNavAction::Last) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        if let Some(&last) = selectable.last() {
-                                            cursor.set(last);
+                                        Some(ListNavAction::Last) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            if let Some(&last) = selectable.last() {
+                                                cursor.set(last);
+                                            }
                                         }
-                                    }
-                                    Some(ListNavAction::Activate) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        if let Some(ag) = agents_for_key.get(*cursor.peek())
-                                            && ag.available
-                                        {
-                                            on_select_key.call(ag.id.clone());
+                                        Some(ListNavAction::Activate) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            if let Some(ag) = agents_for_key.get(*cursor.peek())
+                                                && ag.available
+                                            {
+                                                on_select_key.call(ag.id.clone());
+                                            }
                                         }
+                                        Some(ListNavAction::Dismiss) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            on_close_key.call(());
+                                        }
+                                        _ => {}
                                     }
-                                    Some(ListNavAction::Dismiss) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        on_close_key.call(());
-                                    }
-                                    _ => {}
-                                }
-                            })
-                            .child(rows),
+                                })
+                                .child(rows),
+                        ),
                     ),
                 ),
             )
@@ -4414,62 +4604,76 @@ impl Component for OtherChatsPopover {
             rows.into_element()
         };
 
+        let on_close_backdrop = self.on_close.clone();
         rect()
             .layer(Layer::OverlayLevel(crate::ui::theme::POPUP_OVERLAY_LEVEL))
             .position(Position::new_absolute().top(HEAD_POPOVER_TOP).left(100.0))
+            .maybe_child(self.open.then(|| {
+                rect()
+                    .layer(Layer::Relative(0))
+                    .position(Position::new_global().top(0.0).left(0.0))
+                    .width(Size::window_percent(100.0))
+                    .height(Size::window_percent(100.0))
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        e.stop_propagation();
+                        on_close_backdrop.call(());
+                    })
+            }))
             .child(
-                PopupPresence::inline(self.open).child(
-                    surface_glass(14.0).child(
-                        rect()
-                            .width(Size::px(270.0))
-                            .padding(Gaps::new_all(6.0))
-                            .corner_radius(CornerRadius::new_all(12.0))
-                            .overflow(Overflow::Clip)
-                            .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
-                            .on_global_key_down(move |e: Event<KeyboardEventData>| {
-                                if !is_open || convs_for_key.is_empty() {
-                                    return;
-                                }
-                                let len = convs_for_key.len();
-                                match classify_list_key(&e, ListNavConfig::menu()) {
-                                    Some(ListNavAction::MoveNext) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        let next = (*cursor.peek() + 1) % len;
-                                        cursor.set(next);
+                rect().layer(Layer::Relative(4)).child(
+                    PopupPresence::inline(self.open).child(
+                        surface_glass(14.0).child(
+                            rect()
+                                .width(Size::px(270.0))
+                                .padding(Gaps::new_all(6.0))
+                                .corner_radius(CornerRadius::new_all(12.0))
+                                .overflow(Overflow::Clip)
+                                .on_pointer_down(|e: Event<PointerEventData>| e.stop_propagation())
+                                .on_global_key_down(move |e: Event<KeyboardEventData>| {
+                                    if !is_open || convs_for_key.is_empty() {
+                                        return;
                                     }
-                                    Some(ListNavAction::MovePrev) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        let prev = (*cursor.peek() + len - 1) % len;
-                                        cursor.set(prev);
-                                    }
-                                    Some(ListNavAction::First) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        cursor.set(0);
-                                    }
-                                    Some(ListNavAction::Last) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        cursor.set(len - 1);
-                                    }
-                                    Some(ListNavAction::Activate) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        if let Some(c) = convs_for_key.get(*cursor.peek()) {
-                                            on_sel_key.call(c.id);
+                                    let len = convs_for_key.len();
+                                    match classify_list_key(&e, ListNavConfig::menu()) {
+                                        Some(ListNavAction::MoveNext) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            let next = (*cursor.peek() + 1) % len;
+                                            cursor.set(next);
                                         }
+                                        Some(ListNavAction::MovePrev) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            let prev = (*cursor.peek() + len - 1) % len;
+                                            cursor.set(prev);
+                                        }
+                                        Some(ListNavAction::First) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            cursor.set(0);
+                                        }
+                                        Some(ListNavAction::Last) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            cursor.set(len - 1);
+                                        }
+                                        Some(ListNavAction::Activate) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            if let Some(c) = convs_for_key.get(*cursor.peek()) {
+                                                on_sel_key.call(c.id);
+                                            }
+                                        }
+                                        Some(ListNavAction::Dismiss) => {
+                                            e.stop_propagation();
+                                            e.prevent_default();
+                                            on_close_key.call(());
+                                        }
+                                        _ => {}
                                     }
-                                    Some(ListNavAction::Dismiss) => {
-                                        e.stop_propagation();
-                                        e.prevent_default();
-                                        on_close_key.call(());
-                                    }
-                                    _ => {}
-                                }
-                            })
-                            .child(list_el),
+                                })
+                                .child(list_el),
+                        ),
                     ),
                 ),
             )
@@ -5650,7 +5854,7 @@ impl Component for ComposerSendButton {
         };
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let (tip, shortcut) = if self.is_stop {
-            ("Stop", Some("Ctrl+C"))
+            ("Stop", Some("Ctrl+."))
         } else if self.is_steering {
             ("Steer: tell it now, while it works", Some("Enter"))
         } else if self.is_dictating {

@@ -14,6 +14,7 @@
 extern crate zendia_print;
 
 mod captcha_agent;
+mod captcha_model;
 mod detect;
 mod handoff;
 mod harness;

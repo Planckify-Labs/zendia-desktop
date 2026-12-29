@@ -1641,10 +1641,26 @@ impl Component for WebChatAccountsMenu {
                 ),
         );
 
+        let on_close_backdrop = self.on_close.clone();
         rect()
             .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
             .position(Position::new_absolute().top(88.0).left(self.left))
-            .child(PopupPresence::inline(self.open).child(menu_card))
+            .maybe_child(self.open.then(|| {
+                rect()
+                    .layer(Layer::Relative(0))
+                    .position(Position::new_global().top(0.0).left(0.0))
+                    .width(Size::window_percent(100.0))
+                    .height(Size::window_percent(100.0))
+                    .on_pointer_down(move |e: Event<PointerEventData>| {
+                        e.stop_propagation();
+                        on_close_backdrop.call(());
+                    })
+            }))
+            .child(
+                rect()
+                    .layer(Layer::Relative(4))
+                    .child(PopupPresence::inline(self.open).child(menu_card)),
+            )
     }
 
     fn render_key(&self) -> DiffKey {

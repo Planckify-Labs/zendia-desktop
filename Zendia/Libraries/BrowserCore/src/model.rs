@@ -2454,14 +2454,26 @@ impl BrowserModel {
                 .any(|ext| &ext.id == extension_id && ext.private_allowed)
     }
 
-    /// The window's toolbar items: [`Self::extension_shows_here`] decides for extension buttons.
+    /// The window's toolbar items: [`Self::extension_shows_here`] decides for extension buttons, and `settings.ai_enabled`
+    /// hides built-in AI buttons when AI features are turned off.
     pub fn toolbar_items_here(&self) -> Vec<ToolbarItem> {
         let mut items = self.customized_toolbar_items();
-        items.retain(|item| match &item.source {
-            crate::contributions::ContributionSource::Extension { extension_id } => {
-                self.extension_shows_here(&ExtensionId::new(extension_id.clone()))
+        let ai_enabled = self.settings.ai_enabled;
+        items.retain(|item| {
+            if !ai_enabled
+                && matches!(
+                    item.id.as_str(),
+                    "zendia.agents" | "zendia.agent" | "zendia.webchat" | "zendia.chat"
+                )
+            {
+                return false;
             }
-            _ => true,
+            match &item.source {
+                crate::contributions::ContributionSource::Extension { extension_id } => {
+                    self.extension_shows_here(&ExtensionId::new(extension_id.clone()))
+                }
+                _ => true,
+            }
         });
         items
     }
@@ -2742,7 +2754,8 @@ impl BrowserModel {
         })
     }
 
-    /// Returns the model catalog for `agent_id`, falling back to the flat sample `models` list.
+    /// Returns the model catalog for `agent_id`, falling back to the flat sample `models` list only when no live
+    /// per-agent catalog (`models_by_agent`) has been populated yet.
     pub fn models_for_agent(&self, agent_id: &AgentId) -> &[ModelInfo] {
         if let Some(list) = self.models_by_agent.get(agent_id)
             && !list.is_empty()
@@ -2755,6 +2768,9 @@ impl BrowserModel {
             .find(|(k, list)| !list.is_empty() && crate::agent::same_agent_id(&k.0, &agent_id.0))
         {
             return list.as_slice();
+        }
+        if !self.models_by_agent.is_empty() {
+            return &[];
         }
         &self.models
     }
@@ -3347,6 +3363,12 @@ impl BrowserModel {
             } => {
                 self.default_agent_id = default_agent_id.clone();
                 self.agent_selections = selections.clone();
+                if let Some(def_id) = default_agent_id
+                    && let Some(list) = self.models_by_agent.get(def_id)
+                    && !list.is_empty()
+                {
+                    self.models = list.clone();
+                }
                 true
             }
             Event::AgentsCatalogChanged {

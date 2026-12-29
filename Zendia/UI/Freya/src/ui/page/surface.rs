@@ -639,12 +639,18 @@ impl Component for PageSurface {
             let tracker = Rc::clone(page_ctx.tracker());
             let dismiss_validation = dismiss_validation.clone();
             move |e: Event<KeyboardEventData>| {
-                // Chrome menus, popups, floating address bar, and find bar own keyboard input while open so keys like
-                // Escape never leak to the focused page (e.g. exiting F11 browser fullscreen while closing a menu).
+                // Chrome overlays keep their keys away from the page behind them. The extension popup has its
+                // own page, and the window handles Escape for it.
                 if menu_state.is_some_and(|m| m.has_open_overlay_peek())
                     || address_bar_state.is_some_and(|a| a.has_open_overlay())
                     || find_bar_state.is_some_and(|f| f.is_open())
-                    || extension_popup_state.is_some_and(|p| p.is_open())
+                    || extension_popup_state.is_some_and(|state| {
+                        state
+                            .open
+                            .peek()
+                            .as_ref()
+                            .is_some_and(|popup| Some(popup.view_id) != view_id || e.code == Code::Escape)
+                    })
                 {
                     keymap.consume_key_up(e.code);
                     return;

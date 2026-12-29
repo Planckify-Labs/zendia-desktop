@@ -338,10 +338,83 @@ impl TranslationHubSink for LiveTranslationHubSink {
     }
 
     fn push_preferred_languages(&self, languages: &[String]) {
+        let expanded = expand_preferred_languages_for_web(languages);
         self.adapter
-            .post_settings_change(serde_json::json!({ "languages": languages }));
+            .post_settings_change(serde_json::json!({ "languages": expanded }));
         hub::connection().post_or_log(server::TranslatorLanguagesChanged);
     }
+}
+
+/// Detects the current OS locale tag (e.g. `"zh-CN"`, `"en-US"`).
+pub fn system_locale() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+        let mut buf = [0u16; 85];
+        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 1 {
+            let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)]).trim().to_string();
+            if !tag.is_empty() {
+                return tag;
+            }
+        }
+    }
+    std::env::var("LANG")
+        .ok()
+        .and_then(|lang| lang.split('.').next().map(|tag| tag.replace('_', "-")))
+        .filter(|tag| !tag.is_empty() && tag != "C" && tag != "POSIX")
+        .unwrap_or_else(|| "en-US".to_string())
+}
+
+/// Expands a preferred language list for HTTP `Accept-Language` / `navigator.languages`, adding standard region/base
+/// fallbacks so sites like `cn.bing.com` recognize Simplified/Traditional Chinese (`zh-CN` / `zh-TW` alongside
+/// `zh-Hans` / `zh-Hant` and `zh`).
+pub fn expand_preferred_languages_for_web(languages: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |tag: &str| {
+        let trimmed = tag.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    };
+    for raw in languages {
+        let normalized = raw.trim().replace('_', "-");
+        if normalized.is_empty() {
+            continue;
+        }
+        let lower = normalized.to_ascii_lowercase();
+        if lower == "zh-hans" {
+            push_unique("zh-CN");
+            push_unique("zh-Hans");
+            push_unique("zh");
+        } else if lower == "zh-hant" {
+            push_unique("zh-TW");
+            push_unique("zh-Hant");
+            push_unique("zh");
+        } else {
+            push_unique(&normalized);
+            if let Some((base, _)) = normalized.split_once('-') {
+                if base.eq_ignore_ascii_case("zh") {
+                    if lower.contains("-tw") || lower.contains("-hk") || lower.contains("-mo") {
+                        push_unique("zh-Hant");
+                    } else {
+                        push_unique("zh-Hans");
+                    }
+                }
+                push_unique(base);
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("en-US".to_string());
+        out.push("en".to_string());
+    }
+    out
+}
+
+/// Builds the OS-derived preferred language list (e.g. `"zh-CN"` -> `["zh-CN", "zh-Hans", "zh"]`).
+pub fn system_preferred_language_tags() -> Vec<String> {
+    expand_preferred_languages_for_web(&[system_locale()])
 }
 
 impl HubTabAdapter {
@@ -353,6 +426,8 @@ impl HubTabAdapter {
             profile_dir.clone(),
             Some(Arc::new(http_fetch_bytes)),
         ));
+        self.core
+            .set_system_preferred_languages(system_preferred_language_tags());
         self.core.attach_translator_backend(backend, profile_dir);
         self.core.attach_translation_hub_sink(Arc::new(LiveTranslationHubSink {
             core: Arc::clone(&self.core),
@@ -360,7 +435,8 @@ impl HubTabAdapter {
         }));
         let preferred = self.core.model().translation.preferred_languages;
         if !preferred.is_empty() {
-            self.post_settings_change(serde_json::json!({ "languages": preferred }));
+            let expanded = expand_preferred_languages_for_web(&preferred);
+            self.post_settings_change(serde_json::json!({ "languages": expanded }));
         }
     }
 

@@ -29,6 +29,17 @@ pub struct CaptchaStateUpdate {
     pub has_detections: bool,
 }
 
+/// Browser-level agent automation & CAPTCHA subagent preferences synchronized to `AgentServer`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentSyncSettings {
+    pub loop_enabled: bool,
+    pub steal_focus: bool,
+    pub captcha_enabled: bool,
+    pub captcha_labels: bool,
+    pub captcha_agent: String,
+    pub captcha_model: String,
+}
+
 /// Receives AI agent lifecycle, conversation, settings, and instruction commands from the core and forwards them to
 /// `AgentServer`.
 pub trait AgentSource: Send + Sync {
@@ -113,6 +124,10 @@ pub trait AgentSource: Send + Sync {
     /// Notifies `AgentServer` that a browser tab was closed.
     fn on_tab_closed(&self, tab_id: TabId);
 
+    /// Notifies `AgentServer` that a browser tab became active in the foreground (e.g., to deliver a deferred
+    /// background-tab CAPTCHA prompt without having stolen focus earlier).
+    fn on_tab_activated(&self, _tab_id: TabId) {}
+
     /// Notifies `AgentServer` that a tab's live CAPTCHA detection state changed (for human-in-the-loop handoff).
     fn on_captcha_state_changed(&self, tab_id: TabId, update: CaptchaStateUpdate);
 
@@ -121,7 +136,11 @@ pub trait AgentSource: Send + Sync {
         Ok(())
     }
 
-    /// Synchronizes browser-level agent preferences (`agent.loop_enabled`, `agent.steal_focus`,
-    /// `agent.captcha_enabled`, `agent.captcha_labels`) to `AgentServer`.
-    fn sync_settings(&self, _loop_enabled: bool, _steal_focus: bool, _captcha_enabled: bool, _captcha_labels: bool) {}
+    /// Manually confirms that the user solved the CAPTCHA on `tab_id` and asks the held agent to resume.
+    fn resume_captcha(&self, _tab_id: Option<TabId>) -> CommandResult {
+        Ok(())
+    }
+
+    /// Synchronizes browser-level agent preferences to `AgentServer`.
+    fn sync_settings(&self, _settings: AgentSyncSettings) {}
 }

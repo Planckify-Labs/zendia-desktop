@@ -27,7 +27,7 @@ pub const PAGE_USER_STYLE: &str = ":root { scrollbar-color: light-dark(rgb(158 2
 /// The color roles of `Gfx::SystemTheme`, in the order of `ENUMERATE_COLOR_ROLES` in `Libraries/LibGfx/SystemTheme.h`,
 /// with `Base/res/themes/Default.ini`'s colors as ARGB, but for the selections. A role that file leaves out is black,
 /// as `Gfx::load_system_theme()` makes it.
-const COLOR_ROLES: [(&str, u32); 36] = [
+const LIGHT_COLOR_ROLES: [(&str, u32); 36] = [
     ("Accent", 0xffab_6e4a),
     ("Base", 0xffff_ffff),
     ("BaseText", 0xff00_0000),
@@ -68,25 +68,68 @@ const COLOR_ROLES: [(&str, u32); 36] = [
     ("Yellow", 0xff00_0000),
 ];
 
+/// Dark color roles matching `Base/res/themes/Dark.ini` with Zendia's green selection tint and `IsDark = true`.
+const DARK_COLOR_ROLES: [(&str, u32); 36] = [
+    ("Accent", 0xff4d_4d5f),
+    ("Base", 0xff42_4242),
+    ("BaseText", 0xffff_ffff),
+    ("Black", 0xff00_0000),
+    ("Blue", 0xff00_0000),
+    ("Button", 0xff55_5555),
+    ("ButtonText", 0xffff_ffff),
+    ("ColorSchemeBackground", 0xff00_0000),
+    ("ColorSchemeForeground", 0xff00_0000),
+    ("Cyan", 0xff00_0000),
+    ("Green", 0xff00_0000),
+    ("Gutter", 0xff50_5050),
+    ("InactiveSelection", 0xff60_6060),
+    ("LightSelection", BRAND_GREEN),
+    ("DarkSelection", 0x66c3_e88d),
+    ("Link", 0xff88_88cc),
+    ("Magenta", 0xff00_0000),
+    ("PlaceholderText", 0xffd5_d0c7),
+    ("Red", 0xff00_0000),
+    ("Selection", 0x66c3_e88d),
+    ("SyntaxComment", 0xff6b_8e23),
+    ("SyntaxControlKeyword", 0xffda_70d6),
+    ("SyntaxIdentifier", 0xff87_cefa),
+    ("SyntaxKeyword", 0xff00_bfff),
+    ("SyntaxNumber", 0xffad_ff2f),
+    ("SyntaxOperator", 0xffff_ffff),
+    ("SyntaxPreprocessorStatement", 0xffa9_a9a9),
+    ("SyntaxPunctuation", 0xffff_ffff),
+    ("SyntaxString", 0xffff_a500),
+    ("SyntaxType", 0xffee_82ee),
+    ("ThreedShadow1", 0xff3d_3e40),
+    ("Tooltip", 0xff44_4444),
+    ("TooltipText", 0xffff_ffff),
+    ("White", 0xff00_0000),
+    ("Window", 0xff32_3232),
+    ("Yellow", 0xff00_0000),
+];
+
 /// The bytes of a `Gfx::SystemTheme`: a `u32` per color role, then a `bool` per flag role, padded to the struct's
 /// alignment. Both enums start with `NoRole`, which takes the first slot of each.
-fn system_theme_bytes() -> Vec<u8> {
-    let mut bytes = Vec::with_capacity((COLOR_ROLES.len() + 1) * 4 + 4);
+fn system_theme_bytes(is_dark: bool) -> Vec<u8> {
+    let roles = if is_dark { &DARK_COLOR_ROLES } else { &LIGHT_COLOR_ROLES };
+    let mut bytes = Vec::with_capacity((roles.len() + 1) * 4 + 4);
     bytes.extend_from_slice(&0u32.to_ne_bytes());
-    for (_, color) in COLOR_ROLES {
+    for (_, color) in roles {
         bytes.extend_from_slice(&color.to_ne_bytes());
     }
-    // NoRole, then IsDark: the palette is a light one, as Default.ini's.
-    bytes.extend_from_slice(&[0, 0]);
+    // NoRole, then IsDark.
+    bytes.extend_from_slice(&[0, u8::from(is_dark)]);
     bytes.resize(bytes.len().next_multiple_of(4), 0);
     bytes
 }
 
-/// The system theme every view gets, in shared memory made once.
-pub fn system_theme() -> Core_AnonymousBuffer {
-    static THEME: OnceLock<Option<(u64, Arc<OwnedDescriptor>)>> = OnceLock::new();
-    let shared_memory = THEME
-        .get_or_init(|| match shared_memory_with(&system_theme_bytes()) {
+/// The system theme every view gets for the active light or dark scheme, each cached once in shared memory.
+pub fn system_theme(is_dark: bool) -> Core_AnonymousBuffer {
+    static LIGHT_THEME: OnceLock<Option<(u64, Arc<OwnedDescriptor>)>> = OnceLock::new();
+    static DARK_THEME: OnceLock<Option<(u64, Arc<OwnedDescriptor>)>> = OnceLock::new();
+    let slot = if is_dark { &DARK_THEME } else { &LIGHT_THEME };
+    let shared_memory = slot
+        .get_or_init(|| match shared_memory_with(&system_theme_bytes(is_dark)) {
             Ok(memory) => Some(memory),
             Err(error) => {
                 eprintln!("zendia: Unable to make the pages' system theme: {error}");
@@ -160,8 +203,10 @@ mod tests {
             .skip(1)
             .map(|each| each.split(')').next().unwrap_or_default())
             .collect();
-        let ours: Vec<&str> = COLOR_ROLES.iter().map(|(name, _)| *name).collect();
-        assert_eq!(ours, roles);
+        let light: Vec<&str> = LIGHT_COLOR_ROLES.iter().map(|(name, _)| *name).collect();
+        let dark: Vec<&str> = DARK_COLOR_ROLES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(light, roles);
+        assert_eq!(dark, roles);
         assert!(header.contains("C(IsDark)\n"), "IsDark is the one flag role");
         assert!(
             header.contains("enum class ColorRole {\n    NoRole,")
@@ -173,6 +218,11 @@ mod tests {
     #[test]
     fn theme_is_the_size_of_the_struct() {
         // 37 colors with NoRole, two flags with it, padded to four bytes.
-        assert_eq!(system_theme_bytes().len(), 37 * 4 + 4);
+        let light = system_theme_bytes(false);
+        let dark = system_theme_bytes(true);
+        assert_eq!(light.len(), 37 * 4 + 4);
+        assert_eq!(dark.len(), 37 * 4 + 4);
+        assert_eq!(light[37 * 4 + 1], 0);
+        assert_eq!(dark[37 * 4 + 1], 1);
     }
 }

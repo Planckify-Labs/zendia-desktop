@@ -53,3 +53,12 @@ Its button has one too: true
 What holds the tiles has no label, each tile has one: true
 One of many frames is seen whole: true
 One below the view is scrolled to: true
+GeeTest SVG 3x3 rotating grid gets 9 direct tile labels: true
+hCaptcha 3x3 single-canvas grid gets 9 direct tile labels: true
+hCaptcha stacked +Move cards keep 3 centered drag labels: true
+Placeholder CAPTCHA tokens do not count as solved: true
+agent_observe redacts in-page CAPTCHA controls and emits handoff notice: true
+Expired reCAPTCHA is detected as expired and auto-retryable: true
+Expired Turnstile is detected as expired and retries via Refresh: true
+Expired in-page widget is detected as expired and retries via Retry: true
+Expired challenge iframe is detected as expired and retries via Refresh: true

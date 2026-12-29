@@ -21,6 +21,7 @@ use std::process::ExitCode;
 use zendia_service::{ENV_UI_SOCKET_FD, take_inherited_stream};
 
 fn main() -> ExitCode {
+    zendia_download_engine::install_default_rustls_provider();
     let ui_stream = match take_inherited_stream(ENV_UI_SOCKET_FD) {
         Ok(stream) => stream,
         Err(error) => {

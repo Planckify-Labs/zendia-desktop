@@ -786,6 +786,9 @@ pub enum Command {
     AgentSummarizeCaptcha {
         tab_id: Option<TabId>,
     },
+    AgentResumeCaptcha {
+        tab_id: Option<TabId>,
+    },
     AgentLog {
         tab_id: Option<TabId>,
     },
@@ -2779,6 +2782,7 @@ impl Command {
             Self::AgentInstructionRemove { .. } => "agent.instructions.remove",
             Self::AgentInstructionSetFile { .. } => "agent.instructions.set_file",
             Self::AgentSummarizeCaptcha { .. } => "agent.summarize_captcha",
+            Self::AgentResumeCaptcha { .. } => "agent.resume_captcha",
             Self::AgentLog { .. } => "agent.log",
             Self::AgentList => "agent.list",
             Self::AgentRefresh => "agent.refresh",
@@ -4086,6 +4090,9 @@ impl Command {
                 }),
             }),
             "agent.summarize_captcha" => Ok(Self::AgentSummarizeCaptcha {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "agent.resume_captcha" => Ok(Self::AgentResumeCaptcha {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
             "agent.log" => Ok(Self::AgentLog {
@@ -10496,6 +10503,12 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
         },
         CommandDescriptor {
+            name: "agent.resume_captcha".to_string(),
+            title: "Resume Agent After CAPTCHA".to_string(),
+            description: "Tell a held agent that the CAPTCHA on the active tab is solved so it can continue".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
             name: "agent.log".to_string(),
             title: "Open Agent Trace Log".to_string(),
             description: "Open the conversation log for the active tab".to_string(),
@@ -11021,8 +11034,8 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
         arguments: Vec::new(),
     });
     descriptors.extend(crate::reader::ReaderAction::descriptors());
-    if !crate::updater::is_development_build() {
-        descriptors.retain(|d| d.name != "agent.summarize_captcha");
+    if !crate::captcha::captcha_subagent_allowed() {
+        descriptors.retain(|d| !matches!(d.name.as_str(), "agent.summarize_captcha" | "agent.resume_captcha"));
     }
     descriptors
 }

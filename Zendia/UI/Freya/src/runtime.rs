@@ -746,6 +746,20 @@ impl BrowserRuntime {
                 });
         }
 
+        // Pre-warm AgentServer asynchronously off the Frame 1 path whenever AI features are enabled so opening
+        // the Agent panel is instant without flashing "Starting AgentServer…". When `ai_enabled` is false (the
+        // default), AgentServer stays completely unspawned.
+        if stub.model().settings.ai_enabled {
+            let agent_boot = Arc::clone(&agent);
+            let _ = std::thread::Builder::new()
+                .name("zendia-agent-boot".to_string())
+                .spawn(move || {
+                    if let Err(err) = agent_boot.ensure_started() {
+                        eprintln!("zendia: AgentServer failed to start: {err}");
+                    }
+                });
+        }
+
         // Defer non-critical platform probes and conditional background helper services off the Frame 1 critical path.
         // Unused helpers (DownloadServer, TorrentServer, SyncServer, AgentServer) stay unspawned until first use.
         {
@@ -1059,9 +1073,9 @@ impl BrowserRuntime {
         }
     }
 
-    /// Starts AgentServer on a thread of its own, if it isn't running yet.
+    /// Starts AgentServer on a thread of its own, if it isn't running yet and AI features are enabled.
     fn start_agent_server(&self) {
-        if self.agent_adapter.is_started() {
+        if !self.core.model().settings.ai_enabled || self.agent_adapter.is_started() {
             return;
         }
         let agent = Arc::clone(&self.agent_adapter);
@@ -1989,6 +2003,11 @@ impl BrowserRuntime {
                 crate::aria2::apply(&self.core);
             }
             CoreEvent::BrowserSettingsChanged { settings } => {
+                if !settings.ai_enabled && self.agent_adapter.is_started() {
+                    self.agent_adapter.stop_if_running();
+                } else if settings.ai_enabled && !self.agent_adapter.is_started() {
+                    self.start_agent_server();
+                }
                 self.hub_adapter.push_glance_config();
                 self.hub_adapter.push_pip_config();
                 crate::widevine::sync_cdm_to_hub(&self.core);

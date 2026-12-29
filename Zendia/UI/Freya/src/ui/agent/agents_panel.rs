@@ -359,7 +359,8 @@ impl Component for AgentsPanel {
         }
 
         let theme_accent = theme.color(ThemeRole::Accent);
-        let is_service_down = !matches!(service_status, ServiceStatus::Running);
+        let is_service_stopped = matches!(service_status, ServiceStatus::Stopped { .. });
+        let is_service_starting = matches!(service_status, ServiceStatus::Starting | ServiceStatus::Restarting);
         let service_reason = match &service_status {
             ServiceStatus::Stopped { reason } => reason
                 .clone()
@@ -372,7 +373,9 @@ impl Component for AgentsPanel {
         let count_in = |group: RosterGroup| rows.iter().filter(|row| row.state.group == group).count();
         let (waiting, working) = (count_in(RosterGroup::NeedsYou), count_in(RosterGroup::Working));
         // The most pressing thing first: there is room for one.
-        let (head_state, head_state_role) = if waiting > 0 {
+        let (head_state, head_state_role) = if is_service_starting {
+            ("Starting\u{2026}".to_string(), ThemeRole::TextMuted)
+        } else if waiting > 0 {
             let words = if waiting == 1 { "needs you" } else { "need you" };
             (format!("{waiting} {words}"), ThemeRole::Warning)
         } else if working > 0 {
@@ -448,7 +451,7 @@ impl Component for AgentsPanel {
                     }),
             );
 
-        let service_banner = is_service_down.then(|| {
+        let service_banner = is_service_stopped.then(|| {
             let core_retry = core.clone();
             rect()
                 .width(Size::fill())

@@ -29,6 +29,7 @@ from shapes import (
     small_helmet,
     solid_head,
     speaker,
+    visor,
 )
 
 ICONS: list[Icon] = []
@@ -1305,6 +1306,31 @@ def agents(g):
 @icon("new-agent", "Start a new agent")
 def new_agent(g):
     return [*small_helmet(g, 10, 10, 8.4, "primary"), *badge(g, "plus", 18.2, 18.2, 5.2)]
+
+
+@icon("subagent", "A delegated helper subagent working alongside the main agent")
+def subagent(g):
+    # Main agent helmet behind upper-left, smaller companion subagent helmet in front lower-right.
+    cx, cy, r = 16.8, 16.8, 5.9
+    if g.size == 12:
+        vw, vh = r * 1.30, r * 0.68
+        companion = [
+            F(g.circle(cx, cy, r)),
+            H(g.rect(cx - vw / 2, cy - vh / 2, vw, vh, vh / 2, snap=False)),
+        ]
+    else:
+        eye = {12: 1, 16: 1, 20: 1, 32: 2.5}
+        inset = {12: 1, 16: 1, 20: 1, 32: 2}
+        w = r * 1.44 if g.display else r * 1.30
+        h = r * 0.84 if g.display else r * 0.80
+        companion = [
+            F(g.circle(cx, cy, r)),
+            *visor(g, cx, cy, w, h, r * 0.30, eye, inset),
+        ]
+    return [
+        *small_helmet(g, 9.1, 8.9, 7.7, "primary"),
+        *companion,
+    ]
 
 
 @icon("unknown-agent", "An agent Zendia has no logo for")

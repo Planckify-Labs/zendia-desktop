@@ -106,6 +106,9 @@ generic embedder channel.
 A world name ending in `#activation` runs the script in that world right after the document, and the UI process's
 record of the page, get user activation: Zendia's own controls (the Picture-in-Picture button) start what the web
 reserves for user gestures without a synthetic click into the page. Only the embedder sends these messages.
+`LibWebView::Application::update_website_color_scheme` falls back to virtual `interface_color_scheme()` (and
+`Services/Hub/Application::set_ui_info` propagates live `interface_color_scheme` updates to every view) so the embedder's
+chosen Light/Dark/System theme drives CSS `prefers-color-scheme` / `color-scheme` and `matchMedia` change events live.
 
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`

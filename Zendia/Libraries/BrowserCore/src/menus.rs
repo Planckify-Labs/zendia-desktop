@@ -2437,7 +2437,9 @@ pub fn build_tab_context_menu_for_tabs(
         key_table,
         TAB_CONTEXT_GROUPS,
     );
-    if !model.settings.webchat_ask_menu {
+    if !model.settings.ai_enabled {
+        items.retain(|item| item.id.as_str() != TAB_ASK_MENU_ID && item.id.as_str() != "zendia.tab.mention");
+    } else if !model.settings.webchat_ask_menu {
         items.retain(|item| item.id.as_str() != TAB_ASK_MENU_ID);
     } else {
         let lang_code = model

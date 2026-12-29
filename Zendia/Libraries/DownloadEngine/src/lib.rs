@@ -55,3 +55,8 @@ pub use resume::{RESUME_STATE_VERSION, ResumeState, part_file_path, resume_file_
 pub use transfer::{EngineOptions, TransferControl, TransferOutcome, probe_download, run_download};
 pub use verify::{StreamingHasher, compute_bytes_checksum, compute_file_checksum, verify_completed_file};
 pub use workers::SparsePartFile;
+
+/// Installs `rustls`'s `ring` crypto provider as the process default before any TLS or DNS-over-HTTPS call runs.
+pub fn install_default_rustls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}

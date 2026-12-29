@@ -23,7 +23,7 @@ use freya::animation::*;
 use freya::prelude::*;
 use zendia_browser_core::address_bar::{
     AddressBarFilter, AddressBarResult, AddressBarResultKind, MAX_RICH_RESULTS, ResolvedPaletteItem,
-    query_address_bar_filtered, query_palette,
+    query_address_bar_with_autofill, query_palette,
 };
 use zendia_browser_core::commands::Command;
 use zendia_keymap::KeyTable;
@@ -37,11 +37,7 @@ fn address_bar_result_to_picker_item(
     theme: &ResolvedTheme,
     query_is_empty: bool,
 ) -> PickerItem {
-    let is_heuristic = !query_is_empty
-        && matches!(
-            result.kind,
-            AddressBarResultKind::Search { .. } | AddressBarResultKind::NavigateUrl { .. }
-        );
+    let is_heuristic = !query_is_empty && result.heuristic;
     let mut item = PickerItem::new(result.id.clone(), result.title.clone()).accent_highlight(is_heuristic);
     if let Some(sub) = &result.subtitle {
         item = item.subtitle(sub.clone());
@@ -218,6 +214,8 @@ impl Component for FloatingAddressBarOverlay {
             && matches!(mode, AddressBarMode::Normal { new_tab: false })
             && !state.query.peek().trim().is_empty();
 
+        let max_results_height = (window_h - top - FLOATING_BAR_ROW - 28.0).clamp(246.0, 476.0);
+
         PopupPresence::anchored(is_open, (left, top))
             .open_seq(open_seq)
             .on_escape(move |_| on_close_esc())
@@ -234,6 +232,7 @@ impl Component for FloatingAddressBarOverlay {
                         FloatingAddressBarCard::new(state.query, state.highlighted, mode)
                             .filter(state.filter)
                             .width(bar_width)
+                            .max_results_height(max_results_height)
                             .input_a11y_id(state.input_a11y_id)
                             .auto_focus(is_open)
                             .fetch_suggestions(is_open)
@@ -261,6 +260,7 @@ pub struct FloatingAddressBarCard {
     mode: AddressBarMode,
     filter: Option<State<AddressBarFilter>>,
     width: f32,
+    max_results_height: f32,
     input_a11y_id: Option<AccessibilityId>,
     auto_focus: bool,
     fetch_suggestions: bool,
@@ -287,6 +287,7 @@ impl FloatingAddressBarCard {
             mode,
             filter: None,
             width: 750.0,
+            max_results_height: 476.0,
             input_a11y_id: None,
             auto_focus: false,
             fetch_suggestions: false,
@@ -302,6 +303,11 @@ impl FloatingAddressBarCard {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
+        self
+    }
+
+    pub fn max_results_height(mut self, max_height: f32) -> Self {
+        self.max_results_height = max_height;
         self
     }
 
@@ -394,9 +400,15 @@ impl Component for FloatingAddressBarCard {
         let current_filter = self.filter.map(|f| *f.read()).unwrap_or(AddressBarFilter::All);
         let mut last_query = use_state(|| query_text.clone());
         let mut last_suggest_key = use_state(|| (query_text.clone(), current_filter));
+        // Suppress inline autofill when the bar opens with the current URL pre-selected, or after Backspace/deletion,
+        // re-enabling automatically as soon as the user types forward again.
+        let mut autofill_suppressed = use_state(|| self.select_all_on_open);
+        let mut caret_request = use_state(|| None::<usize>);
         // Every action the bar showed while you typed, for the results learner when you pick a result.
         let mut seen_actions = use_state(Vec::<String>::new);
         let suggest_seq = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
+
+        let allow_autofill = !*autofill_suppressed.read() && !is_actions && !is_download_url;
 
         if self.fetch_suggestions && !is_actions && !is_download_url {
             let key = (query_text.clone(), current_filter);
@@ -417,7 +429,7 @@ impl Component for FloatingAddressBarCard {
             }
         }
 
-        let (address_results, palette_results, filter_chip_label) = {
+        let (address_results, inline_autofill, palette_results, filter_chip_label) = {
             let model = core.read_slices(
                 SliceMask::TABS
                     | SliceMask::SPACES
@@ -436,10 +448,11 @@ impl Component for FloatingAddressBarCard {
                 .then(|| current_filter.chip_label(&model.search_engine))
                 .flatten();
             if is_download_url {
-                (Vec::new(), Vec::new(), None)
+                (Vec::new(), None, Vec::new(), None)
             } else if is_actions {
                 (
                     Vec::new(),
+                    None,
                     query_palette(&model, static_commands, &query_text, Some(key_table)),
                     None,
                 )
@@ -449,11 +462,15 @@ impl Component for FloatingAddressBarCard {
                 } else {
                     MAX_ADDRESS_BAR_RESULTS
                 };
-                (
-                    query_address_bar_filtered(&model, &query_text, current_filter, Some(key_table), cap),
-                    Vec::new(),
-                    chip_label,
-                )
+                let out = query_address_bar_with_autofill(
+                    &model,
+                    &query_text,
+                    current_filter,
+                    Some(key_table),
+                    cap,
+                    allow_autofill,
+                );
+                (out.results, out.autofill, Vec::new(), chip_label)
             }
         };
 
@@ -493,6 +510,34 @@ impl Component for FloatingAddressBarCard {
         }
 
         let current_highlighted = highlighted.read().filter(|&idx| idx < result_count);
+
+        let active_inline_suffix = (!is_actions
+            && !is_download_url
+            && current_filter == AddressBarFilter::All
+            && current_highlighted == Some(0))
+        .then(|| inline_autofill.as_ref().map(|af| af.suffix.clone()))
+        .flatten();
+        let active_completed_text = inline_autofill.as_ref().map(|af| af.completed_text.clone());
+
+        let leading_mode_icon = if is_actions {
+            "sparkles"
+        } else if is_download_url {
+            "globe"
+        } else {
+            let active_row = current_highlighted
+                .and_then(|idx| address_results.get(idx))
+                .or_else(|| address_results.first());
+            match active_row.map(|r| &r.kind) {
+                Some(
+                    AddressBarResultKind::NavigateUrl { .. }
+                    | AddressBarResultKind::History { .. }
+                    | AddressBarResultKind::Bookmark { .. }
+                    | AddressBarResultKind::SwitchToTab { .. }
+                    | AddressBarResultKind::SyncedTab { .. },
+                ) if !query_text.trim().is_empty() => "globe",
+                _ => "search",
+            }
+        };
 
         let query_is_empty = query_text.trim().is_empty();
         let picker_items: Vec<PickerItem> = if is_actions {
@@ -833,6 +878,8 @@ impl Component for FloatingAddressBarCard {
         };
         let run_on_select = run_index;
         let run_on_submit = run_submit_or_highlighted;
+        let mut query_for_accept = self.query;
+        let mut prev_typed_text = use_state(|| query_text.clone());
 
         let input_row = rect()
             .width(Size::fill())
@@ -844,7 +891,11 @@ impl Component for FloatingAddressBarCard {
             .cross_align(Alignment::center())
             // Zendia's agent: the bar answers questions as well as searching.
             .child(Icon::new("agent").size(IconSize::Regular).role(ThemeRole::Accent))
-            .child(Icon::new("search").size(IconSize::Regular).role(ThemeRole::TextMuted))
+            .child(
+                Icon::new(leading_mode_icon)
+                    .size(IconSize::Regular)
+                    .role(ThemeRole::TextMuted),
+            )
             .maybe_child(mode_chip)
             .child(
                 rect().width(Size::flex(1.0)).font_size(17.0).child(
@@ -853,6 +904,26 @@ impl Component for FloatingAddressBarCard {
                         .auto_focus(self.auto_focus)
                         .select_all_on_open(self.select_all_on_open)
                         .select_all_seq(self.select_all_seq)
+                        .caret_request(caret_request)
+                        .inline_completion(active_inline_suffix)
+                        .on_inline_completion(move |accepted: bool| {
+                            if accepted {
+                                if let Some(completed) = &active_completed_text {
+                                    prev_typed_text.set(completed.clone());
+                                    query_for_accept.set(completed.clone());
+                                    caret_request.set(Some(completed.len()));
+                                    autofill_suppressed.set_if_modified(false);
+                                }
+                            } else {
+                                autofill_suppressed.set_if_modified(true);
+                            }
+                        })
+                        .on_change(move |next: String| {
+                            let prev = prev_typed_text.peek().clone();
+                            let was_deletion = next.is_empty() || (next.len() < prev.len() && prev.starts_with(&next));
+                            prev_typed_text.set(next);
+                            autofill_suppressed.set_if_modified(was_deletion);
+                        })
                         .placeholder(placeholder_text)
                         .width(Size::fill())
                         .color(text_color)
@@ -893,7 +964,7 @@ impl Component for FloatingAddressBarCard {
                     PickerList::new(picker_items)
                         .highlighted(current_highlighted)
                         .highlight_query(query_text.clone())
-                        .max_height(340.0)
+                        .max_height(self.max_results_height)
                         .empty_message("No matching actions")
                         .on_select(move |idx: usize| {
                             run_on_select(idx);

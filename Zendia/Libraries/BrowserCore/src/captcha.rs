@@ -15,6 +15,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use zendia_automation::{CaptchaWatchDetection, CaptchaWatchStateReading, ViewportRect};
 
+/// Single central switch controlling whether the CAPTCHA subagent is restricted to development builds.
+///
+/// Flip this constant to `false` to ship the CAPTCHA subagent in packaged production release builds.
+/// At runtime, `ZENDIA_CAPTCHA_SUBAGENT=1` (or `0`) overrides this decision for testing release builds.
+pub const CAPTCHA_SUBAGENT_DEV_ONLY: bool = true;
+
+/// Returns whether the CAPTCHA subagent (UI controls, settings, preview capture, keyboard labeling, and side turns)
+/// is active for this build.
+pub fn captcha_subagent_allowed() -> bool {
+    if let Ok(val) = std::env::var("ZENDIA_CAPTCHA_SUBAGENT") {
+        let trimmed = val.trim();
+        if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("on") {
+            return true;
+        }
+        if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") || trimmed.eq_ignore_ascii_case("off") {
+            return false;
+        }
+    }
+    !CAPTCHA_SUBAGENT_DEV_ONLY || crate::updater::is_development_build()
+}
+
 /// All check kinds recognized by `ZendiaCaptcha.KINDS`.
 pub const KINDS: &[&str] = &[
     "text",
@@ -258,6 +279,44 @@ static CAPTCHAS: LazyLock<Vec<CaptchaServiceRule>> = LazyLock::new(|| {
             widget_kind: None,
             has_recaptcha_score: false,
         },
+        CaptchaServiceRule {
+            name: "Alibaba Cloud Captcha",
+            frame: Regex::new(
+                r"(?:g\.alicdn\.com/sd/ncpc/|alicdn\.com/(?:AWSC|captcha-frontend)/|captcha-open\.aliyuncs\.com/)",
+            )
+            .unwrap(),
+            challenge: Some(Regex::new(r".").unwrap()),
+            kind: "slider",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
+        CaptchaServiceRule {
+            name: "ByteDance Captcha",
+            frame: Regex::new(
+                r"(?:bytedance\.com/captcha|byteoversea\.com/captcha|verify\.snssdk\.com/|captcha\.tiktokv\.com/|verify\.byteintl\.com/)",
+            )
+            .unwrap(),
+            challenge: Some(Regex::new(r".").unwrap()),
+            kind: "slider",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
+        CaptchaServiceRule {
+            name: "Capy Puzzle",
+            frame: Regex::new(r"capy\.me/puzzle/").unwrap(),
+            challenge: Some(Regex::new(r".").unwrap()),
+            kind: "puzzle",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
+        CaptchaServiceRule {
+            name: "Vercel Security Checkpoint",
+            frame: Regex::new(r"/\.well-known/vercel/security/").unwrap(),
+            challenge: None,
+            kind: "managed",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
     ]
 });
 
@@ -359,6 +418,37 @@ static SCRIPTS: LazyLock<Vec<ScriptRule>> = LazyLock::new(|| {
             kind: "sensor",
             requires_recaptcha_score: false,
         },
+        ScriptRule {
+            name: "Cap.js",
+            script: Regex::new(r"@cap\.js/widget|/cap(?:\.min)?\.js(?:[?#]|$)").unwrap(),
+            kind: "proof-of-work",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "Alibaba Cloud Captcha",
+            script: Regex::new(r"(?:g\.alicdn\.com/sd/ncpc/|alicdn\.com/AWSC/|o\.alicdn\.com/captcha-frontend/)")
+                .unwrap(),
+            kind: "slider",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "ByteDance Captcha",
+            script: Regex::new(r"(?:verify\.snssdk\.com/|bytedance\.com/captcha|byteoversea\.com/captcha)").unwrap(),
+            kind: "slider",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "Capy Puzzle",
+            script: Regex::new(r"capy\.me/puzzle/").unwrap(),
+            kind: "puzzle",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "Vercel Security Checkpoint",
+            script: Regex::new(r"/\.well-known/vercel/security/").unwrap(),
+            kind: "managed",
+            requires_recaptcha_score: false,
+        },
     ]
 });
 
@@ -372,10 +462,13 @@ const TOKEN_FIELDS: &[&str] = &[
     "aws-waf-token",
     "fc-token",
     "altcha",
+    "cap-token",
     "geetest_challenge",
     "geetest_validate",
     "geetest_seccode",
     "lemin_answer",
+    "capy_challengekey",
+    "capy_answer",
 ];
 
 static TOKEN_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\.([A-Z][A-Z_]*)$").unwrap());
@@ -424,12 +517,12 @@ static PURPOSE_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     ]
 });
 static SOLVED_CLASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[_-])(?:success|verified|solved|passed)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[_-])(?:success|verified|solved|passed)(?:_[0-9a-f]{4,12})?$").unwrap());
 static CHALLENGE_PROMPTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![
         (
             "image",
-            Regex::new(r"(?i)^(?:please )?(?:select|click|tap|pick)(?: on)?(?: all| each| every| any)?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes)\b")
+            Regex::new(r"(?i)^(?:please )?(?:select|click|tap|pick|find)(?: on)?(?: all| each| every| any| \d+| (?:one|two|three|four|five))?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes|items?)\b")
                 .unwrap(),
         ),
         (
@@ -439,7 +532,7 @@ static CHALLENGE_PROMPTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|
         ),
         (
             "slider",
-            Regex::new(r"(?i)^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify)|right)\b")
+            Regex::new(r"(?i)^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify|(?:their|its|the) (?:matching|target|correct|proper|right)|match|place|slot|pair|position|outline|shadow)|right|onto|matching pair)\b")
                 .unwrap(),
         ),
         (
@@ -448,7 +541,7 @@ static CHALLENGE_PROMPTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|
         ),
         (
             "click",
-            Regex::new(r"(?i)^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?))? (?:in|with) (?:the |this )?(?:following |given )?order\b")
+            Regex::new(r"(?i)^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?|items?|shapes?|animals?|one))? (?:(?:in|with) (?:the |this )?(?:following |given )?order\b|that (?:breaks?|matches?|does not|doesn't|differs?|is (?:different|unique|odd|missing))\b)")
                 .unwrap(),
         ),
         (
@@ -828,7 +921,9 @@ pub fn lattice(pieces: &[ViewportRect]) -> Option<Vec<ViewportRect>> {
     let height = pieces[0].height;
     let columns = ((xs[xs.len() - 1] - xs[0]) / pitch).round() as usize + 1;
     let rows = ((ys[ys.len() - 1] - ys[0]) / pitch).round() as usize + 1;
-    if columns < 2 && rows < 2 {
+    // A board lattice is strictly 2D (at least 2 rows and 2 columns); a single row of equal-sized toolbar
+    // buttons (e.g. menu / refresh / logo at the bottom of hCaptcha) must never be mistaken for a board.
+    if columns < 2 || rows < 2 {
         return None;
     }
     let mut cells = Vec::with_capacity(columns * rows);
@@ -2751,5 +2846,56 @@ mod tests {
         let state_only = state_only.unwrap();
         assert_eq!(state_only.state, "solved");
         assert!(state_only.how.unwrap().chars().count() <= 160);
+    }
+
+    #[test]
+    fn lattice_rejects_single_row_toolbar_and_prompts_cover_modern_challenges() {
+        // 3 equal-sized buttons on one horizontal row with a gap (e.g. hCaptcha menu / refresh / logo)
+        // must never form a 2D gobang board lattice.
+        let btn = |x: f32| ViewportRect {
+            x,
+            y: 420.0,
+            width: 36.0,
+            height: 36.0,
+        };
+        assert!(lattice(&[btn(10.0), btn(56.0), btn(194.0)]).is_none());
+
+        // Single vertical column of 3 buttons is also not a 2D board.
+        let vbtn = |y: f32| ViewportRect {
+            x: 10.0,
+            y,
+            width: 36.0,
+            height: 36.0,
+        };
+        assert!(lattice(&[vbtn(10.0), vbtn(56.0), vbtn(148.0)]).is_none());
+
+        // New challenge prompt phrasings from GeeTest SVG & hCaptcha canvas variants.
+        assert_eq!(prompt_kind("Select 1 images with"), Some("image"));
+        assert_eq!(prompt_kind("Find all items that are hollow"), Some("image"));
+        assert_eq!(
+            prompt_kind("Drag TWO characters to their matching pair"),
+            Some("slider")
+        );
+        assert_eq!(
+            prompt_kind("Click the object that breaks the row pattern"),
+            Some("click")
+        );
+
+        // Hash-suffixed solved class and newly added modern providers/tokens.
+        assert!(marks_solved(["geetest_lock_success_a1b2c3"], ""));
+        assert_eq!(
+            name_of("https://o.alicdn.com/captcha-frontend/index.html"),
+            Some("Alibaba Cloud Captcha")
+        );
+        assert_eq!(
+            name_of("https://verify.snssdk.com/captcha/index.html"),
+            Some("ByteDance Captcha")
+        );
+        assert_eq!(name_of("https://www.capy.me/puzzle/iframe"), Some("Capy Puzzle"));
+        assert_eq!(
+            name_of("https://site.example/.well-known/vercel/security/challenge"),
+            Some("Vercel Security Checkpoint")
+        );
+        assert!(is_token_field("cap-token"));
     }
 }

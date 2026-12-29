@@ -33,15 +33,28 @@ const CATEGORIES: &[(&str, &str)] = &[
     ("other", "Other"),
 ];
 
+pub(super) struct NetworkUiState {
+    pub filter: State<String>,
+    pub category: State<String>,
+    pub detail_tab: State<u8>,
+    pub scroll: ScrollController,
+    pub viewport_height: State<f32>,
+}
+
 pub(super) fn render(
     theme: &ResolvedTheme,
     snapshot: &DevToolsSnapshot,
     session: Option<Arc<DevToolsSessionController>>,
-    filter: State<String>,
-    mut category: State<String>,
-    mut detail_tab: State<u8>,
+    ui: NetworkUiState,
     is_narrow: bool,
 ) -> Element {
+    let NetworkUiState {
+        filter,
+        mut category,
+        mut detail_tab,
+        scroll,
+        mut viewport_height,
+    } = ui;
     let query = filter.read().trim().to_ascii_lowercase();
     let active_cat = category.read().clone();
     let clear_sess = session.clone();
@@ -132,9 +145,6 @@ pub(super) fn render(
 
     let total_bytes: u64 = filtered.iter().map(|e| e.content_size).sum();
     let total_ms: u64 = filtered.iter().map(|e| e.total_time_ms).max().unwrap_or(0);
-
-    let scroll = use_scroll_controller(ScrollConfig::default);
-    let mut viewport_height = use_state(|| 360.0f32);
 
     let list_body: Element = if filtered.is_empty() {
         rect()

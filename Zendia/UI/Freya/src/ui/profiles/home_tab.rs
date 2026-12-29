@@ -603,7 +603,12 @@ impl Component for HomeTabSurface {
         let core = use_core();
         let bar = try_use_address_bar_state();
         let in_front = self.in_front;
-        let mut room = use_state(|| (0.0f32, 0.0f32));
+        let mut room = use_state(|| {
+            let root = *Platform::get().current_window().root_size.peek();
+            let w = if root.width > 1.0 { root.width } else { 1280.0 };
+            let h = if root.height > 1.0 { root.height } else { 860.0 };
+            (w, h)
+        });
         let mut field = use_state(|| None::<AnchorRect>);
         use_drop(move || {
             if let Some(mut home_field) = bar.map(|bar| bar.home_field)

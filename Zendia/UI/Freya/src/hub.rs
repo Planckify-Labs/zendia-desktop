@@ -7,9 +7,10 @@
 //! The UI's connection to the Hub, and what the Hub said when the UI started, for every part of the UI to reach.
 
 use crate::settings::Settings;
-use hub_protocol::{Hub_DownloadState, HubConnection, Incoming, URL_URL};
+use hub_protocol::ipc_types::hub_server::messages as server;
+use hub_protocol::{Hub_DownloadState, Hub_UIInfo, HubConnection, Incoming, URL_URL};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct Startup {
     pub connection: Arc<HubConnection>,
@@ -32,10 +33,36 @@ pub struct Startup {
 }
 
 static STARTUP: OnceLock<Startup> = OnceLock::new();
+static UI_INFO: OnceLock<Mutex<Hub_UIInfo>> = OnceLock::new();
 
 pub fn set_startup(startup: Startup) {
     if STARTUP.set(startup).is_err() {
         panic!("The UI connected to the Hub twice");
+    }
+}
+
+pub fn set_ui_info(info: Hub_UIInfo) {
+    if let Some(lock) = UI_INFO.get() {
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = info;
+    } else {
+        let _ = UI_INFO.set(Mutex::new(info));
+    }
+}
+
+/// Mutates the shared [`Hub_UIInfo`] snapshot and posts `UiInfoChanged` to the Hub when `update` reports a change.
+pub fn update_ui_info(update: impl FnOnce(&mut Hub_UIInfo) -> bool) {
+    let Some(lock) = UI_INFO.get() else {
+        return;
+    };
+    let next = {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !update(&mut guard) {
+            return;
+        }
+        guard.clone()
+    };
+    if let Some(startup) = STARTUP.get() {
+        startup.connection.post_or_log(server::UiInfoChanged { info: next });
     }
 }
 

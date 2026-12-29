@@ -46,19 +46,69 @@ impl ThemeContext {
     }
 }
 
+/// Freya context wrapper carrying the window shell's effective glass surface scheme (e.g. dark on a dark space or dark
+/// Vim-mode window backdrop) so sibling top-level overlays (menus, Site Data Panel, popovers) share the window's glass
+/// polarity instead of staying stuck in light glass.
+#[derive(Clone, PartialEq)]
+pub struct WindowSurfaceScheme(pub State<Option<ResolvedScheme>>);
+
+/// Installs [`WindowSurfaceScheme`] at the top of a browser window before [`use_provide_theme`].
+pub fn use_provide_window_surface_scheme() -> State<Option<ResolvedScheme>> {
+    use_provide_context(|| WindowSurfaceScheme(State::create(None))).0
+}
+
+/// Returns the nearest [`WindowSurfaceScheme`] state, if installed by the enclosing browser window.
+pub fn try_use_window_surface_scheme() -> Option<State<Option<ResolvedScheme>>> {
+    try_consume_context::<WindowSurfaceScheme>().map(|ctx| ctx.0)
+}
+
+/// Resolves the OS dark-mode preference, combining winit's live `PreferredTheme` with the desktop portal fallback on
+/// Linux compositors (e.g. Hyprland/Wayland) where `winit::window::Window::theme()` returns `None`.
+pub fn use_system_is_dark() -> bool {
+    let preferred = Platform::get().current_window().preferred_theme;
+    let initial_preferred = use_hook(|| *preferred.peek());
+    let cached_desktop = crate::ui::liquid_glass::GlassAppearance::cached_desktop_prefers_dark();
+    let desktop_dark = use_state(|| cached_desktop.flatten());
+    use_hook(move || {
+        if cached_desktop.is_some() {
+            return;
+        }
+        let mut desktop_dark = desktop_dark;
+        spawn(async move {
+            let read = crate::ui::liquid_glass::GlassAppearance::load_desktop_prefers_dark().await;
+            desktop_dark.set_if_modified(read);
+        });
+    });
+
+    let current_preferred = *preferred.read();
+    let portal_dark = *desktop_dark.read();
+    // If winit delivered a live ThemeChanged event after window creation, trust it directly.
+    if current_preferred != initial_preferred {
+        return matches!(current_preferred, PreferredTheme::Dark);
+    }
+    if matches!(current_preferred, PreferredTheme::Dark) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        portal_dark.unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = portal_dark;
+        false
+    }
+}
+
 /// Resolves the theme from `core`'s profile settings and the platform's light/dark preference, keeps it reactive, and
 /// installs [`ThemeContext`] into Freya context.
 pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
     let model = *core.model();
-    let preferred = Platform::get().current_window().preferred_theme;
+    let system_is_dark = use_system_is_dark();
 
-    let mut theme = use_state(|| {
-        let system_is_dark = matches!(*preferred.peek(), PreferredTheme::Dark);
-        ResolvedTheme::resolve(&model.peek().theme, system_is_dark)
-    });
+    let mut theme = use_state(|| ResolvedTheme::resolve(&model.peek().theme, system_is_dark));
 
     // Keep resolved theme synchronized whenever the core's ThemeSettings or OS dark-mode preference changes.
-    let system_is_dark = matches!(*preferred.read(), PreferredTheme::Dark);
     let next = ResolvedTheme::resolve(&core.read_slices(SliceMask::THEME).theme, system_is_dark);
     if *theme.peek() != next {
         theme.set(next);
@@ -66,8 +116,10 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
 
     use_provide_context(|| ThemeContext { theme });
     use_provide_context(|| ink::RawTheme(theme));
-    // Every piece of glass in the window takes the theme's light or dark material (LiquidGlassPort.md).
-    let scheme = theme.read().scheme;
+    // Every piece of glass in the window (including top-level overlay menus that sit beside `WindowShell`) takes the
+    // window's resolved glass polarity so menus never stay in light mode over a dark window.
+    let window_surface_scheme = try_use_window_surface_scheme().and_then(|state| *state.read());
+    let scheme = window_surface_scheme.unwrap_or_else(|| theme.read().scheme);
     crate::ui::liquid_glass::use_provide_glass_tokens(glass_tokens_for(scheme));
     theme
 }

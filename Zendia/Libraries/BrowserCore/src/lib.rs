@@ -118,6 +118,12 @@ pub mod web_push;
 pub mod web_share;
 pub mod webchat;
 pub mod windows;
+
+/// Installs `rustls`'s `ring` crypto provider as the process default so workspace feature unification
+/// (`reqwest` pulling `aws-lc-rs` alongside `ring`) never panics in `rustls::crypto::CryptoProvider::get_default`.
+pub fn install_default_rustls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
 #[cfg(windows)]
 pub mod windows_printing;
 pub mod yank_webchat_actions;

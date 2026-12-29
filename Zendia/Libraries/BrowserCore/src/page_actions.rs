@@ -80,6 +80,9 @@ pub struct PageHintSession {
     pub staying: bool,
     /// Whether `jump.captcha` was invoked with `orPage: true` so 0 CAPTCHAs falls back to `jump.hints`.
     pub or_page: bool,
+    /// True when this hint session (including an `or_page` fallback to `JumpKind::Hints`) was opened for a CAPTCHA
+    /// challenge, so clearing/solving the CAPTCHA immediately dismisses all labels.
+    pub captcha_owned: bool,
     /// True while switching from `s` into challenge-only labels so keys wait until new labels settle (`CAP-03`).
     pub switching: bool,
     /// Baseline `captchaTokens` count when the jump started; an increase means the CAPTCHA was solved (`CAP-02`, `CAP-03`).
@@ -182,6 +185,7 @@ impl PageHintSession {
             previous: BTreeMap::new(),
             staying,
             or_page: false,
+            captcha_owned: staying,
             switching: false,
             initial_tokens: 0,
             tokens_recorded: false,
@@ -318,6 +322,10 @@ impl PageHintSession {
 
     /// Infers a gobang board lattice from pieces of the same size (`ZendiaJumpContent.#boardOf`, `CAP-06`).
     pub fn board_of(&mut self, target: &PageHintItem) -> Option<(Vec<ViewportRect>, usize)> {
+        // Action buttons with a known CAPTCHA purpose (refresh, verify, audio, play, answer) are never board pieces.
+        if target.purpose.is_some() {
+            return None;
+        }
         let w = target.rect.width;
         let h = target.rect.height;
         let alike: Vec<ViewportRect> = self
@@ -326,6 +334,7 @@ impl PageHintSession {
             .filter(|each| {
                 each.challenge
                     && !each.picture
+                    && each.purpose.is_none()
                     && (each.rect.width - w).abs() <= w * 0.15
                     && (each.rect.height - h).abs() <= h * 0.15
             })

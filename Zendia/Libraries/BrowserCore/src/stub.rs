@@ -1812,6 +1812,11 @@ impl StubBackend {
         self.on_tab_switched_for_fullscreen(prev_active, resolved_tab);
         self.on_effective_page_changed(prev_effective);
         self.sync_explorer_cursor_on_tab_activated(resolved_tab);
+        if let Some(tid) = resolved_tab
+            && let Some(source) = self.current_agent_source()
+        {
+            source.on_tab_activated(tid);
+        }
     }
 
     /// Records a tab closed by an attached [`TabSource`] and returns the suggested next tab to activate if the closed
@@ -4009,12 +4014,28 @@ impl StubBackend {
                     state.model.space_appearance(id)
                 };
                 appearance.scheme = scheme;
-                let theme_settings = {
+                let (theme_settings, settings_update) = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state.model.theme.scheme = scheme.to_theme_scheme();
-                    state.model.theme.clone()
+                    let next_scheme = scheme.to_theme_scheme();
+                    state.model.theme.scheme = next_scheme;
+                    let scheme_str = match next_scheme {
+                        ThemeScheme::System => "system",
+                        ThemeScheme::Light => "light",
+                        ThemeScheme::Dark => "dark",
+                    };
+                    let settings_changed = state.model.settings.theme_scheme != scheme_str;
+                    if settings_changed {
+                        state.model.settings.theme_scheme = scheme_str.to_string();
+                    }
+                    (
+                        state.model.theme.clone(),
+                        settings_changed.then(|| state.model.settings.clone()),
+                    )
                 };
                 self.bus.publish(Event::SettingsChanged { theme: theme_settings });
+                if let Some(settings) = settings_update {
+                    self.bus.publish(Event::BrowserSettingsChanged { settings });
+                }
                 self.apply_space_appearance(id, appearance);
                 Ok(())
             }
@@ -5705,7 +5726,7 @@ impl StubBackend {
     }
 
     fn handle_panel_toggle(&self, panel_id: SidePanelId) -> CommandResult {
-        let (known, will_open) = {
+        let (known, will_open, ai_enabled) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let known = state
                 .model
@@ -5714,13 +5735,16 @@ impl StubBackend {
                 .iter()
                 .any(|panel| panel.id == panel_id);
             let will_open = !state.vim.open_panels.contains(&panel_id);
-            (known, will_open)
+            (known, will_open, state.model.settings.ai_enabled)
         };
         if !known {
             return Err(CommandError::TargetNotFound {
                 command: "panel.toggle".to_string(),
                 target: format!("panel {}", panel_id.as_str()),
             });
+        }
+        if will_open && !ai_enabled && Self::is_ai_panel(&panel_id) {
+            return Ok(());
         }
         if will_open {
             self.enforce_panel_open_rules(&panel_id);
@@ -7658,6 +7682,7 @@ impl BrowserCore for StubBackend {
             | Command::AgentInstructionRemove { .. }
             | Command::AgentInstructionSetFile { .. }
             | Command::AgentSummarizeCaptcha { .. }
+            | Command::AgentResumeCaptcha { .. }
             | Command::AgentLog { .. }
             | Command::AgentList
             | Command::AgentRefresh

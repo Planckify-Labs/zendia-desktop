@@ -1967,6 +1967,18 @@ pub const ICON_TABLE: &[IconEntry] = &[
         ],
     },
     IconEntry {
+        name: "subagent",
+        meaning: "A delegated helper subagent working alongside the main agent",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/subagent.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/subagent.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/subagent.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/subagent.svg"),
+        ],
+    },
+    IconEntry {
         name: "unknown-agent",
         meaning: "An agent Zendia has no logo for",
         duotone: false,

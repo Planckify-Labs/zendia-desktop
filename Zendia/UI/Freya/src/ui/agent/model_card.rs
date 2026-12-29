@@ -295,6 +295,7 @@ impl Component for AgentModelCard {
         let mut list_active = use_state(|| 0usize);
         let mut last_list_view = use_state(|| false);
         let mut last_open = use_state(|| self.open);
+        let mut last_agent_and_model = use_state(|| (self.agent_id.clone(), self.selected_model.id.clone()));
         let mut effort_kbd_focus = use_state(|| false);
         let mut card_area = use_state(|| (0.0f32, 0.0f32, MODEL_CARD_WIDTH, 136.0f32));
         let mut context_row_y = use_state(|| 0.0f32);
@@ -363,13 +364,38 @@ impl Component for AgentModelCard {
             }
         });
 
-        // Reset transient state whenever card opens/closes or flips page.
+        // Reset transient state whenever card opens/closes, flips page, or switches agent/model.
+        let active_ctx_idx = self
+            .active_context_id
+            .as_deref()
+            .and_then(|id| self.selected_model.context_choices.iter().position(|c| c.id == id))
+            .or_else(|| self.selected_model.context_choices.iter().position(|c| c.is_default))
+            .unwrap_or(0);
+        if *last_agent_and_model.peek() != (self.agent_id.clone(), self.selected_model.id.clone()) {
+            last_agent_and_model.set((self.agent_id.clone(), self.selected_model.id.clone()));
+            submenu_open.set_if_modified(false);
+            search_query.set_if_modified(String::new());
+            sub_active.set_if_modified(active_ctx_idx);
+            let entries = build_model_list_entries(
+                &self.agent_name,
+                &self.models,
+                self.explicit_model_id.as_ref(),
+                &self.staged_kinds,
+                "",
+            );
+            let initial = entries
+                .iter()
+                .position(|e| e.model_id == self.explicit_model_id)
+                .unwrap_or(0);
+            list_active.set_if_modified(initial);
+        }
         if *last_open.peek() != self.open {
             last_open.set(self.open);
             submenu_open.set_if_modified(false);
             effort_kbd_focus.set_if_modified(false);
             if self.open {
                 search_query.set_if_modified(String::new());
+                sub_active.set_if_modified(active_ctx_idx);
                 if !is_list_view && !static_snap {
                     slider_a11y_id.request_focus();
                 }
@@ -871,6 +897,7 @@ impl Component for AgentModelCard {
                 Key::Character(ch) if plain && ch.eq_ignore_ascii_case("c") && contexts_for_keys.len() > 1 => {
                     e.stop_propagation();
                     e.prevent_default();
+                    sub_active.set_if_modified(active_ctx_idx);
                     submenu_open.set(true);
                 }
                 Key::Named(NamedKey::Enter | NamedKey::ArrowDown | NamedKey::ArrowUp) => {
@@ -1084,6 +1111,7 @@ impl Component for AgentModelCard {
                 let next_seq = submenu_timer_seq.peek().wrapping_add(1);
                 submenu_timer_seq.set(next_seq);
                 if !*submenu_open.peek() {
+                    sub_active.set_if_modified(active_ctx_idx);
                     submenu_open.set(true);
                 }
             };
@@ -1101,6 +1129,9 @@ impl Component for AgentModelCard {
                 let next_seq = submenu_timer_seq.peek().wrapping_add(1);
                 submenu_timer_seq.set(next_seq);
                 let cur = *submenu_open.peek();
+                if !cur {
+                    sub_active.set_if_modified(active_ctx_idx);
+                }
                 submenu_open.set(!cur);
             };
 
@@ -1110,6 +1141,11 @@ impl Component for AgentModelCard {
                 && !self.selected_model.supports_video
                 && !self.selected_model.supports_audio
                 && !self.selected_model.supports_pdf;
+            let display_model_name = if self.explicit_model_id.is_none() && !self.static_snapshot {
+                "Default".to_string()
+            } else {
+                self.selected_model.name.clone()
+            };
 
             rect()
                 .width(Size::fill())
@@ -1117,7 +1153,7 @@ impl Component for AgentModelCard {
                 .opacity(page_opacity)
                 .child(ModelTitleRow {
                     effort_heading: has_slider.then_some(effort_heading),
-                    model_name: self.selected_model.name.clone(),
+                    model_name: display_model_name,
                     on_open_list: EventHandler::new(move |_| {
                         if let Some(mut ds) = dock_state {
                             ds.model_card_list_view.set(true);
