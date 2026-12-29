@@ -203,6 +203,7 @@ view_perform_accessibility_action
 zendia_set_widevine_cdm
 zendia_capture_page
 zendia_listen_for_site
+zendia_system_appearance_changed
 
 [HubClient]
 zendia_screenshot_taken

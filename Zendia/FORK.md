@@ -103,7 +103,10 @@ closed-shadow-root inspection, user-triggered selection copying, and same- and c
 generic embedder channel.
 A world name ending in `#activation` runs the script in that world right after the document, and the UI process's
 record of the page, get user activation: Zendia's own controls (the Picture-in-Picture button) start what the web
-reserves for user gestures without a synthetic click into the page. Only the embedder sends these messages.
+reserves for user gestures without a synthetic click into the page. `zendia_system_appearance_changed` forwards the
+desktop's light/dark preference to `Application::set_system_color_scheme` so pages set to follow the system resolve
+`prefers-color-scheme` against the OS when no explicit website or interface theme is chosen. Only the embedder sends
+these messages.
 
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`

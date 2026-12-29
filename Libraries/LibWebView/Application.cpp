@@ -5002,12 +5002,22 @@ void Application::set_browser_system_theme(Core::AnonymousBuffer const& theme)
     }
 }
 
+void Application::set_system_color_scheme(Web::CSS::PreferredColorScheme color_scheme)
+{
+    if (m_system_color_scheme == color_scheme)
+        return;
+    m_system_color_scheme = color_scheme;
+    update_website_color_scheme();
+}
+
 void Application::update_website_color_scheme()
 {
     auto const& appearance = m_settings->appearance();
     auto color_scheme = preferred_color_scheme_for(appearance.website_color_scheme);
     if (color_scheme == Web::CSS::PreferredColorScheme::Auto)
         color_scheme = preferred_color_scheme_for(appearance.interface_theme);
+    if (color_scheme == Web::CSS::PreferredColorScheme::Auto)
+        color_scheme = m_system_color_scheme;
     if (color_scheme == m_color_scheme)
         return;
     m_color_scheme = color_scheme;
