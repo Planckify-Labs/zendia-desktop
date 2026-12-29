@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ak::Utf16String;
 use libjs_rust::api::{MarkedVec, Trace};
 
-use super::blob::{Blob, BlobPart, BlobPropertyBag, process_blob_parts, type_from_options};
+use super::blob::{Blob, BlobPart, BlobPropertyBag, SharedBytes, process_blob_parts, type_from_options};
 use crate::bindings::WebIdlResult;
 use crate::bindings::conversions::UsvString;
 use crate::bindings::interface::{Inherits, Wrappable};
@@ -93,6 +93,23 @@ impl File {
         //    6. F.lastModified is set to d.
         Self {
             blob: Blob::new(bytes, r#type),
+            name,
+            last_modified,
+        }
+    }
+
+    /// Creates a File backed by immutable shared bytes without copying its payload.
+    pub(crate) fn create_with_shared_bytes(
+        bytes: SharedBytes,
+        file_name: Utf16String,
+        options: &FilePropertyBag,
+    ) -> Self {
+        let name = file_name;
+        let r#type = type_from_options(&options.parent.r#type);
+        let last_modified = options.last_modified.unwrap_or_else(Self::default_last_modified);
+
+        Self {
+            blob: Blob::with_shared_bytes(bytes, r#type),
             name,
             last_modified,
         }

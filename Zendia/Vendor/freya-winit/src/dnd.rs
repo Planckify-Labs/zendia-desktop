@@ -43,13 +43,15 @@ pub struct ExternalDndLink {
 pub struct ExternalDndOfferKind {
     pub has_files_or_uris: bool,
     pub has_moz_url: bool,
+    /// True when the source offers `application/x-moz-file-promise-url` (a browser image drag).
+    pub has_image_promise: bool,
     pub has_image: bool,
     pub has_text: bool,
 }
 
 impl ExternalDndOfferKind {
     pub fn any(self) -> bool {
-        self.has_files_or_uris || self.has_moz_url || self.has_image || self.has_text
+        self.has_files_or_uris || self.has_moz_url || self.has_image_promise || self.has_image || self.has_text
     }
 }
 
@@ -129,15 +131,22 @@ pub enum OutgoingDragStatus {
     },
 }
 
+/// Returns the MIME essence without trailing parameters (e.g. `"text/uri-list;charset=utf-8"` -> `"text/uri-list"`).
+fn mime_essence(mime: &str) -> &str {
+    mime.split(';').next().unwrap_or(mime).trim()
+}
+
 /// Picks the highest-priority supported MIME type from an offered list.
 pub fn select_incoming_mime(offered: &[String]) -> Option<String> {
     for target in INCOMING_DND_MIMES {
-        if offered.iter().any(|m| m.eq_ignore_ascii_case(target)) {
-            // Preserve the exact wire MIME string the source advertised when requesting it.
-            if let Some(exact) = offered.iter().find(|m| m.eq_ignore_ascii_case(target)) {
-                return Some(exact.clone());
-            }
-            return Some(String::from(target));
+        if let Some(exact) = offered.iter().find(|m| m.eq_ignore_ascii_case(target)) {
+            return Some(exact.clone());
+        }
+        // Match parameterized variants such as `text/uri-list;charset=utf-8` or `text/plain; charset=utf-8`.
+        if !target.contains(';')
+            && let Some(param_match) = offered.iter().find(|m| mime_essence(m).eq_ignore_ascii_case(target))
+        {
+            return Some(param_match.clone());
         }
     }
     None
@@ -148,17 +157,23 @@ pub fn classify_offer_kind(offered: &[String]) -> ExternalDndOfferKind {
     let mut kind = ExternalDndOfferKind::default();
     for mime in offered {
         let lower = mime.to_ascii_lowercase();
-        if lower == "application/x-moz-file-promise-url" || lower.starts_with("image/") {
+        let essence = mime_essence(&lower);
+        if essence == "application/x-moz-file-promise-url" {
+            kind.has_image_promise = true;
             kind.has_image = true;
             continue;
         }
-        match lower.as_str() {
+        if essence.starts_with("image/") {
+            kind.has_image = true;
+            continue;
+        }
+        match essence {
             "text/uri-list"
             | "x-special/gnome-copied-files"
             | "application/vnd.portal.files"
             | "application/x-moz-file" => kind.has_files_or_uris = true,
             "text/x-moz-url" => kind.has_moz_url = true,
-            "text/plain;charset=utf-8" | "utf8_string" | "text/plain" | "string" => {
+            "utf8_string" | "text/plain" | "string" => {
                 kind.has_text = true;
             }
             _ => {}
@@ -170,7 +185,8 @@ pub fn classify_offer_kind(offered: &[String]) -> ExternalDndOfferKind {
 /// Parses incoming drag bytes according to `mime` into a typed [`ExternalDndPayload`].
 pub fn parse_incoming_payload(mime: &str, raw: &[u8]) -> Option<ExternalDndPayload> {
     let lower = mime.to_ascii_lowercase();
-    match lower.as_str() {
+    let essence = mime_essence(&lower);
+    match essence {
         "application/x-moz-file-promise-url" => parse_file_promise_url_bytes(raw),
         "text/x-moz-url" => {
             let (files, links) = parse_moz_url_bytes(raw);
@@ -198,12 +214,12 @@ pub fn parse_incoming_payload(mime: &str, raw: &[u8]) -> Option<ExternalDndPaylo
             } else {
                 Some(ExternalDndPayload::Image {
                     url: None,
-                    mime: Some(lower),
+                    mime: Some(essence.to_string()),
                     bytes: Some(raw.to_vec()),
                 })
             }
         }
-        "text/plain;charset=utf-8" | "utf8_string" | "text/plain" | "string" => {
+        "utf8_string" | "text/plain" | "string" => {
             let text = normalize_to_lf(decode_text_bytes(raw));
             let trimmed = text.trim_matches('\0');
             if trimmed.trim().is_empty() {
@@ -355,7 +371,8 @@ fn is_allowed_web_uri(trimmed: &[u8]) -> bool {
 }
 
 fn parse_file_uri_or_abs_path(trimmed: &[u8]) -> Option<PathBuf> {
-    let is_windows_drive = |b: &[u8]| b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
+    let is_windows_drive =
+        |b: &[u8]| b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
 
     let rest = if let Some(r) = trimmed.strip_prefix(b"file://localhost/") {
         if is_windows_drive(r) {

@@ -1638,6 +1638,52 @@ that has both commits takes upstream's version of all of it, and this section go
 - `Tests/LibWeb/Text/input/HTML/frame-in-flight/starting-style-beside-a-style-drain-that-publishes.html`
 - `Tests/LibWeb/Text/input/HTML/frame-in-flight/text-arriving-beside-a-style-drain.html`
 
+### File upload memory efficiency, accurate tab memory limits, and website file drag-and-drop
+
+Prevents repeated file uploads on media-heavy web apps (such as WhatsApp Web) from hitting false out-of-memory kills,
+and makes OS-to-website file drag-and-drop work natively across Wayland, X11, and Windows:
+
+- **Zero-copy File/Blob upload paths & GC external-memory accounting**: `File::create(ByteBuffer, ...)` and
+  `Blob::create(ByteBuffer, ...)` adopt `Core::ImmutableBytes` directly without copying on `<input type=file>`
+  selection, `Blob::slice_blob` shares immutable backing storage for large slices, `Blob::array_buffer()` avoids two
+  redundant copies of the already-fresh result `ArrayBuffer`, `FileReader` implements `OWNS_EXTERNAL_MEMORY` with live
+  external-memory accounting and releases `current_read` on completion, and `Fetch::Infrastructure::Body` reports its
+  external bytes to `LibGC`.
+- **Accurate Linux `LazyFree` accounting & reclaim-before-kill tab memory limits**: adds
+  `Core::Platform::process_non_reclaimable_memory_bytes()` (subtracting `LazyFree` `MADV_FREE` pages from
+  `/proc/<pid>/smaps_rollup` on Linux when checking limit exceedance), raises `default_web_content_memory_limit` to
+  `4–8 GiB` (capped at `max(2 GiB, physical_memory / 2)`) while keeping the soft `async_release_memory()` warning
+  capped at `2 GiB`, and gives helpers one 4-second reclaim grace period before forceful termination (unless over 1.5×
+  the limit).
+- **Deferred drop-time file delivery & native `<input type=file>` drops**: `EventHandler::handle_drag_and_drop_event`
+  and `web_html_end_drag_and_drop` accept real `SelectedFile`s (including `last_modified`) on `Drop` to replace
+  lightweight hover placeholders without reading large files during hover (enabling live `dragenter`/`dragover` on
+  Wayland before drop paths arrive), return `EventResult::Accepted` when a `Drop` is unhandled so the browser can fall
+  back to opening the dropped file, and handle native file drops directly onto `<input type=file>` elements.
+
+- `Libraries/LibCore/Platform/ProcessResourceUsage.h`
+- `Libraries/LibCore/Platform/ProcessStatisticsLinux.cpp`
+- `Libraries/LibCore/Platform/ProcessStatisticsMach.cpp`
+- `Libraries/LibCore/Platform/ProcessStatisticsUnimplemented.cpp`
+- `Libraries/LibCore/Platform/ProcessStatisticsWindows.cpp`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/blob.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/exports.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/file.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/file_reader.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/drag_data_store.rs`
+- `Libraries/LibWeb/Fetch/Infrastructure/HTTP/Bodies.cpp`
+- `Libraries/LibWeb/Fetch/Infrastructure/HTTP/Bodies.h`
+- `Libraries/LibWeb/FileAPI/Blob.cpp`
+- `Libraries/LibWeb/FileAPI/File.cpp`
+- `Libraries/LibWeb/FileAPI/File.h`
+- `Libraries/LibWeb/HTML/HTMLInputElement.cpp`
+- `Libraries/LibWeb/HTML/HTMLInputElement.h`
+- `Libraries/LibWeb/Page/EventHandler.cpp`
+- `Libraries/LibWeb/Rust/src/html/drag_and_drop.rs`
+- `Libraries/LibWebView/ProcessManager.cpp`
+- `Libraries/LibWebView/ProcessManager.h`
+
 ### Coding agent rules and skills
 
 Project-level Antigravity coding-agent guardrails (`AGENTS.md`) and the Zendia build, cross-check, and `perf.py`

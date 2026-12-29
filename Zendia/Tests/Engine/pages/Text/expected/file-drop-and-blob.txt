@@ -1,0 +1,9 @@
+input events: input,change
+input files: 1 upload.txt text/plain 256
+isolated arrayBuffer: true
+large slice ok: true
+small slice ok: true
+filereader lengths: 256 256
+disabled files: 0 events: 0
+dropzone hover had Files: true
+dropzone file: photo.png image/png png-bytes

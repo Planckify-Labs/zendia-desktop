@@ -64,6 +64,36 @@ static Optional<u64> own_memory_bytes(pid_t pid)
     return bytes.value();
 }
 
+// Pages freed with MADV_FREE remain in RssAnon until the kernel reclaims them under pressure. Reading smaps_rollup
+// isolates LazyFree so memory limit enforcement does not terminate a process for pages its allocator already freed.
+static Optional<u64> lazy_free_bytes(pid_t pid)
+{
+    auto file = Core::File::open(ByteString::formatted("/proc/{}/smaps_rollup", pid), Core::File::OpenMode::Read);
+    if (file.is_error())
+        return {};
+    auto contents = file.value()->read_until_eof();
+    if (contents.is_error())
+        return {};
+
+    Optional<u64> lazy_free_kib;
+    StringView { contents.value() }.for_each_split_view('\n', SplitBehavior::Nothing, [&](StringView line) {
+        if (!line.starts_with("LazyFree:"sv))
+            return;
+        auto value = line.substring_view("LazyFree:"sv.length()).trim_whitespace();
+        if (!value.ends_with(" kB"sv))
+            return;
+        lazy_free_kib = value.substring_view(0, value.length() - 3).trim_whitespace().to_number<u64>();
+    });
+    if (!lazy_free_kib.has_value())
+        return {};
+
+    Checked<u64> bytes = *lazy_free_kib;
+    bytes *= 1024;
+    if (bytes.has_overflow())
+        return {};
+    return bytes.value();
+}
+
 ErrorOr<void> update_process_statistics(ProcessStatistics& statistics)
 {
     // Read the total time scheduled from /proc/stat, and each process's usage from /proc/pid/stat
@@ -152,6 +182,15 @@ Optional<ProcessResourceUsage> process_resource_usage(ProcessInfo const& process
     if (cpu_time.has_overflow())
         return {};
     return ProcessResourceUsage { cpu_time.value() / user_hz, *memory };
+}
+
+Optional<u64> process_non_reclaimable_memory_bytes(ProcessInfo const& process)
+{
+    auto memory = own_memory_bytes(process.pid);
+    if (!memory.has_value())
+        return {};
+    auto lazy_free = lazy_free_bytes(process.pid).value_or(0);
+    return lazy_free >= *memory ? 0 : *memory - lazy_free;
 }
 
 }

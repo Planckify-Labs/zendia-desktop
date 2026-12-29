@@ -144,4 +144,12 @@ Optional<ProcessResourceUsage> process_resource_usage(ProcessInfo const& process
     };
 }
 
+Optional<u64> process_non_reclaimable_memory_bytes(ProcessInfo const& process)
+{
+    auto usage = process_resource_usage(process);
+    if (!usage.has_value())
+        return {};
+    return usage->attributed_memory_bytes;
+}
+
 }

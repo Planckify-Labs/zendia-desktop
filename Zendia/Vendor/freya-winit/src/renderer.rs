@@ -1363,6 +1363,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if let Some(wl_dnd) = &self.wayland_dnd {
+            wl_dnd.wake();
+        }
         if let Some(locked_wid) = self.pointer_locked_window
             && let Some(app) = self.windows.get_mut(&locked_wid)
         {

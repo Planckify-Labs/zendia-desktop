@@ -28,6 +28,7 @@ use crate::entries_api::file_system_entry::AnyFileSystemEntry;
 use crate::entries_api::file_system_file_entry::FileSystemFileEntry;
 use crate::file_api::blob::{BlobPropertyBag, EndingType};
 use crate::file_api::file::{File, FilePropertyBag};
+use crate::file_api::file_list::FileList;
 
 unsafe extern "C" {
     fn web_drag_data_store_delete_byte_buffer(owner: NonNull<NativeByteBuffer>);
@@ -343,6 +344,42 @@ impl DragDataStore {
                 last_modified: last_modified.unwrap_or_else(File::default_last_modified),
             },
         });
+    }
+
+    /// Replaces any existing file items (such as lightweight hover placeholders) with the real files delivered at drop
+    /// time.
+    pub(super) fn replace_file_items(
+        &self,
+        files: impl IntoIterator<Item = (Utf16FlyString, FileBytes, Utf16String, Option<i64>)>,
+    ) {
+        let mut items = self.item_list.borrow_mut();
+        items.retain(|item| !item.is_file());
+        for (type_string, data, name, last_modified) in files {
+            items.push(DragDataStoreItem {
+                type_string,
+                data: DragDataStoreItemData::File {
+                    data,
+                    name,
+                    last_modified: last_modified.unwrap_or_else(File::default_last_modified),
+                },
+            });
+        }
+    }
+
+    pub(super) fn has_file_item(&self) -> bool {
+        self.item_list.borrow().iter().any(DragDataStoreItem::is_file)
+    }
+
+    pub(super) fn create_file_list(&self, vm: &Vm) -> Ref<FileList> {
+        let list = allocate(vm, |defer_gc| FileList::new(defer_gc, &[]));
+        let count = self.len();
+        for index in 0..count {
+            if self.item(index).0 {
+                let file = self.create_file(vm, index);
+                list.add_file(vm, file);
+            }
+        }
+        list
     }
 
     pub(super) fn add_file(&self, file: Ref<File>) {

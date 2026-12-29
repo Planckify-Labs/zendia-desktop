@@ -9,12 +9,13 @@
 
 use crate::dom::bindings::cell_of;
 use crate::dom::editability;
-use crate::dom::element_core::INPUT_TYPE_STATE_TEXT;
+use crate::dom::element_core::{INPUT_TYPE_STATE_FILE_UPLOAD, INPUT_TYPE_STATE_TEXT};
 use crate::dom::hooks;
 use crate::dom::node::NodeCell;
 use crate::dom::node_class::NodeClassId;
 use crate::dom::node_ref::NodeRef;
 use crate::dom::queries::flat_tree_parent;
+use crate::html::form_controls::is_disabled_form_control;
 use crate::html::html_element::draggable;
 use crate::html::input_state::type_state;
 use crate::html::presentational_hints::{attribute, attribute_in_no_namespace};
@@ -99,6 +100,23 @@ pub fn is_text_drop_target(cx: impl OnMainThread, node: &NodeCell) -> bool {
     let class_id = node.class_id();
     class_id.is_a(NodeClassId::HTMLTextAreaElement)
         || (class_id.is_a(NodeClassId::HTMLInputElement) && type_state(node) == INPUT_TYPE_STATE_TEXT)
+}
+
+/// Whether `node` is an enabled `<input type="file">` (or inside its shadow tree), which accepts dropped files.
+///
+/// # Safety
+///
+/// The returned node is only guaranteed to stay alive until the caller next calls into C++, which any entry point that
+/// takes a call context may do, so the caller must root it before then.
+pub unsafe fn file_input_drop_target(cx: impl OnMainThread, node: &NodeCell) -> Option<&NodeCell> {
+    let (main_thread, this) = crate::dom::bindings::main_thread_and_node(cx, node);
+    core::iter::successors(Some(this), |node| flat_tree_parent(*node))
+        .find(|&node| {
+            node.class_id().is_a(NodeClassId::HTMLInputElement)
+                && type_state(node) == INPUT_TYPE_STATE_FILE_UPLOAD
+                && !is_disabled_form_control(&main_thread, node)
+        })
+        .map(|element| cell_of(node, element))
 }
 
 /// `node` if it is an element, or else its first ancestor that is one.

@@ -7,6 +7,7 @@
 #include <AK/NumberFormat.h>
 #include <AK/NumericLimits.h>
 #include <AK/String.h>
+#include <AK/SaturatingMath.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
@@ -214,6 +215,7 @@ Optional<Process> ProcessManager::remove_process(u64 child_id)
     cancel_forced_exit(child_id);
     m_children_ended_for_memory_use.remove(child_id);
     m_memory_limit_warnings.remove(child_id);
+    m_memory_limit_reclaim_deadlines.remove(child_id);
     auto process = m_processes.take(child_id);
     if (!process.has_value())
         return {};
@@ -246,6 +248,8 @@ void ProcessManager::remove_all_processes()
     // Destroying a process may run a die() handler too, so take the processes out first. Lookups then see an empty
     // table rather than one being destroyed.
     m_child_ids_by_pid.clear();
+    m_memory_limit_warnings.clear();
+    m_memory_limit_reclaim_deadlines.clear();
     auto processes = move(m_processes);
     processes.clear();
 }
@@ -295,10 +299,10 @@ u64 ProcessManager::default_web_content_memory_limit()
 #else
     // A page that needs this much memory is almost always a runaway one. A machine with more memory can let a page
     // go further before the rest of the system suffers, and a machine with little memory suffers long before one
-    // helper uses all of it.
+    // helper uses all of it. Keep enough headroom for media-heavy web apps and file uploads while warning earlier.
     auto physical_memory = Core::System::physical_memory_bytes();
-    auto limit = physical_memory > 16 * GiB ? 4 * GiB : 2 * GiB;
-    return min(limit, max<u64>(1 * GiB, physical_memory / 4));
+    auto limit = physical_memory > 16 * GiB ? 8 * GiB : 4 * GiB;
+    return min(limit, max<u64>(2 * GiB, physical_memory / 2));
 #endif
 }
 
@@ -327,9 +331,12 @@ void ProcessManager::check_web_content_memory_use()
     verify_event_loop();
 
     // A helper this near the limit is asked to release memory, so that a page that only holds much garbage or many
-    // caches does not have to be ended. The limit itself is not relaxed for it: a runaway helper does not shrink,
-    // and waiting for it would only let it grow further.
-    auto warning_threshold = m_web_content_memory_limit / 4 * 3;
+    // caches does not have to be ended. Cap the soft warning threshold at 2 GiB so heavy tabs still reclaim promptly
+    // long before hitting the hard limit.
+    auto warning_threshold = min<u64>(m_web_content_memory_limit / 4 * 3, 2 * GiB);
+    // Above this ceiling a helper is genuinely runaway and ended immediately without waiting for a reclaim grace window.
+    auto immediate_termination_limit = AK::saturating_add(m_web_content_memory_limit, m_web_content_memory_limit / 2);
+    static constexpr auto reclaim_grace_period = AK::Duration::from_seconds(4);
     // NB: Releasing memory is costly for a helper, and one that stays near the limit most likely has nothing left to
     //     release. It is asked again, but each time after twice the wait, until it has been well below the limit for
     //     a while.
@@ -355,10 +362,32 @@ void ProcessManager::check_web_content_memory_use()
         auto usage = Core::Platform::process_resource_usage(*info);
         if (!usage.has_value())
             continue;
-        if (usage->attributed_memory_bytes > m_web_content_memory_limit) {
-            helpers_over_limit.append({ *child_id, usage->attributed_memory_bytes });
+        auto memory_bytes = usage->attributed_memory_bytes;
+        if (memory_bytes > m_web_content_memory_limit) {
+            // Re-check excluding LazyFree (MADV_FREE) pages on Linux so memory already freed by mimalloc/LibGC does
+            // not falsely kill the tab.
+            memory_bytes = Core::Platform::process_non_reclaimable_memory_bytes(*info).value_or(memory_bytes);
+        }
+        if (memory_bytes > m_web_content_memory_limit) {
+            if (memory_bytes > immediate_termination_limit) {
+                m_memory_limit_reclaim_deadlines.remove(*child_id);
+                helpers_over_limit.append({ *child_id, memory_bytes });
+                continue;
+            }
+            if (auto deadline = m_memory_limit_reclaim_deadlines.get(*child_id); deadline.has_value()) {
+                if (now >= *deadline) {
+                    m_memory_limit_reclaim_deadlines.remove(*child_id);
+                    helpers_over_limit.append({ *child_id, memory_bytes });
+                }
+                continue;
+            }
+            // Give the helper one reclaim grace window to run GC and decommit freed pages before terminating it.
+            m_memory_limit_reclaim_deadlines.set(*child_id, now + reclaim_grace_period);
+            m_memory_limit_warnings.set(*child_id, { now + first_warning_interval, first_warning_interval });
+            helpers_near_limit.append({ *child_id, memory_bytes });
             continue;
         }
+        m_memory_limit_reclaim_deadlines.remove(*child_id);
         auto warning = m_memory_limit_warnings.get(*child_id);
         if (usage->attributed_memory_bytes <= warning_threshold) {
             // NB: A helper that only dipped below the threshold keeps its wait, so that one that goes back and forth

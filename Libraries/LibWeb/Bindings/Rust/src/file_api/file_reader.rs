@@ -16,7 +16,7 @@ use ak::{Base64Alphabet, Utf16String, encode_base64};
 use encoding_rs::{Encoding, UTF_8};
 use libjs_rust::api::{
     ArrayBuffer, ArrayBufferShared, EmbedderCell, EmbedderClass, EmbedderValue, Gc, Must as _, Object, PropertyKey,
-    Realm, Trace, TypedArrayBase, TypedArrayKind, Value, Visitor, Vm,
+    Realm, Trace, TypedArrayBase, TypedArrayKind, Value, Visitor, Vm, utf16_string_external_memory_size,
 };
 use libtextcodec_rust::encoding_for_label;
 use liburl_rust::url::ExcludeFragment;
@@ -73,6 +73,15 @@ pub(crate) enum PackagedData {
     Bytes(Vec<u8>),
 }
 
+impl PackagedData {
+    fn external_memory_size(&self) -> usize {
+        match self {
+            Self::String(string) => utf16_string_external_memory_size(string),
+            Self::Bytes(bytes) => bytes.capacity(),
+        }
+    }
+}
+
 // https://w3c.github.io/FileAPI/#dfn-filereader
 #[derive(Trace)]
 pub(crate) struct FileReader {
@@ -103,6 +112,15 @@ pub(crate) struct FileReader {
 }
 
 impl Wrappable for FileReader {
+    const OWNS_EXTERNAL_MEMORY: bool = true;
+
+    fn external_memory_size(&self) -> usize {
+        self.result
+            .borrow()
+            .as_ref()
+            .map_or(0, PackagedData::external_memory_size)
+    }
+
     fn cpp_parent(&self) -> Option<NonNull<c_void>> {
         self.event_target.as_cpp_parent()
     }
@@ -268,11 +286,18 @@ impl FileReader {
         }
     }
 
-    fn set_result(&self, result: Option<PackagedData>) {
+    fn set_result(&self, vm: &Vm, result: Option<PackagedData>) {
+        let old_size = self
+            .result
+            .borrow()
+            .as_ref()
+            .map_or(0, PackagedData::external_memory_size);
+        let new_size = result.as_ref().map_or(0, PackagedData::external_memory_size);
         *self.result.borrow_mut() = result;
 
         // Any previously handed-out ArrayBuffers belong to the old result.
         self.result_array_buffers.clear();
+        vm.heap().account_external_memory_change(old_size, new_size);
     }
 
     // https://w3c.github.io/FileAPI/#dom-filereader-error
@@ -333,7 +358,7 @@ impl FileReader {
         this.state.set(State::Loading);
 
         // 3. Set fr’s result to null.
-        this.set_result(None);
+        this.set_result(vm, None);
 
         // 4. Set fr’s error to null.
         // NB: The error is always null, see error().
@@ -398,7 +423,10 @@ impl FileReader {
                         return;
                     }
 
-                    Self::queue_a_task(this, cx.vm(), this, |_, this| {
+                    Self::queue_a_task(this, cx.vm(), (this, state), |_, (this, state)| {
+                        if this.current_read.get() == Some(state) {
+                            this.current_read.set(None);
+                        }
                         // 1. Set fr’s state to "done".
                         this.state.set(State::Done);
 
@@ -487,7 +515,10 @@ impl FileReader {
         }
         // 5. Otherwise, if chunkPromise is fulfilled with an object whose done property is true, queue a task to run the following steps and abort this algorithm:
         else if done.as_bool() {
-            Self::queue_a_task(this, vm, (this, state), |_, (this, state)| {
+            Self::queue_a_task(this, vm, (this, state), |vm, (this, state)| {
+                if this.current_read.get() == Some(state) {
+                    this.current_read.set(None);
+                }
                 // 1. Set fr’s state to "done".
                 this.state.set(State::Done);
 
@@ -505,7 +536,7 @@ impl FileReader {
 
                 // 4. Else:
                 // 1. Set fr’s result to result.
-                this.set_result(Some(result));
+                this.set_result(vm, Some(result));
 
                 // 2. Fire a progress event called load at the fr.
                 this.fire_event("load");
@@ -560,17 +591,17 @@ impl FileReader {
     }
 
     // https://w3c.github.io/FileAPI/#dfn-abort
-    pub(crate) fn abort(&self, _: &BrandedCallContext<'_>) -> WebIdlResult<()> {
+    pub(crate) fn abort(&self, cx: &BrandedCallContext<'_>) -> WebIdlResult<()> {
         // 1. If this's state is "empty" or if this's state is "done" set this's result to null and terminate this algorithm.
         if self.state.get() == State::Empty || self.state.get() == State::Done {
-            self.set_result(None);
+            self.set_result(cx.vm(), None);
             return Ok(());
         }
 
         // 2. If this's state is "loading" set this's state to "done" and set this's result to null.
         if self.state.get() == State::Loading {
             self.state.set(State::Done);
-            self.set_result(None);
+            self.set_result(cx.vm(), None);
         }
 
         // 3. If there are any tasks from this on the file reading task source in an affiliated task queue, then remove those tasks from that task queue.

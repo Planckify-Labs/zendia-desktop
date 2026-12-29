@@ -103,6 +103,8 @@ struct DraggedFile {
     u8 const* contents;
     size_t contents_length;
     FlatPtr name;
+    bool has_last_modified;
+    i64 last_modified;
 };
 
 enum class DragAndDropResult : u8 {
@@ -117,7 +119,7 @@ extern "C" {
 // Defined in Bindings/Rust/src/html/drag_and_drop.rs.
 GC::ForeignCell* web_html_start_drag_and_drop(DOM::Document&, DOM::Node* drag_target, double drag_origin_x, double drag_origin_y, DraggedFile* files, size_t file_count, u8 const* selection_text_utf8, size_t selection_text_len, DOM::Node* selection_start_node);
 DragAndDropResult web_html_continue_drag_and_drop(GC::ForeignCell&, DOM::Document&, DOM::Node&, DragAndDropInput const&);
-DragAndDropResult web_html_end_drag_and_drop(GC::ForeignCell&, DOM::Document&, bool dropped, DragAndDropInput const&);
+DragAndDropResult web_html_end_drag_and_drop(GC::ForeignCell&, DOM::Document&, DOM::Node*, bool dropped, DragAndDropInput const&, DraggedFile* files, size_t file_count);
 void web_html_abandon_drag_and_drop(GC::ForeignCell&);
 void web_html_drop_drag_feedback(GC::ForeignCell&);
 DragAndDropResult web_html_fire_drag_start(GC::ForeignCell&, DOM::Document&, DragAndDropInput const&);
@@ -2098,6 +2100,28 @@ EventResult EventHandler::handle_drag_and_drop_event(DragEvent::Type type, CSSPi
         }
         VERIFY_NOT_REACHED();
     };
+    auto extract_dragged_files = [](Vector<HTML::SelectedFile>& selected_files) {
+        Vector<DraggedFile> dragged_files;
+        dragged_files.ensure_capacity(selected_files.size());
+        for (auto& file : selected_files) {
+            auto contents = file.take_contents();
+            if (contents.is_error()) {
+                warnln("Unable to read dragged file {}: {}", file.name(), contents.error());
+                continue;
+            }
+            auto* owner = new ByteBuffer(contents.release_value());
+            auto last_modified = file.last_modified();
+            dragged_files.unchecked_append({
+                owner,
+                owner->data(),
+                owner->size(),
+                file.name().raw_identity(),
+                last_modified.has_value(),
+                last_modified.value_or(0),
+            });
+        }
+        return dragged_files;
+    };
     auto operation = m_drag_and_drop_operation;
     if (type == DragEvent::Type::DragStart) {
         // NB: A drag that starts while another one goes on would replace it.
@@ -2105,16 +2129,7 @@ EventResult EventHandler::handle_drag_and_drop_event(DragEvent::Type type, CSSPi
             return EventResult::Dropped;
         auto drag_origin = m_mousedown_visual_viewport_position.has_value() ? document.visual_viewport()->map_to_layout_viewport(*m_mousedown_visual_viewport_position) : viewport_position;
         // NB: The contents of the files pass to the drag data store, and the names are lent for the call.
-        Vector<DraggedFile> dragged_files;
-        for (auto& file : files) {
-            auto contents = file.take_contents();
-            if (contents.is_error()) {
-                warnln("Unable to read dragged file {}: {}", file.name(), contents.error());
-                continue;
-            }
-            auto* owner = new ByteBuffer(contents.release_value());
-            dragged_files.append({ owner, owner->data(), owner->size(), file.name().raw_identity() });
-        }
+        auto dragged_files = extract_dragged_files(files);
         auto selection_text = exchange(m_zendia_selection_drag_text, {});
         auto selection_start_node = exchange(m_zendia_selection_drag_start_node, nullptr);
         Optional<String> selection_text_utf8;
@@ -2141,11 +2156,17 @@ EventResult EventHandler::handle_drag_and_drop_event(DragEvent::Type type, CSSPi
         return EventResult::Cancelled;
     if (type == DragEvent::Type::DragMove)
         return result_of_iteration(web_html_continue_drag_and_drop(*operation, document, *node, input));
-    auto result = web_html_end_drag_and_drop(*operation, document, type == DragEvent::Type::Drop, input);
+    Vector<DraggedFile> drop_files;
+    if (type == DragEvent::Type::Drop && !files.is_empty())
+        drop_files = extract_dragged_files(files);
+    auto result = web_html_end_drag_and_drop(*operation, document, node.ptr(), type == DragEvent::Type::Drop, input, drop_files.data(), drop_files.size());
     if (result == DragAndDropResult::Skipped)
         return EventResult::Handled;
     m_drag_and_drop_operation = nullptr;
-    return result == DragAndDropResult::Handled ? EventResult::Handled : EventResult::Cancelled;
+    if (result == DragAndDropResult::Handled)
+        return EventResult::Handled;
+    // When a file/OS drop is not accepted by the page, return Accepted so the browser UI can fall back to opening it.
+    return type == DragEvent::Type::Drop ? EventResult::Accepted : EventResult::Cancelled;
 }
 
 EventResult EventHandler::cancel_drag_and_drop_event(CSSPixelPoint visual_viewport_position, CSSPixelPoint screen_position, u32 button, u32 buttons, u32 modifiers)
@@ -2175,7 +2196,7 @@ EventResult EventHandler::cancel_drag_and_drop_event(CSSPixelPoint visual_viewpo
             .modifiers = modifiers,
             .input_event_id = m_handling_input_event_id,
         };
-        auto drag_and_drop_result = web_html_end_drag_and_drop(*operation, *document, false, input);
+        auto drag_and_drop_result = web_html_end_drag_and_drop(*operation, *document, nullptr, false, input, nullptr, 0);
         // NB: A cancelation that arrives while an iteration of the operation is running ends it after that iteration,
         //     and changes nothing here.
         if (drag_and_drop_result == DragAndDropResult::Skipped)

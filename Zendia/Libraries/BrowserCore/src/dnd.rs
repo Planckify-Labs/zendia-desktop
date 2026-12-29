@@ -958,9 +958,10 @@ pub fn accepts_drop(target: &DropTarget, payload: &DragPayload) -> bool {
             DragPayload::Download { .. } => false,
             _ => payload.extract_address_bar_input(true).is_some(),
         },
-        // Files go to the page's upload areas; text into the field under the pointer (or the page's drop handler).
+        // Files and raw images go to the page's upload areas; text into the field under the pointer (or drop handler).
         DropTarget::Page { .. } => {
             !payload.local_paths().is_empty()
+                || matches!(payload, DragPayload::Image { bytes: Some(bytes), .. } if !bytes.is_empty())
                 || matches!(payload, DragPayload::Text { text } if !text.trim().is_empty())
         }
     }

@@ -125,6 +125,7 @@ public:
         Append,
     };
     void did_select_files(Span<SelectedFile> selected_files, MultipleHandling = MultipleHandling::Replace);
+    bool did_drop_files(GC::Ref<FileAPI::FileList>);
 
     GC::Ptr<FileAPI::FileList> files();
     void set_files(GC::Ptr<FileAPI::FileList>);

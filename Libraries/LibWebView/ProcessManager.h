@@ -94,6 +94,9 @@ private:
         AK::Duration interval;
     };
     HashMap<u64, MemoryLimitWarning> m_memory_limit_warnings;
+    // A helper that just crossed the memory limit gets one short reclaim window before forceful termination so
+    // transient spikes (such as file uploads) can GC and return freed pages rather than crashing the tab.
+    HashMap<u64, MonotonicTime> m_memory_limit_reclaim_deadlines;
     u64 m_next_child_id { 1 };
     ProcessMonitor m_process_monitor;
     Core::EventLoop* m_creation_event_loop { &Core::EventLoop::current() };

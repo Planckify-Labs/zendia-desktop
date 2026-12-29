@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use ak::{Utf16String, Utf16StringUnits};
 use libjs_rust::api::{
-    ArrayBuffer, ArrayBufferShared, Gc, MarkedVec, Object, Realm, ThrowCompletionOr, Trace, TypedArrayKind, Value, Vm,
+    ArrayBuffer, Gc, MarkedVec, Object, Realm, ThrowCompletionOr, Trace, TypedArrayKind, Value, Vm,
     create_typed_array_on_buffer,
 };
 
@@ -106,6 +106,7 @@ fn array_buffer_of(value: Value) -> Gc<ArrayBuffer> {
 unsafe extern "C" {
     fn web_blob_bytes_destroy(owner: *mut c_void);
     fn web_blob_bytes_to_immutable(owner: *const c_void, bytes: ak::Span<'_, u8>) -> *mut c_void;
+    fn web_blob_bytes_slice(owner: *const c_void, offset: usize, length: usize) -> *mut c_void;
     fn web_blob_bytes_contents(owner: *const c_void, out_length: &mut usize) -> *const u8;
     fn web_blob_bytes_holder_count(owner: *const c_void) -> usize;
 }
@@ -240,6 +241,14 @@ impl ForeignBytes {
     fn to_immutable(owner: *const c_void, bytes: &[u8]) -> Option<Self> {
         // SAFETY: The owner, if there is one, is live, and the call borrows the bytes and hands over a new owner.
         let owner = NonNull::new(unsafe { web_blob_bytes_to_immutable(owner, ak::Span::new(bytes)) })?;
+        // SAFETY: C++ hands the owner over.
+        Some(unsafe { Self::from_owner(owner) })
+    }
+
+    /// A zero-copy slice of immutable foreign bytes, or None if the backing storage is not immutable bytes.
+    fn slice(&self, offset: usize, length: usize) -> Option<Self> {
+        // SAFETY: The owner is live and C++ hands over a new owner when the storage supports zero-copy slicing.
+        let owner = NonNull::new(unsafe { web_blob_bytes_slice(self.owner.as_ptr(), offset, length) })?;
         // SAFETY: C++ hands the owner over.
         Some(unsafe { Self::from_owner(owner) })
     }
@@ -502,6 +511,14 @@ impl Blob {
         }
     }
 
+    /// A Blob that refers to immutable shared bytes handed over from C++.
+    pub(crate) fn with_shared_bytes(bytes: SharedBytes, r#type: Utf16String) -> Self {
+        Self {
+            byte_sequence: RefCell::new(ByteSequence::Foreign(bytes.0)),
+            r#type,
+        }
+    }
+
     pub(crate) fn raw_bytes(&self) -> CellRef<'_, [u8]> {
         CellRef::map(self.byte_sequence.borrow(), ByteSequence::as_slice)
     }
@@ -636,6 +653,24 @@ impl Blob {
         // c. S.type = relativeContentType.
         let relative_start = usize::try_from(relative_start).expect("relativeStart is not negative");
         let span = usize::try_from(span).expect("span is not negative");
+        // Share immutable backing storage without copying for large slices, while copying tiny slices so they never
+        // pin a much larger parent buffer in memory.
+        if span > 0 && span >= bytes.len() / 4 {
+            drop(bytes);
+            if let ByteSequence::Foreign(foreign) = &*self.byte_sequence.borrow()
+                && let Some(sliced) = foreign.slice(relative_start, span)
+            {
+                return Blob {
+                    byte_sequence: RefCell::new(ByteSequence::Foreign(sliced)),
+                    r#type: relative_content_type,
+                };
+            }
+            let bytes = self.raw_bytes();
+            return Blob::new(
+                bytes[relative_start..relative_start + span].to_vec(),
+                relative_content_type,
+            );
+        }
         Blob::new(
             bytes[relative_start..relative_start + span].to_vec(),
             relative_content_type,
@@ -666,13 +701,9 @@ impl Blob {
 
     // https://w3c.github.io/FileAPI/#dom-blob-arraybuffer
     pub(crate) fn array_buffer<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Promise<'w>> {
-        Ok(self.read_all_bytes_then(cx, |cx, (), bytes| {
-            // NB: Return a new ArrayBuffer of the bytes.
-            let bytes = array_buffer_of(bytes.raw());
-            // SAFETY: Copying the bytes neither runs script nor allocates a cell.
-            let copy = unsafe { BufferSource::ArrayBuffer(bytes).with_bytes(<[u8]>::to_vec) };
-            let copy = ArrayBuffer::create_from_bytes(cx.vm(), cx.realm(), &copy, ArrayBufferShared::No);
-            Ok(Value::from_object(copy.upcast::<Object>()).to_world_value(cx))
+        Ok(self.read_all_bytes_then(cx, |_cx, (), bytes| {
+            // NB: read_all_bytes_deprecated already resolves with a fresh, unshared ArrayBuffer in this realm.
+            Ok(bytes)
         }))
     }
 

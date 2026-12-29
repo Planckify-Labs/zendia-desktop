@@ -993,6 +993,36 @@ impl PageSurfaceTracker {
         id
     }
 
+    fn build_hover_placeholder_files(paths: &[PathBuf], pending_mime_hint: Option<&str>) -> Vec<Web_HTML_SelectedFile> {
+        use libipc_rust::wire::{ByteString, Utf16String};
+        if !paths.is_empty() {
+            return paths
+                .iter()
+                .filter(|path| path.is_file())
+                .filter_map(|path| {
+                    let name = path.file_name()?.to_string_lossy().into_owned();
+                    Some(Web_HTML_SelectedFile {
+                        name: Utf16String::from(name.as_str()),
+                        contents: Web_HTML_SelectedFileContents::Bytes(ByteString(Vec::new())),
+                        last_modified: None,
+                    })
+                })
+                .collect();
+        }
+        let placeholder_name = match pending_mime_hint {
+            Some("image/jpeg") => "image.jpg",
+            Some("image/webp") => "image.webp",
+            Some("image/gif") => "image.gif",
+            Some(m) if m.starts_with("image/") => "image.png",
+            _ => "",
+        };
+        vec![Web_HTML_SelectedFile {
+            name: Utf16String::from(placeholder_name),
+            contents: Web_HTML_SelectedFileContents::Bytes(ByteString(Vec::new())),
+            last_modified: None,
+        }]
+    }
+
     fn build_selected_files(paths: &[PathBuf]) -> Vec<Web_HTML_SelectedFile> {
         use libipc_rust::wire::Utf16String;
         paths
@@ -1031,8 +1061,9 @@ impl PageSurfaceTracker {
     }
 
     /// Sends live file-drag enter/move feedback (`DragStart` + `DragMove`) to `view_id` so the page receives
-    /// `dragenter` and `dragover` events while hovering. Switches views cleanly by sending `DragEnd` to any
-    /// previously hovered view.
+    /// `dragenter` and `dragover` events while hovering. Uses lightweight metadata-only placeholders on `DragStart`
+    /// (avoiding reading large files from disk during hover); real file descriptors are attached at `Drop` time.
+    /// Switches views cleanly by sending `DragEnd` to any previously hovered view.
     pub fn send_drag_hover(
         &mut self,
         view_id: u64,
@@ -1056,7 +1087,7 @@ impl PageSurfaceTracker {
             return true;
         }
 
-        let files = Self::build_selected_files(paths);
+        let files = Self::build_hover_placeholder_files(paths, None);
         if files.is_empty() {
             return false;
         }
@@ -1087,6 +1118,56 @@ impl PageSurfaceTracker {
         true
     }
 
+    /// Sends live hover feedback (`DragStart` + `DragMove`) when the OS drag offer is known to carry files or a raw
+    /// image, even before drop bytes/paths are transferred (Wayland `wl_data_device` hover).
+    pub fn send_drag_hover_pending(
+        &mut self,
+        view_id: u64,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        mime_hint: Option<&str>,
+    ) -> bool {
+        if self.active_drag.as_ref().is_some_and(|d| d.view_id != view_id) {
+            self.send_drag_leave();
+        }
+
+        if let Some(active) = self.active_drag.as_mut() {
+            active.last_position = position.clone();
+            active.last_screen_position = screen_position.clone();
+            let input_id = self.alloc_drag_input_id();
+            let ev = self.make_drag_event(Web_DragEvent_Type::DragMove, position, screen_position, Vec::new());
+            self.sink.enqueue_drag_event(view_id, input_id, ev);
+            return true;
+        }
+
+        let files = Self::build_hover_placeholder_files(&[], mime_hint);
+        let start_id = self.alloc_drag_input_id();
+        let start_ev = self.make_drag_event(
+            Web_DragEvent_Type::DragStart,
+            position.clone(),
+            screen_position.clone(),
+            files,
+        );
+        self.sink.enqueue_drag_event(view_id, start_id, start_ev);
+
+        let move_id = self.alloc_drag_input_id();
+        let move_ev = self.make_drag_event(
+            Web_DragEvent_Type::DragMove,
+            position.clone(),
+            screen_position.clone(),
+            Vec::new(),
+        );
+        self.sink.enqueue_drag_event(view_id, move_id, move_ev);
+
+        self.active_drag = Some(ActivePageDrag {
+            view_id,
+            paths: Vec::new(),
+            last_position: position,
+            last_screen_position: screen_position,
+        });
+        true
+    }
+
     /// Ends any active hover session on a web view by sending `DragEnd` (`dragleave` in DOM).
     pub fn send_drag_leave(&mut self) {
         let Some(active) = self.active_drag.take() else {
@@ -1102,8 +1183,9 @@ impl PageSurfaceTracker {
         self.sink.enqueue_drag_event(active.view_id, input_id, ev);
     }
 
-    /// Completes a file drop onto `view_id`. Reuses an active hover session if already started on `view_id`,
-    /// otherwise sends `DragStart` + `DragMove` before `Drop` (e.g. Wayland drops where paths arrive at drop time).
+    /// Completes a file drop onto `view_id`. Reuses an active hover session if already started on `view_id` (attaching
+    /// the real files to `Drop` so WebContent replaces the hover placeholders before firing `drop`), otherwise sends
+    /// `DragStart` + `DragMove` before `Drop`.
     pub fn send_drag_drop(
         &mut self,
         view_id: u64,
@@ -1115,13 +1197,39 @@ impl PageSurfaceTracker {
             self.send_drag_leave();
         }
 
-        let effective_paths: Vec<PathBuf> = if let Some(active) = self.active_drag.take() {
-            if paths.is_empty() { active.paths } else { paths.to_vec() }
-        } else {
-            let files = Self::build_selected_files(paths);
-            if files.is_empty() {
-                return false;
+        let active = self.active_drag.take();
+        let effective_paths: Vec<PathBuf> = match &active {
+            Some(a) if paths.is_empty() => a.paths.clone(),
+            _ => paths.to_vec(),
+        };
+        let files = Self::build_selected_files(&effective_paths);
+        if files.is_empty() {
+            if let Some(a) = active {
+                let input_id = self.alloc_drag_input_id();
+                let ev = self.make_drag_event(
+                    Web_DragEvent_Type::DragEnd,
+                    a.last_position,
+                    a.last_screen_position,
+                    Vec::new(),
+                );
+                self.sink.enqueue_drag_event(a.view_id, input_id, ev);
             }
+            return false;
+        }
+
+        let drop_files = if let Some(a) = active {
+            if a.last_position != position {
+                let move_id = self.alloc_drag_input_id();
+                let move_ev = self.make_drag_event(
+                    Web_DragEvent_Type::DragMove,
+                    position.clone(),
+                    screen_position.clone(),
+                    Vec::new(),
+                );
+                self.sink.enqueue_drag_event(view_id, move_id, move_ev);
+            }
+            files
+        } else {
             let start_id = self.alloc_drag_input_id();
             let start_ev = self.make_drag_event(
                 Web_DragEvent_Type::DragStart,
@@ -1139,7 +1247,7 @@ impl PageSurfaceTracker {
                 Vec::new(),
             );
             self.sink.enqueue_drag_event(view_id, move_id, move_ev);
-            paths.to_vec()
+            Vec::new()
         };
 
         let drop_id = self.alloc_drag_input_id();
@@ -1153,7 +1261,71 @@ impl PageSurfaceTracker {
                 paths: effective_paths,
             },
         );
-        let drop_ev = self.make_drag_event(Web_DragEvent_Type::Drop, position, screen_position, Vec::new());
+        let drop_ev = self.make_drag_event(Web_DragEvent_Type::Drop, position, screen_position, drop_files);
+        self.sink.enqueue_drag_event(view_id, drop_id, drop_ev);
+        true
+    }
+
+    /// Completes a raw in-memory image drop (e.g. from a screenshot tool or image editor) onto `view_id`.
+    pub fn send_drag_drop_raw_image(
+        &mut self,
+        view_id: u64,
+        position: Web_DevicePixelPoint,
+        screen_position: Web_DevicePixelPoint,
+        file_name: &str,
+        bytes: Vec<u8>,
+    ) -> bool {
+        use libipc_rust::wire::Utf16String;
+        if bytes.is_empty() {
+            return false;
+        }
+        if self.active_drag.as_ref().is_some_and(|d| d.view_id != view_id) {
+            self.send_drag_leave();
+        }
+        let now_millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let files = vec![Web_HTML_SelectedFile {
+            name: Utf16String::from(file_name),
+            contents: Web_HTML_SelectedFileContents::Bytes(libipc_rust::wire::ByteString(bytes)),
+            last_modified: now_millis,
+        }];
+        let active = self.active_drag.take();
+        let drop_files = if let Some(a) = active {
+            if a.last_position != position {
+                let move_id = self.alloc_drag_input_id();
+                let move_ev = self.make_drag_event(
+                    Web_DragEvent_Type::DragMove,
+                    position.clone(),
+                    screen_position.clone(),
+                    Vec::new(),
+                );
+                self.sink.enqueue_drag_event(view_id, move_id, move_ev);
+            }
+            files
+        } else {
+            let start_id = self.alloc_drag_input_id();
+            let start_ev = self.make_drag_event(
+                Web_DragEvent_Type::DragStart,
+                position.clone(),
+                screen_position.clone(),
+                files,
+            );
+            self.sink.enqueue_drag_event(view_id, start_id, start_ev);
+
+            let move_id = self.alloc_drag_input_id();
+            let move_ev = self.make_drag_event(
+                Web_DragEvent_Type::DragMove,
+                position.clone(),
+                screen_position.clone(),
+                Vec::new(),
+            );
+            self.sink.enqueue_drag_event(view_id, move_id, move_ev);
+            Vec::new()
+        };
+        let drop_id = self.alloc_drag_input_id();
+        let drop_ev = self.make_drag_event(Web_DragEvent_Type::Drop, position, screen_position, drop_files);
         self.sink.enqueue_drag_event(view_id, drop_id, drop_ev);
         true
     }
@@ -2116,18 +2288,33 @@ mod tests {
         assert_eq!(tracker.active_drag_view(), None);
         assert_eq!(sink.take_calls(), vec!["drag:7:4:end:files=0"]);
 
-        // Dropping after a fresh hover sends only Drop (reusing the active session), and records fallback paths.
+        // Dropping after a fresh hover reuses the active session and attaches real files to Drop, recording fallback paths.
         assert!(tracker.send_drag_hover(7, pt.clone(), screen.clone(), std::slice::from_ref(&tmp)));
         let _ = sink.take_calls();
-        assert!(tracker.send_drag_drop(7, pt, screen, std::slice::from_ref(&tmp)));
+        assert!(tracker.send_drag_drop(7, pt.clone(), screen.clone(), std::slice::from_ref(&tmp)));
         let calls = sink.take_calls();
-        assert_eq!(calls, vec!["drag:7:7:drop:files=0"]);
+        assert_eq!(calls, vec!["drag:7:7:drop:files=1"]);
         assert_eq!(
             tracker.on_drag_event_finished(7, 7, Web_DragEvent_Type::Drop),
             Some(vec![tmp.clone()])
         );
         // Second finish notification for the same drop does not trigger a duplicate fallback.
         assert_eq!(tracker.on_drag_event_finished(7, 7, Web_DragEvent_Type::Drop), None);
+
+        // Pending Wayland hover sends DragStart (placeholder) + DragMove, then Drop replaces it with the real file.
+        assert!(tracker.send_drag_hover_pending(7, pt.clone(), screen.clone(), None));
+        assert_eq!(tracker.active_drag_view(), Some(7));
+        assert!(tracker.send_drag_hover_pending(7, pt.clone(), screen.clone(), None));
+        assert_eq!(
+            sink.take_calls(),
+            vec![
+                "drag:7:8:start:files=1",
+                "drag:7:9:move:files=0",
+                "drag:7:10:move:files=0",
+            ]
+        );
+        assert!(tracker.send_drag_drop(7, pt, screen, std::slice::from_ref(&tmp)));
+        assert_eq!(sink.take_calls(), vec!["drag:7:11:drop:files=1"]);
 
         let _ = std::fs::remove_file(&tmp);
     }

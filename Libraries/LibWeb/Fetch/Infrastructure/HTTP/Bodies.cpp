@@ -32,7 +32,13 @@ GC_DEFINE_ALLOCATOR(Body);
 
 GC::Ref<Body> Body::create(GC::Ref<Streams::ReadableStream> stream, FetchBody fetch_body)
 {
-    return GC::Heap::the().allocate<Body>(stream, move(fetch_body), NeverSniffed {});
+    size_t newly_owned_external_bytes = 0;
+    if (auto const& source = fetch_body.source(); source.has_value() && source->holder_count() == 1)
+        newly_owned_external_bytes = source->bytes().size();
+    auto body = GC::Heap::the().allocate<Body>(stream, move(fetch_body), NeverSniffed {});
+    if (newly_owned_external_bytes != 0)
+        GC::Heap::the().did_allocate_external_memory(newly_owned_external_bytes);
+    return body;
 }
 
 GC::Ref<Body> Body::create_over_bytes(GC::Ref<Streams::ReadableStream> stream, Core::ImmutableBytes bytes)
@@ -56,6 +62,16 @@ Body::Body(GC::Ref<Streams::ReadableStream> stream, FetchBody fetch_body, Resour
     , m_fetch_body(move(fetch_body))
     , m_resource_header(move(resource_header))
 {
+}
+
+size_t Body::external_memory_size() const
+{
+    size_t total = 0;
+    if (auto const& source = m_fetch_body.source(); source.has_value())
+        total += source->bytes().size() / max<size_t>(source->holder_count(), 1);
+    if (auto const* read = m_resource_header.get_pointer<ReadResourceHeader>())
+        total += read->bytes.bytes().size() / max<size_t>(read->bytes.holder_count(), 1);
+    return total;
 }
 
 void Body::visit_edges(Cell::Visitor& visitor)

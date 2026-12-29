@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<style>
+    body {
+        margin: 0;
+    }
+    #file-input,
+    #disabled-input,
+    #dropzone {
+        display: block;
+        width: 240px;
+        height: 60px;
+        margin: 0;
+    }
+</style>
+<input id="file-input" type="file" />
+<input id="disabled-input" type="file" disabled />
+<div id="dropzone"></div>
+<script src="include.js"></script>
+<script>
+    asyncTest(async () => {
+        const fileInput = document.getElementById("file-input");
+        const disabledInput = document.getElementById("disabled-input");
+        const dropzone = document.getElementById("dropzone");
+
+        const inputEvents = [];
+        fileInput.addEventListener("input", () => inputEvents.push("input"));
+        fileInput.addEventListener("change", () => inputEvents.push("change"));
+
+        const disabledEvents = [];
+        disabledInput.addEventListener("input", () => disabledEvents.push("input"));
+        disabledInput.addEventListener("change", () => disabledEvents.push("change"));
+
+        // 1. Native <input type="file"> accepts dropped files without JS dragover/drop listeners.
+        const payload = "0123456789abcdef".repeat(16);
+        const inputRect = fileInput.getBoundingClientRect();
+        const inputX = Math.round(inputRect.left + inputRect.width / 2);
+        const inputY = Math.round(inputRect.top + inputRect.height / 2);
+        internals.simulateDragStart(0, 0, "upload.txt", payload);
+        internals.simulateDragMove(inputX, inputY);
+        internals.simulateDrop(inputX, inputY);
+
+        println(`input events: ${inputEvents.join(",")}`);
+        println(`input files: ${fileInput.files.length} ${fileInput.files[0].name} ${fileInput.files[0].type} ${fileInput.files[0].size}`);
+
+        // Verify arrayBuffer() returns an isolated copy (mutating it does not alter the File)
+        // and both large (zero-copy) and small slices match expected ranges.
+        const droppedFile = fileInput.files[0];
+        const ab1 = new Uint8Array(await droppedFile.arrayBuffer());
+        ab1[0] = 0x58; // 'X'
+        const ab2 = new Uint8Array(await droppedFile.arrayBuffer());
+        println(`isolated arrayBuffer: ${ab1[0] === 0x58 && ab2[0] === 0x30}`);
+
+        const largeSliceText = await droppedFile.slice(16, 16 + 128).text();
+        const smallSliceText = await droppedFile.slice(2, 10).text();
+        println(`large slice ok: ${largeSliceText === payload.slice(16, 16 + 128)}`);
+        println(`small slice ok: ${smallSliceText === "23456789"}`);
+
+        // Repeated FileReader reads on the same File (exercises FileReader external memory accounting).
+        const readViaFileReader = file =>
+            new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result.byteLength);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsArrayBuffer(file);
+            });
+        const r1 = await readViaFileReader(droppedFile);
+        const r2 = await readViaFileReader(droppedFile);
+        println(`filereader lengths: ${r1} ${r2}`);
+
+        // 2. Disabled <input type="file"> must ignore dropped files.
+        const disabledRect = disabledInput.getBoundingClientRect();
+        const disabledX = Math.round(disabledRect.left + disabledRect.width / 2);
+        const disabledY = Math.round(disabledRect.top + disabledRect.height / 2);
+        internals.simulateDragStart(0, 0, "ignored.txt", "nope");
+        internals.simulateDragMove(disabledX, disabledY);
+        internals.simulateDrop(disabledX, disabledY);
+        println(`disabled files: ${disabledInput.files.length} events: ${disabledEvents.length}`);
+
+        // 3. Custom JS dropzone receives Files on dragover + drop.
+        let sawFilesOnOver = false;
+        let zoneFile = null;
+        dropzone.addEventListener("dragenter", e => e.preventDefault());
+        dropzone.addEventListener("dragover", e => {
+            e.preventDefault();
+            if (e.dataTransfer.types.includes("Files"))
+                sawFilesOnOver = true;
+        });
+        dropzone.addEventListener("drop", e => {
+            e.preventDefault();
+            zoneFile = e.dataTransfer.files[0];
+        });
+
+        const zoneRect = dropzone.getBoundingClientRect();
+        const zoneX = Math.round(zoneRect.left + zoneRect.width / 2);
+        const zoneY = Math.round(zoneRect.top + zoneRect.height / 2);
+        internals.simulateDragStart(0, 0, "photo.png", "png-bytes");
+        internals.simulateDragMove(zoneX, zoneY);
+        internals.simulateDrop(zoneX, zoneY);
+
+        println(`dropzone hover had Files: ${sawFilesOnOver}`);
+        println(`dropzone file: ${zoneFile.name} ${zoneFile.type} ${await zoneFile.text()}`);
+    });
+</script>

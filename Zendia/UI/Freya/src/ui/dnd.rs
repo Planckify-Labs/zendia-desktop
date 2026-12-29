@@ -808,9 +808,10 @@ pub fn hit_test_drop_target(
 
     // 10. Page panes: split edges vs page file drop interior.
     let has_local_files = !payload.local_paths().is_empty();
+    let has_raw_image = matches!(payload, DragPayload::Image { bytes: Some(bytes), .. } if !bytes.is_empty());
     // Text drops into the page like files do (into the field under the pointer); its rim still splits.
     let is_text = matches!(payload, DragPayload::Text { .. });
-    let drops_into_page = has_local_files || is_text;
+    let drops_into_page = has_local_files || has_raw_image || is_text;
     for pane in &rects.page_panes {
         let r = pane.bounds;
         if !r.contains(px, py) {
@@ -846,6 +847,8 @@ pub fn hit_test_drop_target(
                 let count = payload.local_paths().len();
                 let hint = if is_text {
                     "Drop into the page".to_string()
+                } else if has_raw_image && count == 0 {
+                    "Drop image on page".to_string()
                 } else if count > 1 {
                     format!("Drop {count} files on page")
                 } else {
@@ -2017,24 +2020,59 @@ impl DragContextState {
             return;
         };
         if let DropTarget::Page { .. } = hit.target
-            && !is_pending
             && let Some(view_id) = hit.page_view_id
         {
-            let paths = payload.local_paths();
-            if !paths.is_empty() {
-                let mut tracker = page_ctx.tracker().borrow_mut();
-                if let Some(rect) = tracker.surface_rect(view_id) {
-                    let dpr = rect.device_pixel_ratio;
-                    let local = Web_DevicePixelPoint {
-                        x: ((px - rect.x) as f64 * dpr).round() as i32,
-                        y: ((py - rect.y) as f64 * dpr).round() as i32,
-                    };
-                    let screen = Web_DevicePixelPoint {
-                        x: (px as f64 * dpr).round() as i32,
-                        y: (py as f64 * dpr).round() as i32,
-                    };
-                    let _ = tracker.send_drag_hover(view_id, local, screen, &paths);
-                    return;
+            let mut tracker = page_ctx.tracker().borrow_mut();
+            if let Some(rect) = tracker.surface_rect(view_id) {
+                let dpr = rect.device_pixel_ratio;
+                let local = Web_DevicePixelPoint {
+                    x: ((px - rect.x) as f64 * dpr).round() as i32,
+                    y: ((py - rect.y) as f64 * dpr).round() as i32,
+                };
+                let screen = Web_DevicePixelPoint {
+                    x: (px as f64 * dpr).round() as i32,
+                    y: (py as f64 * dpr).round() as i32,
+                };
+                if is_pending {
+                    match payload {
+                        DragPayload::Files { .. } => {
+                            let _ = tracker.send_drag_hover_pending(view_id, local, screen, None);
+                            return;
+                        }
+                        DragPayload::Image {
+                            bytes: Some(_), mime, ..
+                        } => {
+                            let _ = tracker.send_drag_hover_pending(
+                                view_id,
+                                local,
+                                screen,
+                                mime.as_deref().or(Some("image/png")),
+                            );
+                            return;
+                        }
+                        _ => {}
+                    }
+                } else {
+                    let paths = payload.local_paths();
+                    if !paths.is_empty() {
+                        let _ = tracker.send_drag_hover(view_id, local, screen, &paths);
+                        return;
+                    }
+                    if let DragPayload::Image {
+                        bytes: Some(bytes),
+                        mime,
+                        ..
+                    } = payload
+                        && !bytes.is_empty()
+                    {
+                        let _ = tracker.send_drag_hover_pending(
+                            view_id,
+                            local,
+                            screen,
+                            mime.as_deref().or(Some("image/png")),
+                        );
+                        return;
+                    }
                 }
             }
         }
@@ -2083,6 +2121,39 @@ impl DragContextState {
                                 y: (py as f64 * dpr).round() as i32,
                             };
                             let _ = tracker.send_drag_drop(view_id, local, screen, &paths);
+                            return;
+                        }
+                    } else if let DragPayload::Image {
+                        bytes: Some(bytes),
+                        mime,
+                        title,
+                        ..
+                    } = payload
+                        && !bytes.is_empty()
+                    {
+                        let mut tracker = page_ctx.tracker().borrow_mut();
+                        if let Some(rect) = tracker.surface_rect(view_id) {
+                            let dpr = rect.device_pixel_ratio;
+                            let local = Web_DevicePixelPoint {
+                                x: ((px - rect.x) as f64 * dpr).round() as i32,
+                                y: ((py - rect.y) as f64 * dpr).round() as i32,
+                            };
+                            let screen = Web_DevicePixelPoint {
+                                x: (px as f64 * dpr).round() as i32,
+                                y: (py as f64 * dpr).round() as i32,
+                            };
+                            let ext = match mime.as_deref() {
+                                Some("image/jpeg") => "jpg",
+                                Some("image/webp") => "webp",
+                                Some("image/gif") => "gif",
+                                _ => "png",
+                            };
+                            let file_name = title
+                                .as_deref()
+                                .filter(|name| !name.is_empty())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("image.{ext}"));
+                            let _ = tracker.send_drag_drop_raw_image(view_id, local, screen, &file_name, bytes.clone());
                             return;
                         }
                     }
@@ -2244,7 +2315,9 @@ fn payload_from_external(payload: ExternalDndPayload) -> Option<(DragPayload, Ve
 }
 
 fn pending_preview_payload(kind: ExternalDndOfferKind) -> Option<(DragPayload, Vec<String>, bool)> {
-    if kind.has_image {
+    // Match `freya_winit::dnd::INCOMING_DND_MIMES` priority so file managers that offer both `text/uri-list` and
+    // `image/*` preview as local files (dropping into web pages) rather than an unbacked image.
+    if kind.has_image_promise {
         Some((
             DragPayload::Image {
                 url: None,
@@ -2270,6 +2343,19 @@ fn pending_preview_payload(kind: ExternalDndOfferKind) -> Option<(DragPayload, V
         Some((
             DragPayload::Files {
                 paths: vec![PathBuf::from("Dragged file")],
+            },
+            Vec::new(),
+            true,
+        ))
+    } else if kind.has_image {
+        Some((
+            DragPayload::Image {
+                url: None,
+                path: None,
+                title: Some("Dragged image".to_string()),
+                source_tab_id: None,
+                bytes: Some(vec![0]),
+                mime: Some("image/png".to_string()),
             },
             Vec::new(),
             true,
@@ -2824,16 +2910,30 @@ mod tests {
             None
         );
 
-        // External image offers preview as Image before drop bytes arrive.
+        // External browser image promise offers preview as Image before drop bytes arrive.
         let pending_img = payload_from_external(ExternalDndPayload::Pending(ExternalDndOfferKind {
             has_files_or_uris: true,
             has_moz_url: true,
+            has_image_promise: true,
             has_image: true,
             has_text: true,
         }))
         .unwrap();
         assert_eq!(pending_img.0.webchat_attach_kind(), Some(WebChatAttachHintKind::Image));
         assert!(pending_img.2);
+
+        // File manager drags offering both `text/uri-list` and raw `image/png` preview as Files so hovering over a
+        // website targets `DropTarget::Page` rather than split-edge.
+        let pending_file_img = payload_from_external(ExternalDndPayload::Pending(ExternalDndOfferKind {
+            has_files_or_uris: true,
+            has_moz_url: false,
+            has_image_promise: false,
+            has_image: true,
+            has_text: true,
+        }))
+        .unwrap();
+        assert!(matches!(pending_file_img.0, DragPayload::Files { .. }));
+        assert!(pending_file_img.2);
 
         // Verify freya-winit MIME selection & parsing for image promise URLs and raw PNG payloads.
         assert_eq!(
