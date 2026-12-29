@@ -308,10 +308,14 @@ impl StubBackend {
                     field_box.height.round() as i32,
                 ),
             ),
+            AutomationResponse::FieldOverlayChanged { field_ref, obscured } => {
+                self.on_field_overlay_changed(tab_id, field_ref, obscured)
+            }
             AutomationResponse::FieldFocus {
                 origin,
                 field_box,
                 siblings,
+                suppress_dropdown,
                 field,
             } => self.on_field_focus(
                 tab_id,
@@ -324,6 +328,7 @@ impl StubBackend {
                 ),
                 field,
                 siblings,
+                suppress_dropdown,
             ),
             AutomationResponse::FieldInput { field_ref, value } => self.on_field_input(tab_id, field_ref, value),
             AutomationResponse::FieldBlur => self.on_field_blur(tab_id),

@@ -282,10 +282,10 @@ impl StubBackend {
                 .logins_runtime
                 .forms
                 .insert(tab_id, (origin.clone(), forms.clone()));
-            if state.logins_runtime.key.is_none() || !state.model.settings.passwords_autofill {
+            if state.logins_runtime.key.is_none() || !state.effective_passwords_autofill() {
                 return;
             }
-            let autofill = state.model.settings.passwords_autofill;
+            let autofill = state.effective_passwords_autofill();
             let logins = state.logins_runtime.logins.logins.clone();
             drop(state);
             let base = |host: &str| self.base_domain(host);
@@ -358,7 +358,7 @@ impl StubBackend {
                 submitted.username = username;
             }
             state.logins_runtime.username_steps.remove(&tab_id);
-            let remember = state.model.settings.passwords_remember;
+            let remember = state.effective_passwords_remember();
             let logins = state.logins_runtime.logins.clone();
             drop(state);
             let base = |host: &str| self.base_domain(host);
@@ -472,7 +472,7 @@ impl StubBackend {
                     }
                     (
                         state.logins_runtime.logins.logins.clone(),
-                        state.model.settings.passwords_autofill,
+                        state.effective_passwords_autofill(),
                     )
                 };
                 if !autofill {
@@ -576,6 +576,7 @@ impl StubBackend {
             };
             if state.logins_runtime.key.is_none() {
                 let locked = state.model.logins_locked;
+                let allow_autofill = state.effective_passwords_autofill();
                 state.logins_runtime.next_seq += 1;
                 let seq = state.logins_runtime.next_seq;
                 drop(state);
@@ -591,7 +592,7 @@ impl StubBackend {
                     matching_logins: Vec::new(),
                 };
                 self.set_focused_login_field(tab_id, Some(focused));
-                if context_menu {
+                if context_menu || !allow_autofill {
                     self.close_login_dropdown_of(tab_id);
                     return;
                 }
@@ -613,7 +614,8 @@ impl StubBackend {
                 }
                 return;
             }
-            let generate = state.model.settings.passwords_generate;
+            let allow_autofill = state.effective_passwords_autofill();
+            let generate = state.effective_passwords_generate();
             let logins = state.logins_runtime.logins.logins.clone();
             let generated = if !context_menu && new_password && generate && value.is_empty() {
                 let password = state
@@ -663,7 +665,7 @@ impl StubBackend {
             if context_menu {
                 (focused, None)
             } else {
-                let mut entries: Vec<LoginDropdownEntry> = if new_password {
+                let mut entries: Vec<LoginDropdownEntry> = if new_password || !allow_autofill {
                     Vec::new()
                 } else {
                     let typed = value.trim().to_lowercase();
@@ -704,6 +706,27 @@ impl StubBackend {
 
     pub(super) fn on_login_field_blur(&self, tab_id: TabId) {
         self.close_login_dropdown_of(tab_id);
+    }
+
+    /// Yields the built-in login/autofill/form-history dropdown whenever an extension overlay (e.g. a password
+    /// manager's inline popup) covers the focused field's dropdown zone.
+    pub(super) fn on_field_overlay_changed(&self, tab_id: TabId, field_ref: u64, obscured: bool) {
+        let should_close = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(focused) = state.autofill_runtime.focused.as_mut()
+                && focused.tab_id == tab_id
+                && (field_ref == 0 || focused.field.field_ref == field_ref)
+            {
+                focused.overlay_obscured = obscured;
+            }
+            obscured
+                && state.model.login_dropdown.as_ref().is_some_and(|dropdown| {
+                    dropdown.tab_id == tab_id && (field_ref == 0 || dropdown.field_ref == field_ref)
+                })
+        };
+        if should_close {
+            self.set_login_dropdown(None);
+        }
     }
 
     /// Moves the open login/autofill dropdown when its focused field shifts (scroll, resize, or CSS transition).
@@ -1744,6 +1767,101 @@ mod tests {
             }
             other => panic!("expected LoginFill, got {other:?}"),
         }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn extension_privacy_override_and_overlay_suppress_login_dropdown() {
+        let (core, path, _) = core_with_logins();
+        let tab = core.model().tabs[0].id;
+        core.invoke(Command::LoginSave {
+            guid: None,
+            origin: "https://example.org".into(),
+            username: "ada@example.org".into(),
+            password: "secret".into(),
+        })
+        .unwrap();
+
+        // Normally focuses and opens dropdown.
+        core.on_login_field_focus(
+            tab,
+            "https://example.org".into(),
+            "username".into(),
+            1,
+            1,
+            2,
+            0,
+            (10, 20, 200, 30),
+            String::new(),
+            String::new(),
+            0,
+            false,
+        );
+        assert!(core.model().login_dropdown.is_some());
+
+        // An extension inline overlay covering the field closes the built-in dropdown immediately.
+        core.on_field_overlay_changed(tab, 1, true);
+        assert!(core.model().login_dropdown.is_none());
+
+        // Re-focusing when no overlay is present shows it again.
+        core.on_login_field_focus(
+            tab,
+            "https://example.org".into(),
+            "username".into(),
+            1,
+            1,
+            2,
+            0,
+            (10, 20, 200, 30),
+            String::new(),
+            String::new(),
+            0,
+            false,
+        );
+        assert!(core.model().login_dropdown.is_some());
+
+        // Extension disabling chrome.privacy.services.passwordSavingEnabled closes and suppresses it
+        // while keeping focused_login_fields populated for right-click actions.
+        core.feed_extension_privacy_overrides(crate::modules::ExtensionPrivacyOverrides {
+            password_saving_enabled: Some(false),
+            ..Default::default()
+        });
+        assert!(core.model().login_dropdown.is_none());
+
+        core.on_login_field_focus(
+            tab,
+            "https://example.org".into(),
+            "username".into(),
+            1,
+            1,
+            2,
+            0,
+            (10, 20, 200, 30),
+            String::new(),
+            String::new(),
+            0,
+            false,
+        );
+        assert!(core.model().login_dropdown.is_none());
+        assert!(core.model().focused_login_fields.contains_key(&tab));
+
+        // Clearing the extension override restores normal behavior without modifying user settings.
+        core.feed_extension_privacy_overrides(Default::default());
+        core.on_login_field_focus(
+            tab,
+            "https://example.org".into(),
+            "username".into(),
+            1,
+            1,
+            2,
+            0,
+            (10, 20, 200, 30),
+            String::new(),
+            String::new(),
+            0,
+            false,
+        );
+        assert!(core.model().login_dropdown.is_some());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

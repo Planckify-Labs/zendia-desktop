@@ -51,6 +51,17 @@ package as well.
   `fetch()` and WebAssembly in them, and a website's worker asks for a public and a private file of that extension. It
   takes a few seconds. Run it after a merge from upstream and after changing how extensions' files are served.
 
+- `Extensions/externally-connectable/run.py`: a webpage on a matching origin calls `chrome.runtime.sendMessage` and
+  `chrome.runtime.connect` to an extension that declares `externally_connectable.matches` (as Chrome MV3 Proton Pass
+  does for `account.proton.me`), while an unmatched origin must not see `chrome.runtime.sendMessage`. Run it after
+  changing `externally_connectable` in cgx-webext or `ExtensionServer`.
+
+- `Extensions/password-manager-yield/run.py`: checks that Zendia's built-in autofill/form-history dropdown opens
+  normally on regular fields (including fields with a website-native inline button or Web Component below), yields to
+  an extension's closed-shadow `:popover-open` or late-appearing overlay, and honors
+  `chrome.privacy.services.autofillEnabled` set/clear. Run it after changing `automation_world.js` overlay yielding,
+  `BrowserCore` privacy overrides, or `ExtensionServer` privacy override forwarding.
+
 ## Windows
 
 `Windows/run.py --app DIR --wine WINE` opens five pages in the browser built for Windows, in Wine, and has them say what

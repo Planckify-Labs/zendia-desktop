@@ -1109,6 +1109,8 @@ pub enum AutomationResponse {
         field_box: ViewportRect,
         #[serde(default)]
         siblings: Vec<PageField>,
+        #[serde(default)]
+        suppress_dropdown: bool,
         #[serde(flatten)]
         field: PageField,
     },
@@ -1122,6 +1124,12 @@ pub enum AutomationResponse {
         field_ref: u64,
         #[serde(rename = "box")]
         field_box: ViewportRect,
+    },
+    /// Unsolicited: an external overlay (e.g. a password manager extension's inline dropdown) covered or uncovered
+    /// the focused field's dropdown area.
+    FieldOverlayChanged {
+        field_ref: u64,
+        obscured: bool,
     },
     /// Unsolicited: the form field lost focus.
     FieldBlur,

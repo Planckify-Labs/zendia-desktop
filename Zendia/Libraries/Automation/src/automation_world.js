@@ -12941,12 +12941,237 @@
     return null;
   }
 
+  const EXTENSION_OVERLAY_Z_MIN = 2147480000;
+  const EXTENSION_AFFORDANCE_DEFER_MS = 220;
+  const EXTENSION_OVERLAY_POLL_MS = 250;
+
   let trackedDropdownEl = null;
   let trackedDropdownKey = "";
   let trackedDropdownRaf = 0;
   let trackedDropdownSettleUntil = 0;
   let trackedDropdownWindowBound = false;
+  let trackedDropdownObscured = false;
+  let trackedDropdownObservers = [];
+  let trackedDropdownOverlayTimer = 0;
+  let deferredFocusTimer = 0;
+  let deferredFocusEl = null;
+  let overlayCheckTimers = [];
   const trackedDropdownDocs = new WeakSet();
+
+  function isExtensionIframe(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.localName === "iframe") {
+      const src = node.getAttribute("src") || "";
+      return src.startsWith("chrome-extension://") || src.startsWith("moz-extension://");
+    }
+    if (node.shadowRoot) {
+      try {
+        if (node.shadowRoot.querySelector("iframe[src^='chrome-extension://'], iframe[src^='moz-extension://']")) {
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  // Returns true when `candidate` hit at (px, py) in `doc` is an injected floating overlay (such as any password
+  // manager extension's inline icon or dropdown, whether light DOM, open/closed shadow host, popover, or iframe),
+  // never an ancestor/descendant of `field` or regular in-flow page UI.
+  function isExternalOverlayElement(candidate, field, doc, px, py) {
+    if (!candidate || candidate.nodeType !== 1 || candidate === field) return false;
+    if (candidate === doc.body || candidate === doc.documentElement) return false;
+    try {
+      if (candidate.contains(field) || field.contains(candidate)) return false;
+    } catch (_) {}
+    if (isExtensionIframe(candidate)) return true;
+    try {
+      if (candidate.matches && candidate.matches(":popover-open")) return true;
+    } catch (_) {}
+    const win = doc.defaultView || window;
+    let cs;
+    let cr;
+    try {
+      cs = win.getComputedStyle(candidate);
+      cr = candidate.getBoundingClientRect();
+    } catch (_) {
+      return false;
+    }
+    if (!cs || cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
+    const z = parseInt(cs.zIndex, 10) || 0;
+    const positioned = cs.position === "fixed" || cs.position === "absolute";
+    const isCustomEl = candidate.localName.includes("-");
+    const atRoot = candidate.parentNode === doc.body || candidate.parentNode === doc.documentElement;
+    // Closed-shadow-root hosts (e.g. Proton Pass, Bitwarden) often have a 0x0 or off-rect light-DOM box while
+    // elementsFromPoint(px, py) hits their fixed-position shadow dropdown and retargets to the host.
+    const outsideOwnRect =
+      cr.width <= 1 ||
+      cr.height <= 1 ||
+      px < cr.left - 2 ||
+      px > cr.right + 2 ||
+      py < cr.top - 2 ||
+      py > cr.bottom + 2;
+    if (positioned && z >= EXTENSION_OVERLAY_Z_MIN) return true;
+    if (isCustomEl && atRoot && (cs.position === "fixed" || (positioned && z >= 10000) || outsideOwnRect)) return true;
+    if (outsideOwnRect && (atRoot || positioned || isCustomEl || z >= 1000)) return true;
+    return false;
+  }
+
+  function hasExtensionOverlayInDoc(doc, rect, field) {
+    if (!doc || !rect || rect.width <= 0 || rect.height <= 0) return false;
+    const win = doc.defaultView || window;
+    const vw = win.innerWidth || 0;
+    const vh = win.innerHeight || 0;
+    if (vw <= 0 || vh <= 0) return false;
+    try {
+      const extIframes = doc.querySelectorAll(
+        "iframe[src^='chrome-extension://'], iframe[src^='moz-extension://']"
+      );
+      for (let i = 0; i < extIframes.length; i++) {
+        const ifr = extIframes[i];
+        if (ifr.contains(field)) continue;
+        const ir = ifr.getBoundingClientRect();
+        if (ir.width < 60 || ir.height < 24) continue;
+        const cs = win.getComputedStyle(ifr);
+        if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) continue;
+        const overlapX = ir.left < rect.right + 80 && ir.right > rect.left - 32;
+        const overlapY = ir.top < rect.bottom + 140 && ir.bottom > rect.top - 80;
+        if (overlapX && overlapY) return true;
+      }
+    } catch (_) {}
+
+    const x1 = rect.left + Math.min(24, rect.width * 0.25);
+    const x2 = rect.left + Math.min(96, rect.width * 0.6);
+    const x3 = rect.right - Math.min(24, rect.width * 0.25);
+    const points = [
+      [x1, rect.bottom + 14],
+      [x2, rect.bottom + 24],
+      [x1, rect.bottom + 46],
+      [x3, rect.bottom + 18],
+    ];
+    if (rect.top > 48) {
+      points.push([x1, rect.top - 16], [x2, rect.top - 28]);
+    }
+    for (let p = 0; p < points.length; p++) {
+      const px = points[p][0];
+      const py = points[p][1];
+      if (px < 0 || py < 0 || px >= vw || py >= vh) continue;
+      let hits;
+      try {
+        hits = doc.elementsFromPoint(px, py);
+      } catch (_) {
+        continue;
+      }
+      for (let i = 0; i < hits.length && i < 3; i++) {
+        const hit = hits[i];
+        if (!hit || hit === doc.body || hit === doc.documentElement) break;
+        if (hit === field) break;
+        try {
+          if (hit.contains(field)) break;
+        } catch (_) {}
+        if (isExternalOverlayElement(hit, field, doc, px, py)) return true;
+      }
+    }
+    return false;
+  }
+
+  function hasExtensionDropdownOverlay(element) {
+    if (!element || !element.isConnected) return false;
+    const doc = element.ownerDocument;
+    if (hasExtensionOverlayInDoc(doc, element.getBoundingClientRect(), element)) return true;
+    if (doc !== document) {
+      const b = loginBox(element);
+      const topRect = { left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height, width: b.width, height: b.height };
+      if (hasExtensionOverlayInDoc(document, topRect, element)) return true;
+    }
+    return false;
+  }
+
+  // Detects an extension's inline button/icon overlaid inside a focused field (e.g. Proton Pass, 1Password,
+  // Bitwarden, KeePassXC), so we can briefly wait for its async dropdown instead of flashing Zendia's dropdown.
+  function hasExtensionFieldAffordance(element) {
+    if (!element || !element.isConnected) return false;
+    const doc = element.ownerDocument;
+    const win = doc.defaultView || window;
+    try {
+      const bg = win.getComputedStyle(element).backgroundImage || "";
+      if (bg.includes("chrome-extension://") || bg.includes("moz-extension://")) return true;
+    } catch (_) {}
+    const r = element.getBoundingClientRect();
+    if (r.width < 24 || r.height < 12) return false;
+    const vw = win.innerWidth || 0;
+    const vh = win.innerHeight || 0;
+    const cy = r.top + r.height / 2;
+    if (cy < 0 || cy >= vh) return false;
+    const pts = [
+      [r.right - 14, cy],
+      [r.right - 28, cy],
+      [r.right - 44, cy],
+      [r.right - 60, cy],
+      [r.left + 16, cy],
+    ];
+    for (let p = 0; p < pts.length; p++) {
+      const px = pts[p][0];
+      const py = pts[p][1];
+      if (px < r.left || px > r.right || px < 0 || px >= vw) continue;
+      let hits;
+      try {
+        hits = doc.elementsFromPoint(px, py);
+      } catch (_) {
+        continue;
+      }
+      for (let i = 0; i < hits.length && i < 4; i++) {
+        const hit = hits[i];
+        if (!hit || hit === element || hit === doc.body || hit === doc.documentElement) break;
+        try {
+          if (hit.contains(element)) break;
+        } catch (_) {}
+        if (isExternalOverlayElement(hit, element, doc, px, py)) return true;
+      }
+    }
+    return false;
+  }
+
+  function cancelDeferredFocus() {
+    if (deferredFocusTimer) {
+      clearTimeout(deferredFocusTimer);
+      deferredFocusTimer = 0;
+    }
+    deferredFocusEl = null;
+  }
+
+  function clearOverlayCheckTimers() {
+    for (let i = 0; i < overlayCheckTimers.length; i++) clearTimeout(overlayCheckTimers[i]);
+    overlayCheckTimers.length = 0;
+  }
+
+  function checkTrackedDropdownOverlay() {
+    if (!trackedDropdownEl || !trackedDropdownEl.isConnected) return false;
+    const obscured = hasExtensionDropdownOverlay(trackedDropdownEl);
+    if (obscured && deferredFocusTimer && deferredFocusEl === trackedDropdownEl) {
+      cancelDeferredFocus();
+    }
+    if (obscured !== trackedDropdownObscured) {
+      trackedDropdownObscured = obscured;
+      postEvent({
+        kind: "field_overlay_changed",
+        field_ref: loginRef(trackedDropdownEl),
+        obscured,
+      });
+    }
+    return obscured;
+  }
+
+  function scheduleOverlayRechecks() {
+    if (!trackedDropdownEl) return;
+    clearOverlayCheckTimers();
+    for (const delay of [50, 180, 400]) {
+      overlayCheckTimers.push(
+        setTimeout(() => {
+          if (trackedDropdownEl) checkTrackedDropdownOverlay();
+        }, delay)
+      );
+    }
+  }
 
   function loginBox(element) {
     let x = 0;
@@ -12980,6 +13205,7 @@
       stopTrackingDropdownField(trackedDropdownEl);
       return;
     }
+    checkTrackedDropdownOverlay();
     const box = loginBox(trackedDropdownEl);
     const key = boxKey(box);
     if (key !== trackedDropdownKey) {
@@ -13015,18 +13241,91 @@
         doc.addEventListener("scroll", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
         doc.addEventListener("transitionend", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
         doc.addEventListener("animationend", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
+        doc.addEventListener("pointerdown", scheduleOverlayRechecks, { capture: true, passive: true });
+        doc.addEventListener("click", scheduleOverlayRechecks, { capture: true, passive: true });
+        doc.addEventListener("beforetoggle", scheduleOverlayRechecks, { capture: true, passive: true });
+        doc.addEventListener("toggle", scheduleOverlayRechecks, { capture: true, passive: true });
       }
       const win = doc.defaultView;
       doc = win && win !== window && win.frameElement ? win.frameElement.ownerDocument : null;
     }
   }
 
+  function disconnectOverlayObservers() {
+    for (let i = 0; i < trackedDropdownObservers.length; i++) {
+      try {
+        trackedDropdownObservers[i].disconnect();
+      } catch (_) {}
+    }
+    trackedDropdownObservers.length = 0;
+  }
+
+  function attachOverlayObservers(element) {
+    disconnectOverlayObservers();
+    if (typeof MutationObserver !== "function") return;
+    const docs = [element.ownerDocument];
+    if (element.ownerDocument !== document) docs.push(document);
+    for (let i = 0; i < docs.length; i++) {
+      const doc = docs[i];
+      if (!doc || !doc.documentElement) continue;
+      const attrOpts = {
+        attributes: true,
+        attributeFilter: ["style", "class", "hidden", "popover", "aria-hidden"],
+      };
+      const obs = new MutationObserver((records) => {
+        for (let r = 0; r < records.length; r++) {
+          const added = records[r].addedNodes;
+          for (let a = 0; a < added.length; a++) {
+            const node = added[a];
+            if (node && node.nodeType === 1 && (node.localName.includes("-") || node.hasAttribute("popover"))) {
+              try {
+                obs.observe(node, attrOpts);
+              } catch (_) {}
+            }
+          }
+        }
+        if (trackedDropdownEl) scheduleDropdownAnchorUpdate();
+      });
+      try {
+        obs.observe(doc.documentElement, Object.assign({ childList: true }, attrOpts));
+        if (doc.body) {
+          obs.observe(doc.body, Object.assign({ childList: true }, attrOpts));
+        }
+        // Watch already-mounted extension roots (e.g. <protonpass-root-*>, <com-1password-menu>) toggling popover/style.
+        const roots = [doc.documentElement, doc.body].filter(Boolean);
+        for (const root of roots) {
+          for (let c = 0; c < root.children.length; c++) {
+            const child = root.children[c];
+            if (child.localName.includes("-") || child.hasAttribute("popover")) {
+              obs.observe(child, attrOpts);
+            }
+          }
+        }
+        trackedDropdownObservers.push(obs);
+      } catch (_) {}
+    }
+  }
+
   function trackDropdownField(element, initialBox) {
     trackedDropdownEl = element;
     trackedDropdownKey = boxKey(initialBox);
+    trackedDropdownObscured = hasExtensionDropdownOverlay(element);
     // Cover CSS slide/reflow transitions right after focus (e.g. Google sign-in step transitions).
     trackedDropdownSettleUntil = performance.now() + 800;
     bindDropdownAnchorWatchers(element);
+    attachOverlayObservers(element);
+    if (trackedDropdownOverlayTimer) {
+      clearInterval(trackedDropdownOverlayTimer);
+      trackedDropdownOverlayTimer = 0;
+    }
+    // Catch async overlays mutated strictly inside closed shadow roots (no light-DOM mutation) while focused.
+    trackedDropdownOverlayTimer = setInterval(() => {
+      if (!trackedDropdownEl || !trackedDropdownEl.isConnected) {
+        stopTrackingDropdownField();
+        return;
+      }
+      checkTrackedDropdownOverlay();
+    }, EXTENSION_OVERLAY_POLL_MS);
     if (trackedDropdownRaf) {
       cancelAnimationFrame(trackedDropdownRaf);
       trackedDropdownRaf = 0;
@@ -13035,28 +13334,27 @@
   }
 
   function stopTrackingDropdownField(element) {
+    if (deferredFocusEl && (!element || deferredFocusEl === element)) {
+      cancelDeferredFocus();
+    }
     if (!trackedDropdownEl || (element && element !== trackedDropdownEl)) return;
     trackedDropdownEl = null;
     trackedDropdownKey = "";
+    trackedDropdownObscured = false;
     trackedDropdownSettleUntil = 0;
+    disconnectOverlayObservers();
+    clearOverlayCheckTimers();
+    if (trackedDropdownOverlayTimer) {
+      clearInterval(trackedDropdownOverlayTimer);
+      trackedDropdownOverlayTimer = 0;
+    }
     if (trackedDropdownRaf) {
       cancelAnimationFrame(trackedDropdownRaf);
       trackedDropdownRaf = 0;
     }
   }
 
-  function loginPostFocus(element, contextMenu) {
-    const role = loginFieldRole(element);
-    if (!role) return false;
-    const found = loginGroupOf(element);
-    const described = loginDescribe(found.group, found.owner);
-    const roles = loginRoles(described, found.owner);
-    const box = loginBox(element);
-    // Avoid auto-popping the generated-password dropdown on confirmation focus when the new password is already typed,
-    // while still recording FocusedLoginField so right-click menu actions work on either field.
-    const silentFocus =
-      !!contextMenu || (element === roles.confirm && roles.fresh && Boolean(roles.fresh.value));
-    if (!silentFocus) trackDropdownField(element, box);
+  function postLoginFocusEvent(element, described, roles, role, box, silentFocus) {
     const primaryPassword = role === "new_password" ? roles.fresh || roles.confirm : roles.current || roles.fresh;
     const confirmTarget =
       roles.confirm && roles.confirm !== primaryPassword
@@ -13078,6 +13376,42 @@
       max_length: roles.fresh && roles.fresh.maxLength > 0 ? roles.fresh.maxLength : 0,
       context_menu: silentFocus,
     });
+  }
+
+  function loginPostFocus(element, contextMenu) {
+    const role = loginFieldRole(element);
+    if (!role) return false;
+    const found = loginGroupOf(element);
+    const described = loginDescribe(found.group, found.owner);
+    const roles = loginRoles(described, found.owner);
+    const box = loginBox(element);
+    // Avoid auto-popping the generated-password dropdown on confirmation focus when the new password is already typed,
+    // while still recording FocusedLoginField so right-click menu actions work on either field.
+    const silentFocus =
+      !!contextMenu || (element === roles.confirm && roles.fresh && Boolean(roles.fresh.value));
+    const overlayNow = !silentFocus && hasExtensionDropdownOverlay(element);
+    const deferForAffordance = !silentFocus && !overlayNow && hasExtensionFieldAffordance(element);
+    if (!silentFocus) trackDropdownField(element, box);
+    if (overlayNow || deferForAffordance) {
+      postLoginFocusEvent(element, described, roles, role, box, true);
+      if (deferForAffordance) {
+        cancelDeferredFocus();
+        deferredFocusEl = element;
+        deferredFocusTimer = setTimeout(() => {
+          deferredFocusTimer = 0;
+          if (deferredFocusEl !== element || !element.isConnected) return;
+          deferredFocusEl = null;
+          if (element.ownerDocument.activeElement !== element) return;
+          if (hasExtensionDropdownOverlay(element)) {
+            checkTrackedDropdownOverlay();
+            return;
+          }
+          postLoginFocusEvent(element, described, roles, role, loginBox(element), false);
+        }, EXTENSION_AFFORDANCE_DEFER_MS);
+      }
+      return true;
+    }
+    postLoginFocusEvent(element, described, roles, role, box, silentFocus);
     return true;
   }
 
@@ -13317,11 +13651,7 @@
     return out;
   }
 
-  function autofillOnFocus(event) {
-    const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (!autofillIsField(element) || loginFieldRole(element)) return;
-    const box = loginBox(element);
-    trackDropdownField(element, box);
+  function postAutofillFocusEvent(element, box, suppressDropdown) {
     const scope = element.form || element.ownerDocument;
     const looseLabels = autofillLooseLabels(scope);
     const siblings = autofillFields(
@@ -13329,7 +13659,41 @@
       looseLabels,
       (each) => each === element || (!each.disabled && (each.localName === "select" || autofillIsVisible(each)))
     );
-    postEvent(Object.assign({ kind: "field_focus", origin: location.origin, box, siblings }, autofillInfo(element, looseLabels)));
+    postEvent(
+      Object.assign(
+        { kind: "field_focus", origin: location.origin, box, siblings, suppress_dropdown: !!suppressDropdown },
+        autofillInfo(element, looseLabels)
+      )
+    );
+  }
+
+  function autofillOnFocus(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    if (!autofillIsField(element) || loginFieldRole(element)) return;
+    const box = loginBox(element);
+    const overlayNow = hasExtensionDropdownOverlay(element);
+    const deferForAffordance = !overlayNow && hasExtensionFieldAffordance(element);
+    trackDropdownField(element, box);
+    if (overlayNow || deferForAffordance) {
+      postAutofillFocusEvent(element, box, true);
+      if (deferForAffordance) {
+        cancelDeferredFocus();
+        deferredFocusEl = element;
+        deferredFocusTimer = setTimeout(() => {
+          deferredFocusTimer = 0;
+          if (deferredFocusEl !== element || !element.isConnected) return;
+          deferredFocusEl = null;
+          if (element.ownerDocument.activeElement !== element) return;
+          if (hasExtensionDropdownOverlay(element)) {
+            checkTrackedDropdownOverlay();
+            return;
+          }
+          postAutofillFocusEvent(element, loginBox(element), false);
+        }, EXTENSION_AFFORDANCE_DEFER_MS);
+      }
+      return;
+    }
+    postAutofillFocusEvent(element, box, false);
   }
 
   function autofillOnInput(event) {
@@ -13338,6 +13702,7 @@
     if (autofillInputTimer !== null) clearTimeout(autofillInputTimer);
     autofillInputTimer = setTimeout(() => {
       autofillInputTimer = null;
+      if (checkTrackedDropdownOverlay()) return;
       postEvent({ kind: "field_input", field_ref: loginRef(element), value: element.value || "" });
     }, 80);
   }

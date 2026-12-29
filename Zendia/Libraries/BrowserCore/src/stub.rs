@@ -200,6 +200,8 @@ struct StubState {
     history_store: Option<crate::history_store::HistoryStore>,
     /// Addresses, cards, form history and the focused form field.
     autofill_runtime: autofill::AutofillRuntime,
+    /// Active `chrome.privacy.services.*` overrides set by enabled WebExtensions (never persisted to settings.json).
+    extension_privacy_overrides: crate::modules::ExtensionPrivacyOverrides,
     /// Where bookmarks persist (`bookmarks.json`); `None` keeps them in memory.
     bookmark_store_path: Option<std::path::PathBuf>,
     /// What `bookmark.remove` and `bookmark.folder.remove` took away, newest last, for `bookmark.restore`.
@@ -306,6 +308,42 @@ struct StubState {
     translation_profile_dir: Option<std::path::PathBuf>,
     /// Pending re-translation after reloading an already-translated tab to switch target language.
     translation_pending_retranslate: std::collections::HashMap<TabId, (Option<String>, String, String)>,
+}
+
+impl StubState {
+    pub(super) fn effective_passwords_remember(&self) -> bool {
+        self.model.settings.passwords_remember
+            && self.extension_privacy_overrides.password_saving_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_passwords_autofill(&self) -> bool {
+        self.model.settings.passwords_autofill
+            && self.extension_privacy_overrides.password_saving_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_passwords_generate(&self) -> bool {
+        self.model.settings.passwords_generate
+            && self.extension_privacy_overrides.password_saving_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_autofill_addresses(&self) -> bool {
+        self.model.settings.autofill_addresses
+            && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
+            && self
+                .extension_privacy_overrides
+                .autofill_address_enabled
+                .unwrap_or(true)
+    }
+
+    pub(super) fn effective_autofill_cards(&self) -> bool {
+        self.model.settings.autofill_cards
+            && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
+            && self.extension_privacy_overrides.autofill_card_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_form_history(&self) -> bool {
+        self.model.settings.form_history && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
+    }
 }
 
 type ClipboardReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -453,6 +491,7 @@ impl StubBackend {
                 logins_runtime: Default::default(),
                 history_store: None,
                 autofill_runtime: Default::default(),
+                extension_privacy_overrides: Default::default(),
                 bookmark_store_path: None,
                 removed_bookmarks: Vec::new(),
                 autoplay_passthrough: Vec::new(),
@@ -1398,6 +1437,31 @@ impl StubBackend {
             state.model.pending_extension_prompt = prompt.clone();
         }
         self.bus.publish(Event::ExtensionPromptChanged { prompt });
+    }
+
+    /// Updates active `chrome.privacy.services.*` overrides pushed from `ExtensionServer`, closing any open
+    /// built-in password or autofill dropdown that an extension just disabled.
+    pub fn feed_extension_privacy_overrides(&self, overrides: crate::modules::ExtensionPrivacyOverrides) {
+        let should_close_dropdown = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.extension_privacy_overrides == overrides {
+                return;
+            }
+            state.extension_privacy_overrides = overrides;
+            state.model.login_dropdown.as_ref().is_some_and(|dropdown| {
+                dropdown.entries.iter().any(|entry| match entry {
+                    crate::passwords::LoginDropdownEntry::Login { .. }
+                    | crate::passwords::LoginDropdownEntry::Unlock => !state.effective_passwords_autofill(),
+                    crate::passwords::LoginDropdownEntry::Generated { .. } => !state.effective_passwords_generate(),
+                    crate::passwords::LoginDropdownEntry::Address { .. } => !state.effective_autofill_addresses(),
+                    crate::passwords::LoginDropdownEntry::Card { .. } => !state.effective_autofill_cards(),
+                    crate::passwords::LoginDropdownEntry::History { .. } => !state.effective_form_history(),
+                })
+            })
+        };
+        if should_close_dropdown {
+            self.set_login_dropdown(None);
+        }
     }
 
     /// Gives the open install prompt its extension icon, if `token` still names it.

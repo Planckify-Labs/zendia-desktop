@@ -456,6 +456,8 @@ impl ExtensionAdapter {
             self.signal_startup_network_ready();
             let reason = "ExtensionServer process exited unexpectedly".to_string();
             self.core.feed_extension_prompt(None);
+            self.core
+                .feed_extension_privacy_overrides(zendia_browser_core::modules::ExtensionPrivacyOverrides::default());
             self.core.feed_extension_service_status(ServiceStatus::Stopped {
                 reason: Some(reason.clone()),
             });
@@ -510,6 +512,18 @@ impl ExtensionAdapter {
                     let (extensions, commands) = parse_ui_snapshot(snapshot);
                     self.close_notifications_left_behind(&extensions);
                     self.core.feed_extensions_snapshot(extensions, commands);
+                }
+            }
+            "privacy_overrides" => {
+                if let Some(ov) = frame.json.get("overrides") {
+                    self.core.feed_extension_privacy_overrides(
+                        zendia_browser_core::modules::ExtensionPrivacyOverrides {
+                            password_saving_enabled: ov.get("passwordSavingEnabled").and_then(Value::as_bool),
+                            autofill_enabled: ov.get("autofillEnabled").and_then(Value::as_bool),
+                            autofill_address_enabled: ov.get("autofillAddressEnabled").and_then(Value::as_bool),
+                            autofill_card_enabled: ov.get("autofillCreditCardEnabled").and_then(Value::as_bool),
+                        },
+                    );
                 }
             }
             "idle_interest" => {

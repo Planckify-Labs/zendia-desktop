@@ -86,7 +86,7 @@ impl StubBackend {
             if already_asked || state.model.http_auth_prompts.contains_key(&tab_id) {
                 return None;
             }
-            let offer_save = !private && state.model.settings.passwords_remember && state.logins_runtime.key.is_some();
+            let offer_save = !private && state.effective_passwords_remember() && state.logins_runtime.key.is_some();
             let logins = if private || request.retry {
                 Vec::new()
             } else {

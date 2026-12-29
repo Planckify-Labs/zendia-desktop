@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use webext::bus::ContextInfo;
+use webext::bus::{ContextInfo, NO_RECEIVER};
 use webext::content_scripts::{self, Target, matching_content_scripts};
 use webext::dispatch::{Dispatcher, InstallOptions};
 use webext::host::{ApiCall, ApiError, ContextKind, ErrorKind, ExtensionHost, Reply};
@@ -31,6 +31,7 @@ use webext::manifest::Severity;
 use webext::package::Package;
 use webext::permissions::PermissionRequest;
 use webext::registry::Registry;
+use webext::serve::EXTERNAL_BRIDGE_KEY;
 use webext::store::{
     STORE_BRIDGE_KEY, StoreExpectation, check_store_package, chrome_web_store_download_url, permission_warnings,
     preview_manifest, store_for_url,
@@ -102,6 +103,7 @@ struct SharedState {
     network_interest_dirty: bool,
     network_changed_extensions: HashSet<String>,
     watch_interest_dirty: bool,
+    privacy_overrides_dirty: bool,
     defer_heavy_storage: bool,
     suppress_extension_events: bool,
     pending_ui_calls: HashMap<u64, Reply>,
@@ -371,6 +373,11 @@ impl ExtensionHost for ServerHost {
         let function = call.function.as_str();
         let args = call.args.first().cloned().unwrap_or_else(|| json!({}));
 
+        if function == "host.settings.changed" {
+            self.shared.borrow_mut().privacy_overrides_dirty = true;
+            reply(Ok(Value::Null));
+            return;
+        }
         if function == "host.runtime.reload" {
             self.shared
                 .borrow_mut()
@@ -542,6 +549,7 @@ struct ServerState {
     last_network_interest: u32,
     last_idle_intervals: Vec<u64>,
     last_cookie_interest: bool,
+    last_privacy_overrides: Value,
     startup_network_ready_sent: bool,
     icon_cache: RefCell<HashMap<(String, String), Value>>,
 }
@@ -560,6 +568,7 @@ impl ServerState {
             network_interest_dirty: false,
             network_changed_extensions: HashSet::new(),
             watch_interest_dirty: false,
+            privacy_overrides_dirty: false,
             defer_heavy_storage: false,
             suppress_extension_events: false,
             pending_ui_calls: HashMap::new(),
@@ -596,6 +605,12 @@ impl ServerState {
             last_network_interest: 0,
             last_idle_intervals: Vec::new(),
             last_cookie_interest: false,
+            last_privacy_overrides: json!({
+                "passwordSavingEnabled": Value::Null,
+                "autofillEnabled": Value::Null,
+                "autofillAddressEnabled": Value::Null,
+                "autofillCreditCardEnabled": Value::Null,
+            }),
             startup_network_ready_sent: false,
             icon_cache: RefCell::new(HashMap::new()),
         }
@@ -639,13 +654,14 @@ impl ServerState {
             }
         }
 
-        let (ui_dirty, net_dirty, watch_dirty, net_changed_exts) = {
+        let (ui_dirty, net_dirty, watch_dirty, privacy_dirty, net_changed_exts) = {
             let mut shared = self.shared.borrow_mut();
             let ui = std::mem::take(&mut shared.ui_dirty);
             let net = std::mem::take(&mut shared.network_interest_dirty);
             let watch = std::mem::take(&mut shared.watch_interest_dirty);
+            let privacy = std::mem::take(&mut shared.privacy_overrides_dirty);
             let exts = std::mem::take(&mut shared.network_changed_extensions);
-            (ui, net, watch, exts)
+            (ui, net, watch, privacy, exts)
         };
         if !net_changed_exts.is_empty() && !self.pending_wake_network_ids.is_empty() {
             for ext_id in &net_changed_exts {
@@ -662,8 +678,24 @@ impl ServerState {
         if watch_dirty || ui_dirty {
             self.push_watch_interest();
         }
+        if privacy_dirty || ui_dirty {
+            self.push_privacy_overrides();
+        }
         if ui_dirty {
             self.push_ui_state();
+        }
+    }
+
+    fn push_privacy_overrides(&mut self) {
+        let next = self
+            .dispatcher
+            .privacy_service_overrides(|id| !self.disabled_ids.contains(id));
+        if next != self.last_privacy_overrides {
+            self.last_privacy_overrides = next.clone();
+            self.shared.borrow_mut().send_ui(&Frame::event(json!({
+                "op": "privacy_overrides",
+                "overrides": next,
+            })));
         }
     }
 
@@ -1360,6 +1392,16 @@ impl ServerState {
                     if let Some(arr) = list.as_array_mut() {
                         arr.retain(|entry| {
                             let ext_id = entry.get("extensionId").and_then(Value::as_str).unwrap_or("");
+                            if ext_id == EXTERNAL_BRIDGE_KEY {
+                                return self
+                                    .dispatcher
+                                    .external_connectable_ids_for(target.url)
+                                    .into_iter()
+                                    .any(|id| {
+                                        !self.disabled_ids.contains(&id)
+                                            && (!incognito || self.dispatcher.private_allowed(&id))
+                                    });
+                            }
                             // The store bridge is no extension; an extension runs in a private document only when allowed.
                             let private_ok = !incognito
                                 || ext_id == webext::store::STORE_BRIDGE_KEY
@@ -1572,6 +1614,54 @@ impl ServerState {
             );
         }
 
+        if bridge_key == EXTERNAL_BRIDGE_KEY {
+            let url_origin = webext::browser::origin_of(url);
+            if !origin.is_empty() && origin != "null" && url_origin != origin {
+                return Frame::response_ok(frame_id, json!({ "ok": false, "misbehaved": true }));
+            }
+            let allowed = self
+                .dispatcher
+                .external_connectable_ids_for(url)
+                .into_iter()
+                .any(|id| !self.disabled_ids.contains(&id));
+            if !allowed {
+                return Frame::response_ok(frame_id, json!({ "ok": false }));
+            }
+            let context_id = self.alloc_context_id();
+            let created = self.dispatcher.external_context_created(ContextInfo {
+                id: context_id,
+                extension_id: EXTERNAL_BRIDGE_KEY.to_string(),
+                kind: ContextKind::Other,
+                tab_id,
+                frame_id: Some(frame_id_num),
+                url: Some(url.to_string()),
+            });
+            if created.is_err() {
+                return Frame::response_ok(frame_id, json!({ "ok": false }));
+            }
+            self.contexts.insert(
+                context_id,
+                ContextEntry {
+                    extension_id: EXTERNAL_BRIDGE_KEY.to_string(),
+                    kind: ContextKind::Other,
+                    is_store: false,
+                    store_name: None,
+                },
+            );
+            let Some(init) = self.dispatcher.init_data_for_external_context(context_id) else {
+                return Frame::response_ok(frame_id, json!({ "ok": false }));
+            };
+            return Frame::response_ok(
+                frame_id,
+                json!({
+                    "ok": true,
+                    "contextId": context_id,
+                    "extensionId": EXTERNAL_BRIDGE_KEY,
+                    "initJson": init.to_string(),
+                }),
+            );
+        }
+
         let origin_ext = if origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://") {
             self.dispatcher.extension_for_url(&format!("{origin}/"))
         } else {
@@ -1668,7 +1758,10 @@ impl ServerState {
 
     fn handle_api_call_sync(&mut self, context_id: u64, name: &str, args_json: &str) -> Option<String> {
         let entry = self.contexts.get(&context_id)?.clone();
-        if entry.is_store || self.disabled_ids.contains(&entry.extension_id) {
+        if entry.is_store
+            || entry.extension_id == EXTERNAL_BRIDGE_KEY
+            || self.disabled_ids.contains(&entry.extension_id)
+        {
             return None;
         }
         let args = parse_json_array(args_json);
@@ -1729,6 +1822,14 @@ impl ServerState {
         }
 
         let args = parse_json_array(args_json);
+        if matches!(name, "runtime.sendMessage" | "runtime.connect")
+            && let Some(target_id) = args.first().and_then(Value::as_str)
+            && target_id != entry.extension_id
+            && self.disabled_ids.contains(target_id)
+        {
+            self.send_api_reply(context_id, request_id, false, NO_RECEIVER);
+            return;
+        }
         let call = ApiCall {
             extension_id: entry.extension_id,
             function: name.to_string(),

@@ -31,6 +31,8 @@ pub(super) struct FocusedField {
     kind: Option<FieldKind>,
     fills: Vec<FormField>,
     pub(super) anchor: (i32, i32, i32, i32),
+    /// True while an extension's inline overlay (e.g. password manager popup) covers this field's dropdown area.
+    pub(super) overlay_obscured: bool,
 }
 
 #[derive(Default)]
@@ -207,6 +209,7 @@ impl StubBackend {
         anchor: (i32, i32, i32, i32),
         field: PageField,
         mut siblings: Vec<PageField>,
+        suppress_dropdown: bool,
     ) {
         if !siblings.iter().any(|each| each.field_ref == field.field_ref) {
             siblings.push(field.clone());
@@ -225,6 +228,7 @@ impl StubBackend {
             kind,
             fills,
             anchor,
+            overlay_obscured: suppress_dropdown,
         };
         self.state
             .lock()
@@ -277,14 +281,18 @@ impl StubBackend {
 
     /// The list for the focused field: records of its kind when it has one and records exist, else form history.
     fn show_field_dropdown(&self, focused: &FocusedField, typed: Option<&str>) {
-        let dropdown = {
+        let dropdown = if focused.overlay_obscured {
+            None
+        } else {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let settings = state.model.settings.clone();
+            let cards_allowed = state.effective_autofill_cards();
+            let addresses_allowed = state.effective_autofill_addresses();
+            let form_history_allowed = state.effective_form_history();
             let typed = typed.unwrap_or(&focused.field.value).to_lowercase();
             let mut entries = Vec::new();
             let mut footer = DropdownFooter::None;
             match focused.kind {
-                Some(kind) if kind.is_card() && kind != FieldKind::CcCsc && settings.autofill_cards => {
+                Some(kind) if kind.is_card() && kind != FieldKind::CcCsc && cards_allowed => {
                     for card in &state.autofill_runtime.store.cards {
                         let primary = format!("{} {}", card.network(), card.masked());
                         entries.push(LoginDropdownEntry::Card {
@@ -299,7 +307,7 @@ impl StubBackend {
                     }
                     footer = DropdownFooter::ManageCards;
                 }
-                Some(kind) if !kind.is_card() && settings.autofill_addresses => {
+                Some(kind) if !kind.is_card() && addresses_allowed => {
                     for address in &state.autofill_runtime.store.addresses {
                         let primary = address.value_for(kind);
                         if primary.is_empty() || !primary.to_lowercase().starts_with(&typed) {
@@ -317,8 +325,6 @@ impl StubBackend {
             }
             if entries.is_empty() {
                 footer = DropdownFooter::None;
-                let form_history_allowed =
-                    settings.history_mode != crate::privacy::HistoryMode::NeverRemember && settings.form_history;
                 if form_history_allowed && !focused.field.autocomplete_off {
                     let field_name = focused.field.field_name.clone();
                     entries = state
@@ -445,9 +451,11 @@ impl StubBackend {
             if state.model.private_tabs.contains(&tab_id) {
                 return;
             }
-            let s = &state.model.settings;
-            let form_history_allowed = s.history_mode != crate::privacy::HistoryMode::NeverRemember && s.form_history;
-            (form_history_allowed, s.autofill_addresses, s.autofill_cards)
+            (
+                state.effective_form_history(),
+                state.effective_autofill_addresses(),
+                state.effective_autofill_cards(),
+            )
         };
         let sections = fields::sections(&form);
         // What was sent in the first address, or the first card.
@@ -795,6 +803,7 @@ mod tests {
             (0, 0, 100, 20),
             field(9, "fname", "given-name", ""),
             sent,
+            false,
         );
         let dropdown = core.model().login_dropdown.clone().unwrap();
         assert!(matches!(&dropdown.entries[0], LoginDropdownEntry::Address { primary, .. } if primary == "Ada"));
@@ -817,6 +826,7 @@ mod tests {
             (0, 0, 100, 20),
             field(1, "q", "", ""),
             Vec::new(),
+            false,
         );
         assert!(matches!(
             &core.model().login_dropdown.clone().unwrap().entries[0],
@@ -861,11 +871,43 @@ mod tests {
             (0, 0, 1, 1),
             field(1, "cc", "cc-number", ""),
             Vec::new(),
+            false,
         );
         assert!(matches!(
             core.model().login_dropdown.clone().unwrap().entries[0],
             LoginDropdownEntry::Card { .. }
         ));
+        // Extension overlay immediately suppresses and hides the built-in dropdown.
+        core.on_field_overlay_changed(tab, 1, true);
+        assert!(core.model().login_dropdown.is_none());
+        // Typing while obscured keeps the built-in dropdown closed.
+        core.on_field_input(tab, 1, "4".into());
+        assert!(core.model().login_dropdown.is_none());
+        // Extension privacy.services.autofillEnabled = false suppresses dropdowns until cleared.
+        core.on_field_overlay_changed(tab, 1, false);
+        core.feed_extension_privacy_overrides(crate::modules::ExtensionPrivacyOverrides {
+            autofill_enabled: Some(false),
+            ..Default::default()
+        });
+        core.on_field_focus(
+            tab,
+            "https://pay.test".into(),
+            (0, 0, 1, 1),
+            field(1, "cc", "cc-number", ""),
+            Vec::new(),
+            false,
+        );
+        assert!(core.model().login_dropdown.is_none());
+        core.feed_extension_privacy_overrides(Default::default());
+        core.on_field_focus(
+            tab,
+            "https://pay.test".into(),
+            (0, 0, 1, 1),
+            field(1, "cc", "cc-number", ""),
+            Vec::new(),
+            false,
+        );
+        assert!(core.model().login_dropdown.is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
