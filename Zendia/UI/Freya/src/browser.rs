@@ -133,6 +133,18 @@ impl App for BrowserWindowApp {
 
 fn browser_window(window_id: WindowId) -> impl IntoElement {
     let rt = use_hook(runtime);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let prefers_dark = matches!(
+            *Platform::get().current_window().preferred_theme.read(),
+            PreferredTheme::Dark
+        );
+        use_side_effect_with_deps(&prefers_dark, |&prefers_dark| {
+            crate::hub::connection().post_or_log(
+                hub_protocol::ipc_types::hub_server::messages::ZendiaSystemAppearanceChanged { prefers_dark },
+            );
+        });
+    }
     use_hook({
         let rt = Arc::clone(&rt);
         move || {

@@ -238,6 +238,7 @@ public:
     // The browser's own pages, such as about:settings, are part of its interface, so they follow the interface theme
     // rather than the website color scheme.
     virtual Web::CSS::PreferredColorScheme interface_color_scheme() const;
+    void set_system_color_scheme(Web::CSS::PreferredColorScheme);
 
     static RequestServerManager& request_server_manager() { return *the().m_request_server_manager; }
     static ImageDecoderManager& image_decoder_manager() { return *the().m_image_decoder_manager; }
@@ -1084,6 +1085,7 @@ private:
     OwnPtr<TabDiscarder> m_tab_discarder;
 
     Web::CSS::PreferredColorScheme m_color_scheme { Web::CSS::PreferredColorScheme::Auto };
+    Web::CSS::PreferredColorScheme m_system_color_scheme { Web::CSS::PreferredColorScheme::Auto };
     Core::AnonymousBuffer m_browser_system_theme;
     Web::CSS::PreferredContrast m_contrast { Web::CSS::PreferredContrast::Auto };
     Web::CSS::PreferredMotion m_motion { Web::CSS::PreferredMotion::Auto };

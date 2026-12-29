@@ -734,6 +734,17 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     if let Some(late_settings) = late_settings {
         send_late_settings(late_settings);
     }
+    // On Linux the settings portal reports the desktop scheme for both Wayland and X11.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = std::thread::Builder::new().name("zendia-appearance".into()).spawn(|| {
+        if let Err(error) = zendia_browser_core::desktop::watch_system_color_scheme(|prefers_dark| {
+            hub::connection().post_or_log(server::ZendiaSystemAppearanceChanged { prefers_dark });
+        }) {
+            eprintln!("zendia: Unable to watch desktop color scheme: {error}");
+        }
+    }) {
+        eprintln!("zendia: Unable to start desktop color scheme watcher: {error}");
+    }
     Ok(Launch::Browser(child))
 }
 

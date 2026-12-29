@@ -481,4 +481,7 @@ endpoint HubServer
     // Zendia: the view shows nothing, and hears the user for this site while the site's own page loads. It may do so
     // as long as the user lets the site use the microphone.
     zendia_listen_for_site(u64 view_id, String url) =|
+
+    // Zendia: the desktop's app appearance, used when websites follow the system.
+    zendia_system_appearance_changed(bool prefers_dark) =|
 }

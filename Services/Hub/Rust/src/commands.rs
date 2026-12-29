@@ -563,6 +563,7 @@ impl Handler for Rc<Service> {
         launch_devtools_client => LaunchDevtoolsClient,
         reset_private_browsing_session => ResetPrivateBrowsingSession,
         ui_info_changed => UiInfoChanged,
+        zendia_system_appearance_changed => ZendiaSystemAppearanceChanged,
         forget_state_of_discarded_tab => ForgetStateOfDiscardedTab,
         release_held_source_of_navigation => ReleaseHeldSourceOfNavigation,
         request_platform_features_description => RequestPlatformFeaturesDescription,

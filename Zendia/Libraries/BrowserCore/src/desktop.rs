@@ -20,6 +20,65 @@ fn app_id_for(flatpak_id: Option<String>) -> String {
         .unwrap_or_else(|| "zendia".to_owned())
 }
 
+/// Maps `org.freedesktop.appearance.color-scheme` values (`0` = no preference, `1` = dark, `2` = light).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn freedesktop_color_scheme_prefers_dark(scheme: u32) -> Option<bool> {
+    match scheme {
+        1 => Some(true),
+        0 | 2 => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn portal_prefers_dark(value: &zbus::zvariant::Value<'_>) -> Option<bool> {
+    match value {
+        zbus::zvariant::Value::U32(scheme) => freedesktop_color_scheme_prefers_dark(*scheme),
+        zbus::zvariant::Value::Value(inner) => portal_prefers_dark(inner),
+        _ => None,
+    }
+}
+
+/// Reads and watches the desktop's color scheme. Run on a background thread for the lifetime of the browser.
+#[cfg(target_os = "linux")]
+pub fn watch_system_color_scheme(mut on_change: impl FnMut(bool)) -> zbus::Result<()> {
+    use zbus::blocking::Proxy;
+    use zbus::zvariant::{OwnedValue, Value};
+
+    const APPEARANCE: &str = "org.freedesktop.appearance";
+    const COLOR_SCHEME: &str = "color-scheme";
+
+    let conn = crate::bounded::session_bus()?;
+    let portal = Proxy::new(
+        &conn,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+    )?;
+    let changes = portal.receive_signal("SettingChanged")?;
+    let key = (APPEARANCE, COLOR_SCHEME);
+    let initial = match portal.call::<_, _, OwnedValue>("ReadOne", &key) {
+        Ok(value) => portal_prefers_dark(&value),
+        Err(_) => match portal.call::<_, _, OwnedValue>("Read", &key) {
+            Ok(value) => portal_prefers_dark(&value),
+            Err(_) => None,
+        },
+    };
+    if let Some(dark) = initial {
+        on_change(dark);
+    }
+
+    for message in changes {
+        let body = message.body();
+        if let Ok((APPEARANCE, COLOR_SCHEME, value)) = body.deserialize::<(&str, &str, Value<'_>)>()
+            && let Some(dark) = portal_prefers_dark(&value)
+        {
+            on_change(dark);
+        }
+    }
+    Ok(())
+}
+
 /// Work for the session bus.
 #[cfg(target_os = "linux")]
 type BusJob = Box<dyn FnOnce(&zbus::blocking::Connection) + Send>;
@@ -542,5 +601,27 @@ mod tests {
     fn programs_run_without_a_shell() {
         assert!(run_program("/usr/bin/true", &["; rm -rf /".to_string()]).is_ok());
         assert!(run_program("/no/such/program", &[]).is_err());
+    }
+
+    #[test]
+    fn freedesktop_color_scheme_maps_portal_values() {
+        assert_eq!(freedesktop_color_scheme_prefers_dark(0), Some(false));
+        assert_eq!(freedesktop_color_scheme_prefers_dark(1), Some(true));
+        assert_eq!(freedesktop_color_scheme_prefers_dark(2), Some(false));
+        assert_eq!(freedesktop_color_scheme_prefers_dark(3), None);
+        assert_eq!(freedesktop_color_scheme_prefers_dark(u32::MAX), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn portal_prefers_dark_unwraps_nested_variants() {
+        use zbus::zvariant::Value;
+
+        assert_eq!(portal_prefers_dark(&Value::U32(0)), Some(false));
+        assert_eq!(portal_prefers_dark(&Value::U32(1)), Some(true));
+        assert_eq!(portal_prefers_dark(&Value::U32(2)), Some(false));
+        assert_eq!(portal_prefers_dark(&Value::Value(Box::new(Value::U32(1)))), Some(true));
+        assert_eq!(portal_prefers_dark(&Value::Value(Box::new(Value::U32(2)))), Some(false));
+        assert_eq!(portal_prefers_dark(&Value::from("dark")), None);
     }
 }
