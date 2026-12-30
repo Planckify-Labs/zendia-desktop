@@ -84,6 +84,9 @@
 
 namespace WebView {
 
+// https://html.spec.whatwg.org/multipage/interaction.html#transient-activation-duration
+static constexpr auto transient_activation_duration = AK::Duration::from_seconds(5);
+
 // Audible pages with the same reason share an inhibition, so that the desktop lists each site once.
 class SharedSystemSleepInhibitor : public RefCounted<SharedSystemSleepInhibitor> {
 public:
@@ -1240,7 +1243,7 @@ void WebContentPage::did_request_embedder_frame_eval(u64 frame_request_id, Web::
     }
 
     auto navigable = m_traversable->find(target_navigable_id);
-    if (!navigable.has_value()) {
+    if (!navigable.has_value() || navigable->reporting_page() != this) {
         async_did_reply_embedder_frame_eval(frame_request_id, false, String {});
         return;
     }
@@ -1270,6 +1273,18 @@ void WebContentPage::did_request_embedder_frame_eval(u64 frame_request_id, Web::
         .caller_frame_request_id = frame_request_id,
         .timeout = move(timeout),
     });
+    constexpr auto activation_suffix = "#activation"sv;
+    bool requested_activation = false;
+    while (world.ends_with_bytes(activation_suffix)) {
+        requested_activation = true;
+        auto length = world.bytes_as_string_view().length() - activation_suffix.length();
+        world = MUST(world.substring_from_byte_offset(0, length));
+    }
+    if (requested_activation && m_last_user_activation.has_value() && MonotonicTime::now() - *m_last_user_activation < transient_activation_duration) {
+        if (!host->m_last_user_activation.has_value() || *host->m_last_user_activation < *m_last_user_activation)
+            host->m_last_user_activation = *m_last_user_activation;
+        world = MUST(String::formatted("{}{}", world, activation_suffix));
+    }
     host->async_deliver_embedder_frame_message(navigable->active_document().id(), relay_id, move(world), move(script));
 }
 
@@ -1762,9 +1777,6 @@ void WebContentPage::did_save_session_history_entry_states()
     if (auto view = traversable().view(); view.has_value())
         view->did_save_session_history_entry_states({}, *this);
 }
-
-// https://html.spec.whatwg.org/multipage/interaction.html#transient-activation-duration
-static constexpr auto transient_activation_duration = AK::Duration::from_seconds(5);
 
 void WebContentPage::give_user_activation()
 {

@@ -3409,10 +3409,10 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
         &realm);
     realm.global_object().define_direct_property("__zendiaFrameInfo"_utf16_fly_string, frame_info_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
 
-    // __zendiaEvalFrame(iframe, source) runs the source in this world of the frame's document and resolves with its
-    // string result, or null. The promise is made by script of the world, which hands its resolve function to the native
-    // half, __zendiaEvalFrameWith(iframe, source, resolve, timeout). A frame of another process has a second to answer, or
-    // the given milliseconds.
+    // __zendiaEvalFrame(iframe, source, timeout, activate) runs the source in this world of the frame's document and
+    // resolves with its string result, or null. The promise is made by script of the world, which hands its resolve
+    // function to the native half, __zendiaEvalFrameWith(iframe, source, resolve, timeout, activate). A frame of
+    // another process has a second to answer, or the given milliseconds.
     auto eval_frame_fn = JS::NativeFunction::create(
         realm,
         GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
@@ -3435,7 +3435,11 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
                     settle(JS::js_null());
                     return JS::js_undefined();
                 }
+                bool activate = vm.argument_count() >= 5 && vm.argument(4).is_boolean() && vm.argument(4).as_bool();
+                bool propagate_activation = activate && world->window().has_transient_activation();
                 if (auto* child_doc = const_cast<Web::DOM::Document*>(container->content_document_without_origin_check()); child_doc && child_doc->window() && child_doc->browsing_context()) {
+                    if (propagate_activation)
+                        Web::HTML::Window::run_activation_notification_steps(*child_doc);
                     auto child_world = self.ensure_embedder_world(*child_doc->window(), world_name);
                     auto completion = child_world->evaluate(MUST(vm.argument(1).to_utf16_string(vm)));
                     if (completion.is_error()) {
@@ -3513,14 +3517,17 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
                     .fetch = nullptr,
                 });
                 auto source_utf8 = MUST(vm.argument(1).to_utf16_string(vm)).to_well_formed_utf8();
-                self.client().async_did_request_embedder_frame_eval(self.m_id, frame_request_id, navigable->id(), world_name, move(source_utf8));
+                auto target_world = propagate_activation && !world_name.ends_with_bytes("#activation"sv)
+                    ? MUST(String::formatted("{}#activation", world_name))
+                    : world_name;
+                self.client().async_did_request_embedder_frame_eval(self.m_id, frame_request_id, navigable->id(), move(target_world), move(source_utf8));
                 return JS::js_undefined();
             }),
-        3,
+        5,
         "__zendiaEvalFrameWith"_utf16_fly_string,
         &realm);
     realm.global_object().define_direct_property("__zendiaEvalFrameWith"_utf16_fly_string, eval_frame_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
-    (void)world->evaluate(u"globalThis.__zendiaEvalFrame = (frame, source, timeout) => new Promise(resolve => __zendiaEvalFrameWith(frame, source, resolve, timeout));"sv);
+    (void)world->evaluate(u"globalThis.__zendiaEvalFrame = (frame, source, timeout, activate) => new Promise(resolve => __zendiaEvalFrameWith(frame, source, resolve, timeout, !!activate));"sv);
 
     // __zendiaReadSound(address) resolves with the bytes of one of the document's sounds as {type, data}, or null. It is
     // read as the audio element does it, since a page may play a sound of another site that no script may read.
@@ -3685,8 +3692,10 @@ void PageClient::deliver_embedder_message_in_document(Web::DOM::Document& docume
     }
 
     // Zendia: a world name ending in "#activation" runs the script right after the document gets user activation, as
-    // after a click. Only the embedder (the browser UI) sends these messages, never a page, so this is how its own
-    // controls (the Picture-in-Picture button, a menu entry) start what the web platform reserves for user gestures.
+    // after a click. Only the embedder (the browser UI) originates these messages—or relays them for a direct child
+    // frame in WebContentPage::did_request_embedder_frame_eval while the UI process holds live transient activation
+    // for the caller—so browser controls (Picture-in-Picture, clipboard copy/cut) start what the web reserves for
+    // user gestures.
     auto world_name = requested_world_name;
     constexpr auto activation_suffix = "#activation"sv;
     if (requested_world_name.ends_with_bytes(activation_suffix)) {
