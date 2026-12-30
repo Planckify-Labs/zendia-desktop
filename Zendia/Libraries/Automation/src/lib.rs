@@ -744,6 +744,23 @@ pub enum AutomationRequest {
     },
 }
 
+impl AutomationRequest {
+    /// Whether this request is a user-initiated action that requires transient user activation in the page and UI
+    /// process (such as copying or cutting the selection via [`AUTOMATION_ACTIVATION_WORLD_NAME`]).
+    pub fn needs_user_activation(&self) -> bool {
+        matches!(self, Self::VisualYank | Self::CopySelection | Self::CutSelection)
+    }
+
+    /// The isolated world name to evaluate this request in.
+    pub fn world_name(&self) -> &'static str {
+        if self.needs_user_activation() {
+            AUTOMATION_ACTIVATION_WORLD_NAME
+        } else {
+            AUTOMATION_WORLD_NAME
+        }
+    }
+}
+
 fn default_pip_min_secs() -> f64 {
     45.0
 }
@@ -1764,6 +1781,41 @@ mod field_event_tests {
                 can_scroll: false,
             }
         );
+    }
+
+    #[test]
+    fn clipboard_requests_run_in_activation_world() {
+        for req in [
+            AutomationRequest::VisualYank,
+            AutomationRequest::CopySelection,
+            AutomationRequest::CutSelection,
+        ] {
+            assert!(req.needs_user_activation(), "{req:?} must request user activation");
+            assert_eq!(req.world_name(), AUTOMATION_ACTIVATION_WORLD_NAME);
+        }
+        for req in [
+            AutomationRequest::VisualEnter,
+            AutomationRequest::VisualExit,
+            AutomationRequest::Caret,
+            AutomationRequest::JumpScan {
+                jump: JumpKind::Hints,
+                pattern: String::new(),
+                top_only: false,
+                include_fields: false,
+                watch_mutations: false,
+            },
+        ] {
+            assert!(!req.needs_user_activation(), "{req:?} must not request user activation");
+            assert_eq!(req.world_name(), AUTOMATION_WORLD_NAME);
+        }
+        // Frame relay activation must stay scoped to actual clipboard actions, never read-only frame probes.
+        assert!(
+            AUTOMATION_WORLD_JS.contains(
+                r#"const FRAME_ACTIVATION_OPS = new Set(["visual_yank", "copy_selection", "cut_selection"]);"#
+            )
+        );
+        assert!(AUTOMATION_WORLD_JS.contains(r#"case "has_copy_selection":"#));
+        assert!(AUTOMATION_WORLD_JS.contains(r#"case "has_cut_selection":"#));
     }
 
     #[test]

@@ -1169,7 +1169,7 @@ description = "Leave Visual Mode"
 
 [[bindings]]
 mode = "v"
-keys = "y"
+keys = ["y", "<C-c>", "<D-c>"]
 command = "visual.yank"
 description = "Yank Selection"
 

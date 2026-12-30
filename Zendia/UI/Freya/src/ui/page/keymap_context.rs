@@ -815,6 +815,46 @@ mod tests {
             controller.will_consume_key_down(&q, &model),
             "visual mode keeps stray keys"
         );
+        // Verify visual mode dispatches `visual.yank` for y, Ctrl+C, and Cmd+C (not merely swallowing them like `q`).
+        let mut visual_engine = KeyEngine::new(active_vim_mode_tables());
+        visual_engine.set_mode(mode_code(InputMode::Visual)).unwrap();
+        let mut stray_matches = Vec::new();
+        assert!(visual_engine.feed(
+            input::key_stroke_from_event(&q.key, q.code, q.modifiers),
+            &mut |_, m| stray_matches.push(m.binding.invocation.command),
+        ));
+        assert!(
+            stray_matches.is_empty(),
+            "stray key `q` in visual mode must not match a command"
+        );
+        for (ev, label) in [
+            (
+                KeyboardEventData::new(Key::Character("y".to_string()), Code::KeyY, Modifiers::empty()),
+                "y",
+            ),
+            (
+                KeyboardEventData::new(Key::Character("c".to_string()), Code::KeyC, Modifiers::CONTROL),
+                "Ctrl+C",
+            ),
+            (
+                KeyboardEventData::new(Key::Character("c".to_string()), Code::KeyC, Modifiers::META),
+                "Cmd+C",
+            ),
+        ] {
+            let mut matches = Vec::new();
+            assert!(
+                visual_engine.feed(
+                    input::key_stroke_from_event(&ev.key, ev.code, ev.modifiers),
+                    &mut |_, m| matches.push(m.binding.invocation.command),
+                ),
+                "{label} must be consumed in visual mode"
+            );
+            assert_eq!(
+                matches,
+                vec!["visual.yank"],
+                "{label} must dispatch visual.yank in visual mode"
+            );
+        }
     }
 
     #[test]
