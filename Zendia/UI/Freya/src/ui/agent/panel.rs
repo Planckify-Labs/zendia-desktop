@@ -5260,15 +5260,7 @@ impl Component for SmallActionButton {
             ResolvedScheme::Dark => theme.color(ThemeRole::Ink),
         };
         let (bg, fg, base_border) = if self.primary {
-            (
-                fb.background(
-                    accent,
-                    mix_color(accent, Color::BLACK, 0.12),
-                    mix_color(accent, Color::BLACK, 0.20),
-                ),
-                on_accent,
-                Border::new(),
-            )
+            (fb.solid_background(accent, on_accent), on_accent, Border::new())
         } else {
             (
                 fb.background(
@@ -5726,15 +5718,11 @@ impl Component for ComposerMicButton {
                 let bg = theme.rgba(ThemeRole::Accent).with_alpha(0.24).to_color();
                 (bg, accent, "Cancel dictation".to_string())
             }
-            AgentDictationPhase::Listening => {
-                let hover = mix_color(accent, theme.color(ThemeRole::Text), 0.15);
-                let press = mix_color(accent, Color::BLACK, 0.12);
-                (
-                    fb.background(accent, hover, press),
-                    on_accent,
-                    "Finish dictation".to_string(),
-                )
-            }
+            AgentDictationPhase::Listening => (
+                fb.solid_background(accent, on_accent),
+                on_accent,
+                "Finish dictation".to_string(),
+            ),
             AgentDictationPhase::Finishing => {
                 let bg = theme.rgba(ThemeRole::Accent).with_alpha(0.36).to_color();
                 (bg, accent, "Writing it down\u{2026}".to_string())
@@ -5862,15 +5850,22 @@ impl Component for ComposerSendButton {
         } else {
             theme.color(ThemeRole::Accent)
         };
-        let on_accent = match theme.scheme {
-            ResolvedScheme::Light => Color::WHITE,
-            ResolvedScheme::Dark => theme.color(ThemeRole::Ink),
+        let stop_square_col = {
+            let lum = 0.2126 * accent.r() as f32 + 0.7152 * accent.g() as f32 + 0.0722 * accent.b() as f32;
+            if lum > 168.0 {
+                theme.color(ThemeRole::Ink)
+            } else {
+                Color::WHITE
+            }
+        };
+        let lettering = if self.is_stop {
+            stop_square_col
+        } else {
+            theme.color(ThemeRole::TextOnAccent)
         };
 
         let (bg, opacity) = if self.enabled {
-            let hover = mix_color(accent, theme.color(ThemeRole::Text), 0.15);
-            let press = mix_color(accent, Color::BLACK, 0.12);
-            (fb.background(accent, hover, press), 1.0)
+            (fb.solid_background(accent, lettering), 1.0)
         } else {
             (theme.rgba(ThemeRole::Text).with_alpha(0.10).to_color(), 0.70)
         };
@@ -5891,15 +5886,6 @@ impl Component for ComposerSendButton {
 
         let on_press = self.on_press.clone();
         let enabled = self.enabled;
-        let stop_square_col = {
-            let lum = 0.2126 * accent.r() as f32 + 0.7152 * accent.g() as f32 + 0.0722 * accent.b() as f32;
-            if lum > 168.0 {
-                theme.color(ThemeRole::Ink)
-            } else {
-                Color::WHITE
-            }
-        };
-        let _ = on_accent;
         let inner: Element = if self.is_stop {
             rect()
                 .width(Size::px(11.0))

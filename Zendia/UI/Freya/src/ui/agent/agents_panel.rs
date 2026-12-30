@@ -2091,12 +2091,7 @@ impl Component for RosterPillButton {
                 ResolvedScheme::Dark => Color::from_argb(36, 24, 24, 38),
                 ResolvedScheme::Light => Color::from_argb(56, 255, 255, 255),
             };
-            (
-                theme.color(ThemeRole::Accent),
-                mix_color(theme.color(ThemeRole::Accent), Color::WHITE, 0.10),
-                fg,
-                kc,
-            )
+            (theme.color(ThemeRole::Accent), theme.color(ThemeRole::Accent), fg, kc)
         } else {
             let (r, h, kc) = match theme.scheme {
                 ResolvedScheme::Dark => (
@@ -2112,7 +2107,11 @@ impl Component for RosterPillButton {
             };
             (r, h, theme.color(ThemeRole::Text), kc)
         };
-        let bg = fb.background(rest_bg, hover_bg, hover_bg);
+        let bg = if self.primary {
+            fb.solid_background(rest_bg, fg)
+        } else {
+            fb.background(rest_bg, hover_bg, hover_bg)
+        };
         let scale = if fb.is_pressed() { 0.97 } else { 1.0 };
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let on_press = self.on_press.clone();

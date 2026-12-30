@@ -429,11 +429,7 @@ impl Component for DialogButtonWithHandler {
         let raised = theme.rgba(ThemeRole::SurfaceRaised);
         let text = theme.rgba(ThemeRole::Text);
         let background = if primary {
-            feedback.background(
-                accent.to_color(),
-                accent.mix(text, 0.10).to_color(),
-                accent.mix(text, 0.18).to_color(),
-            )
+            feedback.solid_background(accent.to_color(), theme.color(ThemeRole::TextOnAccent))
         } else {
             feedback.background(
                 raised.with_alpha(0.8).to_color(),

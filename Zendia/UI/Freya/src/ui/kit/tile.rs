@@ -20,7 +20,7 @@ use crate::ui::kit::animated_icon::{AnimatedIcon, IconAnimation, IconEvent};
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::icon_set::IconSize;
 use crate::ui::kit::icons::Icon;
-use crate::ui::kit::interactive::{mix_color, use_interactive_feedback};
+use crate::ui::kit::interactive::{mix_color, solid_fill_states, use_interactive_feedback};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::selection_plate::SelectionPlate;
 use crate::ui::liquid_glass::Corners;
@@ -916,13 +916,9 @@ impl Component for CapsuleButton {
                 ThemeRole::Danger,
             )
         } else if self.primary {
-            let solid = theme.rgba(ThemeRole::Accent);
-            (
-                solid.to_color(),
-                solid.with_alpha(0.88).to_color(),
-                solid.with_alpha(0.76).to_color(),
-                ThemeRole::TextOnAccent,
-            )
+            let solid = theme.color(ThemeRole::Accent);
+            let (hover, pressed) = solid_fill_states(solid, theme.color(ThemeRole::TextOnAccent));
+            (solid, hover, pressed, ThemeRole::TextOnAccent)
         } else {
             (
                 plate_color(&theme, Plate::Rest),
@@ -1081,13 +1077,9 @@ impl Component for RoundAction {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let (rest, hover, pressed, role) = if self.primary {
-            let solid = theme.rgba(ThemeRole::Accent);
-            (
-                solid.to_color(),
-                solid.with_alpha(0.88).to_color(),
-                solid.with_alpha(0.76).to_color(),
-                ThemeRole::TextOnAccent,
-            )
+            let solid = theme.color(ThemeRole::Accent);
+            let (hover, pressed) = solid_fill_states(solid, theme.color(ThemeRole::TextOnAccent));
+            (solid, hover, pressed, ThemeRole::TextOnAccent)
         } else {
             let ink = theme.rgba(ThemeRole::Text);
             (

@@ -109,7 +109,7 @@ impl Component for ShareConfirmDialog {
         let cancel_focus = use_focus(cancel_a11y_id);
         let share_focus = use_focus(share_a11y_id);
         let mut cancel_hovered = use_state(|| false);
-        let mut share_hovered = use_state(|| false);
+        let share_feedback = use_interactive_feedback(true);
         let mut check_hovered = use_state(|| false);
 
         let focus_ring = [input_a11y_id, checkbox_a11y_id, cancel_a11y_id, share_a11y_id];
@@ -130,7 +130,6 @@ impl Component for ShareConfirmDialog {
             cancel_hover_bg,
             cancel_fg,
             share_bg,
-            share_hover_bg,
             share_fg,
         ) = if is_dark {
             (
@@ -147,7 +146,6 @@ impl Component for ShareConfirmDialog {
                 Color::from_rgb(68, 68, 74),
                 Color::from_rgb(238, 238, 242),
                 Color::from_rgb(228, 228, 232),
-                Color::from_rgb(246, 246, 250),
                 Color::from_rgb(24, 24, 28),
             )
         } else {
@@ -165,7 +163,6 @@ impl Component for ShareConfirmDialog {
                 Color::from_rgb(214, 214, 220),
                 Color::from_rgb(24, 24, 28),
                 Color::from_rgb(28, 28, 32),
-                Color::from_rgb(46, 46, 52),
                 Color::from_rgb(255, 255, 255),
             )
         };
@@ -494,12 +491,14 @@ impl Component for ShareConfirmDialog {
                                 .height(Size::px(36.0))
                                 .padding(Gaps::new(0.0, 22.0, 0.0, 22.0))
                                 .corner_radius(CornerRadius::new_all(9.0))
-                                .background(if share_hovered() { share_hover_bg } else { share_bg })
+                                .background(share_feedback.solid_background(share_bg, share_fg))
                                 .border(share_ring)
                                 .center()
                                 .cursor(CursorIcon::Pointer)
-                                .on_pointer_over(move |_| share_hovered.set_if_modified(true))
-                                .on_pointer_out(move |_| share_hovered.set_if_modified(false))
+                                .on_pointer_over(share_feedback.on_pointer_over())
+                                .on_pointer_out(share_feedback.on_pointer_out())
+                                .on_pointer_down(share_feedback.on_pointer_down())
+                                .on_global_pointer_up(share_feedback.on_pointer_up())
                                 .on_key_down(move |e: Event<KeyboardEventData>| {
                                     if matches!(&e.key, Key::Named(NamedKey::Enter))
                                         || matches!(&e.key, Key::Character(c) if c == " ")

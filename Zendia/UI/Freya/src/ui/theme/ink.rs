@@ -294,6 +294,44 @@ mod tests {
     }
 
     #[test]
+    fn a_solid_button_shows_its_hover_and_press_on_dark_and_light_glass() {
+        let lightness = |colour: Color| Rgb::from_u8(colour.r(), colour.g(), colour.b()).lightness();
+        for (dark, glass) in [(true, Rgb::from_u8(28, 27, 34)), (false, Rgb::from_u8(240, 240, 245))] {
+            let raw = theme(dark);
+            let ink = InkContext::new(Backdrop::exact(glass), preferred_polarity(&raw), false);
+            let colors = adapt_theme(&raw, &ink).colors;
+            assert_eq!(colors.accent, colors.text);
+            let fill = colors.accent.to_color();
+            let (hover, pressed) = crate::ui::kit::solid_fill_states(fill, colors.text_on_accent.to_color());
+            // Pale ink darkens and deep ink lightens, and a press goes further the same way.
+            let way = if dark { -1.0 } else { 1.0 };
+            let (rest, hover, pressed) = (lightness(fill), lightness(hover), lightness(pressed));
+            assert!((hover - rest) * way >= 0.06, "hover {rest} -> {hover} (dark {dark})");
+            assert!(
+                (pressed - hover) * way >= 0.03,
+                "press {hover} -> {pressed} (dark {dark})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_solid_button_off_glass_keeps_its_lettering_readable() {
+        use crate::ui::liquid_glass::ink::wcag_ratio;
+        let of = |colour: Color| Rgb::from_u8(colour.r(), colour.g(), colour.b());
+        for dark in [false, true] {
+            let colors = theme(dark).colors;
+            let (fill, lettering) = (colors.accent.to_color(), colors.text_on_accent.to_color());
+            let (hover, pressed) = crate::ui::kit::solid_fill_states(fill, lettering);
+            for state in [hover, pressed] {
+                let ratio = wcag_ratio(of(state), of(lettering));
+                assert!(ratio >= 4.5, "{state:?} has {ratio} (dark {dark})");
+            }
+            let step = (of(fill).lightness() - of(hover).lightness()).abs();
+            assert!(step >= 0.03, "hover moves {step} (dark {dark})");
+        }
+    }
+
+    #[test]
     fn a_dark_space_in_the_light_scheme_takes_light_text() {
         let light = theme(false);
         let coat = Backdrop::coat(&[Rgb::from_u8(40, 30, 70)], 0.6);

@@ -14,7 +14,8 @@ use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::text_field::TextField;
 use crate::ui::kit::{
     GlassPanel, Icon, IconButton, IconSize, KitCheckbox, PopupHorizontalAlign, PopupPresence, Spinner,
-    anchor_popup_origin, focus_ring_border, surface_glass, use_interactive_feedback, use_surface_theme,
+    anchor_popup_origin, focus_ring_border, solid_fill_states, surface_glass, use_interactive_feedback,
+    use_surface_theme,
 };
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::SettingsPalette;
@@ -1150,14 +1151,10 @@ impl Component for DialogActionButton {
 
         let (rest_bg, hover_bg, pressed_bg, fg, border_col) = match self.variant {
             DialogButtonVariant::Primary => {
-                let accent = theme.rgba(ThemeRole::Accent);
-                (
-                    accent.to_color(),
-                    accent.with_alpha(0.90).to_color(),
-                    accent.with_alpha(0.78).to_color(),
-                    theme.color(ThemeRole::TextOnAccent),
-                    Color::TRANSPARENT,
-                )
+                let accent = theme.color(ThemeRole::Accent);
+                let fg = theme.color(ThemeRole::TextOnAccent);
+                let (hover, pressed) = solid_fill_states(accent, fg);
+                (accent, hover, pressed, fg, Color::TRANSPARENT)
             }
             DialogButtonVariant::DangerSolid => {
                 let danger = theme.rgba(ThemeRole::Danger);

@@ -1004,12 +1004,10 @@ impl Component for PanelPillButton {
         let hovered = feedback.is_hovered();
         let bg = if self.disabled {
             self.bg.with_a(110)
+        } else if self.primary {
+            feedback.solid_background(self.bg, self.fg)
         } else if hovered {
-            if self.primary {
-                self.bg.with_a(235)
-            } else {
-                self.bg.with_a((self.bg.a() as u16 + 24).min(255) as u8)
-            }
+            self.bg.with_a((self.bg.a() as u16 + 24).min(255) as u8)
         } else {
             self.bg
         };

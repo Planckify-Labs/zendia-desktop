@@ -186,9 +186,8 @@ impl Component for UpdatePromptCard {
         let on_dismiss_btn = self.on_dismiss.clone();
         let on_primary_btn = self.on_primary.clone();
 
-        // Hover and press fade on the kit's feedback (`motion::HOVER`), as every other button does.
-        let primary_hover = theme.rgba(ThemeRole::Accent).with_alpha(0.88).to_color();
-        let primary_bg = primary_fb.background(accent, primary_hover, primary_hover);
+        // Hover and press fade on the kit's feedback, as every other button does.
+        let primary_bg = primary_fb.solid_background(accent, theme.color(ThemeRole::TextOnAccent));
         let (dismiss_rest, dismiss_hover) = if is_dark {
             (
                 Rgba::from_rgb_alpha(255, 255, 255, 0.08).to_color(),

@@ -8,7 +8,7 @@
 //! stopped on an error.
 
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, mix_color, surface_glass, use_interactive_feedback, use_surface_theme};
+use crate::ui::kit::{Icon, IconSize, surface_glass, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::{Corners, GlassTokens, use_provide_glass_tokens};
 use crate::ui::theme::{ResolvedTheme, ThemeRole, use_provide_theme_state, use_theme};
 use freya::prelude::*;
@@ -289,11 +289,7 @@ impl Component for NoticeButton {
         let accent = self.accent;
         let (background, text_color, weight, border) = if self.is_primary {
             (
-                feedback.background(
-                    accent,
-                    mix_color(accent, Color::WHITE, 0.10),
-                    mix_color(accent, Color::BLACK, 0.12),
-                ),
+                feedback.solid_background(accent, self.text_on_accent),
                 self.text_on_accent,
                 FontWeight::SEMI_BOLD,
                 Color::TRANSPARENT,

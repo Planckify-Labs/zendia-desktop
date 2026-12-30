@@ -11,7 +11,9 @@
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField, use_surface_theme};
+use crate::ui::kit::{
+    Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField, use_interactive_feedback, use_surface_theme,
+};
 use crate::ui::spaces::icon_catalog::{filter_emojis, filter_svg_icons};
 use crate::ui::spaces::state::SpaceEditingState;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
@@ -37,7 +39,7 @@ impl Component for SpaceCreationForm {
         let palette = ChromePalette::for_theme(&theme);
         let name_a11y_id = use_a11y();
         let mut theme_btn_hovered = use_state(|| false);
-        let mut create_btn_hovered = use_state(|| false);
+        let create_feedback = use_interactive_feedback(true);
         let mut cancel_btn_hovered = use_state(|| false);
         let mut icon_btn_area = use_state(|| (194.0f32, 224.0f32));
         let mut profile_btn_area = use_state(|| (24.0f32, 290.0f32, 168.0f32));
@@ -395,14 +397,7 @@ impl Component for SpaceCreationForm {
             );
 
         let create_bg = if can_create {
-            if create_btn_hovered() {
-                theme
-                    .rgba(ThemeRole::Accent)
-                    .mix(Rgba::rgb(255, 255, 255), 0.14)
-                    .to_color()
-            } else {
-                theme.color(ThemeRole::Accent)
-            }
+            create_feedback.solid_background(theme.color(ThemeRole::Accent), theme.color(ThemeRole::TextOnAccent))
         } else {
             primary_disabled_bg
         };
@@ -428,8 +423,10 @@ impl Component for SpaceCreationForm {
             } else {
                 CursorIcon::Default
             })
-            .on_pointer_over(move |_| create_btn_hovered.set_if_modified(true))
-            .on_pointer_out(move |_| create_btn_hovered.set_if_modified(false))
+            .on_pointer_over(create_feedback.on_pointer_over())
+            .on_pointer_out(create_feedback.on_pointer_out())
+            .on_pointer_down(create_feedback.on_pointer_down())
+            .on_global_pointer_up(create_feedback.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if can_create {

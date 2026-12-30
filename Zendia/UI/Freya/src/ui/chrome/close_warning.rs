@@ -10,7 +10,7 @@
 use crate::ui::core_view::try_use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{
-    Icon, IconSize, KitCheckbox, PopupPresence, mix_color, surface_glass, use_interactive_feedback, use_last_some,
+    Icon, IconSize, KitCheckbox, PopupPresence, surface_glass, use_interactive_feedback, use_last_some,
 };
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
@@ -184,8 +184,6 @@ impl Component for CloseWarningCard {
         let text_color = theme.color(ThemeRole::Text);
         let muted_color = theme.color(ThemeRole::TextMuted);
         let accent = theme.color(ThemeRole::Accent);
-        let accent_hover = mix_color(accent, Color::WHITE, 0.10);
-        let accent_active = mix_color(accent, Color::BLACK, 0.12);
         let accent_fg = theme.color(ThemeRole::TextOnAccent);
 
         let neutral_bg = theme.rgba(ThemeRole::Text).with_alpha(0.08).to_color();
@@ -283,7 +281,7 @@ impl Component for CloseWarningCard {
                 .height(Size::px(32.0))
                 .padding(Gaps::new(0.0, 16.0, 0.0, 16.0))
                 .corner_radius(CornerRadius::new_all(10.0))
-                .background(confirm_fb.background(accent, accent_hover, accent_active))
+                .background(confirm_fb.solid_background(accent, accent_fg))
                 .center()
                 .cursor(CursorIcon::Pointer)
                 .on_pointer_over(confirm_fb.on_pointer_over())

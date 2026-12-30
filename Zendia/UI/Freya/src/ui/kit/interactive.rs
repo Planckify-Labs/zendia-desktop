@@ -10,6 +10,7 @@
 //! [`motion::PRESS_SCALE`] = `0.98`) with `OnCreation::Finish` and `OnChange::Rerun`, so controls never redraw at rest.
 
 use crate::ui::liquid_glass::appearance::use_glass_appearance;
+use crate::ui::liquid_glass::ink::{Rgb, wcag_ratio};
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::theme::motion;
@@ -36,6 +37,37 @@ pub fn mix_color(from: Color, to: Color, t: f32) -> Color {
     let g = (from.g() as f32 + (to.g() as f32 - from.g() as f32) * t).round() as u8;
     let b = (from.b() as f32 + (to.b() as f32 - from.b() as f32) * t).round() as u8;
     Color::from_argb(a, r, g, b)
+}
+
+/// How far a solid main button's fill moves under the pointer.
+const SOLID_HOVER: f32 = 0.14;
+/// How far it moves while held.
+const SOLID_PRESS: f32 = 0.24;
+/// The least contrast its lettering keeps (WCAG AA for small text).
+const SOLID_CONTRAST: f32 = 4.5;
+
+/// The hover and pressed fills of a solid main button: `fill`, moved toward `lettering`, the colour drawn on it.
+///
+/// Inside glass the accent is the ink itself (`theme::ink::adapt_theme`): the same colour as the text, near white on
+/// dark glass and near black on light glass, so blending it toward the text can change nothing. Its lettering is the
+/// one colour sure to differ. A fill in the middle, such as the light theme's green, has less contrast to give, so it
+/// moves away from the lettering instead.
+pub fn solid_fill_states(fill: Color, lettering: Color) -> (Color, Color) {
+    let contrast = |colour: Color| {
+        let rgb = |c: Color| Rgb::from_u8(c.r(), c.g(), c.b());
+        wcag_ratio(rgb(colour), rgb(lettering))
+    };
+    let target = if contrast(mix_color(fill, lettering, SOLID_PRESS)) >= SOLID_CONTRAST {
+        lettering
+    } else if contrast(Color::BLACK) > contrast(Color::WHITE) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    (
+        mix_color(fill, target, SOLID_HOVER),
+        mix_color(fill, target, SOLID_PRESS),
+    )
 }
 
 /// Computes the press scale for a normalized press progress `t` in `0.0..=1.0`.
@@ -86,6 +118,12 @@ impl InteractiveFeedback {
     pub fn background(&self, rest: Color, hover: Color, pressed: Color) -> Color {
         let hovered_bg = mix_color(rest, hover, self.hover_t);
         mix_color(hovered_bg, pressed, self.press_t)
+    }
+
+    /// The animated background of a solid main button of `fill` with `lettering` on it (see [`solid_fill_states`]).
+    pub fn solid_background(&self, fill: Color, lettering: Color) -> Color {
+        let (hover, pressed) = solid_fill_states(fill, lettering);
+        self.background(fill, hover, pressed)
     }
 
     /// Returns a pointer-over handler that sets hover state. It stays set while the pointer is over a child.

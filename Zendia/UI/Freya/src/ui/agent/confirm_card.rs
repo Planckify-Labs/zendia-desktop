@@ -13,7 +13,7 @@
 
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, KeyLabel, focus_ring_border, mix_color, use_interactive_feedback};
+use crate::ui::kit::{Icon, IconSize, KeyLabel, focus_ring_border, use_interactive_feedback};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ResolvedScheme, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -283,9 +283,7 @@ impl Component for ConfirmActionButton {
         };
 
         let (bg, fg, base_border) = if self.primary {
-            let hover_bg = mix_color(accent, Color::BLACK, 0.12);
-            let press_bg = mix_color(accent, Color::BLACK, 0.20);
-            (fb.background(accent, hover_bg, press_bg), on_accent, Border::new())
+            (fb.solid_background(accent, on_accent), on_accent, Border::new())
         } else {
             let hover_bg = theme.rgba(ThemeRole::Text).with_alpha(0.08).to_color();
             let press_bg = theme.rgba(ThemeRole::Text).with_alpha(0.14).to_color();

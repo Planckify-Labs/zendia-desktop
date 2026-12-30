@@ -251,6 +251,9 @@ over a white page and over a black one.
 - **Ink on a plate** solves against the plate, not the glass under it.
 - **Accent fills** keep `fill_roles`; their ink is solved against the fill (usually the theme's ink colour, which
   already passes on the vivid fills).
+- **An accent-filled button's hover and press** come from `solid_fill_states`: its fill steps toward the lettering drawn
+  on it, or away from it when that would leave the lettering under 4.5 : 1. Never blend it toward the text role: inside
+  glass the accent is the ink, so that is the colour it already has.
 - **States without opacity:** unloaded tabs keep Primary; discarded tabs use Tertiary and a greyed-out favicon; a dragged
   row moves as a whole and is the one place opacity stays, because it's a moving preview and not something to read.
   Disabled uses Disabled. Placeholders use Secondary.

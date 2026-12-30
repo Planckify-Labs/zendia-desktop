@@ -15,7 +15,7 @@ use crate::hub_adapter::{HubTabAdapter, PendingPermissionPrompt};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconButton, IconSize, mix_color, use_interactive_feedback, use_surface_theme};
+use crate::ui::kit::{Icon, IconButton, IconSize, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::page::PageSurface;
 use crate::ui::panels::{DictationState, DockHostState};
@@ -833,9 +833,7 @@ impl Component for PromptActionButton {
         let fb = use_interactive_feedback(true);
         let fb_liquid = use_liquid_press(true);
         let (bg, fg) = if self.primary {
-            let hover = mix_color(self.accent, theme.color(ThemeRole::Text), 0.14);
-            let press = mix_color(self.accent, Color::BLACK, 0.12);
-            (fb.background(self.accent, hover, press), self.on_accent)
+            (fb.solid_background(self.accent, self.on_accent), self.on_accent)
         } else {
             let base = theme.rgba(ThemeRole::Text).with_alpha(0.08).to_color();
             let hover = theme.rgba(ThemeRole::Text).with_alpha(0.15).to_color();
