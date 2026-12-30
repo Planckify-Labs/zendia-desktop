@@ -104,8 +104,11 @@ rendering update that moved focus; and `PageClient`'s isolated embedder worlds e
 closed-shadow-root inspection, user-triggered selection copying, and same- and cross-process child-frame evaluation over the
 generic embedder channel.
 A world name ending in `#activation` runs the script in that world right after the document, and the UI process's
-record of the page, get user activation: Zendia's own controls (the Picture-in-Picture button) start what the web
-reserves for user gestures without a synthetic click into the page. Only the embedder sends these messages.
+record of the page, get user activation: Zendia's own controls (the Picture-in-Picture button, clipboard copy/cut)
+start what the web reserves for user gestures without a synthetic click into the page. Only the embedder originates
+`#activation` messages; a renderer may relay activation to a direct child frame through
+`did_request_embedder_frame_eval` only while the UI process already holds live transient activation for the caller,
+copying the caller's activation timestamp rather than extending it.
 `LibWebView::Application::update_website_color_scheme` falls back to virtual `interface_color_scheme()` (and
 `Services/Hub/Application::set_ui_info` propagates live `interface_color_scheme` updates to every view) so the embedder's
 chosen Light/Dark/System theme drives CSS `prefers-color-scheme` / `color-scheme` and `matchMedia` change events live.
