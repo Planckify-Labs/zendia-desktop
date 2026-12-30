@@ -109,6 +109,10 @@ reserves for user gestures without a synthetic click into the page. Only the emb
 `LibWebView::Application::update_website_color_scheme` falls back to virtual `interface_color_scheme()` (and
 `Services/Hub/Application::set_ui_info` propagates live `interface_color_scheme` updates to every view) so the embedder's
 chosen Light/Dark/System theme drives CSS `prefers-color-scheme` / `color-scheme` and `matchMedia` change events live.
+Newer upstream leaves `System` as `Auto` there, and a page then goes by the palette, which Zendia also sends for its own
+theme. So a merge conflicts on our two lines, and may not need them any more. Zendia's own setting for websites writes
+`appearance.websiteColorScheme` through `update_settings`. After a merge `Zendia/Tests/Engine/color_scheme.py` tells
+whether both still work.
 
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
@@ -300,7 +304,10 @@ imports (Firefox's own profile migrator copies them) go into the engine's cookie
 `zendia_engine_settings`, `zendia_set_engine_setting` (DNS over HTTPS/TLS, Global Privacy Control, the content blocker
 and its per-site switch), `zendia_estimate_browsing_data` and `zendia_clear_browsing_data` with their answers: Zendia's
 native settings use the engine settings and the clearing that Ladybird's `about:settings` uses, with the same JSON.
+`about:settings` hides its Appearance row: that theme is for Ladybird's own interface, does nothing in Zendia, and looked
+like the row for websites two rows below it.
 
+- `Base/res/ladybird/about-pages/settings.html`
 - `Services/Hub/ConnectionFromUI.cpp`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`

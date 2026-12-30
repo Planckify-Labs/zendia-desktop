@@ -153,23 +153,32 @@ impl Component for LookAndFeelGroup {
                 ("light".into(), "light", "Light".into(), "Tokyonight Day".into()),
                 ("dark".into(), "dark", "Dark".into(), "Tokyonight Moon".into()),
             ],
-            selected: match theme_settings.scheme {
-                ThemeScheme::System => "system",
-                ThemeScheme::Light => "light",
-                ThemeScheme::Dark => "dark",
-            }
-            .to_string(),
+            selected: theme_settings.scheme.as_str().to_string(),
             on_select: EventHandler::new(move |value: String| {
                 scheme_core.invoke_or_log(Command::ThemeSet {
-                    scheme: Some(match value.as_str() {
-                        "light" => ThemeScheme::Light,
-                        "dark" => ThemeScheme::Dark,
-                        _ => ThemeScheme::System,
-                    }),
+                    scheme: ThemeScheme::parse(&value),
                     overrides: None,
                 });
             }),
         };
+        let websites_core = core.clone();
+        let websites = SettingsChoiceRow::new(
+            "Websites",
+            theme_settings.websites.as_str(),
+            vec![
+                ("system".to_string(), "Same as Zendia".to_string()),
+                ("light".to_string(), "Light".to_string()),
+                ("dark".to_string(), "Dark".to_string()),
+            ],
+            move |value: String| {
+                if let Some(scheme) = ThemeScheme::parse(&value) {
+                    websites_core.invoke_or_log(Command::ThemeSetWebsites { scheme });
+                }
+            },
+        )
+        .description("Some sites change only when you reload them")
+        .key("theme-websites")
+        .into_element();
 
         let sliders = [
             glass_slider(
@@ -261,6 +270,7 @@ impl Component for LookAndFeelGroup {
             .child(settings_group_section(vec![
                 subsection_heading("Colour scheme", None),
                 scheme.into_element(),
+                settings_card(vec![websites]),
             ]))
             .child(
                 rect()

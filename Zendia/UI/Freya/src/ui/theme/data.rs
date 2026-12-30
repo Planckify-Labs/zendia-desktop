@@ -1097,6 +1097,7 @@ mod tests {
             &ThemeSettings {
                 scheme: ThemeScheme::Light,
                 overrides: ThemeOverrides::default(),
+                ..ThemeSettings::default()
             },
             true,
         );
@@ -1109,6 +1110,7 @@ mod tests {
             &ThemeSettings {
                 scheme: ThemeScheme::Dark,
                 overrides: ThemeOverrides::default(),
+                ..ThemeSettings::default()
             },
             false,
         );
@@ -1138,6 +1140,7 @@ mod tests {
             &ThemeSettings {
                 scheme: ThemeScheme::Dark,
                 overrides: overrides.clone(),
+                ..ThemeSettings::default()
             },
             true,
         );
@@ -1152,6 +1155,7 @@ mod tests {
             &ThemeSettings {
                 scheme: ThemeScheme::Light,
                 overrides,
+                ..ThemeSettings::default()
             },
             false,
         );
@@ -1178,6 +1182,7 @@ mod tests {
             &ThemeSettings {
                 scheme: ThemeScheme::Dark,
                 overrides,
+                ..ThemeSettings::default()
             },
             true,
         );
@@ -1202,6 +1207,7 @@ mod tests {
             &ThemeSettings {
                 scheme: ThemeScheme::Dark,
                 overrides,
+                ..ThemeSettings::default()
             },
             true,
         );

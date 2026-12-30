@@ -333,6 +333,9 @@ pub struct BrowserSettings {
     // Liquid Glass appearance (`glass.*`)
     /// Persisted Tokyonight color scheme (`"system"`, `"dark"`, `"light"`).
     pub theme_scheme: String,
+    /// Whether websites were put back to following the theme, which happens once in a profile
+    /// (`StubBackend::follow_theme_on_websites_once`).
+    pub websites_follow_theme_done: bool,
     /// Liquid Glass tinting percentage `0..=100` (default `25` -> `0.25`, Apple macOS 27 default).
     pub glass_tinting_percent: u8,
     /// Liquid Glass frost blur scale percentage `0..=200` (default `100` -> `1.0x` native blur).
@@ -590,6 +593,7 @@ impl Default for BrowserSettings {
             touchpad_swipe_navigation: true,
             touchpad_pinch_zoom: true,
             theme_scheme: "system".to_string(),
+            websites_follow_theme_done: false,
             glass_tinting_percent: 25,
             glass_blur_percent: 100,
             glass_adaptive: true,
@@ -1078,6 +1082,20 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
         )
         .keywords(&["dark", "light", "system", "tokyonight", "appearance", "theme"])
         .command("theme.set"),
+        SettingEntry::new(
+            "theme.websites",
+            SettingsGroupId::LookAndFeel,
+            "Theme Settings",
+            "Websites",
+            "Whether websites are asked to show their light or their dark design.",
+            SettingControl::Choice(vec![
+                opt("system", "Same as Zendia"),
+                opt("light", "Light"),
+                opt("dark", "Dark"),
+            ]),
+        )
+        .keywords(&["dark", "light", "website", "page", "site", "appearance", "theme", "prefers-color-scheme"])
+        .command("theme.set_websites"),
         SettingEntry::new(
             "media.controls_enabled",
             SettingsGroupId::LookAndFeel,
@@ -2294,14 +2312,8 @@ pub fn setting_choice_value(model: &BrowserModel, key: &str) -> Option<String> {
             .to_string(),
         ),
         "layout.compact_hide" => Some(model.layout.compact_hide.as_str().to_string()),
-        "theme.scheme" => Some(
-            match model.theme.scheme {
-                ThemeScheme::System => "system",
-                ThemeScheme::Light => "light",
-                ThemeScheme::Dark => "dark",
-            }
-            .to_string(),
-        ),
+        "theme.scheme" => Some(model.theme.scheme.as_str().to_string()),
+        "theme.websites" => Some(model.theme.websites.as_str().to_string()),
         "glass.tinting" => Some(model.settings.glass_tinting_percent.to_string()),
         "glass.blur" => Some(model.settings.glass_blur_percent.to_string()),
         "pinned.close_shortcut_behavior" => Some(model.settings.pinned_tab_close_behavior.as_str().to_string()),
@@ -2484,18 +2496,13 @@ pub fn command_for_setting_change(key: &str, value: &str) -> Option<Command> {
         "layout.tab_switch_motion" => Some(Command::LayoutSetTabSwitchMotion {
             enabled: parse_bool(value)?,
         }),
-        "theme.scheme" => {
-            let scheme = match value.trim().to_ascii_lowercase().as_str() {
-                "system" => ThemeScheme::System,
-                "light" => ThemeScheme::Light,
-                "dark" => ThemeScheme::Dark,
-                _ => return None,
-            };
-            Some(Command::ThemeSet {
-                scheme: Some(scheme),
-                overrides: None,
-            })
-        }
+        "theme.scheme" => Some(Command::ThemeSet {
+            scheme: Some(ThemeScheme::parse(value)?),
+            overrides: None,
+        }),
+        "theme.websites" => Some(Command::ThemeSetWebsites {
+            scheme: ThemeScheme::parse(value)?,
+        }),
         "vim.enabled" => Some(Command::VimSetEnabled {
             enabled: parse_bool(value)?,
         }),
@@ -3258,6 +3265,13 @@ mod tests {
                 overrides: None,
             })
         );
+        assert_eq!(
+            command_for_setting_change("theme.websites", "dark"),
+            Some(Command::ThemeSetWebsites {
+                scheme: ThemeScheme::Dark,
+            })
+        );
+        assert_eq!(command_for_setting_change("theme.websites", "blue"), None);
         assert_eq!(
             command_for_setting_change("spaces.create", ""),
             Some(Command::SpaceCreateFormOpen)

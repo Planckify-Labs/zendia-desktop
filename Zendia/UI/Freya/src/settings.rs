@@ -9,6 +9,7 @@
 
 use serde_json::Value;
 use zendia_browser_core::address_bar::{DEFAULT_SEARCH_ENGINE_URL, SearchEngine};
+use zendia_browser_core::model::ThemeScheme;
 
 const DEFAULT_NEW_TAB_PAGE_URL: &str = "about:newtab";
 
@@ -33,6 +34,8 @@ pub struct Settings {
     pub permission_defaults: zendia_browser_core::permissions::PermissionDefaults,
     /// Engine-owned privacy settings (`globalPrivacyControl`, `contentBlockers`, `dnsSettings`).
     pub privacy_snapshot: zendia_browser_core::privacy::EnginePrivacySnapshot,
+    /// What websites are asked to show (`appearance.websiteColorScheme`).
+    pub website_scheme: ThemeScheme,
     /// Whether the tab performance monitor strip is enabled (`configVariables["debug.ui.show_tab_performance_monitor"]`).
     pub show_tab_performance_monitor: bool,
 }
@@ -60,6 +63,7 @@ impl Default for Settings {
             autoplay_site_filters: Vec::new(),
             permission_defaults: zendia_browser_core::permissions::PermissionDefaults::default(),
             privacy_snapshot: zendia_browser_core::privacy::EnginePrivacySnapshot::default(),
+            website_scheme: ThemeScheme::System,
             show_tab_performance_monitor: false,
         }
     }
@@ -164,6 +168,12 @@ impl Settings {
         if let Some(snapshot) = zendia_browser_core::privacy::EnginePrivacySnapshot::from_engine_settings_json(json) {
             settings.privacy_snapshot = snapshot;
         }
+        settings.website_scheme = value
+            .get("appearance")
+            .and_then(|appearance| appearance.get("websiteColorScheme"))
+            .and_then(Value::as_str)
+            .and_then(ThemeScheme::parse)
+            .unwrap_or_default();
         settings
     }
 }
@@ -193,6 +203,21 @@ mod tests {
         assert_eq!(page("{}"), "about:newtab");
         assert_eq!(page(r#"{"newTabPageURL":"about:blank"}"#), "about:newtab");
         assert_eq!(page(r#"{"newTabPageURL":"https://a.example/"}"#), "https://a.example/");
+    }
+
+    #[test]
+    fn reads_what_websites_are_asked_to_show() {
+        let scheme = |json: &str| Settings::from_json(json.as_bytes()).website_scheme;
+        assert_eq!(scheme("{}"), ThemeScheme::System);
+        // The engine's own interface theme is not Zendia's, and says nothing about websites.
+        assert_eq!(
+            scheme(r#"{"appearance":{"interfaceTheme":"dark"}}"#),
+            ThemeScheme::System
+        );
+        assert_eq!(
+            scheme(r#"{"appearance":{"websiteColorScheme":"light"}}"#),
+            ThemeScheme::Light
+        );
     }
 
     #[test]

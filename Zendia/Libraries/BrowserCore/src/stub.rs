@@ -4099,28 +4099,7 @@ impl StubBackend {
                     state.model.space_appearance(id)
                 };
                 appearance.scheme = scheme;
-                let (theme_settings, settings_update) = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    let next_scheme = scheme.to_theme_scheme();
-                    state.model.theme.scheme = next_scheme;
-                    let scheme_str = match next_scheme {
-                        ThemeScheme::System => "system",
-                        ThemeScheme::Light => "light",
-                        ThemeScheme::Dark => "dark",
-                    };
-                    let settings_changed = state.model.settings.theme_scheme != scheme_str;
-                    if settings_changed {
-                        state.model.settings.theme_scheme = scheme_str.to_string();
-                    }
-                    (
-                        state.model.theme.clone(),
-                        settings_changed.then(|| state.model.settings.clone()),
-                    )
-                };
-                self.bus.publish(Event::SettingsChanged { theme: theme_settings });
-                if let Some(settings) = settings_update {
-                    self.bus.publish(Event::BrowserSettingsChanged { settings });
-                }
+                self.handle_theme_set(Some(scheme.to_theme_scheme()), None)?;
                 self.apply_space_appearance(id, appearance);
                 Ok(())
             }
@@ -6366,18 +6345,26 @@ impl StubBackend {
             }
         }
 
+        // Choosing a theme chooses it for websites too, in what the profile's engine saves as well. Another scheme for
+        // them only, chosen before, would otherwise win over it.
+        let websites = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .theme
+            .websites;
+        if scheme.is_some() && websites != ThemeScheme::System {
+            self.handle_theme_set_websites(ThemeScheme::System)?;
+        }
+
         let (updated, settings_update) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let mut settings_changed = false;
             if let Some(scheme) = scheme {
                 state.model.theme.scheme = scheme;
-                let scheme_str = match scheme {
-                    ThemeScheme::System => "system",
-                    ThemeScheme::Light => "light",
-                    ThemeScheme::Dark => "dark",
-                };
-                if state.model.settings.theme_scheme != scheme_str {
-                    state.model.settings.theme_scheme = scheme_str.to_string();
+                if state.model.settings.theme_scheme != scheme.as_str() {
+                    state.model.settings.theme_scheme = scheme.as_str().to_string();
                     settings_changed = true;
                 }
             }
@@ -6395,6 +6382,52 @@ impl StubBackend {
             self.bus.publish(Event::BrowserSettingsChanged { settings });
         }
         Ok(())
+    }
+
+    fn handle_theme_set_websites(&self, scheme: ThemeScheme) -> CommandResult {
+        self.feed_engine_website_scheme(scheme);
+        if let Some(source) = self.current_tab_source() {
+            source.change_engine_settings(serde_json::json!({
+                "appearance": { "websiteColorScheme": scheme.as_str() }
+            }))?;
+        }
+        Ok(())
+    }
+
+    /// Makes websites follow the theme, once in a profile, and says whether to save the settings. The scheme of websites
+    /// used to be on `about:settings` only, so a profile could ask websites for a light design forever while Zendia was
+    /// dark, and nothing in Zendia said so. What the user chooses since then stays.
+    pub fn follow_theme_on_websites_once(&self) -> bool {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.settings.websites_follow_theme_done {
+                return false;
+            }
+            if state.model.theme.websites == ThemeScheme::System {
+                state.model.settings.websites_follow_theme_done = true;
+                return true;
+            }
+        }
+        if let Err(error) = self.handle_theme_set_websites(ThemeScheme::System) {
+            eprintln!("zendia: could not make websites follow the theme: {error}");
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.model.settings.websites_follow_theme_done = true;
+        true
+    }
+
+    /// Mirrors what the engine says websites are asked to show, which `about:settings` can change as well.
+    pub fn feed_engine_website_scheme(&self, scheme: ThemeScheme) {
+        let theme = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.theme.websites == scheme {
+                return;
+            }
+            state.model.theme.websites = scheme;
+            state.model.theme.clone()
+        };
+        self.bus.publish(Event::SettingsChanged { theme });
     }
 
     fn handle_layout_set_toolbar_layout(&self, layout: ToolbarLayout) -> CommandResult {
@@ -7837,6 +7870,7 @@ impl BrowserCore for StubBackend {
                 state.model.system_prefers_dark = Some(prefers_dark);
                 Ok(())
             }
+            Command::ThemeSetWebsites { scheme } => self.handle_theme_set_websites(scheme),
             Command::LayoutSetToolbarLayout { layout } => self.handle_layout_set_toolbar_layout(layout),
             Command::LayoutSetCompactMode { enabled } => self.handle_layout_set_compact_mode(enabled),
             Command::SidebarToggleExpanded => self.handle_sidebar_toggle_expanded(),
@@ -10169,6 +10203,7 @@ mod tests {
                 theme: ThemeSettings {
                     scheme: ThemeScheme::Light,
                     overrides: overrides.clone(),
+                    ..ThemeSettings::default()
                 }
             }
         );

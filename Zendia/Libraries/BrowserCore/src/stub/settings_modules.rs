@@ -1046,6 +1046,7 @@ impl StubBackend {
                     self.bus.publish(Event::PermissionDefaultsChanged { defaults });
                 }
                 if group == SettingsGroupId::LookAndFeel {
+                    self.handle_theme_set_websites(crate::model::ThemeScheme::default())?;
                     let theme = {
                         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                         state.model.theme = crate::model::ThemeSettings::default();

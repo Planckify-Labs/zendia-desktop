@@ -894,6 +894,10 @@ pub enum Command {
     ThemeSetSystemDark {
         prefers_dark: bool,
     },
+    /// Whether websites are asked for their light or their dark design, or for the one Zendia has (`System`).
+    ThemeSetWebsites {
+        scheme: ThemeScheme,
+    },
     LayoutSetToolbarLayout {
         layout: ToolbarLayout,
     },
@@ -2865,6 +2869,7 @@ impl Command {
             Self::WebChatAccountSetSameAsBrowser { .. } => "webchat.account_same_as_browser",
             Self::ThemeSet { .. } => "theme.set",
             Self::ThemeSetSystemDark { .. } => "theme.set_system_dark",
+            Self::ThemeSetWebsites { .. } => "theme.set_websites",
             Self::LayoutSetToolbarLayout { .. } => "layout.set_toolbar_layout",
             Self::LayoutSetCompactMode { .. } => "layout.set_compact_mode",
             Self::SidebarToggleExpanded => "sidebar.toggle_expanded",
@@ -6032,6 +6037,15 @@ impl Command {
             "theme.set_system_dark" => Ok(Self::ThemeSetSystemDark {
                 prefers_dark: parse_bool_arg(name, args, "prefers_dark", true)?,
             }),
+            "theme.set_websites" => {
+                let raw = parse_required_string_arg(name, args, "scheme")?;
+                Ok(Self::ThemeSetWebsites {
+                    scheme: ThemeScheme::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown theme scheme `{raw}`"),
+                    })?,
+                })
+            }
             "sidebar.set_pinned_collapsed" => {
                 let space_id = SpaceId(parse_required_u64_arg(name, args, "space_id")?);
                 let collapsed = match find_arg(args, "collapsed") {
@@ -7928,6 +7942,17 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
                     "Theme palette, role, glass, and agent color overrides",
                 ),
             ],
+        },
+        CommandDescriptor {
+            name: "theme.set_websites".to_string(),
+            title: "Set Color Scheme of Websites".to_string(),
+            description: "Ask websites for their light or dark design, or for the one Zendia has".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "scheme",
+                ArgumentType::ThemeScheme,
+                true,
+                "Color scheme (system for Zendia's own, light, or dark)",
+            )],
         },
         CommandDescriptor {
             name: "layout.set_toolbar_layout".to_string(),

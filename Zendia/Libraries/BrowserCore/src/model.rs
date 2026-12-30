@@ -1291,6 +1291,26 @@ pub enum ThemeScheme {
     Dark,
 }
 
+impl ThemeScheme {
+    /// Its name in commands and settings, Zendia's and the engine's.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+}
+
 /// Color override for either both schemes or a light/dark pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeColorOverride {
@@ -1327,6 +1347,9 @@ pub struct ThemeOverrides {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeSettings {
     pub scheme: ThemeScheme,
+    /// What websites are asked to show: `System` is the scheme Zendia has. The engine keeps this setting
+    /// (`appearance.websiteColorScheme`), and `about:settings` changes it too, so this only mirrors it.
+    pub websites: ThemeScheme,
     pub overrides: ThemeOverrides,
 }
 

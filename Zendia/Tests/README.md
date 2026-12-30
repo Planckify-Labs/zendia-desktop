@@ -33,7 +33,8 @@ seconds, ten of which the page waits for the extension. `check-engine` runs it t
 package as well.
 
 `Engine/color_scheme.py PREFIX` changes a hidden desktop between light and dark, and checks that pages, and with them
-Zendia's interface, follow while the browser runs, unless the user chose a theme. `check-engine` runs it too.
+Zendia's interface, follow while the browser runs, unless the user chose a theme. It also changes what websites are asked for, which the
+engine keeps, and checks that it is applied and saved. `check-engine` runs it too.
 
 ## Extensions
 

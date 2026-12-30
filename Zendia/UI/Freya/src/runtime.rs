@@ -559,9 +559,13 @@ impl BrowserRuntime {
         let user_json_meta =
             zendia_browser_core::settings::load_user_keymap_json().map(|(_, raw)| stub.set_user_keymap_json(Some(raw)));
         // NB: The saved settings come first; the vim profile below carries a few of them too, and agrees.
-        if let Some(settings) = zendia_browser_core::settings::browser_settings_profile_path()
-            .and_then(|path| zendia_browser_core::settings::load_browser_settings(&path))
-        {
+        let settings_path = zendia_browser_core::settings::browser_settings_profile_path();
+        let saved_settings = settings_path
+            .as_deref()
+            .and_then(zendia_browser_core::settings::load_browser_settings);
+        // NB: A damaged file is left for the user to inspect until they change a setting.
+        let may_save_settings = saved_settings.is_some() || settings_path.as_deref().is_some_and(|path| !path.exists());
+        if let Some(settings) = saved_settings {
             stub.apply_browser_settings(settings);
         }
         let vim_cfg = zendia_browser_core::settings::vim_config_profile_path()
@@ -631,8 +635,17 @@ impl BrowserRuntime {
             startup().settings.autoplay_site_filters.clone(),
         );
         stub.feed_engine_permission_defaults(startup().settings.permission_defaults);
+        stub.feed_engine_website_scheme(startup().settings.website_scheme);
         adapter.load_persisted_engine_permissions(&startup().config_directory);
         stub.apply_new_profile_start();
+        // NB: Before any page opens, so that none starts with the old scheme. Nothing listens for changed settings yet.
+        if may_save_settings
+            && stub.follow_theme_on_websites_once()
+            && let Some(path) = &settings_path
+            && let Err(error) = zendia_browser_core::settings::save_browser_settings(path, &stub.model().settings)
+        {
+            eprintln!("zendia: failed to save settings.json: {error}");
+        }
         {
             let interaction_adapter = Arc::clone(&adapter);
             crate::ui::page::set_page_interaction_hook(move |view_id| {

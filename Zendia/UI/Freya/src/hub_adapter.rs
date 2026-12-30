@@ -1105,6 +1105,7 @@ impl HubTabAdapter {
             .feed_engine_site_settings(settings.content_blocker_disabled_sites, settings.autoplay_site_filters);
         self.core.feed_engine_permission_defaults(settings.permission_defaults);
         self.core.feed_engine_privacy_snapshot(settings.privacy_snapshot);
+        self.core.feed_engine_website_scheme(settings.website_scheme);
         let custom_engines: Vec<SearchEngine> = settings
             .custom_search_engines
             .iter()
