@@ -205,21 +205,26 @@ impl StubBackend {
             state.vim.empty_split_pane.take()
         };
         if let Some(empty) = empty {
-            let tab_source = self.current_tab_source();
-            if let Some(ref source) = tab_source {
-                let _ = source.close_tab(empty.empty_tab, true);
-            } else {
-                let _ = self.handle_stub_tab_close(empty.empty_tab);
-            }
-            if self.model().tab(empty.anchor_tab).is_some() {
-                if let Some(ref source) = tab_source {
-                    let _ = source.activate_tab(empty.anchor_tab);
-                } else {
-                    self.feed_tab_activated(Some(empty.anchor_tab));
-                }
-            }
+            self.close_empty_split_pane(empty);
         }
         Ok(())
+    }
+
+    /// Closes the blank pane that waited for an address and goes back to the tab it was opened beside (`WIN-20`).
+    pub(super) fn close_empty_split_pane(&self, empty: EmptySplitPane) {
+        let tab_source = self.current_tab_source();
+        if let Some(ref source) = tab_source {
+            let _ = source.close_tab(empty.empty_tab, true);
+        } else {
+            let _ = self.handle_stub_tab_close(empty.empty_tab);
+        }
+        if self.model().tab(empty.anchor_tab).is_some() {
+            if let Some(ref source) = tab_source {
+                let _ = source.activate_tab(empty.anchor_tab);
+            } else {
+                self.feed_tab_activated(Some(empty.anchor_tab));
+            }
+        }
     }
 
     fn activate_split_pane(&self, tab_id: TabId) -> CommandResult {
@@ -1619,6 +1624,21 @@ mod tests {
         core.invoke(Command::from_name_and_args("panes.focus_left", &[]).unwrap())
             .unwrap();
         assert_eq!(core.state.lock().unwrap().vim.focused_panel, Some(left_panel));
+    }
+
+    #[test]
+    fn an_internal_page_closes_the_pane_that_waited_for_an_address() {
+        let core = StubBackend::new();
+        let anchor = core.model().active_tab.unwrap();
+        core.open_url_pane(anchor, DropZone::Bottom).unwrap();
+        let pane = core.model().active_tab.unwrap();
+        core.invoke(Command::AddressBarSubmit {
+            input: "about:extensions".to_string(),
+            new_tab: false,
+        })
+        .unwrap();
+        assert!(core.model().tab(pane).is_none());
+        assert_eq!(core.model().active_tab, Some(anchor));
     }
 
     #[test]

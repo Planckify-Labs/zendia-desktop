@@ -472,9 +472,7 @@ pub fn resolve_navigation_url(input: &str, engine: &SearchEngine) -> Option<Stri
 /// `about:downloads`, `about:bookmarks`; upstream Qt registers them). Zendia shows the same data in the Library, so
 /// going to one of them opens that Library section instead of an empty page.
 pub fn internal_page_library_section(url: &str) -> Option<crate::library::LibrarySection> {
-    let page = url.trim().strip_prefix("about:")?;
-    let page = page.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-    match page.as_str() {
+    match internal_page_name(url)?.as_str() {
         "history" => Some(crate::library::LibrarySection::History),
         "downloads" => Some(crate::library::LibrarySection::Downloads),
         "bookmarks" => Some(crate::library::LibrarySection::Bookmarks),
@@ -484,11 +482,22 @@ pub fn internal_page_library_section(url: &str) -> Option<crate::library::Librar
 
 /// Returns true when `url` is `about:profiles` (with optional query/fragment), matching Firefox's profile manager page.
 pub fn is_about_profiles(url: &str) -> bool {
-    let Some(page) = url.trim().strip_prefix("about:") else {
-        return false;
-    };
-    let page = page.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-    page == "profiles"
+    internal_page_name(url).as_deref() == Some("profiles")
+}
+
+/// Returns true when `url` is `about:extensions` (with optional query/fragment). Ladybird's page lists the engine's own
+/// extension registry, which Zendia does not use, so callers open the Extensions settings instead.
+pub fn is_about_extensions(url: &str) -> bool {
+    internal_page_name(url).as_deref() == Some("extensions")
+}
+
+/// The lowercase page name of an `about:` URL, without its query and fragment.
+fn internal_page_name(url: &str) -> Option<String> {
+    let (scheme, page) = url.trim().split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("about") {
+        return None;
+    }
+    Some(page.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase())
 }
 
 /// Resolves clipboard text for `url.paste` (`p` / `P`), matching the old fork's `ZendiaNavigation.sys.mjs`:
@@ -1092,6 +1101,7 @@ const INTERNAL_ABOUT_PAGES: &[(&str, &str)] = &[
     ("about:bookmarks", "Bookmarks"),
     ("about:downloads", "Downloads"),
     ("about:profiles", "Profiles"),
+    ("about:extensions", "Extensions"),
     ("about:newtab", "New Tab"),
 ];
 
@@ -3762,6 +3772,8 @@ mod tests {
         let about = compute_inline_autofill(&model, "about:se").unwrap();
         assert_eq!(about.completed_text, "about:settings");
         assert_eq!(about.suffix, "ttings");
+        let extensions = compute_inline_autofill(&model, "about:ex").unwrap();
+        assert_eq!(extensions.completed_text, "about:extensions");
 
         // Spaces suppress autofill so search phrases never hijack input.
         assert_eq!(compute_inline_autofill(&model, "youtu "), None);

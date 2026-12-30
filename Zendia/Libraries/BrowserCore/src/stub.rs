@@ -2435,6 +2435,22 @@ impl StubBackend {
         (settings.new_tab_opens_home && !settings.home_page.is_empty()).then(|| settings.home_page.clone())
     }
 
+    /// The command that opens Zendia's own view for an `about:` page that it shows itself instead of the engine.
+    fn internal_page_command(url: &str) -> Option<Command> {
+        if let Some(section) = crate::address_bar::internal_page_library_section(url) {
+            return Some(Command::LibraryOpen { section: Some(section) });
+        }
+        if crate::address_bar::is_about_profiles(url) {
+            return Some(Command::ProfileManagerOpen);
+        }
+        if crate::address_bar::is_about_extensions(url) {
+            return Some(Command::SettingsOpen {
+                group: Some(crate::settings::SettingsGroupId::Extensions),
+            });
+        }
+        None
+    }
+
     fn handle_address_bar_submit(
         &self,
         input: String,
@@ -2465,11 +2481,12 @@ impl StubBackend {
             };
             (wid, is_private, url, win_active, pending_split, empty_pane)
         };
-        if let Some(section) = crate::address_bar::internal_page_library_section(&resolved) {
-            return self.invoke(Command::LibraryOpen { section: Some(section) });
-        }
-        if crate::address_bar::is_about_profiles(&resolved) {
-            return self.invoke(Command::ProfileManagerOpen);
+        if let Some(command) = Self::internal_page_command(&resolved) {
+            // Nothing loads into the pane that waited for this address, so it closes as if the bar was cancelled.
+            if let Some(empty) = empty_pane {
+                self.close_empty_split_pane(empty);
+            }
+            return self.invoke(command);
         }
         let resolved = self.apply_https_only_upgrade(&resolved, is_private);
         if let Some((anchor, side)) = pending_split {
@@ -2497,7 +2514,6 @@ impl StubBackend {
             }
             return Ok(());
         }
-        let _ = empty_pane;
         // A space with no tabs has no active tab, so the address bar opens the page in a new tab there, as Zen does.
         if new_tab || active_tab.is_none() {
             if let Some(source) = tab_source {
@@ -7672,11 +7688,8 @@ impl BrowserCore for StubBackend {
                 }
             }
             Command::NavigationLoadUrl { tab_id, input } => {
-                if let Some(section) = crate::address_bar::internal_page_library_section(&input) {
-                    return self.invoke(Command::LibraryOpen { section: Some(section) });
-                }
-                if crate::address_bar::is_about_profiles(&input) {
-                    return self.invoke(Command::ProfileManagerOpen);
+                if let Some(command) = Self::internal_page_command(&input) {
+                    return self.invoke(command);
                 }
                 let target = self.resolve_target_tab(tab_id, &name)?;
                 let is_private = {
@@ -12079,6 +12092,43 @@ mod tests {
                 url_before,
                 "{input}"
             );
+        }
+    }
+
+    #[test]
+    fn about_extensions_opens_the_extensions_settings() {
+        let input = "ABOUT:extensions".to_string();
+        for command in [
+            Command::AddressBarSubmit {
+                input: input.clone(),
+                new_tab: true,
+            },
+            Command::NavigationLoadUrl {
+                tab_id: None,
+                input: input.clone(),
+            },
+            Command::BackgroundTabNew {
+                url: Some(input.clone()),
+                open_ui: true,
+            },
+        ] {
+            let core = StubBackend::new();
+            let tab_count = core.model().tabs.len();
+            let sub = core.subscribe();
+            core.invoke(command.clone()).unwrap();
+            let opened = std::iter::from_fn(|| sub.try_recv().ok()).any(|event| {
+                matches!(
+                    event,
+                    Event::ViewRequested {
+                        request: ViewRequest::SettingsOpen {
+                            group: Some(crate::settings::SettingsGroupId::Extensions)
+                        },
+                        ..
+                    }
+                )
+            });
+            assert!(opened, "{command:?}");
+            assert_eq!(core.model().tabs.len(), tab_count, "{command:?}");
         }
     }
 
