@@ -1159,6 +1159,16 @@ mod tests {
         assert_eq!(scroll_group.name, "scroll");
         assert!(normal.node_at(KeySequence::parse("za").unwrap().strokes()).is_none());
         assert!(explorer.node_at(KeySequence::parse("zs").unwrap().strokes()).is_none());
+
+        // Visual mode binds y, Ctrl+C, and Cmd+C to visual.yank.
+        let visual = KeyTable::vim_for_mode("v");
+        for key in ["y", "<C-c>", "<D-c>"] {
+            let binding = visual
+                .node_at(KeySequence::parse(key).unwrap().strokes())
+                .and_then(|n| n.binding.as_ref())
+                .unwrap_or_else(|| panic!("visual mode must bind {key}"));
+            assert_eq!(binding.invocation.command, "visual.yank");
+        }
     }
 
     #[test]

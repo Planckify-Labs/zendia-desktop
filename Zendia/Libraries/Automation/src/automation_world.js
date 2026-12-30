@@ -421,21 +421,26 @@
     return null;
   }
 
+  const FRAME_ACTIVATION_OPS = new Set(["visual_yank", "copy_selection", "cut_selection"]);
+
   // A frame of another process has a second to answer, or the given milliseconds.
   async function evalInFrame(frame, requestObj, timeout) {
     if (typeof globalThis.__zendiaEvalFrame !== "function" || !frame || frame.nodeType !== 1) return null;
     const payload = JSON.stringify(JSON.stringify(requestObj));
+    const activate = !!(requestObj && FRAME_ACTIVATION_OPS.has(requestObj.op));
     try {
       let raw = await globalThis.__zendiaEvalFrame(
         frame,
         "typeof __zendiaAutomation === 'function' ? __zendiaAutomation(" + payload + ") : '__NEED_RUNTIME__'",
-        timeout
+        timeout,
+        activate
       );
       if (raw === "__NEED_RUNTIME__") {
         raw = await globalThis.__zendiaEvalFrame(
           frame,
           RUNTIME_SOURCE + "\n__zendiaAutomation(" + payload + ")",
-          timeout
+          timeout,
+          activate
         );
       }
       return typeof raw === "string" ? JSON.parse(raw) : null;
@@ -7352,69 +7357,101 @@
     }
   }
 
+  function hasTopCopySelection() {
+    const active = deepActiveElement();
+    if (active && isTextField(active) && active.selectionStart !== active.selectionEnd) return true;
+    const sel = getSelection();
+    return !!(sel && sel.rangeCount && !sel.isCollapsed);
+  }
+
+  function hasTopCutSelection() {
+    const active = deepActiveElement();
+    if (active && isTextField(active) && active.selectionStart !== active.selectionEnd) return true;
+    if (active && active.isContentEditable) {
+      const sel = getSelection();
+      if (sel && sel.rangeCount && !sel.isCollapsed) return true;
+    }
+    return false;
+  }
+
+  async function findFrameWithOp(probeOp, skipFrame = null) {
+    const frames = visibleFrames().filter(frame => frame !== skipFrame);
+    if (!frames.length) return null;
+    const results = await Promise.all(frames.map(frame => evalInFrame(frame, { op: probeOp })));
+    for (let i = 0; i < frames.length; i++) {
+      if (results[i] && results[i].has) return frames[i];
+    }
+    return null;
+  }
+
+  async function hasCopySelection() {
+    if (hasTopCopySelection()) return { kind: "has_selection", has: true };
+    return { kind: "has_selection", has: !!(await findFrameWithOp("has_copy_selection")) };
+  }
+
+  async function hasCutSelection() {
+    if (hasTopCutSelection()) return { kind: "has_selection", has: true };
+    return { kind: "has_selection", has: !!(await findFrameWithOp("has_cut_selection")) };
+  }
+
   async function copySelection() {
-    const editFrame = await focusedEditableFrame();
+    const active = deepActiveElement();
+    const activeFrame = active && (active.localName === "iframe" || active.localName === "frame") ? active : null;
+    let activeFrameTimedOut = false;
+    if (activeFrame) {
+      const res = await evalInFrame(activeFrame, { op: "has_copy_selection" });
+      if (res && res.has) {
+        await evalInFrame(activeFrame, { op: "copy_selection" });
+        return { kind: "ok" };
+      }
+      activeFrameTimedOut = !res;
+    }
+    if (hasTopCopySelection()) {
+      performPageCopy();
+      return { kind: "ok" };
+    }
+    const frame = await findFrameWithOp("has_copy_selection", activeFrame);
+    if (frame) {
+      await evalInFrame(frame, { op: "copy_selection" });
+      return { kind: "ok" };
+    }
+    const editFrame = await focusedEditableFrame(activeFrameTimedOut ? activeFrame : null);
     if (editFrame) {
       await evalInFrame(editFrame, { op: "copy_selection" });
       return { kind: "ok" };
-    }
-    const sel = getSelection();
-    if (!sel || sel.isCollapsed) {
-      for (const frame of visibleFrames()) {
-        const res = await evalInFrame(frame, { op: "copy_selection_if_any" });
-        if (res && res.copied) return { kind: "ok" };
-      }
     }
     performPageCopy();
     return { kind: "ok" };
   }
 
   async function cutSelection() {
-    const editFrame = await focusedEditableFrame();
+    const active = deepActiveElement();
+    const activeFrame = active && (active.localName === "iframe" || active.localName === "frame") ? active : null;
+    let activeFrameTimedOut = false;
+    if (activeFrame) {
+      const res = await evalInFrame(activeFrame, { op: "has_cut_selection" });
+      if (res && res.has) {
+        await evalInFrame(activeFrame, { op: "cut_selection" });
+        return { kind: "ok" };
+      }
+      activeFrameTimedOut = !res;
+    }
+    if (hasTopCutSelection()) {
+      performPageCut();
+      return { kind: "ok" };
+    }
+    const frame = await findFrameWithOp("has_cut_selection", activeFrame);
+    if (frame) {
+      await evalInFrame(frame, { op: "cut_selection" });
+      return { kind: "ok" };
+    }
+    const editFrame = await focusedEditableFrame(activeFrameTimedOut ? activeFrame : null);
     if (editFrame) {
       await evalInFrame(editFrame, { op: "cut_selection" });
       return { kind: "ok" };
     }
-    for (const frame of visibleFrames()) {
-      const res = await evalInFrame(frame, { op: "cut_selection_if_any" });
-      if (res && res.cut) return { kind: "ok" };
-    }
     performPageCut();
     return { kind: "ok" };
-  }
-
-  async function cutSelectionIfAny() {
-    const active = deepActiveElement();
-    if (active && isTextField(active) && active.selectionStart !== active.selectionEnd) {
-      return { kind: "cut_result", cut: performPageCut() };
-    }
-    if (active && active.isContentEditable) {
-      const sel = getSelection();
-      if (sel && sel.rangeCount && !sel.isCollapsed) {
-        return { kind: "cut_result", cut: performPageCut() };
-      }
-    }
-    for (const frame of visibleFrames()) {
-      const res = await evalInFrame(frame, { op: "cut_selection_if_any" });
-      if (res && res.cut) return res;
-    }
-    return { kind: "cut_result", cut: false };
-  }
-
-  async function copySelectionIfAny() {
-    const active = deepActiveElement();
-    if (active && isTextField(active) && active.selectionStart !== active.selectionEnd) {
-      return { kind: "copy_result", copied: performPageCopy() };
-    }
-    const sel = getSelection();
-    if (sel && sel.rangeCount && !sel.isCollapsed) {
-      return { kind: "copy_result", copied: performPageCopy() };
-    }
-    for (const frame of visibleFrames()) {
-      const res = await evalInFrame(frame, { op: "copy_selection_if_any" });
-      if (res && res.copied) return res;
-    }
-    return { kind: "copy_result", copied: false };
   }
 
   // `y`: copy as the page's own copy does (`text/html` + `text/plain`, `VIS-02`), flash, and collapse at the start.
@@ -7480,15 +7517,17 @@
     return false;
   }
 
-  async function focusedEditableFrame() {
+  async function focusedEditableFrame(skipFrame = null) {
     const active = deepActiveElement();
-    if (active && (active.localName === "iframe" || active.localName === "frame")) {
+    if (active && active !== skipFrame && (active.localName === "iframe" || active.localName === "frame")) {
       const res = await evalInFrame(active, { op: "has_editable_focus" });
       if (res && res.editing) return active;
     }
-    for (const frame of allFrames()) {
-      const res = await evalInFrame(frame, { op: "has_editable_focus" });
-      if (res && res.editing) return frame;
+    const frames = allFrames().filter(frame => frame !== active && frame !== skipFrame);
+    if (!frames.length) return null;
+    const results = await Promise.all(frames.map(frame => evalInFrame(frame, { op: "has_editable_focus" })));
+    for (let i = 0; i < frames.length; i++) {
+      if (results[i] && results[i].editing) return frames[i];
     }
     return null;
   }
@@ -8551,17 +8590,17 @@
           clearPinnedScroller("reset", false);
           response = { kind: "ok" };
           break;
+        case "has_copy_selection":
+          response = await hasCopySelection();
+          break;
+        case "has_cut_selection":
+          response = await hasCutSelection();
+          break;
         case "copy_selection":
           response = await copySelection();
           break;
-        case "copy_selection_if_any":
-          response = await copySelectionIfAny();
-          break;
         case "cut_selection":
           response = await cutSelection();
-          break;
-        case "cut_selection_if_any":
-          response = await cutSelectionIfAny();
           break;
         case "collect_controls":
           response = { kind: "raw_controls", items: await collectControlsRaw() };

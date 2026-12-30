@@ -1819,7 +1819,8 @@ impl HubTabAdapter {
         request: AutomationRequest,
         timeout: std::time::Duration,
     ) -> Result<AutomationResponse, String> {
-        self.eval_automation_sync_in_world(tab_id, request, zendia_automation::AUTOMATION_WORLD_NAME, timeout)
+        let world = request.world_name();
+        self.eval_automation_sync_in_world(tab_id, request, world, timeout)
     }
 
     /// Evaluates `request` in `tab_id`'s named isolated world (`AUTOMATION_WORLD_NAME` or
@@ -2228,13 +2229,8 @@ impl HubTabAdapter {
         with_runtime: bool,
         waiter: Option<std::sync::mpsc::Sender<AutomationResponse>>,
     ) -> Option<u64> {
-        self.post_automation_in_world(
-            view_id,
-            request,
-            with_runtime,
-            waiter,
-            zendia_automation::AUTOMATION_WORLD_NAME,
-        )
+        let world = request.world_name();
+        self.post_automation_in_world(view_id, request, with_runtime, waiter, world)
     }
 
     /// Posts an automation request to the named world: [`zendia_automation::AUTOMATION_WORLD_NAME`], or
