@@ -106,14 +106,9 @@ impl Component for GlassActionButton {
 
         let (rest_bg, hover_bg, border_color, text_color, icon_role) = match self.tone {
             GlassActionTone::Primary => {
-                let accent = theme.rgba(ThemeRole::Accent);
-                (
-                    accent.with_alpha(0.92).to_color(),
-                    accent.with_alpha(1.0).to_color(),
-                    accent.with_alpha(0.45).to_color(),
-                    theme.color(ThemeRole::TextOnAccent),
-                    ThemeRole::TextOnAccent,
-                )
+                let accent = theme.color(ThemeRole::Accent);
+                let fg = theme.color(ThemeRole::TextOnAccent);
+                (accent, accent, Color::TRANSPARENT, fg, ThemeRole::TextOnAccent)
             }
             GlassActionTone::Danger => {
                 let err = theme.rgba(ThemeRole::Danger);
@@ -154,10 +149,12 @@ impl Component for GlassActionButton {
             ),
         };
 
-        let bg = if self.enabled {
-            fb.background(rest_bg, hover_bg, hover_bg)
-        } else {
+        let bg = if !self.enabled {
             rest_bg
+        } else if matches!(self.tone, GlassActionTone::Primary) {
+            fb.solid_background(rest_bg, text_color)
+        } else {
+            fb.background(rest_bg, hover_bg, hover_bg)
         };
 
         let pad = if self.compact {

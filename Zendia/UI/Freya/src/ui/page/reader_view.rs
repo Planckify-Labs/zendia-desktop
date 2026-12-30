@@ -2696,12 +2696,7 @@ impl Component for ReaderPlayPauseButton {
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
 
-        let accent = theme.rgba(ThemeRole::Accent);
-        let bg = feedback.background(
-            accent.to_color(),
-            accent.with_alpha(0.90).to_color(),
-            accent.with_alpha(0.78).to_color(),
-        );
+        let bg = feedback.solid_background(theme.color(ThemeRole::Accent), theme.color(ThemeRole::TextOnAccent));
         let tip = if self.speaking { "Pause (N)" } else { "Start (N)" };
         let icon = if self.speaking { "pause" } else { "play" };
         let on_press = self.on_press.clone();
@@ -2995,22 +2990,15 @@ impl Component for ReaderActionButton {
         let focus = use_focus(a11y_id);
 
         let accent = theme.rgba(ThemeRole::Accent);
-        let rest_bg = if self.primary {
-            accent.to_color()
+        let bg = if self.primary {
+            feedback.solid_background(accent.to_color(), theme.color(ThemeRole::TextOnAccent))
         } else {
-            theme.color(ThemeRole::SurfaceRaised)
+            feedback.background(
+                theme.color(ThemeRole::SurfaceRaised),
+                theme.color(ThemeRole::Hover),
+                accent.with_alpha(0.22).to_color(),
+            )
         };
-        let hover_bg = if self.primary {
-            accent.with_alpha(0.90).to_color()
-        } else {
-            theme.color(ThemeRole::Hover)
-        };
-        let press_bg = if self.primary {
-            accent.with_alpha(0.78).to_color()
-        } else {
-            accent.with_alpha(0.22).to_color()
-        };
-        let bg = feedback.background(rest_bg, hover_bg, press_bg);
         let fg_role = if self.primary {
             ThemeRole::TextOnAccent
         } else {

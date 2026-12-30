@@ -13,7 +13,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
-    Icon, IconSize, KitTooltip, PopupPresence, Spinner, focus_ring_border, handle_modal_tab_key,
+    Icon, IconSize, KitTooltip, PopupPresence, Spinner, focus_ring_border, handle_modal_tab_key, solid_fill_states,
     use_interactive_feedback, use_surface_theme,
 };
 use crate::ui::liquid_glass::Corners;
@@ -47,18 +47,11 @@ fn about_muted_color(scheme: ResolvedScheme) -> Color {
 
 fn about_button_colors(scheme: ResolvedScheme, primary: bool) -> (Color, Color, Color) {
     if primary {
-        match scheme {
-            ResolvedScheme::Dark => (
-                Color::from_rgb(0xe8, 0xe8, 0xea),
-                Rgba::from_rgb_alpha(0xe8, 0xe8, 0xea, 0.90).to_color(),
-                Color::from_rgb(0x1c, 0x1c, 0x1e),
-            ),
-            ResolvedScheme::Light => (
-                Color::from_rgb(0x1c, 0x1c, 0x1e),
-                Rgba::from_rgb_alpha(0x1c, 0x1c, 0x1e, 0.90).to_color(),
-                Color::WHITE,
-            ),
-        }
+        let (fill, lettering) = match scheme {
+            ResolvedScheme::Dark => (Color::from_rgb(0xe8, 0xe8, 0xea), Color::from_rgb(0x1c, 0x1c, 0x1e)),
+            ResolvedScheme::Light => (Color::from_rgb(0x1c, 0x1c, 0x1e), Color::WHITE),
+        };
+        (fill, solid_fill_states(fill, lettering).0, lettering)
     } else {
         match scheme {
             ResolvedScheme::Dark => (

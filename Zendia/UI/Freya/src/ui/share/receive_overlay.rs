@@ -12,7 +12,9 @@
 use crate::ui::chrome::sidebar::favicon::tab_glyph;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, favicon_glyph, focus_ring_border, icon_exists, use_surface_theme};
+use crate::ui::kit::{
+    Icon, IconSize, favicon_glyph, focus_ring_border, icon_exists, use_interactive_feedback, use_surface_theme,
+};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -78,7 +80,7 @@ impl Component for ShareReceiveCard {
         let core = use_core();
         let theme = use_surface_theme();
         let mut importing = use_state(|| false);
-        let mut add_hovered = use_state(|| false);
+        let add_feedback = use_interactive_feedback(true);
         let add_a11y = use_a11y();
         let add_focus = use_focus(add_a11y);
 
@@ -192,14 +194,8 @@ impl Component for ShareReceiveCard {
         let mut click_import = run_import.clone();
         let mut key_import = run_import;
 
-        let accent_bg = if *add_hovered.read() {
-            theme
-                .rgba(ThemeRole::Accent)
-                .mix(Rgba::from_rgb_alpha(255, 255, 255, 1.0), 0.12)
-                .to_color()
-        } else {
-            theme.color(ThemeRole::Accent)
-        };
+        let accent_bg =
+            add_feedback.solid_background(theme.color(ThemeRole::Accent), theme.color(ThemeRole::TextOnAccent));
 
         let badge_stack = rect()
             .width(Size::fill())
@@ -331,8 +327,10 @@ impl Component for ShareReceiveCard {
                     .opacity(if *importing.read() { 0.5 } else { 1.0 })
                     .center()
                     .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(move |_| add_hovered.set_if_modified(true))
-                    .on_pointer_out(move |_| add_hovered.set_if_modified(false))
+                    .on_pointer_over(add_feedback.on_pointer_over())
+                    .on_pointer_out(add_feedback.on_pointer_out())
+                    .on_pointer_down(add_feedback.on_pointer_down())
+                    .on_global_pointer_up(add_feedback.on_pointer_up())
                     .on_press(move |e: Event<PressEventData>| {
                         e.stop_propagation();
                         click_import();

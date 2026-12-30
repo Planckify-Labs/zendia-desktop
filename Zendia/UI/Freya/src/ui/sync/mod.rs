@@ -15,7 +15,7 @@ use crate::ui::core_view::try_use_core;
 use crate::ui::kit::Pressable;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{
-    AnimatedIcon, Icon, IconSize, KitCheckbox, KitTooltip, PopupPresence, mix_color, surface_glass,
+    AnimatedIcon, Icon, IconSize, KitCheckbox, KitTooltip, PopupPresence, mix_color, solid_fill_states, surface_glass,
     use_interactive_feedback, use_last_some, use_surface_theme,
 };
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
@@ -660,9 +660,9 @@ impl Component for SyncActionBtn {
         let (rest_bg, hover_bg, press_bg, fg, border_color) = match self.tone {
             SyncBtnTone::Primary => {
                 let base = theme.color(ThemeRole::Accent);
-                let hov = mix_color(base, Color::WHITE, 0.10);
-                let prs = mix_color(base, Color::BLACK, 0.12);
-                (base, hov, prs, theme.color(ThemeRole::TextOnAccent), Color::TRANSPARENT)
+                let fg = theme.color(ThemeRole::TextOnAccent);
+                let (hov, prs) = solid_fill_states(base, fg);
+                (base, hov, prs, fg, Color::TRANSPARENT)
             }
             SyncBtnTone::Danger => {
                 let base = theme.color(ThemeRole::Danger);

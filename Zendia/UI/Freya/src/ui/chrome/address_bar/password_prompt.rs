@@ -13,7 +13,7 @@ use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::text_field::TextField;
-use crate::ui::kit::{Icon, IconSize, KitCheckbox, mix_color, use_interactive_feedback, use_surface_theme};
+use crate::ui::kit::{Icon, IconSize, KitCheckbox, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -264,11 +264,7 @@ impl Component for PromptButton {
         let accent = theme.color(ThemeRole::Accent);
         let (bg, fg) = if self.primary {
             (
-                fb.background(
-                    accent,
-                    mix_color(accent, theme.color(ThemeRole::Text), 0.14),
-                    mix_color(accent, Color::BLACK, 0.12),
-                ),
+                fb.solid_background(accent, theme.color(ThemeRole::TextOnAccent)),
                 theme.color(ThemeRole::TextOnAccent),
             )
         } else if self.quiet {

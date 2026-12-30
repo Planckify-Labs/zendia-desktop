@@ -505,13 +505,11 @@ impl Component for InstructionDoneButton {
         let focus = use_focus(a11y_id);
 
         let accent = theme.color(ThemeRole::Accent);
-        let hover_bg = mix_color(accent, theme.color(ThemeRole::Text), 0.15);
-        let press_bg = mix_color(accent, Color::BLACK, 0.14);
-        let bg = fb.background(accent, hover_bg, press_bg);
         let fg = match theme.scheme {
             ResolvedScheme::Light => Color::WHITE,
             ResolvedScheme::Dark => theme.color(ThemeRole::Ink),
         };
+        let bg = fb.solid_background(accent, fg);
         let border = focus_ring_border(matches!(focus(), Focus::Keyboard), &theme, Border::new());
         let on_press = self.on_press.clone();
 

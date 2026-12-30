@@ -16,8 +16,8 @@ use crate::ui::kit::Pressable;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::text_field::TextField;
 use crate::ui::kit::{
-    ConfirmationCard, DEFAULT_OVERSCAN_PX, Icon, IconSize, SelectionPlate, compute_fixed_window, mix_color,
-    scroll_item_into_view, surface_glass, use_interactive_feedback,
+    ConfirmationCard, DEFAULT_OVERSCAN_PX, Icon, IconSize, SelectionPlate, compute_fixed_window, scroll_item_into_view,
+    surface_glass, use_interactive_feedback,
 };
 use crate::ui::library::nav::{LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::{LibraryFilterChip, LibraryFilterGroup, LibrarySearchBar};
@@ -1306,11 +1306,7 @@ impl Component for SmallButton {
         let accent = theme.color(ThemeRole::Accent);
         let (bg, fg) = if self.primary {
             (
-                fb.background(
-                    accent,
-                    mix_color(accent, theme.color(ThemeRole::Text), 0.14),
-                    mix_color(accent, Color::BLACK, 0.12),
-                ),
+                fb.solid_background(accent, theme.color(ThemeRole::TextOnAccent)),
                 theme.color(ThemeRole::TextOnAccent),
             )
         } else {

@@ -13,7 +13,7 @@ use crate::ui::kit::tile::{Plate, detail_color, plate_color, well_color};
 use crate::ui::kit::{
     GlassPanel, Icon, IconDisc, IconSize, KitCheckbox, KitSwitch, ListNavAction, ListNavConfig, PopupHorizontalAlign,
     PopupPresence, Segment, Segmented, TILE_GAP, Tile, TypeaheadState, anchor_popup_origin, classify_list_key,
-    focus_ring_border, use_interactive_feedback,
+    focus_ring_border, solid_fill_states, use_interactive_feedback,
 };
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::tiles::{CARD_RADIUS, ChoiceChip, PageHead, state_tag, use_page_width};
@@ -1042,15 +1042,10 @@ impl Component for SettingsButton {
         let on_press = self.on_press.clone();
 
         let (rest_bg, hover_bg, pressed_bg, fg, icon_role, border_col) = if self.primary {
-            let accent = theme.rgba(ThemeRole::Accent);
-            (
-                accent.to_color(),
-                accent.with_alpha(0.90).to_color(),
-                accent.with_alpha(0.78).to_color(),
-                theme.color(ThemeRole::TextOnAccent),
-                ThemeRole::TextOnAccent,
-                Color::TRANSPARENT,
-            )
+            let accent = theme.color(ThemeRole::Accent);
+            let fg = theme.color(ThemeRole::TextOnAccent);
+            let (hover, pressed) = solid_fill_states(accent, fg);
+            (accent, hover, pressed, fg, ThemeRole::TextOnAccent, Color::TRANSPARENT)
         } else if self.danger {
             // Red words on the plate the others have: it is red all over only under the pointer.
             let danger = theme.rgba(ThemeRole::Danger);

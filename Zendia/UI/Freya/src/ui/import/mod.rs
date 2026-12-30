@@ -1190,15 +1190,13 @@ impl Component for GlassActionButton {
         let is_hovered = hovered && self.enabled;
 
         let (bg, fg, border) = if self.primary {
-            let base = theme.color(ThemeRole::Accent);
-            let bg = if !self.enabled {
-                theme.rgba(ThemeRole::Accent).with_alpha(0.35).to_color()
-            } else if is_hovered {
-                theme.rgba(ThemeRole::Accent).with_alpha(0.88).to_color()
+            let fg = theme.color(ThemeRole::TextOnAccent);
+            let bg = if self.enabled {
+                feedback.solid_background(theme.color(ThemeRole::Accent), fg)
             } else {
-                base
+                theme.rgba(ThemeRole::Accent).with_alpha(0.35).to_color()
             };
-            (bg, theme.color(ThemeRole::TextOnAccent), Color::TRANSPARENT)
+            (bg, fg, Color::TRANSPARENT)
         } else {
             let bg = if is_hovered {
                 if is_dark {

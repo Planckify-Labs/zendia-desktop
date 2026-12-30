@@ -53,7 +53,7 @@ pub use icon_set::{IconSize, SPACE_ICON_TABLE};
 pub use icons::{
     ICON_TABLE, Icon, SpaceIcon, canonical_icon_name, favicon_glyph, icon_entry, icon_exists, space_icon_entry,
 };
-pub use interactive::{InteractiveFeedback, mix_color, press_scale_for, use_interactive_feedback};
+pub use interactive::{InteractiveFeedback, mix_color, press_scale_for, solid_fill_states, use_interactive_feedback};
 pub use key_label::{KeyCap, KeyLabel, parse_key_notation};
 pub use liquid::{
     LiquidPress, PressLift, PressWrap, chip_glass, full_box, surface_glass, use_glass_linger_list, use_liquid_press,

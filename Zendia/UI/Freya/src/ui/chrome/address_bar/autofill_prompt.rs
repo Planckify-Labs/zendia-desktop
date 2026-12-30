@@ -12,7 +12,7 @@ use crate::ui::chrome::address_bar::compute_site_panel_origin;
 use crate::ui::chrome::address_bar::state::use_address_bar_state;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::liquid::use_liquid_press;
-use crate::ui::kit::{Icon, IconSize, mix_color, use_interactive_feedback, use_surface_theme};
+use crate::ui::kit::{Icon, IconSize, use_interactive_feedback, use_surface_theme};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::theme::{ThemeRole, use_theme};
 use freya::prelude::*;
@@ -245,11 +245,7 @@ impl Component for Button {
         let text = theme.rgba(ThemeRole::Text);
         let (bg, fg) = match self.kind {
             ButtonKind::Primary => (
-                fb.background(
-                    accent,
-                    mix_color(accent, theme.color(ThemeRole::Text), 0.14),
-                    mix_color(accent, Color::BLACK, 0.12),
-                ),
+                fb.solid_background(accent, theme.color(ThemeRole::TextOnAccent)),
                 theme.color(ThemeRole::TextOnAccent),
             ),
             ButtonKind::Plain => (

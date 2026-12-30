@@ -18,7 +18,8 @@ use crate::hub_adapter::{HubTabAdapter, ScreenshotPixels, device_rect};
 use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::focus_trap::focus_ring_border;
 use crate::ui::kit::{
-    Icon, IconSize, KitTooltip, SelectionPlate, Spinner, surface_glass, use_interactive_feedback, use_liquid_press,
+    Icon, IconSize, KitTooltip, SelectionPlate, Spinner, solid_fill_states, surface_glass, use_interactive_feedback,
+    use_liquid_press,
 };
 use crate::ui::liquid_glass::{Corners, GlassTune};
 use crate::ui::page::surface_store::use_page_surfaces;
@@ -1252,14 +1253,10 @@ impl Component for ShotButton {
                 theme.color(ThemeRole::Text),
             ),
             ShotTone::Primary => {
-                let accent = theme.rgba(ThemeRole::Accent);
-                let on = theme.rgba(ThemeRole::TextOnAccent);
-                (
-                    accent.to_color(),
-                    accent.mix(on, 0.12).to_color(),
-                    accent.mix(on, 0.24).to_color(),
-                    on.to_color(),
-                )
+                let accent = theme.color(ThemeRole::Accent);
+                let on = theme.color(ThemeRole::TextOnAccent);
+                let (hover, pressed) = solid_fill_states(accent, on);
+                (accent, hover, pressed, on)
             }
         };
         let side = if self.text.is_some() { 14.0 } else { 0.0 };

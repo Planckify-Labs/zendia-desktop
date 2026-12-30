@@ -13,8 +13,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::Pressable;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::{
-    IconButton, IconSize, KitCheckbox, PopupPresence, TextField, mix_color, surface_glass, use_interactive_feedback,
-    use_last_some,
+    IconButton, IconSize, KitCheckbox, PopupPresence, TextField, surface_glass, use_interactive_feedback, use_last_some,
 };
 use crate::ui::liquid_glass::motion::tokens as glass_motion;
 use crate::ui::liquid_glass::spring::use_spring_spec;
@@ -1159,9 +1158,7 @@ impl Component for DialogButton {
         let fb = use_interactive_feedback(true);
         let fb_liquid = use_liquid_press(true);
         let (bg, fg) = if self.primary {
-            let hover = mix_color(self.accent, theme.color(ThemeRole::Text), 0.14);
-            let press = mix_color(self.accent, Color::BLACK, 0.12);
-            (fb.background(self.accent, hover, press), self.on_accent)
+            (fb.solid_background(self.accent, self.on_accent), self.on_accent)
         } else {
             let base = theme.rgba(ThemeRole::Text).with_alpha(0.08).to_color();
             let hover = theme.rgba(ThemeRole::Text).with_alpha(0.15).to_color();
