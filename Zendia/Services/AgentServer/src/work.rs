@@ -25,7 +25,7 @@ const SHOW_DONE: usize = 5;
 pub const WORK_INSTRUCTIONS: &str = r#"Work lists, for requests that ask for many of something:
 - When the request asks for several of something (a number of accounts, items to research, applications across sites, every entry of a list), call work_plan first with one item per unit of work, then work through the items one at a time. For "apply to 10 jobs on at least 5 platforms", that is 10 items with the platform as each one's group, at least 5 groups.
 - After each item, read the page for its result and call work_update before you take the next. After a submit, the result can show above or below where you are: read the outline or the whole page before you decide it did not work. Mark done only with what the page showed in this turn.
-- Do as many items as you can in a turn. Do not stop to ask the user whether to go on: the browser starts your next turn with the list until every item is done, failed or waits on the user. Mark an item blocked, with what they must do, only for what only the user can do (a login, a password, a payment, a code sent to them), and go on with the other items."#;
+- Do as many items as you can in a turn. Do not stop to ask the user whether to go on: the browser starts your next turn with the list until every item is done, failed or waits on the user. Mark an item blocked, with what they must do, only for what only the user can do (a login the user must do themselves, a secret they did not give you, a payment they must make, a code sent to them), and go on with the other items."#;
 
 fn clean(value: &str, max: usize) -> String {
     let mut out = String::new();
@@ -375,7 +375,7 @@ pub fn continue_prompt(work: &WorkList) -> String {
             format!(" [{}]", next.group)
         };
         parts.push(format!(
-            "Carry on with the next pending item, {} \"{}\"{}, by the same rules as before: observe the tab first, as it may have changed. Read each item's result on the page and call work_update before you take the next, and do as many as you can in this turn. If an item cannot be done, mark it failed with why and move on. Should a CAPTCHA stop you, say so in one sentence and end your turn: you are told to carry on once it is cleared.",
+            "Carry on with the next pending item, {} \"{}\"{}, by the same rules as before: observe the tab first, as it may have changed. Read each item's result on the page and call work_update before you take the next, and do as many as you can in this turn. If an item cannot be done, mark it failed with why and move on. Should a challenge on the page stop you, say so in one sentence and end your turn: you are told to carry on once it is cleared.",
             next.id, next.title, group
         ));
     } else {

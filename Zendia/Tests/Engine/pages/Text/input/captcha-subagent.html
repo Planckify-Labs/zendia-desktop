@@ -1,0 +1,1278 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>
+  body { margin: 12px; font: 14px/1.4 sans-serif; }
+  #stage { position: relative; min-height: 460px; }
+  iframe { border: 1px solid #ccc; display: block; }
+  .geetest_captcha { width: 280px; height: 46px; border: 1px solid #bbb; display: flex; align-items: center; padding: 0 12px; }
+  .geetest_box { position: relative; width: 340px; height: 380px; background: #fff; border: 1px solid #999; padding: 12px; box-sizing: border-box; }
+  .geetest_title { font-size: 16px; margin-bottom: 10px; }
+  .geetest_bg { width: 300px; height: 180px; background-size: cover; position: relative; }
+  .geetest_slice_bg { width: 56px; height: 56px; position: absolute; left: 20px; top: 60px; background-size: cover; }
+  .geetest_track { width: 300px; height: 42px; margin-top: 16px; background: #e8ecf1; border-radius: 21px; position: relative; }
+  .geetest_btn { width: 56px; height: 42px; background: #4a7bf7; border-radius: 21px; cursor: grab; position: absolute; left: 0; top: 0; }
+  .lemin-captcha-popup { width: 320px; height: 340px; background: #fff; border: 1px solid #888; padding: 12px; box-sizing: border-box; }
+  .amzn-captcha-modal { width: 320px; height: 360px; background: #fff; border: 1px solid #888; padding: 12px; box-sizing: border-box; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 88px); gap: 4px; margin-top: 8px; }
+  .grid3 img { width: 88px; height: 88px; display: block; }
+  #px-captcha { width: 280px; height: 96px; border: 1px solid #999; padding: 10px; box-sizing: border-box; }
+  .own-card { width: 340px; border: 1px solid #999; padding: 12px; box-sizing: border-box; }
+</style>
+<div id="stage"></div>
+<script src="include.js"></script>
+<script>
+  const PNG64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAhElEQVR4nO3RQQ0AIAwEQaQhrZKRgAgeE5JNTkA7u/acr7f4BT2gCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSugCSswXvFlF1x1AZYNOv9XAAAAAElFTkSuQmCC";
+  const PNG_URI = "data:image/png;base64," + PNG64;
+
+  // Wire closed-shadow-root and cross-frame hooks matching WebContent's isolated Automation World bindings.
+  const closedShadows = new WeakMap();
+  const frameUrls = new WeakMap();
+  let nextFrameMetaId = 100;
+  const frameMetaIds = new WeakMap();
+
+  globalThis.__zendiaShadowRoot = el => closedShadows.get(el) || null;
+  globalThis.__zendiaFrameInfo = frame => {
+    const url = frameUrls.get(frame) || frame.getAttribute("src") || "";
+    let id = frameMetaIds.get(frame);
+    if (!id) {
+      id = nextFrameMetaId++;
+      frameMetaIds.set(frame, id);
+    }
+    return JSON.stringify({ id, url });
+  };
+  globalThis.__zendiaEvalFrame = async (frame, script) => {
+    const win = frame && frame.contentWindow;
+    if (!win) return null;
+    try {
+      const val = win.eval(script);
+      return await val;
+    } catch (e) {
+      return null;
+    }
+  };
+  globalThis.__zendiaPost = () => {};
+</script>
+<script src="../../../../../Libraries/Automation/src/automation_world.js"></script>
+<script>
+  const stage = document.getElementById("stage");
+
+  function frameBoxOf(frame) {
+    const box = frame.getBoundingClientRect();
+    const body = frame.contentDocument.querySelector("canvas").getBoundingClientRect();
+    return { left: box.left + frame.clientLeft + body.left, top: box.top + frame.clientTop + body.top };
+  }
+
+  async function ask(req) {
+    const raw = await globalThis.__zendiaAutomation(JSON.stringify(req));
+    return JSON.parse(raw);
+  }
+
+  function clearStage() {
+    stage.replaceChildren();
+  }
+
+  async function waitImg(img) {
+    if (img.complete && img.naturalWidth > 0) return;
+    await new Promise(resolve => {
+      img.onload = resolve;
+      img.onerror = resolve;
+      setTimeout(resolve, 1000);
+    });
+  }
+
+  function makeFramedDoc(url, bodyHtml, styleCss = "", initFn = null) {
+    return new Promise(resolve => {
+      const iframe = document.createElement("iframe");
+      iframe.style.width = "400px";
+      iframe.style.height = "520px";
+      frameUrls.set(iframe, url);
+      iframe.srcdoc =
+        `<!doctype html><meta charset="utf-8"><style>body{margin:0;font:14px/1.4 sans-serif;}${styleCss}</style><body>${bodyHtml}</body>`;
+      iframe.addEventListener("load", () => {
+        const win = iframe.contentWindow;
+        const origDesc = Object.getOwnPropertyDescriptor(Document.prototype, "documentURI");
+        try {
+          Object.defineProperty(win.document, "documentURI", {
+            get: () => url,
+            configurable: true,
+          });
+        } catch (_) {}
+        const childShadows = new WeakMap();
+        win.__zendiaShadowRoot = el => childShadows.get(el) || null;
+        win.__zendiaPost = () => {};
+        if (initFn) initFn(win, childShadows);
+        resolve(iframe);
+      }, { once: true });
+      stage.appendChild(iframe);
+    });
+  }
+
+  function boxContains(outer, inner, tol = 6) {
+    return (
+      outer &&
+      inner &&
+      outer.left <= inner.left + tol &&
+      outer.top <= inner.top + tol &&
+      outer.left + outer.width >= inner.left + inner.width - tol &&
+      outer.top + outer.height >= inner.top + inner.height - tol
+    );
+  }
+
+  function rectsDisjointVertically(topRect, bottomRect, tol = 2) {
+    return topRect && bottomRect && topRect.top + topRect.height <= bottomRect.top + tol;
+  }
+
+  asyncTest(async () => {
+    // 1. ui_show SHELL_PAGE_CSP + PAGE_CSP data-URI image + script bridge inside <iframe sandbox="allow-scripts" srcdoc="...">
+    {
+      clearStage();
+      const PAGE_CSP =
+        "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; worker-src blob:; frame-src 'none'; form-action 'none'; base-uri 'none'";
+      const SHELL_PAGE_CSP =
+        "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; worker-src blob:; frame-src about:; child-src about:; form-action 'none'; base-uri 'none'";
+      const OLD_BROKEN_SHELL_CSP =
+        "default-src 'none'; style-src 'unsafe-inline'; frame-src about:; child-src about:";
+
+      const testShell = (shellCsp, tag) =>
+        new Promise(resolve => {
+          const frameDoc =
+            `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}"></head>` +
+            `<body><img id="shot" src="${PNG_URI}" alt="The challenge on the page">` +
+            `<script>const img = document.getElementById("shot");` +
+            `const done = () => window.top.postMessage({ tag: "${tag}", ok: img.complete && img.naturalWidth === 64, w: img.naturalWidth }, "*");` +
+            `if (img.complete && img.naturalWidth > 0) done(); else { img.onload = done; img.onerror = done; setTimeout(done, 400); }<\/script></body></html>`;
+          const esc = frameDoc.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+          const shellDoc =
+            `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${shellCsp}"></head>` +
+            `<body><iframe sandbox="allow-scripts" srcdoc="${esc}"></iframe></body></html>`;
+          const host = document.createElement("iframe");
+          host.style.width = "380px";
+          host.style.height = "160px";
+          let settled = false;
+          const onMsg = ev => {
+            if (ev.data && ev.data.tag === tag) {
+              settled = true;
+              window.removeEventListener("message", onMsg);
+              resolve(ev.data);
+            }
+          };
+          window.addEventListener("message", onMsg);
+          host.src = "data:text/html;charset=utf-8;base64," + btoa(shellDoc);
+          stage.appendChild(host);
+          setTimeout(() => {
+            if (!settled) {
+              window.removeEventListener("message", onMsg);
+              resolve({ tag, ok: false, w: 0, timedOut: true });
+            }
+          }, 800);
+        });
+
+      const fixedRes = await testShell(SHELL_PAGE_CSP, "fixed");
+      const brokenRes = await testShell(OLD_BROKEN_SHELL_CSP, "broken");
+      println(`ui_show CSP fixed loads data-URI image: ${fixedRes.ok && fixedRes.w === 64}`);
+      println(`ui_show CSP old shell blocked image/script: ${!brokenRes.ok}`);
+    }
+
+    // 2. GeeTest v4 Slider: Stage 1 ("Click to verify") -> Stage 2 ("Slide to complete the puzzle") even with an anchor iframe on page
+    {
+      clearStage();
+      const btnWrap = document.createElement("div");
+      btnWrap.className = "geetest_captcha";
+      btnWrap.innerHTML = `<button type="button" class="geetest_radar_btn">Click to verify</button>`;
+      stage.appendChild(btnWrap);
+
+      const live1 = (await ask({ op: "captcha_live_state" })).data;
+      const insp1 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      println(`GeeTest stage1 unchecked: ${live1.state === "unchecked" && insp1.found && !insp1.candidate.challenge && insp1.candidate.drawn}`);
+
+      // Also mount a small reCAPTCHA checkbox iframe on the same page to verify open GeeTest popup outranks it.
+      const bgAnchor = await makeFramedDoc(
+        "https://www.google.com/recaptcha/api2/anchor?k=1",
+        `<div id="recaptcha-anchor" role="checkbox" aria-checked="false" style="width:28px;height:28px">I'm not a robot</div>`
+      );
+      bgAnchor.style.width = "304px";
+      bgAnchor.style.height = "78px";
+
+      // User manually clicks "Click to verify" -> full-screen dimmed backdrop + hash-suffixed GeeTest v4 popup card open,
+      // including 3 overlay children inside `.geetest_bg_a1b2c3` and a bare `<div class="geetest_btn_a1b2c3">` handle.
+      const wrap = document.createElement("div");
+      wrap.className = "geetest_box_wrap_a1b2c3";
+      wrap.style.cssText = "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.3);z-index:10";
+      const popup = document.createElement("div");
+      popup.className = "geetest_box geetest_box_a1b2c3";
+      popup.innerHTML =
+        `<div class="geetest_header_a1b2c3"><div class="geetest_title geetest_title_a1b2c3">Slide to complete the puzzle</div></div>` +
+        `<div class="geetest_window_a1b2c3"><div class="geetest_bg geetest_bg_a1b2c3" style="background-image: url('${PNG_URI}')">` +
+        `  <div class="geetest_slice_a1b2c3"><div class="geetest_slice_bg geetest_slice_bg_a1b2c3" style="background-image: url('${PNG_URI}')"></div></div>` +
+        `  <div class="geetest_ghost_a1b2c3" style="width:40px;height:40px"></div>` +
+        `  <div class="geetest_ai_detect_a1b2c3" style="width:280px;height:40px"></div>` +
+        `</div></div>` +
+        `<div class="geetest_slide_a1b2c3"><div class="geetest_track geetest_track_a1b2c3"><div class="geetest_btn geetest_btn_a1b2c3" style="cursor:pointer"><div class="geetest_arrow_a1b2c3"></div></div></div></div>`;
+      wrap.appendChild(popup);
+      stage.appendChild(wrap);
+
+      // Give background image probe one microtask/frame to resolve.
+      await ask({ op: "captcha_inspect", stay: true, want_parts: true });
+      await timeout(100);
+      const live2 = (await ask({ op: "captcha_live_state" })).data;
+      const insp2 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c2 = insp2.candidate;
+      const bgRect = popup.querySelector(".geetest_bg_a1b2c3").getBoundingClientRect();
+      const handleRect = popup.querySelector(".geetest_btn_a1b2c3").getBoundingClientRect();
+      const jump2 = await ask({ op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false });
+      const hasSlider = (jump2.targets || []).some(t => t.slider && t.drag);
+      println(
+        `GeeTest stage2 open + parts + slider: ${
+          live2.state === "open" &&
+          !!c2 &&
+          c2.challenge === true &&
+          c2.frame === false &&
+          c2.drawn === true &&
+          !!c2.parts &&
+          c2.parts.instruction &&
+          c2.parts.instruction.text === "Slide to complete the puzzle" &&
+          boxContains(c2.parts.area, bgRect) &&
+          boxContains(c2.parts.area, handleRect) &&
+          rectsDisjointVertically(c2.parts.instruction.rect, c2.parts.area) &&
+          hasSlider
+        }`
+      );
+      wrap.remove();
+      bgAnchor.remove();
+      btnWrap.className = "geetest_captcha geetest_lock_success_a1b2c3";
+      btnWrap.innerHTML = `<span>Verified</span>`;
+      const live3 = (await ask({ op: "captcha_live_state" })).data;
+      println(`GeeTest stage3 hash-suffixed solved: ${live3.state === "solved"}`);
+    }
+
+    // 3. GeeTest v4 Icon Click-Order Popup (header example icons + main canvas)
+    {
+      clearStage();
+      const popup = document.createElement("div");
+      popup.className = "geetest_box";
+      popup.innerHTML =
+        `<div class="geetest_header"><span class="geetest_title">Click icons in the following order</span>` +
+        `<div style="display:flex;gap:6px;margin:4px 0"><img width="40" height="40" src="${PNG_URI}"><img width="40" height="40" src="${PNG_URI}"></div></div>` +
+        `<canvas width="300" height="180" style="width:300px;height:180px;background:#eef"></canvas>`;
+      stage.appendChild(popup);
+      await Promise.all([...popup.querySelectorAll("img")].map(waitImg));
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c = insp.candidate;
+      const cvRect = popup.querySelector("canvas").getBoundingClientRect();
+      println(
+        `GeeTest icon-order parts + example pictures: ${
+          live.state === "open" &&
+          !!c &&
+          c.challenge === true &&
+          c.drawn === true &&
+          !!c.parts &&
+          c.parts.instruction &&
+          c.parts.instruction.text.includes("Click icons in the following order") &&
+          c.parts.instruction.pictures === 2 &&
+          !!c.parts.instruction.rect &&
+          boxContains(c.parts.area, cvRect)
+        }`
+      );
+    }
+
+    // 4. reCAPTCHA v2 (/anchor -> /bframe 3x3 image grid + audio mode)
+    {
+      clearStage();
+      const anchor = await makeFramedDoc(
+        "https://www.google.com/recaptcha/api2/anchor?k=1",
+        `<div id="recaptcha-anchor" role="checkbox" aria-checked="false" tabindex="0" style="width:32px;height:32px;border:1px solid #000"></div><span>I'm not a robot</span>`
+      );
+      anchor.style.width = "304px";
+      anchor.style.height = "78px";
+      const live1 = (await ask({ op: "captcha_live_state" })).data;
+      const insp1 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      println(
+        `reCAPTCHA stage1 unchecked: ${
+          live1.state === "unchecked" &&
+          (live1.how || "").includes("reCAPTCHA") &&
+          insp1.found &&
+          insp1.candidate.frame === true &&
+          insp1.candidate.challenge === false &&
+          insp1.candidate.drawn === true
+        }`
+      );
+
+      // Real Google reCAPTCHA /bframe 3x3 table with overflow:hidden clipped 300x300 sprite tiles.
+      const rowsHtml = [0, 1, 2]
+        .map(
+          r =>
+            `<tr>${[0, 1, 2]
+              .map(
+                c =>
+                  `<td role="button" tabindex="0" class="rc-imageselect-tile">` +
+                  `<div class="rc-image-tile-wrapper" style="width:90px;height:90px;overflow:hidden;position:relative">` +
+                  `<img class="rc-image-tile-33" src="${PNG_URI}" style="width:270px;height:270px;position:absolute;left:${-c * 90}px;top:${-r * 90}px">` +
+                  `</div></td>`
+              )
+              .join("")}</tr>`
+        )
+        .join("");
+      const bframe = await makeFramedDoc(
+        "https://www.google.com/recaptcha/api2/bframe?hl=en&k=1",
+        `<div class="rc-imageselect-instructions"><div>Select all images with</div><strong>traffic lights</strong></div>` +
+        `<div id="rc-imageselect-target"><table class="rc-imageselect-table-33"><tbody>${rowsHtml}</tbody></table></div>` +
+        `<div class="rc-controls"><button id="recaptcha-reload-button" title="Get a new challenge">Reload</button><button id="recaptcha-audio-button" title="Get an audio challenge">Audio</button><button id="recaptcha-verify-button">Verify</button></div>`,
+        `table{border-collapse:separate;border-spacing:3px;} td{padding:0;} .rc-imageselect-instructions{padding:10px;background:#4a90e2;color:#fff;margin-bottom:8px;}`
+      );
+      bframe.style.width = "400px";
+      bframe.style.height = "460px";
+      await Promise.all([...bframe.contentDocument.querySelectorAll("img")].map(waitImg));
+
+      const live2 = (await ask({ op: "captcha_live_state" })).data;
+      const insp2 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c2 = insp2.candidate;
+      const jump2 = await ask({ op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false });
+      const purposes = new Set((jump2.targets || []).map(t => t.purpose).filter(Boolean));
+      println(
+        `reCAPTCHA stage2 bframe open + parts + purposes: ${
+          live2.state === "open" &&
+          !!c2 &&
+          c2.frame === true &&
+          c2.challenge === true &&
+          c2.drawn === true &&
+          !!c2.parts &&
+          c2.parts.instruction &&
+          c2.parts.instruction.text.includes("Select all images with traffic lights") &&
+          rectsDisjointVertically(c2.parts.instruction.rect, c2.parts.area) &&
+          purposes.has("verify") &&
+          purposes.has("reload") &&
+          purposes.has("audio")
+        }`
+      );
+
+      // Audio mode inside /bframe
+      bframe.contentDocument.body.innerHTML =
+        `<div class="rc-audiochallenge-instructions">Press PLAY and enter the words you hear</div>` +
+        `<button class="rc-audiochallenge-play-button">PLAY</button>` +
+        `<input id="audio-response" type="text">` +
+        `<button id="recaptcha-image-button" title="Get a visual challenge">Visual</button>` +
+        `<button id="recaptcha-verify-button">Verify</button>`;
+      const jumpAudio = await ask({ op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false });
+      const audioPurposes = new Set((jumpAudio.targets || []).map(t => t.purpose).filter(Boolean));
+      println(
+        `reCAPTCHA audio purposes: ${
+          audioPurposes.has("play") && audioPurposes.has("answer") && audioPurposes.has("visual") && audioPurposes.has("verify")
+        }`
+      );
+    }
+
+    // 5. hCaptcha (checkbox -> challenge with CSS background-image tiles + example image in header)
+    {
+      clearStage();
+      const cb = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox",
+        `<div id="checkbox" role="checkbox" aria-checked="false" tabindex="0" style="width:28px;height:28px;border:1px solid #000"></div><span>I am human</span>`
+      );
+      cb.style.width = "300px";
+      cb.style.height = "78px";
+      const live1 = (await ask({ op: "captcha_live_state" })).data;
+      println(`hCaptcha stage1 unchecked: ${live1.state === "unchecked"}`);
+
+      const ch = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=challenge",
+        `<div class="prompt-header" style="display:flex;justify-content:space-between;background:#0074bf;color:#fff;padding:10px">` +
+        `  <div class="prompt-text">Please click each image containing a bus</div>` +
+        `  <img width="64" height="64" src="${PNG_URI}" alt="example">` +
+        `</div>` +
+        `<div class="task-grid" style="display:grid;grid-template-columns:repeat(3,96px);gap:6px;margin-top:8px">` +
+        Array.from({ length: 9 }, () => `<div class="task-image" role="button" tabindex="0" style="width:96px;height:96px;background-image:url('${PNG_URI}');background-size:cover"></div>`).join("") +
+        `</div><button class="button-submit">Verify</button>`
+      );
+      ch.style.width = "360px";
+      ch.style.height = "460px";
+      await Promise.all([...ch.contentDocument.querySelectorAll("img")].map(waitImg));
+      await ask({ op: "captcha_inspect", stay: true, want_parts: true });
+      await timeout(100);
+      const live2 = (await ask({ op: "captcha_live_state" })).data;
+      const insp2 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c2 = insp2.candidate;
+      println(
+        `hCaptcha stage2 bg-tiles + example picture: ${
+          live2.state === "open" &&
+          !!c2 &&
+          c2.frame === true &&
+          c2.challenge === true &&
+          c2.drawn === true &&
+          !!c2.parts &&
+          c2.parts.instruction &&
+          c2.parts.instruction.text.includes("Please click each image containing a bus") &&
+          c2.parts.instruction.pictures === 1 &&
+          !!c2.parts.instruction.rect &&
+          rectsDisjointVertically(c2.parts.instruction.rect, c2.parts.area)
+        }`
+      );
+    }
+
+    // 6. Cloudflare Turnstile (closed shadow root: checking -> unchecked -> solved -> failed)
+    {
+      clearStage();
+      let shadowRef = null;
+      const ts = await makeFramedDoc(
+        "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rcv",
+        `<div id="host" style="width:280px;height:64px"></div>`,
+        "",
+        (win, map) => {
+          const host = win.document.getElementById("host");
+          const shadow = host.attachShadow({ mode: "closed" });
+          map.set(host, shadow);
+          shadowRef = shadow;
+          shadow.innerHTML = `<div class="spinner">Verifying...</div>`;
+        }
+      );
+      ts.style.width = "300px";
+      ts.style.height = "65px";
+      const sChecking = (await ask({ op: "captcha_live_state" })).data.state;
+      shadowRef.innerHTML = `<label style="display:inline-block;padding:6px"><input type="checkbox"> Verify you are human</label>`;
+      const sUnchecked = (await ask({ op: "captcha_live_state" })).data.state;
+      shadowRef.innerHTML = `<span>Success!</span>`;
+      const sSolved = (await ask({ op: "captcha_live_state" })).data.state;
+      shadowRef.innerHTML = `<span>Verification failed</span>`;
+      const sFailed = (await ask({ op: "captcha_live_state" })).data.state;
+      println(`Turnstile closed-shadow lifecycle: ${sChecking}/${sUnchecked}/${sSolved}/${sFailed}`);
+    }
+
+    // 7. Lemin cropped puzzle popup
+    {
+      clearStage();
+      const lemin = document.createElement("div");
+      lemin.className = "lemin-captcha-popup";
+      lemin.innerHTML =
+        `<p>Drag the puzzle piece into place</p>` +
+        `<canvas width="280" height="170" style="width:280px;height:170px;background:#dde"></canvas>` +
+        `<div class="piece-handle" draggable="true" tabindex="0" style="width:44px;height:44px;background:#369;margin-top:8px"></div>`;
+      stage.appendChild(lemin);
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c = insp.candidate;
+      println(
+        `Lemin popup open + parts: ${
+          live.state === "open" &&
+          !!c &&
+          c.challenge === true &&
+          c.drawn === true &&
+          !!c.parts &&
+          c.parts.instruction &&
+          c.parts.instruction.text === "Drag the puzzle piece into place" &&
+          boxContains(c.parts.area, lemin.querySelector("canvas").getBoundingClientRect())
+        }`
+      );
+    }
+
+    // 8. MTCaptcha iframe (130x32 distorted text image + answer input)
+    {
+      clearStage();
+      const mt = await makeFramedDoc(
+        "https://service.mtcaptcha.com/mtcv1/client/iframe.html",
+        `<div style="padding:8px"><div>Type the characters you see in the picture</div>` +
+        `<img id="mt-img" src="${PNG_URI}" width="130" height="32" style="display:block;margin:6px 0">` +
+        `<input type="text" placeholder="Enter text from image"></div>`
+      );
+      mt.style.width = "300px";
+      mt.style.height = "120px";
+      await waitImg(mt.contentDocument.getElementById("mt-img"));
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c = insp.candidate;
+      println(
+        `MTCaptcha iframe 130x32 text parts: ${
+          live.state === "shown" &&
+          !!c &&
+          c.frame === true &&
+          c.drawn === true &&
+          !!c.parts &&
+          !!c.parts.area &&
+          c.parts.area.width >= 120 &&
+          c.parts.area.height >= 24
+        }`
+      );
+    }
+
+    // 9. Normal CAPTCHA (page-drawn distorted text 120x30 <img> + <input>)
+    {
+      clearStage();
+      const form = document.createElement("form");
+      form.className = "own-card";
+      form.innerHTML =
+        `<p>Type the characters you see in the picture</p>` +
+        `<img id="norm-img" src="${PNG_URI}" width="120" height="30" style="display:block;margin:6px 0">` +
+        `<input type="text" name="captcha_code"><button type="submit">Verify</button>`;
+      stage.appendChild(form);
+      await waitImg(document.getElementById("norm-img"));
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c = insp.candidate;
+      println(
+        `Normal CAPTCHA 120x30 parts: ${
+          live.state === "open" &&
+          !!c &&
+          c.own === true &&
+          c.challenge === true &&
+          c.drawn === true &&
+          !!c.parts &&
+          c.parts.instruction &&
+          c.parts.instruction.text === "Type the characters you see in the picture" &&
+          boxContains(c.parts.area, document.getElementById("norm-img").getBoundingClientRect())
+        }`
+      );
+    }
+
+    // 10. Text / Math CAPTCHA (no picture -> cropped form fallback)
+    {
+      clearStage();
+      const form = document.createElement("form");
+      form.className = "own-card";
+      form.innerHTML =
+        `<p>What is 7 + 4?</p><input type="text" name="math_answer"><button type="submit">Submit</button>`;
+      stage.appendChild(form);
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c = insp.candidate;
+      println(
+        `Math CAPTCHA full-crop fallback: ${
+          live.state === "open" && !!c && c.own === true && c.challenge === true && c.drawn === true && c.parts === null
+        }`
+      );
+    }
+
+    // 11. Click-Order Canvas CAPTCHA (0 clickable controls -> PointerPad cursor grid)
+    {
+      clearStage();
+      const card = document.createElement("div");
+      card.className = "own-card";
+      card.innerHTML =
+        `<p>Click the symbols in the following order</p>` +
+        `<canvas id="click-cv" width="300" height="180" style="width:300px;height:180px;background:#eef"></canvas>`;
+      stage.appendChild(card);
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const areas = (await ask({ op: "captcha_areas" })).areas || [];
+      const c = insp.candidate;
+      println(
+        `Click-order canvas parts + areas: ${
+          live.state === "open" &&
+          !!c &&
+          c.challenge === true &&
+          !!c.parts &&
+          c.parts.instruction &&
+          c.parts.instruction.text === "Click the symbols in the following order" &&
+          boxContains(c.parts.area, document.getElementById("click-cv").getBoundingClientRect()) &&
+          areas.length >= 1
+        }`
+      );
+    }
+
+    // 12. Rotate CAPTCHA (image + rotate left/right buttons included in parts.area)
+    {
+      clearStage();
+      const card = document.createElement("div");
+      card.className = "own-card";
+      card.innerHTML =
+        `<p>Rotate the image upright</p>` +
+        `<img id="rot-img" src="${PNG_URI}" width="160" height="160" style="display:block;margin:6px 0">` +
+        `<div><button type="button" id="rot-l" aria-label="Rotate left">Left</button> <button type="button" id="rot-r" aria-label="Rotate right">Right</button> <button type="button">Verify</button></div>`;
+      stage.appendChild(card);
+      await waitImg(document.getElementById("rot-img"));
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c = insp.candidate;
+      println(
+        `Rotate CAPTCHA parts cover image + rotate buttons: ${
+          live.state === "open" &&
+          !!c &&
+          c.challenge === true &&
+          !!c.parts &&
+          c.parts.instruction &&
+          c.parts.instruction.text === "Rotate the image upright" &&
+          boxContains(c.parts.area, document.getElementById("rot-img").getBoundingClientRect()) &&
+          boxContains(c.parts.area, document.getElementById("rot-l").getBoundingClientRect()) &&
+          boxContains(c.parts.area, document.getElementById("rot-r").getBoundingClientRect())
+        }`
+      );
+    }
+
+    // 13. Press-and-Hold CAPTCHA (#px-captcha)
+    {
+      clearStage();
+      const px = document.createElement("div");
+      px.id = "px-captcha";
+      px.innerHTML = `<button type="button" style="width:220px;height:44px">Press &amp; Hold</button>`;
+      stage.appendChild(px);
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const jump = await ask({ op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false });
+      const hasDrag = (jump.targets || []).some(t => t.drag);
+      println(
+        `Press-and-Hold widget + drag label: ${
+          (live.state === "shown" || live.state === "open") && insp.found && insp.candidate.drawn && hasDrag
+        }`
+      );
+    }
+
+    // 14. AWS WAF modal (.amzn-captcha-modal)
+    {
+      clearStage();
+      const waf = document.createElement("div");
+      waf.className = "amzn-captcha-modal";
+      waf.innerHTML =
+        `<p>Select all images with chairs</p>` +
+        `<div class="grid3">${Array.from({ length: 9 }, () => `<img src="${PNG_URI}" width="88" height="88">`).join("")}</div>`;
+      stage.appendChild(waf);
+      await Promise.all([...waf.querySelectorAll("img")].map(waitImg));
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const insp = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const c = insp.candidate;
+      println(
+        `AWS WAF modal open + parts: ${
+          live.state === "open" &&
+          !!c &&
+          c.challenge === true &&
+          c.drawn === true &&
+          !!c.parts &&
+          c.parts.instruction &&
+          c.parts.instruction.text === "Select all images with chairs" &&
+          boxContains(c.parts.area, waf.querySelector(".grid3").getBoundingClientRect())
+        }`
+      );
+    }
+
+    // 15. A challenge an ordinary frame draws, which gives way to something no frame can name
+    {
+      clearStage();
+      const early = (await ask({ op: "captcha_inspect", stay: true, want_parts: false })).data;
+      const frame = await makeFramedDoc(
+        "https://shop.example/form",
+        `<div class="geetest_box" style="width:300px;height:300px"><img src="${PNG_URI}" width="280" height="200"></div>`
+      );
+      await waitImg(frame.contentDocument.querySelector("img"));
+      const shown = (await ask({ op: "captcha_inspect", stay: true, want_parts: false })).data;
+      frame.contentDocument.body.innerHTML = "<div style='width:300px;height:300px;background:#cde'></div>";
+      const gone = (await ask({ op: "captcha_inspect", stay: true, want_parts: false })).data;
+      const box = frame.getBoundingClientRect();
+      const visible = {
+        left: box.left,
+        top: box.top,
+        width: Math.min(box.right, innerWidth) - box.left,
+        height: Math.min(box.bottom, innerHeight) - box.top,
+      };
+      println(
+        `The frame a challenge was last in is told whole: ${
+          !early.found &&
+          !early.inSubFrame &&
+          shown.found &&
+          shown.inSubFrame === true &&
+          shown.devicePixelRatio === window.devicePixelRatio &&
+          !gone.found &&
+          !gone.inSubFrame &&
+          !!gone.lastFrame &&
+          boxContains(gone.lastFrame, visible, 2) &&
+          boxContains(visible, gone.lastFrame, 2)
+        }`
+      );
+      frame.remove();
+      const without = (await ask({ op: "captcha_inspect", stay: true, want_parts: false })).data;
+      println(`A frame that is gone is not told: ${without.lastFrame === null}`);
+    }
+
+    // 16. An inline frame with a border and padding, as an iframe is unless the page says otherwise
+    {
+      clearStage();
+      const frame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge",
+        `<p>Select all images with chairs</p><img src="${PNG_URI}" width="90" height="90" style="margin:20px">` +
+          `<button type="button">Verify</button>`
+      );
+      frame.style.cssText += ";display:inline;border:5px solid;padding:3px";
+      const image = frame.contentDocument.querySelector("img");
+      await waitImg(image);
+      const button = frame.contentDocument.querySelector("button");
+      const outer = frame.getBoundingClientRect();
+      const at = element => {
+        const rect = element.getBoundingClientRect();
+        return { left: outer.left + 8 + rect.left, top: outer.top + 8 + rect.top, width: rect.width, height: rect.height };
+      };
+      const area = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data.candidate.parts.area;
+      const jump = await ask({ op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false });
+      const near = (rect, wanted) =>
+        !!rect && Math.abs((rect.left ?? rect.x) - wanted.left) < 0.6 && Math.abs((rect.top ?? rect.y) - wanted.top) < 0.6;
+      println(
+        `Parts and labels are where a bordered frame draws them: ${
+          boxContains(area, at(image), 0.1) && (jump.targets || []).some(target => near(target.rect || target, at(button)))
+        }`
+      );
+    }
+
+    // 17. The checkbox that opens a challenge is clicked once for a shot, in a service's frame and in the page
+    {
+      clearStage();
+      const frame = await makeFramedDoc(
+        "https://www.google.com/recaptcha/api2/anchor?k=1",
+        `<div id="recaptcha-anchor" role="checkbox" aria-checked="false" style="width:28px;height:28px"></div>`
+      );
+      const anchor = frame.contentDocument.querySelector("#recaptcha-anchor");
+      let clicks = 0;
+      anchor.addEventListener("click", () => clicks++);
+      const open = async (round, skip = false) => (await ask({ op: "captcha_open", round, skip })).data;
+      await ask({ op: "captcha_live_state" });
+      await ask({ op: "captcha_inspect", stay: true, want_parts: true });
+      const looked = clicks;
+      const first = await open(1);
+      const again = await open(1);
+      println(
+        `A service's checkbox is clicked once a shot, and by no look: ${
+          looked === 0 && clicks === 1 && !first.here && first.opened.length === 1 && again.opened.length === 0
+        }`
+      );
+      await open(2);
+      anchor.setAttribute("aria-checked", "true");
+      const ticked = await open(3);
+      println(`The next shot clicks it again, unless it is ticked: ${clicks === 2 && ticked.opened.length === 0}`);
+
+      clearStage();
+      const widget = document.createElement("div");
+      widget.className = "geetest_captcha";
+      widget.innerHTML = `<button type="button" class="geetest_radar_btn">Click to verify</button>`;
+      stage.appendChild(widget);
+      let opened = 0;
+      widget.querySelector("button").addEventListener("click", () => opened++);
+      await open(4, true);
+      const skipped = opened;
+      const here = await open(4);
+      await open(4);
+      println(`The page's own is clicked once too: ${skipped === 0 && opened === 1 && here.here && here.opened.length === 1}`);
+
+      clearStage();
+      const own = document.createElement("div");
+      own.innerHTML = `<label><input type="checkbox"> I'm not a robot</label>`;
+      stage.appendChild(own);
+      await open(6);
+      const box = own.querySelector("input");
+      const bare = (await ask({ op: "captcha_live_state" })).data;
+      own.querySelector("label").className = "is-verified";
+      const marked = (await ask({ op: "captcha_live_state" })).data;
+      println(
+        `A tick alone is told from a pass: ${box.checked && bare.passed && bare.ticked && marked.passed && !marked.ticked}`
+      );
+
+      clearStage();
+      const hold = document.createElement("div");
+      hold.id = "px-captcha";
+      hold.innerHTML = `<div role="button" style="width:250px;height:50px">Press &amp; Hold</div>`;
+      stage.appendChild(hold);
+      let pressed = 0;
+      hold.addEventListener("click", () => pressed++);
+      const held = await open(5);
+      println(`What is the check itself is left alone: ${pressed === 0 && held.opened.length === 0}`);
+    }
+
+    // 18. Challenges that a page draws with nothing but their names to tell them by
+    {
+      const buttons = `<div><button type="submit">Check</button><button type="button">Reset</button></div>`;
+      const seen = async html => {
+        clearStage();
+        stage.innerHTML = html;
+        await Promise.all([...stage.querySelectorAll("img")].map(waitImg));
+        const live = (await ask({ op: "captcha_live_state" })).data;
+        const shot = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+        return { live, shot, says: text => live.state === "open" && (live.how || "").includes(text) };
+      };
+      const question = await seen(
+        `<form style="width:fit-content"><div><label for="q">If tomorrow is Saturday, what day is today?</label>` +
+          `<input type="text" id="q" name="textCaptcha" placeholder="Enter answer here..."></div>${buttons}</form>`
+      );
+      const field = stage.querySelector("input").getBoundingClientRect();
+      println(
+        `A question to answer: ${
+          question.says("what day is today?") && question.shot.found && boxContains(question.shot.candidate, field, 1)
+        }`
+      );
+      const scan = { op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false };
+      const asked = stage.querySelector("label").getBoundingClientRect();
+      const tags = (await ask(scan)).targets || [];
+      println(
+        `Its field gets a label, and none covers the question: ${
+          tags.some(tag => Math.abs(tag.y - field.y) < 1) && !tags.some(tag => Math.abs(tag.x - asked.x) < 1 && Math.abs(tag.y - asked.y) < 1)
+        }`
+      );
+      const click = await seen(
+        `<form style="width:fit-content"><div><div><img src="${PNG_URI}" alt="clickcaptcha example" width="200" height="230"></div></div>${buttons}</form>`
+      );
+      const picture = stage.querySelector("img").getBoundingClientRect();
+      println(
+        `A picture to click in: ${click.says("a picture to click in") && boxContains(click.shot.candidate.parts.area, picture, 1)}`
+      );
+      const turned = await seen(
+        `<form style="width:fit-content"><div><button type="button">Rotate right</button><img src="${PNG_URI}" alt="rotatecaptcha example" width="118" height="118">` +
+          `<button type="button">Rotate left</button></div>${buttons}</form>`
+      );
+      println(`A picture to turn: ${turned.says("a picture to turn") && !!turned.shot.candidate.parts}`);
+      const marks = (await ask(scan)).targets || [];
+      const unmarked = [...stage.querySelectorAll("button")].filter(button => {
+        const box = button.getBoundingClientRect();
+        return !marks.some(mark => Math.abs(mark.x - box.x) < 1 && Math.abs(mark.y - box.y) < 1);
+      });
+      println(`Each of its buttons gets a label: ${marks.length >= 4 && unmarked.length === 0}`);
+      clearStage();
+      await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox",
+        `<div role="checkbox" aria-checked="false" style="width:28px;height:28px;cursor:pointer"></div>I am human`
+      );
+      const boxes = (await ask(scan)).targets || [];
+      println(`A checkbox in a wide frame is no slider: ${boxes.length > 0 && boxes.every(box => !box.slider)}`);
+      const none = [
+        await seen(`<article><img src="${PNG_URI}" alt="click captcha" width="200" height="200"><p>About CAPTCHAs</p></article>`),
+        await seen(`<form style="width:fit-content"><label>Captcha site key <input type="text" name="captcha_site_key"></label>${buttons}</form>`),
+      ];
+      none.push(
+        await seen(`<form style="width:fit-content"><input id="query" placeholder="Search captcha.com with DuckDuckGo">${buttons}</form>`)
+      );
+      println(`Pictures and settings of CAPTCHAs are none: ${none.every(({ live }) => live.state === "none")}`);
+    }
+
+    // 19. The mark of a pass counts once it can be seen
+    {
+      clearStage();
+      stage.innerHTML =
+        `<div class="geetest_holder" style="width:300px;height:44px"><div class="geetest_radar_tip">Incomplete</div>` +
+        `<div class="geetest_ghost_success" style="position:absolute;width:0;height:44px;overflow:hidden">` +
+        `<div class="geetest_success" style="width:160px;height:44px"></div></div></div>`;
+      const before = (await ask({ op: "captcha_live_state" })).data;
+      stage.querySelector(".geetest_ghost_success").style.width = "160px";
+      const after = (await ask({ op: "captcha_live_state" })).data;
+      println(`An unseen success mark is no pass: ${before.state !== "solved" && !before.passed && after.state === "solved"}`);
+    }
+
+    // 20. The sound of a challenge, in a service's frame and in what the page draws
+    {
+      clearStage();
+      const bytes = [0x49, 0x44, 0x33, 1, 2, 3, 250];
+      const address = "data:audio/mp3;base64," + btoa(String.fromCharCode(...bytes));
+      const silent = (await ask({ op: "captcha_sound" })).data;
+      const frame = await makeFramedDoc(
+        "https://service.mtcaptcha.com/mtcv1/client/iframe.html?v=1",
+        `<img src="${PNG_URI}" width="200" height="60"><input type="text"><audio src="${address}"></audio>`
+      );
+      const framed = (await ask({ op: "captcha_sound" })).data;
+      frame.contentDocument.querySelector("audio").remove();
+      const gone = (await ask({ op: "captcha_sound" })).data;
+      println(
+        `The sound in a service's frame: ${
+          silent === null && framed.mime === "audio/mpeg" && atob(framed.data).charCodeAt(6) === 250 && !!framed.key && gone === null
+        }`
+      );
+      clearStage();
+      stage.innerHTML =
+        `<audio src="${address}"></audio><form style="width:fit-content"><img src="${PNG_URI}" alt="captcha" width="120" height="40">` +
+        `<input type="text" name="code"><audio><source src="data:audio/wav;base64,${btoa("RIFF....")}"></audio></form>`;
+      await waitImg(stage.querySelector("img"));
+      const drawn = (await ask({ op: "captcha_sound" })).data;
+      println(`The sound the page draws, and no other of it: ${!!drawn && drawn.key !== framed.key}`);
+    }
+
+    // The sound that a service plays without an audio element in its page
+    {
+      clearStage();
+      const frame = await makeFramedDoc(
+        "https://smartcaptcha.cloud.yandex.ru/advanced.en.96a993fab93c1c1f.html?sitekey=x",
+        `<button data-testid="play" aria-label="Listen to audio">Play</button><input type="text">`
+      );
+      const said = text => "data:audio/wav;base64," + btoa("RIFF" + text);
+      frame.contentWindow.__zendiaSounds = () => JSON.stringify([said("first"), said("last")]);
+      const heard = (await ask({ op: "captcha_sound" })).data;
+      frame.contentWindow.__zendiaSounds = () => JSON.stringify(["https://sounds.example/spoken"]);
+      frame.contentWindow.__zendiaReadSound = async address => JSON.stringify({ type: "audio/mpeg; x=y", data: btoa(address) });
+      const elsewhere = (await ask({ op: "captcha_sound" })).data;
+      println(`The sound of another site is read by the engine: ${!!elsewhere && elsewhere.mime === "audio/mpeg" && atob(elsewhere.data) === "https://sounds.example/spoken"}`);
+      frame.contentDocument.querySelector("button").remove();
+      const none = (await ask({ op: "captcha_sound" })).data;
+      println(`The sound that no element has: ${!!heard && atob(heard.data) === "RIFFlast" && none === null}`);
+    }
+
+    // A page's own challenge in the rows of a wide form
+    {
+      clearStage();
+      stage.innerHTML = `<form><fieldset style="width:900px"><label for="captchaCode">Retype the characters from the picture:</label>
+        <div><div><div><img id="demoCaptcha_Image" width="250" height="50" src="${PNG_URI}" alt="Retype the CAPTCHA code"></div>
+        <a href="#" title="Change the CAPTCHA code">c</a><a href="#" title="Speak the CAPTCHA code">s</a></div></div>
+        <div><input type="text" id="captchaCode" name="captchaCode"><input type="submit" value="Validate"></div></fieldset></form>`;
+      await stage.querySelector("img").decode().catch(() => {});
+      const state = (await ask({ op: "captcha_live_state" })).data || {};
+      const picture = stage.querySelector("img").getBoundingClientRect();
+      const { candidate } = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data;
+      const told = JSON.stringify(state);
+      println(`The picture is in a wide form's challenge: ${told.includes("Retype the characters") && !!candidate && candidate.top <= picture.top && candidate.top + candidate.height >= stage.querySelector("#captchaCode").getBoundingClientRect().bottom}`);
+    }
+
+    // 21. Yandex SmartCaptcha, whose buttons are named by what they change, in the language of the page
+    {
+      clearStage();
+      const frame = await makeFramedDoc(
+        "https://smartcaptcha.cloud.yandex.ru/advanced.ru.96a993fab93c1c1f.html?sitekey=x",
+        `<img src="${PNG_URI}" width="248" height="82"><div><label for="rep">Enter the code from the image</label></div>` +
+          `<input id="rep" type="text"><div><button data-testid="refresh" aria-label="Обновить">R</button>` +
+          `<button data-testid="challenge-type" aria-label="Изменить тип задания">A</button>` +
+          `<button data-testid="submit">Отправить</button></div>`
+      );
+      const live = (await ask({ op: "captcha_live_state" })).data;
+      const scan = { op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: true, watch_mutations: false };
+      const inside = frame.contentDocument;
+      const at = frame.getBoundingClientRect();
+      const targets = (await ask(scan)).targets || [];
+      const tagOf = selector => {
+        const box = inside.querySelector(selector).getBoundingClientRect();
+        const x = at.left + frame.clientLeft + box.left;
+        const y = at.top + frame.clientTop + box.top;
+        return targets.find(tag => Math.abs(tag.x - x) < 2 && Math.abs(tag.y - y) < 2);
+      };
+      println(`Yandex SmartCaptcha is known by its frame: ${live.state === "open" && (live.how || "").includes("Yandex")}`);
+      println(
+        `Its buttons are told apart: ${["refresh", "challenge-type", "submit"]
+          .map(id => (tagOf(`[data-testid=${id}]`) || {}).purpose)
+          .join(", ")}`
+      );
+      println(`No label covers its question: ${!!tagOf("input") && !tagOf("label")}`);
+      const button = inside.querySelector("[data-testid=challenge-type]");
+      button.dataset.testid = "play";
+      button.setAttribute("aria-label", "Listen to audio");
+      const played = ((await ask(scan)).targets || []).map(tag => tag.purpose);
+      println(`The button that plays its sound: ${played.includes("play") && !played.includes("audio")}`);
+    }
+
+    // The checkbox in an element that has its name
+    {
+      clearStage();
+      const frame = await makeFramedDoc(
+        "https://smartcaptcha.cloud.yandex.ru/checkbox.en.96a993fab93c1c1f.html?sitekey=x",
+        `<div id="checkbox"><input type="submit" role="checkbox" aria-checked="false" value="" style="width:28px;height:28px"> I'm not a robot</div>`
+      );
+      let ticks = 0;
+      frame.contentDocument.querySelector("input").addEventListener("click", event => {
+        ticks++;
+        event.preventDefault();
+      });
+      const opened = (await ask({ op: "captcha_open", round: 77, skip: false })).data;
+      println(`The checkbox itself is ticked, not what it is in: ${ticks === 1 && opened.opened.length === 1}`);
+    }
+
+    // What hCaptcha draws in a canvas that lies under its question too: a picture, and pieces to move
+    {
+      clearStage();
+      const frame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&id=0",
+        `<div style="position:relative;width:500px;height:470px"><div style="height:110px"><h2 style="margin:0">Drag the letter to the place where it fits</h2></div>` +
+          `<canvas tabindex="0" role="img" width="1000" height="940" style="position:absolute;top:0;left:0;width:500px;height:470px;cursor:grab"></canvas></div>` +
+          `<div role="button" tabindex="0" class="refresh button" aria-label="Refresh Challenge." style="width:37px;height:37px">R</div>`
+      );
+      frame.style.width = "540px";
+      frame.style.height = "560px";
+      const canvas = frame.contentDocument.querySelector("canvas");
+      const context = canvas.getContext("2d");
+      const paint = pieces => {
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        context.clearRect(0, 0, 1000, 940);
+        context.scale(2, 2);
+        context.fillStyle = "#ebebeb";
+        context.fillRect(0, 120, 500, 350);
+        for (let y = 130; y < 460; y += 10) {
+          for (let x = 10; x < 490; x += 10) {
+            context.fillStyle = `rgb(${(x * 7) % 90}, ${60 + ((y * 5) % 80)}, ${100 + ((x + y) % 60)})`;
+            context.fillRect(x, y, 10, 10);
+          }
+        }
+        // Dark, and wide enough, but with no words in it
+        context.fillStyle = "#2c3038";
+        context.fillRect(300, 420, 80, 20);
+        for (const { x, y, width, height } of pieces) {
+          context.fillStyle = "rgba(255, 255, 255, 0.4)";
+          context.fillRect(x - 4, y - 8, width + 8, height + 10);
+          context.fillStyle = "#b8860b";
+          context.fillRect(x + width / 4, y + height / 4, width / 2, height / 2);
+          context.fillStyle = "#2c3038";
+          context.beginPath();
+          context.roundRect(x + width / 2 - 30, y - 18, 60, 21, 10);
+          context.fill();
+          context.fillStyle = "white";
+          context.font = "700 12px sans-serif";
+          context.fillText("Move", x + width / 2 - 14, y - 3);
+        }
+      };
+      const at = frameBoxOf(frame);
+      const seen = async () =>
+        ((await ask({ op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false })).targets || []).map(
+          tag => Object.assign({}, tag, { x: tag.x - at.left, y: tag.y - at.top })
+        );
+      const isOn = (tag, piece) =>
+        Math.abs(tag.x + tag.width / 2 - piece.x - piece.width / 2) <= 4 && Math.abs(tag.y + tag.height / 2 - piece.y - piece.height / 2) <= 4;
+      context.fillStyle = "#ebebeb";
+      context.fillRect(0, 240, 1000, 700);
+      const early = (await ask({ op: "captcha_inspect", stay: true, want_parts: false })).data.candidate;
+      const one = { x: 40, y: 150, width: 90, height: 96 };
+      const two = { x: 330, y: 160, width: 76, height: 70 };
+      paint([one, two]);
+      const late = (await ask({ op: "captcha_inspect", stay: true, want_parts: false })).data.candidate;
+      println(`An empty canvas is waited for: ${early.drawn === false && late.drawn === true}`);
+      const first = await seen();
+      const pieces = first.filter(tag => tag.drag);
+      println(`Each piece in a canvas gets a label, held by its middle: ${pieces.length === 2 && isOn(pieces[0], one) && isOn(pieces[1], two)}`);
+      const picture = first.filter(tag => tag.picture);
+      println(
+        `The picture's label is on what is drawn, not on the question: ${picture.length === 1 && Math.abs(picture[0].y - 120) <= 3 && !picture[0].drag}`
+      );
+      const moved = { x: 220, y: 300, width: 90, height: 96 };
+      paint([moved, two]);
+      const then = (await seen()).filter(tag => tag.drag);
+      println(
+        `A piece that was moved keeps its label: ${then.length === 2 && then.some(tag => tag.id === pieces[0].id && isOn(tag, moved)) && then.some(tag => tag.id === pieces[1].id && isOn(tag, two))}`
+      );
+      paint([]);
+      const none = await seen();
+      println(`A picture with nothing to move has one label: ${none.filter(tag => tag.drag).length === 0 && none.filter(tag => tag.picture).length === 1}`);
+      println(`Its button has one too: ${none.some(tag => tag.purpose === "reload")}`);
+      const drawnOn = frame.contentDocument.querySelector("canvas");
+      drawnOn.insertAdjacentHTML("afterend", `<div role="group" tabindex="0" id="tiles" style="position:absolute;left:10px;top:130px;width:260px;height:120px">
+        <div role="button" tabindex="0" style="float:left;width:120px;height:120px"></div><div role="button" tabindex="0" style="float:right;width:120px;height:120px"></div></div>`);
+      drawnOn.remove();
+      const tiles = await seen();
+      println(`What holds the tiles has no label, each tile has one: ${tiles.filter(tag => tag.width === 120).length === 2 && !tiles.some(tag => tag.width === 260)}`);
+    }
+
+    // 22. Many challenges in small frames: the page stays where the one that is looked at is seen whole
+    {
+      clearStage();
+      for (let index = 0; index < 12; index++) {
+        const frame = await makeFramedDoc(
+          "",
+          `<body style="margin:0"><img alt="captcha" src="${PNG_URI}" width="200" height="80" style="display:block"><input name="captcha"></body>`
+        );
+        frame.style.cssText = "width:200px;height:300px";
+      }
+      scrollTo(0, 0);
+      const first = stage.querySelector("iframe");
+      const { found, candidate } = (await ask({ op: "captcha_inspect", stay: false, want_parts: true })).data;
+      const box = first.getBoundingClientRect();
+      println(
+        `One of many frames is seen whole: ${
+          found && candidate.height >= 80 && Math.abs(candidate.top - box.top) < 4 && box.top >= 0 && box.bottom <= innerHeight
+        }`
+      );
+      scrollTo(0, 0);
+      const spacer = document.createElement("div");
+      spacer.style.height = "3000px";
+      stage.prepend(spacer);
+      const below = (await ask({ op: "captcha_inspect", stay: false, want_parts: false })).data;
+      println(`One below the view is scrolled to: ${below.found && scrollY > 1000 && below.candidate.height >= 80}`);
+      scrollTo(0, 0);
+    }
+
+    // 23. GeeTest SVG 3x3 rotating grid, hCaptcha 3x3 canvas grid, stacked +Move drag cards, wavy click canvas,
+    //     placeholder token filtering, and in-page agent_observe redaction.
+    {
+      // 23a. GeeTest SVG 3x3 rotating choice grid inside a cursor:pointer wrapper gets 9 direct tile labels.
+      clearStage();
+      const box = document.createElement("div");
+      box.className = "geetest_box";
+      box.style.cssText = "width:320px;height:380px;background:#fff;padding:12px;box-sizing:border-box";
+      const gridCells = Array.from({ length: 9 }, (_, i) =>
+        `<div class="geetest_item" data-idx="${i}" style="width:86px;height:86px;background:#eceef2;border-radius:6px;display:flex;align-items:center;justify-content:center">` +
+        `<svg class="spin" width="46" height="46" viewBox="0 0 40 40" style="transform:rotate(${i * 15}deg)"><rect x="8" y="8" width="24" height="24" fill="#6b3fa0"/></svg></div>`
+      ).join("");
+      box.innerHTML =
+        `<div class="geetest_header"><div class="geetest_title">Select 1 images with</div></div>` +
+        `<div class="geetest_grid" style="cursor:pointer;display:grid;grid-template-columns:repeat(3,86px);gap:6px;width:270px;height:270px">${gridCells}</div>` +
+        `<div class="geetest_footer" style="margin-top:8px"><button type="button" aria-label="Refresh">R</button></div>`;
+      stage.appendChild(box);
+      const scan = { op: "jump_scan", jump: "captcha", pattern: "", top_only: false, include_fields: false, watch_mutations: false };
+      const svgTargets = (await ask(scan)).targets || [];
+      const svgTiles = svgTargets.filter(t => !t.picture && !t.drag && !t.purpose && t.width >= 70 && t.width <= 100);
+      const svgPics = svgTargets.filter(t => t.picture);
+      const p1 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data.candidate.parts;
+      for (const s of box.querySelectorAll("svg.spin")) s.style.transform = "rotate(43deg)";
+      const p2 = (await ask({ op: "captcha_inspect", stay: true, want_parts: true })).data.candidate.parts;
+      println(
+        `GeeTest SVG 3x3 rotating grid gets 9 direct tile labels: ${
+          svgTiles.length === 9 && svgPics.length === 0 && !!p1 && p1.still === p2.still
+        }`
+      );
+
+      // 23b. hCaptcha single-canvas 3x3 grid ("Find all items that are hollow") gets 9 direct tile targets & clicks.
+      clearStage();
+      const gridFrame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&id=1",
+        `<div style="width:370px"><h2 style="margin:0 0 8px">Find all items that are hollow</h2>` +
+          `<canvas id="hc-grid" width="370" height="250" style="width:370px;height:250px;display:block"></canvas></div>`
+      );
+      gridFrame.style.cssText = "width:400px;height:340px";
+      const gCtx = gridFrame.contentDocument.getElementById("hc-grid").getContext("2d");
+      gCtx.fillStyle = "#dadada";
+      gCtx.fillRect(0, 0, 370, 250);
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) {
+          gCtx.fillStyle = `rgb(${50 + r * 60}, ${80 + c * 50}, ${140 - r * 20})`;
+          gCtx.fillRect(50 + c * 92, 6 + r * 82, 84, 74);
+        }
+      }
+      const gridTargets = (await ask(scan)).targets || [];
+      const canvasTiles = gridTargets.filter(t => !t.picture && !t.drag && !t.purpose && t.width >= 60 && t.width <= 100);
+      const cellPick = canvasTiles[4]
+        ? await ask({ op: "jump_pick", id: canvasTiles[4].id, new_tab: false, extend: false })
+        : null;
+      println(
+        `hCaptcha 3x3 single-canvas grid gets 9 direct tile labels: ${
+          canvasTiles.length === 9 && gridTargets.filter(t => t.picture).length === 0 && !!cellPick && cellPick.kind === "press"
+        }`
+      );
+
+      // 23c. hCaptcha stacked "+ Move" cards separated by dark tray slits & top-clipped 3rd pill all get centered drag labels.
+      clearStage();
+      const dragFrame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&id=2",
+        `<div style="width:370px"><h2 style="margin:0 0 8px">Drag TWO characters to their matching pair</h2>` +
+          `<canvas id="hc-drag" width="370" height="260" style="width:370px;height:260px;display:block"></canvas></div>`
+      );
+      dragFrame.style.cssText = "width:400px;height:340px";
+      const dCtx = dragFrame.contentDocument.getElementById("hc-drag").getContext("2d");
+      dCtx.fillStyle = "#e8e8e8";
+      dCtx.fillRect(0, 0, 370, 260);
+      dCtx.fillStyle = "#35353a";
+      dCtx.fillRect(8, 12, 108, 240);
+      dCtx.fillStyle = "#5a7a62";
+      dCtx.fillRect(116, 12, 244, 240);
+      const cardYs = [16, 94, 172];
+      for (let i = 0; i < 3; i++) {
+        const cy = cardYs[i];
+        dCtx.fillStyle = "#888a8e";
+        dCtx.fillRect(22, cy, 74, 72);
+        // Dark character outline touching bottom of pill 1
+        dCtx.fillStyle = "#262832";
+        dCtx.fillRect(46, cy + 6, 18, 26);
+        const py = i === 2 ? cy - 8 : cy - 8;
+        dCtx.fillStyle = "#262c38";
+        dCtx.fillRect(36, py, 46, i === 2 ? 12 : 16);
+        dCtx.fillStyle = "#ffffff";
+        dCtx.font = "700 10px sans-serif";
+        dCtx.fillText("+ Move", 40, py + (i === 2 ? 9 : 12));
+        if (i === 2) {
+          // Card 2 overlaps top 3px of pill 3
+          dCtx.fillStyle = "#888a8e";
+          dCtx.fillRect(22, py - 2, 74, 4);
+        }
+      }
+      const dAt = frameBoxOf(dragFrame);
+      const dragTargets = ((await ask(scan)).targets || [])
+        .filter(t => t.drag)
+        .map(t => Object.assign({}, t, { y: t.y - dAt.top }))
+        .sort((a, b) => a.y - b.y);
+      const centersOk =
+        dragTargets.length === 3 &&
+        dragTargets.every((t, idx) => {
+          const midY = t.y + t.height / 2;
+          return midY >= cardYs[idx] && midY <= cardYs[idx] + 78;
+        });
+      println(`hCaptcha stacked +Move cards keep 3 centered drag labels: ${centersOk}`);
+
+      // 23d. Placeholder tokens (.FETCHING / .EXPIRED / null) are not counted as solved tokens.
+      clearStage();
+      stage.innerHTML =
+        `<input type="hidden" name="cf-turnstile-response" value=".FETCHING">` +
+        `<input type="hidden" name="g-recaptcha-response" value=".EXPIRED">` +
+        `<input type="hidden" name="h-captcha-response" value="null">`;
+      const zeroTokens = (await ask({ op: "captcha_tokens" })).tokens;
+      stage.querySelector("input[name='cf-turnstile-response']").value = "0.real_solved_token_abc123";
+      const oneToken = (await ask({ op: "captcha_tokens" })).tokens;
+      println(`Placeholder CAPTCHA tokens do not count as solved: ${zeroTokens === 0 && oneToken === 1}`);
+
+      // 23e. agent_observe redacts in-page CAPTCHA widget controls and reports captcha banner.
+      clearStage();
+      stage.innerHTML =
+        `<button id="outside-btn" type="button">Continue shopping</button>` +
+        `<div class="geetest_box" style="width:280px;height:200px"><div class="geetest_title">Slide to complete the puzzle</div>` +
+        `<button id="inside-cap-btn" type="button">Verify</button></div>`;
+      const obs = (await ask({ op: "agent_observe", max_elements: 50 })).data;
+      const labels = (obs.elements || []).map(e => e.label || "");
+      const obsOk =
+        labels.includes("Continue shopping") && !labels.includes("Verify") && !!obs.captcha && obs.captcha.state === "shown";
+      println(`agent_observe redacts in-page CAPTCHA controls and emits handoff notice: ${obsOk}`);
+    }
+
+    // 24. Universal expiration detection & auto-retry across reCAPTCHA, Turnstile, in-page widgets, and challenge frames.
+    {
+      // 24a. Expired reCAPTCHA checkbox ("Verification expired. Check the checkbox again.")
+      clearStage();
+      const rcFrame = await makeFramedDoc(
+        "https://www.google.com/recaptcha/api2/anchor?k=demo",
+        `<div style="color:red">Verification expired. Check the checkbox again.</div>` +
+          `<div id="recaptcha-anchor" role="checkbox" aria-checked="false" style="width:28px;height:28px;cursor:pointer"></div>` +
+          `<div>I'm not a robot</div><div>This site is exceeding reCAPTCHA Enterprise free quota.</div>`
+      );
+      let rcClicks = 0;
+      rcFrame.contentDocument.getElementById("recaptcha-anchor").addEventListener("click", () => rcClicks++);
+      const rcLive = (await ask({ op: "captcha_live_state" })).data;
+      const rcOpen = (await ask({ op: "captcha_open", round: 241, skip: false })).data;
+      println(
+        `Expired reCAPTCHA is detected as expired and auto-retryable: ${
+          rcLive.state === "failed" && rcLive.expired === true && rcLive.checkbox === true && /expired/i.test(rcLive.how || "") && rcClicks === 1 && rcOpen.opened.length === 1
+        }`
+      );
+
+      // 24b. Expired Cloudflare Turnstile with clickable Refresh button in closed shadow DOM
+      clearStage();
+      let tsClicks = 0;
+      await makeFramedDoc(
+        "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/v0/api",
+        `<div id="host"></div>`,
+        "",
+        (win, childShadows) => {
+          const host = win.document.getElementById("host");
+          const sr = host.attachShadow({ mode: "closed" });
+          childShadows.set(host, sr);
+          sr.innerHTML = `<span>Expired</span><button id="ts-retry" type="button" style="width:70px;height:24px">Refresh</button>`;
+          sr.getElementById("ts-retry").addEventListener("click", () => tsClicks++);
+        }
+      );
+      const tsLive = (await ask({ op: "captcha_live_state" })).data;
+      const tsOpen = (await ask({ op: "captcha_open", round: 242, skip: false })).data;
+      println(
+        `Expired Turnstile is detected as expired and retries via Refresh: ${
+          tsLive.state === "failed" && tsLive.expired === true && tsLive.checkbox === true && /expired/i.test(tsLive.how || "") && tsClicks === 1 && tsOpen.opened.length === 1
+        }`
+      );
+
+      // 24c. Expired in-page widget (Friendly Captcha / GeeTest / Altcha) with Retry button
+      clearStage();
+      stage.innerHTML =
+        `<div class="frc-captcha" data-state="expired" style="width:280px;height:70px">` +
+        `<span>Anti-robot verification expired</span><button id="frc-retry" class="frc-button" type="button" style="width:70px;height:26px">Retry</button></div>`;
+      let frcClicks = 0;
+      stage.querySelector("#frc-retry").addEventListener("click", () => frcClicks++);
+      const frcLive = (await ask({ op: "captcha_live_state" })).data;
+      const frcOpen = (await ask({ op: "captcha_open", round: 243, skip: false })).data;
+      println(
+        `Expired in-page widget is detected as expired and retries via Retry: ${
+          frcLive.state === "failed" && frcLive.expired === true && frcLive.checkbox === true && /expired/i.test(frcLive.how || "") && frcClicks === 1 && frcOpen.opened.length === 1
+        }`
+      );
+
+      // 24d. Expired open challenge iframe (hCaptcha #frame=challenge) overrides generic open & retries via Refresh
+      clearStage();
+      const hcExpFrame = await makeFramedDoc(
+        "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge&id=9",
+        `<div>Challenge expired</div><button id="hc-refresh" type="button" aria-label="Refresh Challenge." style="width:36px;height:36px">R</button>`
+      );
+      let hcClicks = 0;
+      hcExpFrame.contentDocument.getElementById("hc-refresh").addEventListener("click", () => hcClicks++);
+      const hcLive = (await ask({ op: "captcha_live_state" })).data;
+      const hcOpen = (await ask({ op: "captcha_open", round: 244, skip: false })).data;
+      println(
+        `Expired challenge iframe is detected as expired and retries via Refresh: ${
+          hcLive.state === "failed" && hcLive.expired === true && hcLive.checkbox === true && /expired/i.test(hcLive.how || "") && hcClicks === 1 && hcOpen.opened.length === 1
+        }`
+      );
+    }
+  });
+</script>

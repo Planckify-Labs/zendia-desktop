@@ -44,6 +44,7 @@ view_load_html
 view_set_window_size
 view_set_window_position
 view_set_system_visibility_state
+view_set_system_theme
 view_set_user_style
 view_set_display_metadata
 view_set_current_tab_of_window

@@ -15,7 +15,7 @@ mod page_requests;
 mod passkeys;
 mod platform_extras;
 pub mod push;
-mod translation;
+pub mod translation;
 pub(crate) mod web_apis;
 
 pub use page_requests::{date_kind, rgba_of};
@@ -28,7 +28,7 @@ use crate::hub::{self, startup};
 use hub_protocol::ipc_types::hub_server::messages as server;
 use hub_protocol::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zendia_automation::{AutomationRequest, AutomationResponse};
@@ -216,6 +216,7 @@ struct ViewportState {
 type PermissionPromptsObserver = Box<dyn Fn(Vec<PendingPermissionPrompt>) + Send + Sync>;
 type DictationTextSink = Box<dyn Fn(u64, String) + Send + Sync>;
 type WebChannelMessageSink = Arc<dyn Fn(u64, String, String, String, Option<String>, String, bool) + Send + Sync>;
+type BeforeViewCreatedHook = Arc<dyn Fn() + Send + Sync>;
 
 /// Bridges the Hub IPC connection to [`StubBackend`]: forwards core tab/navigation commands to the Hub and translates
 /// Hub view events into core tab updates.
@@ -269,6 +270,9 @@ pub struct HubTabAdapter {
     sync_automation_waiters: Mutex<HashMap<u64, (u64, std::sync::mpsc::Sender<AutomationResponse>)>>,
     /// Auxiliary views hosting sandboxed agent `ui_show` HTML pages, mapped to `(conversation_id, page_id)`.
     agent_ui_views: Mutex<HashMap<u64, (u64, String)>>,
+    /// Timestamp of the last real native Freya pointer/key interaction on each auxiliary `agent_ui_views` view.
+    /// Verified in Rust before executing privileged `AgentUiBridge` actions so untrusted JS cannot spoof clicks.
+    agent_ui_last_interaction: Mutex<HashMap<u64, std::time::Instant>>,
     /// Active permission prompts requested by Hub views (`ViewRequestPermission`).
     pending_permission_prompts: Mutex<Vec<PendingPermissionPrompt>>,
     /// Screenshot tool captures: request id -> RGBA, or `None` when the Hub could not take it.
@@ -283,6 +287,9 @@ pub struct HubTabAdapter {
     dictation_text_sink: Mutex<Option<DictationTextSink>>,
     /// Sink receiving verified FxA `AutomationResponse::WebChannelToChrome` messages.
     webchannel_sink: Mutex<Option<WebChannelMessageSink>>,
+    /// One-shot callback fired right before the first real Hub view is created so deferred extensions wake early.
+    before_view_created_hook: Mutex<Option<BeforeViewCreatedHook>>,
+    first_view_notified: AtomicBool,
     /// Configured FxA origin allowed to receive and send WebChannel messages.
     webchannel_origin: String,
     pointer_worker: Mutex<Option<std::sync::mpsc::Sender<QueuedPointerAction>>>,
@@ -293,6 +300,8 @@ pub struct HubTabAdapter {
     devtools: Mutex<devtools::DevToolsBridgeState>,
     media_state: Mutex<media::MediaAdapterState>,
     select_dropdown_requests: Mutex<HashMap<u64, u64>>,
+    /// Current resolved dark-mode preference synced to Hub (`UiInfoChanged` + `ViewSetSystemTheme`).
+    page_color_scheme_dark: AtomicBool,
 }
 
 impl HubTabAdapter {
@@ -351,6 +360,7 @@ impl HubTabAdapter {
             automation_requests: Mutex::new(HashMap::new()),
             sync_automation_waiters: Mutex::new(HashMap::new()),
             agent_ui_views: Mutex::new(HashMap::new()),
+            agent_ui_last_interaction: Mutex::new(HashMap::new()),
             pending_permission_prompts: Mutex::new(Vec::new()),
             screenshot_results: Mutex::new(HashMap::new()),
             page_captures: Mutex::new(HashMap::new()),
@@ -358,6 +368,8 @@ impl HubTabAdapter {
             permission_prompts_observer: Mutex::new(None),
             dictation_text_sink: Mutex::new(None),
             webchannel_sink: Mutex::new(None),
+            before_view_created_hook: Mutex::new(None),
+            first_view_notified: AtomicBool::new(false),
             webchannel_origin: zendia_sync_protocol::SyncEndpoints::from_env().webchannel_origin(),
             pointer_worker: Mutex::new(None),
             page_to_view: Mutex::new(HashMap::new()),
@@ -365,6 +377,11 @@ impl HubTabAdapter {
             devtools: Mutex::new(devtools::DevToolsBridgeState::default()),
             media_state: Mutex::new(media::MediaAdapterState::default()),
             select_dropdown_requests: Mutex::new(HashMap::new()),
+            page_color_scheme_dark: AtomicBool::new(
+                crate::ui::liquid_glass::GlassAppearance::cached_desktop_prefers_dark()
+                    .flatten()
+                    .unwrap_or(false),
+            ),
         }
     }
 
@@ -373,6 +390,25 @@ impl HubTabAdapter {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(view_id, request_id);
+    }
+
+    pub fn set_before_view_created_hook(&self, hook: BeforeViewCreatedHook) {
+        *self
+            .before_view_created_hook
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(hook);
+    }
+
+    fn notify_before_view_created(&self) {
+        if !self.first_view_notified.swap(true, Ordering::SeqCst)
+            && let Some(hook) = self
+                .before_view_created_hook
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        {
+            hook();
+        }
     }
 
     /// Tells the engine the window holds the pointer that the view's page asked to lock, so the page gets its lock.
@@ -618,8 +654,58 @@ impl HubTabAdapter {
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(view_id);
         }
+        let mut response = response;
+        if let AutomationResponse::AgentUiBridge {
+            ref mut conversation_id,
+            ref mut page_id,
+            ref action,
+            ..
+        } = response
+        {
+            let Some((trusted_cid, trusted_pid)) = self
+                .agent_ui_views
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&view_id)
+                .cloned()
+            else {
+                // Only registered sandboxed `ui_show` auxiliary views may invoke `AgentUiBridge`.
+                return None;
+            };
+            // Bind to the trusted conversation/page metadata recorded when the view was created.
+            *conversation_id = trusted_cid;
+            *page_id = Some(trusted_pid);
+            if action != "height" {
+                const BRIDGE_GESTURE_WINDOW: std::time::Duration = std::time::Duration::from_millis(2500);
+                let has_recent_gesture = {
+                    let mut guard = self
+                        .agent_ui_last_interaction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    match guard.remove(&view_id) {
+                        Some(at) => at.elapsed() <= BRIDGE_GESTURE_WINDOW,
+                        None => false,
+                    }
+                };
+                if !has_recent_gesture {
+                    return None;
+                }
+            }
+        }
+        let is_captcha_gone = matches!(response, AutomationResponse::CaptchaWatchGone { .. });
         let tab_id = self.tab_id_for_view(view_id);
         self.core.feed_automation_response(tab_id, response.clone());
+        if is_captcha_gone && self.core.has_pending_captcha_drops() {
+            let core = Arc::clone(&self.core);
+            let _ = std::thread::Builder::new()
+                .name("zendia-captcha-drop-sweep".to_string())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        zendia_browser_core::captcha::REPLACE_WAIT_MS + 50,
+                    ));
+                    core.sweep_expired_captcha_drops();
+                });
+        }
         self.on_media_automation_event(view_id, &response);
         None
     }
@@ -697,7 +783,7 @@ impl HubTabAdapter {
             .unwrap_or_else(|error| error.into_inner())
             .contains(&view_id)
         {
-            // Hidden dictation views run only dictation probes/actions, never vim or CAPTCHA page watchers.
+            // Hidden dictation views run only dictation probes/actions, never vim or challenge page watchers.
             return;
         }
         if self.has_view(view_id) && !self.has_pip_view(view_id) {
@@ -1061,6 +1147,7 @@ impl HubTabAdapter {
             .feed_engine_site_settings(settings.content_blocker_disabled_sites, settings.autoplay_site_filters);
         self.core.feed_engine_permission_defaults(settings.permission_defaults);
         self.core.feed_engine_privacy_snapshot(settings.privacy_snapshot);
+        self.core.feed_engine_website_scheme(settings.website_scheme);
         let custom_engines: Vec<SearchEngine> = settings
             .custom_search_engines
             .iter()
@@ -1445,6 +1532,60 @@ impl HubTabAdapter {
         }
     }
 
+    /// Whether web views currently prefer the dark color scheme (`prefers-color-scheme: dark`).
+    pub fn page_color_scheme_is_dark(&self) -> bool {
+        self.page_color_scheme_dark.load(Ordering::Acquire)
+    }
+
+    /// Propagates the resolved browser theme (`is_dark`) to Hub (`interface_color_scheme` / `prefers-color-scheme` /
+    /// CSS `color-scheme`) and updates `Gfx::SystemTheme` (`IsDark`) on every live web view.
+    pub fn set_page_color_scheme(&self, is_dark: bool) {
+        self.page_color_scheme_dark.store(is_dark, Ordering::Release);
+        let scheme = if is_dark {
+            Web_CSS_PreferredColorScheme::Dark
+        } else {
+            Web_CSS_PreferredColorScheme::Light
+        };
+        hub::update_ui_info(|info| {
+            if info.interface_color_scheme == scheme {
+                return false;
+            }
+            info.interface_color_scheme = scheme;
+            true
+        });
+
+        let mut views: HashSet<u64> = self.core.model().tabs.iter().filter_map(|tab| tab.view_id).collect();
+        views.extend(
+            self.auxiliary_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied(),
+        );
+        views.extend(
+            self.dictation_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .copied(),
+        );
+        views.extend(
+            self.agent_ui_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .copied(),
+        );
+        let theme = crate::page_style::system_theme(is_dark);
+        let hub = hub::connection();
+        for view_id in views {
+            hub.post_or_log(server::ViewSetSystemTheme {
+                view_id,
+                theme: theme.clone(),
+            });
+        }
+    }
+
     /// Sets how often pages draw, in frames per second, and tells every open view (new views start at it).
     pub fn set_page_frame_rate(&self, frames_per_second: f64) {
         self.set_display_metadata(None, frames_per_second);
@@ -1452,12 +1593,14 @@ impl HubTabAdapter {
 
     /// Creates a hidden auxiliary Hub view for speech-to-text dictation (`440×620`, matching `.zendia-dictation-browser`).
     pub fn create_dictation_view(&self, url: &str) -> Option<u64> {
+        self.notify_before_view_created();
         let (_, device_pixel_ratio) = self.viewport();
         let dpr = if device_pixel_ratio > 0.0 {
             device_pixel_ratio
         } else {
             1.0
         };
+        let is_dark = self.page_color_scheme_is_dark();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
             request: Hub_NewViewRequest {
@@ -1466,11 +1609,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
         }) {
@@ -1516,6 +1659,8 @@ impl HubTabAdapter {
     /// Creates a hidden view with nothing in it, which hears the user for the site at `url` while its page loads. That
     /// takes the user's permission for the site.
     pub fn create_listening_view(&self, url: &str) -> Option<u64> {
+        self.notify_before_view_created();
+        let is_dark = self.page_color_scheme_is_dark();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
             request: Hub_NewViewRequest {
@@ -1524,11 +1669,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
         }) {
@@ -1553,6 +1698,7 @@ impl HubTabAdapter {
     /// Creates a hidden view that loads `html` at `width_css` × `height_css` CSS pixels and `dpr` device pixels each:
     /// the print dialog's copy of a page, laid out at the paper's width.
     pub fn create_print_view(&self, html: String, width_css: f64, height_css: f64, dpr: f64) -> Option<u64> {
+        self.notify_before_view_created();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
             request: Hub_NewViewRequest {
@@ -1562,7 +1708,7 @@ impl HubTabAdapter {
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
                 // NB: Paper is light: the copy is drawn in the light scheme whatever the window's is.
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(false),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
@@ -2150,6 +2296,8 @@ impl HubTabAdapter {
         container: Option<&str>,
         before_load: impl FnOnce(u64),
     ) -> Option<u64> {
+        self.notify_before_view_created();
+        let is_dark = self.page_color_scheme_is_dark();
         let (_, device_pixel_ratio) = self.viewport();
         let created = match create_tab_view(
             Hub_NewViewRequest {
@@ -2158,11 +2306,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
             container.map(str::to_string),
@@ -2198,6 +2346,8 @@ impl HubTabAdapter {
     /// `ExtensionServer` can mark the view as a popup before WebContent initializes its extension context, and then
     /// navigates it to `url`.
     pub fn create_extension_popup_view(&self, url: &str, before_load: impl FnOnce(u64)) -> Option<u64> {
+        self.notify_before_view_created();
+        let is_dark = self.page_color_scheme_is_dark();
         let (_, device_pixel_ratio) = self.viewport();
         let hub = hub::connection();
         let created = match hub.send_sync(server::CreateView {
@@ -2207,11 +2357,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: Core_AnonymousBuffer::default(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: false,
             },
         }) {
@@ -2267,6 +2417,10 @@ impl HubTabAdapter {
             .feed_http_auth_view_gone(view_id, self.tab_id_for_view(view_id));
         self.page_requests_view_gone(view_id);
         self.agent_ui_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        self.agent_ui_last_interaction
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);
@@ -2533,10 +2687,136 @@ impl HubTabAdapter {
         self.adopt_view_in_window(window_id, view_id, state, after, activate_tab, is_private)
     }
 
+    /// Adopts an existing Hub view as a Background Tab owned by `owner`.
+    ///
+    /// Background tabs never attach to a space or sidebar list and never steal active focus from the main window.
+    pub fn adopt_background_view_in_window(
+        &self,
+        window_id: WindowId,
+        view_id: u64,
+        state: &Hub_ViewState,
+        owner: zendia_browser_core::background_tabs::BackgroundTabOwner,
+        is_private: bool,
+    ) -> TabId {
+        if self.has_view(view_id) {
+            return self.tab_id_for_view(view_id);
+        }
+        let tab_id = self.core.allocate_tab_id_for_view(view_id);
+        self.view_to_tab
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(view_id, tab_id);
+        self.set_up_view(view_id, !is_private);
+        self.record_capabilities(view_id, state);
+        let tab = Tab {
+            id: tab_id,
+            view_id: Some(view_id),
+            space_id: None,
+            folder_id: None,
+            split_group_id: None,
+            kind: TabKind::Background,
+            title: state.title.to_string_lossy(),
+            custom_title: None,
+            url: state.displayed_url.as_str().to_string(),
+            favicon: None,
+            favicon_image: None,
+            is_loading: state.is_loading,
+            can_navigate_back: state.can_navigate_back,
+            can_navigate_forward: state.can_navigate_forward,
+            can_undo: state.can_undo,
+            can_redo: state.can_redo,
+            is_node_picker_active: state.is_node_picker_active,
+            is_audible: state.plays_audio_indicator_visible,
+            is_muted: state.page_mute_state == Web_HTML_MuteState::Muted,
+            closing: false,
+        };
+        self.core.feed_background_tab_opened(window_id, tab, owner);
+        if let Some(display_id) = page_display_id() {
+            hub::connection().post_or_log(server::ViewSetDisplayMetadata {
+                view_id,
+                display_id: Some(display_id),
+                maximum_frames_per_second: page_frame_rate(),
+                high_dynamic_range_headroom: None,
+            });
+        }
+        self.sync_view_state_devtools(view_id, state);
+        tab_id
+    }
+
+    /// Creates a new Hub view, adopts it as a `TabKind::Background` tab owned by `owner`, and loads `url`.
+    /// Never changes the main window's active tab or inserts into the sidebar tab strip.
+    pub fn open_background_tab_returning_id(
+        &self,
+        url: Option<URL_URL>,
+        owner: zendia_browser_core::background_tabs::BackgroundTabOwner,
+        after: Option<TabId>,
+    ) -> Result<TabId, CommandError> {
+        let model = self.core.model();
+        let window_id = after
+            .and_then(|after_id| model.window_for_tab(after_id))
+            .unwrap_or_else(|| self.core.invoking_or_focused_window());
+        let is_private = model.window(window_id).is_some_and(|w| w.is_private);
+        drop(model);
+
+        let url = url.unwrap_or_else(|| URL_URL::from_serialization("about:blank".to_string()));
+        let upgraded = self.core.apply_https_only_upgrade(url.as_str(), is_private);
+        let url = if upgraded != url.as_str() {
+            URL_URL::from_serialization(upgraded)
+        } else {
+            url
+        };
+
+        self.notify_before_view_created();
+        let (_, device_pixel_ratio) = self.viewport();
+        let is_dark = self.page_color_scheme_is_dark();
+        let request = Hub_NewViewRequest {
+            is_private: if is_private {
+                WebView_IsPrivate::Yes
+            } else {
+                WebView_IsPrivate::No
+            },
+            device_pixel_ratio,
+            maximum_frames_per_second: page_frame_rate(),
+            display_id: page_display_id(),
+            high_dynamic_range_headroom: None,
+            system_theme: crate::page_style::system_theme(is_dark),
+            screen_rects: None,
+            owner_view_id: None,
+            page_host_id: None,
+            websites_prefer_dark: is_dark,
+            is_tab: true,
+        };
+        let container = if is_private {
+            None
+        } else {
+            self.container_for_new_tab(window_id, after)
+        };
+        let created = create_tab_view(request, container)
+            .map_err(|error| CommandError::Failed(format!("unable to create Hub view: {error}")))?;
+        let tab_id =
+            self.adopt_background_view_in_window(window_id, created.view_id, &created.state, owner, is_private);
+        if url.as_str() != "about:blank" {
+            load_in_hub(created.view_id, url);
+        }
+        Ok(tab_id)
+    }
+
     /// Adopts a view a page opened (`target=_blank`, `window.open`). One a pinned tab or an Essential opened stays in
     /// the background until its address shows whether it is another site's page, which opens in Glance instead, as
-    /// the old Zendia's `gZenGlanceManager.onTabOpen` did.
+    /// the old Zendia's `gZenGlanceManager.onTabOpen` did. Child views spawned from a Background Tab stay in
+    /// Background Tabs under the same owner.
     pub fn adopt_opened_view(&self, view_id: u64, state: &Hub_ViewState, opener: TabId, activate_tab: bool) {
+        if let Some(owner) = self.core.model().background_tab_owner(opener).cloned() {
+            let model = self.core.model();
+            let window_id = model
+                .window_for_tab(opener)
+                .unwrap_or_else(|| self.core.invoking_or_focused_window());
+            let is_private =
+                model.private_tabs.contains(&opener) || model.window(window_id).is_some_and(|w| w.is_private);
+            drop(model);
+            self.adopt_background_view_in_window(window_id, view_id, state, owner, is_private);
+            return;
+        }
         if self.core.opener_opens_in_glance(opener) {
             let tab_id = self.adopt_view(view_id, state, Some(opener), false);
             self.core.await_glance_url(tab_id, opener, activate_tab);
@@ -2668,7 +2948,9 @@ impl HubTabAdapter {
             return Ok(self.open_lazy_empty_tab_in_window(window_id, after, activate_tab));
         }
 
+        self.notify_before_view_created();
         let (_, device_pixel_ratio) = self.viewport();
+        let is_dark = self.page_color_scheme_is_dark();
         let request = Hub_NewViewRequest {
             is_private: if is_private {
                 WebView_IsPrivate::Yes
@@ -2679,11 +2961,11 @@ impl HubTabAdapter {
             maximum_frames_per_second: page_frame_rate(),
             display_id: page_display_id(),
             high_dynamic_range_headroom: None,
-            system_theme: crate::page_style::system_theme(),
+            system_theme: crate::page_style::system_theme(is_dark),
             screen_rects: None,
             owner_view_id: None,
             page_host_id: None,
-            websites_prefer_dark: false,
+            websites_prefer_dark: is_dark,
             is_tab: true,
         };
         let failed = |error: String| {
@@ -2719,6 +3001,7 @@ impl HubTabAdapter {
         activate_tab: bool,
         is_private: bool,
     ) -> Result<TabId, CommandError> {
+        self.notify_before_view_created();
         let model = self.core.model();
         let window_id = after
             .and_then(|after_id| model.window_for_tab(after_id))
@@ -2731,6 +3014,7 @@ impl HubTabAdapter {
         } else {
             self.container_for_new_tab(window_id, after)
         };
+        let is_dark = self.page_color_scheme_is_dark();
         let created = create_tab_view(
             Hub_NewViewRequest {
                 is_private: if is_private {
@@ -2742,11 +3026,11 @@ impl HubTabAdapter {
                 maximum_frames_per_second: page_frame_rate(),
                 display_id: page_display_id(),
                 high_dynamic_range_headroom: None,
-                system_theme: crate::page_style::system_theme(),
+                system_theme: crate::page_style::system_theme(is_dark),
                 screen_rects: None,
                 owner_view_id: None,
                 page_host_id: None,
-                websites_prefer_dark: false,
+                websites_prefer_dark: is_dark,
                 is_tab: true,
             },
             container,
@@ -3002,6 +3286,7 @@ impl HubTabAdapter {
         if let Some(tab) = existing_tab
             && tab.view_id.is_none()
         {
+            self.notify_before_view_created();
             let discarded = self
                 .discarded_tabs
                 .lock()
@@ -3022,6 +3307,7 @@ impl HubTabAdapter {
                 tab.space_id
                     .and_then(|space| container_of_space(&self.core.model(), space))
             };
+            let is_dark = self.page_color_scheme_is_dark();
             let created = create_tab_view(
                 Hub_NewViewRequest {
                     is_private: if is_private {
@@ -3033,11 +3319,11 @@ impl HubTabAdapter {
                     maximum_frames_per_second: page_frame_rate(),
                     display_id: page_display_id(),
                     high_dynamic_range_headroom: None,
-                    system_theme: crate::page_style::system_theme(),
+                    system_theme: crate::page_style::system_theme(is_dark),
                     screen_rects: None,
                     owner_view_id: None,
                     page_host_id: None,
-                    websites_prefer_dark: false,
+                    websites_prefer_dark: is_dark,
                     is_tab: true,
                 },
                 container,
@@ -3929,6 +4215,22 @@ impl TabSource for HubTabAdapter {
         if self.core.model().active_tab.is_none() {
             hub.post_or_log(server::ActiveViewChanged { view_id: None });
         }
+        Ok(())
+    }
+
+    fn new_background_tab(
+        &self,
+        url: Option<&str>,
+        owner: &zendia_browser_core::background_tabs::BackgroundTabOwner,
+    ) -> Result<TabId, CommandError> {
+        let parsed = url
+            .filter(|s| !s.is_empty())
+            .map(|s| URL_URL::from_serialization(s.to_string()));
+        self.open_background_tab_returning_id(parsed, owner.clone(), None)
+    }
+
+    fn wake_tab(&self, tab_id: TabId) -> CommandResult {
+        let _ = self.wake_tab_view(tab_id, true)?;
         Ok(())
     }
 

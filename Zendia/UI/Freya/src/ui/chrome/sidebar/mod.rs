@@ -235,6 +235,7 @@ pub struct FloatingSidebar {
 
 impl Component for FloatingSidebar {
     fn render(&self) -> impl IntoElement {
+        let _ = crate::ui::theme::ink::use_raw_theme_surface();
         let presence = self.presence.clamp(0.0, 1.0);
         use_provide_glass_presence(presence);
         let interactive = if presence > 0.1 {
@@ -272,7 +273,23 @@ pub struct SidebarFrame {
 impl Component for SidebarFrame {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        let raw_or_adapted_theme = use_theme();
+        let glass_tokens = crate::ui::liquid_glass::use_glass_tokens();
+        let glass_appearance = crate::ui::liquid_glass::use_glass_appearance();
+        // In floating compact mode `SidebarFrame` builds a few controls (overflow buttons, space-swipe preview)
+        // before entering `floating_bar_glass(...)`, so solve its own theme against that glass's steady ink to match
+        // every child component mounted inside `floating_bar_glass`.
+        let theme = if self.floating_compact && crate::ui::liquid_glass::ink::ink_enabled() {
+            let tokens = if glass_appearance.increase_contrast {
+                glass_tokens.contrasted()
+            } else {
+                glass_tokens
+            };
+            let ink = floating_bar_glass(Corners::Capsule).steady_ink(&tokens, &glass_appearance);
+            crate::ui::theme::ink::adapted_for(&raw_or_adapted_theme, &ink)
+        } else {
+            raw_or_adapted_theme
+        };
         let palette = ChromePalette::for_theme(&theme);
         let menu_state = try_use_menu_state();
         let sidebar_state = try_use_sidebar_state();
@@ -565,7 +582,7 @@ impl Component for SidebarFrame {
                         .top(SIDEBAR_TOP_ROW_HEIGHT - 4.0)
                         .right(COMPACT_WINDOW_CONTROLS_WIDTH + 7.0),
                 )
-                .child(
+                .child(crate::ui::theme::ink::RawThemeScope::new(
                     surface_glass(12.0).shown(top_overflow_shown).child(
                         rect()
                             .width(Size::px(202.0))
@@ -594,7 +611,7 @@ impl Component for SidebarFrame {
                                 .into_element()
                             })),
                     ),
-                )
+                ))
         });
 
         let url_bar_row = (show_url_bar && url_bar_opacity > 0.02).then(|| {
@@ -1336,6 +1353,7 @@ impl Component for SidebarFrame {
                             .key(item.id.as_str().to_string())
                             .into_element()
                     }))
+                    .child(crate::ui::background_tabs::BackgroundTabsAmbientChip { compact: tight_bottom })
                     .maybe_child(overflow_button);
                 row.child(trailing_group)
                     .maybe_child(switcher_el)
@@ -1347,6 +1365,7 @@ impl Component for SidebarFrame {
                     .cross_align(Alignment::center())
                     .spacing(gap)
                     .maybe_child(overflow_button)
+                    .child(crate::ui::background_tabs::BackgroundTabsAmbientChip { compact: tight_bottom })
                     .children(trailing_visible.into_iter().map(|item| {
                         ToolbarItemView::new(item.clone(), location, location_a11y_id)
                             .dense(true)
@@ -1372,7 +1391,7 @@ impl Component for SidebarFrame {
             rect()
                 .layer(Layer::OverlayLevel(POPUP_OVERLAY_LEVEL))
                 .position(Position::new_absolute().bottom(42.0).right(6.0))
-                .child(
+                .child(crate::ui::theme::ink::RawThemeScope::new(
                     surface_glass(12.0).shown(overflow_shown).child(
                         rect()
                             .padding(Gaps::new(6.0, 8.0, 6.0, 8.0))
@@ -1388,7 +1407,7 @@ impl Component for SidebarFrame {
                                     .into_element()
                             })),
                     ),
-                )
+                ))
         });
 
         let active_drag = sidebar_state.and_then(|s| s.drag_state.read().clone());
@@ -1949,12 +1968,12 @@ impl Component for SidebarFrame {
             .on_mouse_down(on_sidebar_mouse_down);
 
         // A floating sidebar's drag preview is drawn by the window, so it stays while the sidebar slides away.
-        let drag_overlay = active_drag
-            .filter(|_| !self.floating_compact)
-            .map(|drag| DragGhostOverlay {
+        let drag_overlay = active_drag.filter(|_| !self.floating_compact).map(|drag| {
+            crate::ui::theme::ink::RawThemeScope::new(DragGhostOverlay {
                 drag,
                 sidebar_width: displayed_width,
-            });
+            })
+        });
 
         if floating_collapsed {
             outer
@@ -2050,7 +2069,7 @@ impl Component for SidebarFrame {
                 .maybe_child(top_overflow_popover)
                 .maybe_child(overflow_popover)
                 .maybe_child(drag_overlay)
-                .child(rename::FloatingRename)
+                .child(crate::ui::theme::ink::RawThemeScope::new(rename::FloatingRename))
         }
     }
 }

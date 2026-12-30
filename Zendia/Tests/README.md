@@ -32,6 +32,10 @@ with thousands of custom properties, which Dark Reader inserts, do not take the 
 seconds, ten of which the page waits for the extension. `check-engine` runs it too, and `build` does not. Run it on every
 package as well.
 
+`Engine/color_scheme.py PREFIX` changes a hidden desktop between light and dark, and checks that pages, and with them
+Zendia's interface, follow while the browser runs, unless the user chose a theme. It also changes what websites are asked for, which the
+engine keeps, and checks that it is applied and saved. `check-engine` runs it too.
+
 ## Extensions
 
 - `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,
@@ -50,6 +54,17 @@ package as well.
 - `Extensions/workers/run.py`: a test extension's page starts workers from the extension's own files, with imports,
   `fetch()` and WebAssembly in them, and a website's worker asks for a public and a private file of that extension. It
   takes a few seconds. Run it after a merge from upstream and after changing how extensions' files are served.
+
+- `Extensions/externally-connectable/run.py`: a webpage on a matching origin calls `chrome.runtime.sendMessage` and
+  `chrome.runtime.connect` to an extension that declares `externally_connectable.matches` (as Chrome MV3 Proton Pass
+  does for `account.proton.me`), while an unmatched origin must not see `chrome.runtime.sendMessage`. Run it after
+  changing `externally_connectable` in cgx-webext or `ExtensionServer`.
+
+- `Extensions/password-manager-yield/run.py`: checks that Zendia's built-in autofill/form-history dropdown opens
+  normally on regular fields (including fields with a website-native inline button or Web Component below), yields to
+  an extension's closed-shadow `:popover-open` or late-appearing overlay, and honors
+  `chrome.privacy.services.autofillEnabled` set/clear. Run it after changing `automation_world.js` overlay yielding,
+  `BrowserCore` privacy overrides, or `ExtensionServer` privacy override forwarding.
 
 ## Windows
 
@@ -84,6 +99,17 @@ part of `automation_world.js`, or LibWeb's `MediaCapture`: what goes wrong here 
 Whoever dictated in the last three days finds the page loaded a few seconds after the start. It is loaded again when it is
 three hours old, and let go when nobody uses it any more (`UI/Freya/src/dictation/upkeep.rs`).
 `ZENDIA_DICTATION_UPKEEP_SPEED=900` lets these hours pass 900 times as fast.
+
+## CAPTCHA pictures
+
+`Captcha/run.py` has the browser shoot local challenges, in the frame of another site and drawn by the page, each open from
+the start and each behind a checkbox that the browser has to tick, once. It reads what an agent of its own was given: the
+area to act on, the instruction's example and the prompt. One more checkbox passes when it is ticked, and the agent must
+hear nothing of it. The tiles have lines of half a CSS pixel, which are gray unless the engine drew the picture at twice
+the scale. One challenge changes to its audio one, whose player the test presses in the panel, and listens to on a sound
+server of its own. One has a piece in a canvas, which the keys move. It takes about a minute. Run it after changing `UI/Freya/src/captcha_shot.rs`, `captcha_capture` in
+`agents.rs`, `captcha_agent.rs`, the CAPTCHA part of `automation_world.js`, or the Compositor's captures. `--shots DIR` keeps the pictures. `ZENDIA_CAPTCHA_DEBUG=1` has any
+source build log what the subagent sees and why it shoots what it shoots.
 
 ## Performance
 

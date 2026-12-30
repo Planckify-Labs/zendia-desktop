@@ -46,6 +46,7 @@ struct Request {
     area: Option<Gfx_IntRect>,
     sheets: Vec<Gfx_IntRect>,
     grayscale: bool,
+    device_pixels_per_unit: f32,
 }
 
 fn of(format: Compositing_PageCaptureFormat, area: Option<Gfx_IntRect>) -> Request {
@@ -55,6 +56,7 @@ fn of(format: Compositing_PageCaptureFormat, area: Option<Gfx_IntRect>) -> Reque
         area,
         sheets: Vec::new(),
         grayscale: false,
+        device_pixels_per_unit: 1.0,
     }
 }
 
@@ -188,7 +190,7 @@ impl Hub {
                 area: request.area,
                 sheets: request.sheets,
                 grayscale: request.grayscale,
-                device_pixels_per_unit: 1.0,
+                device_pixels_per_unit: request.device_pixels_per_unit,
             })
             .unwrap();
         self.wait_for(Duration::from_secs(60), |message| match message {
@@ -407,6 +409,86 @@ fn documents_say_the_words_of_the_page() {
 
     // What a document needs of the page stays out of its pictures.
     assert!(hub.picture(area()).bgra == before.bgra, "the page looks as it did");
+}
+
+#[test]
+fn a_picture_larger_than_the_page_is_shown_is_drawn_anew() {
+    // Each bar starts in the middle of a pixel of the screen, which only a drawing at twice the scale can show.
+    const BAR: &str = "<svg style='position:absolute;left:0;top:0' width='40' height='40' viewBox='0 0 40 40'>\
+                       <rect x='10.5' width='20' height='40' fill='#ff0000'/></svg>";
+    const RED: [u8; 3] = [255, 0, 0];
+    const WHITE: [u8; 3] = [255, 255, 255];
+    let elsewhere = serve(|_| format!("<!doctype html><body style='margin:0;background:#fff'>{BAR}"))
+        .replace("127.0.0.1", "localhost");
+    let page = serve(move |path| {
+        if path == "/frame" {
+            return format!("<!doctype html><body style='margin:0;background:#fff'>{BAR}");
+        }
+        format!(
+            "<!doctype html><style>body{{margin:0;height:5000px;background:#fff}}\
+             #row{{position:absolute;top:1000px;left:0}}\
+             #row>*{{position:absolute;top:0;width:40px;height:40px;border:0}}</style>\
+             <div id=row><div style='left:0'>{BAR}</div><iframe src='/frame' style='left:100px'></iframe>\
+             <iframe src='{elsewhere}/' style='left:200px'></iframe>\
+             <canvas width=80 height=80 style='left:300px'></canvas>\
+             <div style='left:400px;will-change:transform;transform:translateX(0)'>{BAR}</div></div>\
+             <script>const c=document.querySelector('canvas').getContext('2d');c.fillStyle='#f00';\
+             c.fillRect(21,0,40,80);onload=()=>scrollTo(0,900)</script>"
+        )
+    });
+    let Some(mut hub) = Hub::start(&format!("{page}/")) else {
+        return;
+    };
+    let mut row = |device_pixels_per_unit| {
+        hub.capture(Request {
+            from_the_viewport: true,
+            device_pixels_per_unit,
+            ..of(Compositing_PageCaptureFormat::Bitmap, Some(rect(0, 100, 500, 40)))
+        })
+        .0
+        .expect("a picture")
+    };
+
+    // The frame of another site paints on its own time.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while row(1.0).rgb_at(220, 20) != RED {
+        assert!(Instant::now() < deadline, "the frame never showed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let shown = row(1.0);
+    assert_eq!((shown.width, shown.height), (500, 40));
+    assert_ne!(shown.rgb_at(10, 20), RED);
+    assert_ne!(shown.rgb_at(10, 20), WHITE);
+
+    let twice = row(0.5);
+    keep_picture("twice.ppm", &twice);
+    assert_eq!((twice.width, twice.height), (1000, 80));
+    for (left, name) in [
+        (0, "the page"),
+        (200, "a frame"),
+        (400, "a frame of another site"),
+        (600, "a canvas"),
+        (800, "a layer"),
+    ] {
+        assert_eq!(twice.rgb_at(left + 20, 40), WHITE, "{name} before its bar");
+        assert_eq!(twice.rgb_at(left + 21, 40), RED, "{name} at the start of its bar");
+        assert_eq!(twice.rgb_at(left + 60, 40), RED, "{name} at the end of its bar");
+        assert_eq!(twice.rgb_at(left + 61, 40), WHITE, "{name} after its bar");
+    }
+
+    let half = row(2.0);
+    assert_eq!((half.width, half.height), (250, 20));
+    assert_eq!(half.rgb_at(10, 10), RED);
+
+    for nonsense in [0.0, -1.0, f32::NAN, f32::INFINITY, 0.001] {
+        let answer = hub.capture(Request {
+            from_the_viewport: true,
+            device_pixels_per_unit: nonsense,
+            ..of(Compositing_PageCaptureFormat::Bitmap, Some(rect(0, 100, 500, 40)))
+        });
+        assert!(answer.0.is_none(), "{nonsense} is no scale");
+    }
 }
 
 fn new_view() -> Hub_NewViewRequest {

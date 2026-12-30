@@ -9,6 +9,7 @@
 pub mod address_bar;
 pub mod agent_panel;
 pub mod agents_panel;
+pub mod background_tabs;
 pub mod declared;
 pub mod devtools;
 pub mod dnd;
@@ -146,6 +147,9 @@ pub fn render_section(section_id: &str, state_id: &str, gallery_core: &Arc<Galle
             .key(state_id)
             .into_element(),
         "agents-panel" => agents_panel::AgentsPanelSection::new(state_id, Arc::clone(gallery_core))
+            .key(state_id)
+            .into_element(),
+        "background-tabs" => background_tabs::BackgroundTabsSection::new(state_id, Arc::clone(gallery_core))
             .key(state_id)
             .into_element(),
         "webchat" => webchat_panel::WebChatSection::new(state_id, Arc::clone(gallery_core))

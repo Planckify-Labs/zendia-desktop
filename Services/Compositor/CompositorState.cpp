@@ -876,7 +876,9 @@ void CompositorState::screenshot_frame_ready(ConnectionFromWebContent& client, C
     m_requested_screenshots.remove(request_id);
 
     auto is_owned = check_context_owner(context_id, client.web_content_client_id()) == ContextOwnerCheckResult::OwnedByClient;
-    auto maximum_dimension = m_vector_screenshots.contains(request_id) ? Web::maximum_vector_screenshot_dimension : Web::maximum_screenshot_dimension;
+    auto vector = m_vector_screenshots.get(request_id);
+    auto is_document = vector.has_value() && vector->format != Compositing::PageCaptureFormat::Bitmap;
+    auto maximum_dimension = is_document ? Web::maximum_vector_screenshot_dimension : Web::maximum_screenshot_dimension;
     auto is_within_limits = !size.is_empty() && size.width() <= maximum_dimension && size.height() <= maximum_dimension;
     if (!is_owned || !is_within_limits) {
         finish_screenshot(request_id, {});
@@ -903,7 +905,7 @@ void CompositorState::cancel_screenshot(Compositing::ScreenshotRequestId request
 
 void CompositorState::finish_screenshot(Compositing::ScreenshotRequestId request_id, Optional<Gfx::ShareableBitmap> screenshot)
 {
-    if (m_vector_screenshots.remove(request_id)) {
+    if (auto vector = m_vector_screenshots.take(request_id); vector.has_value() && vector->format != Compositing::PageCaptureFormat::Bitmap) {
         finish_vector_screenshot(request_id, {});
         return;
     }
@@ -1033,7 +1035,10 @@ void CompositorState::paint_pending_screenshot(u64 screenshot_id)
 
     auto const& frame = screenshot->frame;
     if (auto vector = m_vector_screenshots.take(frame.request_id); vector.has_value()) {
-        paint_vector_screenshot(frame, *vector);
+        if (vector->format == Compositing::PageCaptureFormat::Bitmap)
+            finish_screenshot(frame.request_id, paint_scaled_screenshot(frame, vector->device_pixels_per_unit));
+        else
+            paint_vector_screenshot(frame, *vector);
         return;
     }
     auto painted = false;
@@ -1054,13 +1059,37 @@ void CompositorState::finish_vector_screenshot(Compositing::ScreenshotRequestId 
         on_vector_screenshot_taken(request_id, move(document));
 }
 
+// The display lists are replayed at the scale, as they are for a document, so that text and pictures are drawn at it. The
+// tiles that a screenshot is composited from are rasters of the page as it is shown.
+Optional<Gfx::ShareableBitmap> CompositorState::paint_scaled_screenshot(ScreenshotFrame const& frame, float device_pixels_per_pixel)
+{
+    if (!presented_context_if_present(frame.context_id))
+        return {};
+    auto scaled = [&](int length) {
+        return clamp(static_cast<double>(length) / device_pixels_per_pixel, 1.0, static_cast<double>(Web::maximum_screenshot_dimension) + 1);
+    };
+    Gfx::IntSize size { round_to<int>(scaled(frame.size.width())), round_to<int>(scaled(frame.size.height())) };
+    if (size.width() > Web::maximum_screenshot_dimension || size.height() > Web::maximum_screenshot_dimension)
+        return {};
+    auto bitmap_or_error = Gfx::Bitmap::create_shareable(Gfx::BitmapFormat::BGRA8888, Gfx::AlphaType::Premultiplied, size);
+    if (bitmap_or_error.is_error())
+        return {};
+    auto bitmap = bitmap_or_error.release_value();
+    auto surface = Gfx::PaintingSurface::wrap_bitmap(*bitmap);
+    auto scale_x = static_cast<float>(size.width()) / static_cast<float>(frame.size.width());
+    auto scale_y = static_cast<float>(size.height()) / static_cast<float>(frame.size.height());
+    if (!RustFFI::compositor_core_paint_vector_screenshot(m_core, frame.context_id.value(), surface.ptr(), frame.origin.x(), frame.origin.y(), frame.size.width(), frame.size.height(), scale_x, scale_y, now_nanoseconds()))
+        return {};
+    return Gfx::ShareableBitmap { move(bitmap), Gfx::ShareableBitmap::ConstructWithKnownGoodBitmap };
+}
+
 void CompositorState::paint_vector_screenshot(ScreenshotFrame const& frame, Compositing::VectorScreenshot const& vector)
 {
     Optional<VectorTarget::Writer> writer;
     if (presented_context_if_present(frame.context_id)) {
         auto target = VectorTarget::create(frame.size, vector);
         auto surface = Gfx::PaintingSurface::create_for_vector_target(frame.size, *target);
-        if (RustFFI::compositor_core_paint_vector_screenshot(m_core, frame.context_id.value(), surface.ptr(), frame.origin.x(), frame.origin.y(), now_nanoseconds()))
+        if (RustFFI::compositor_core_paint_vector_screenshot(m_core, frame.context_id.value(), surface.ptr(), frame.origin.x(), frame.origin.y(), frame.size.width(), frame.size.height(), 1, 1, now_nanoseconds()))
             writer = target->finish();
     }
     if (!writer.has_value()) {

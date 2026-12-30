@@ -7,7 +7,7 @@
 //! Phase 6 gallery section for Side panels and Agent: Float/Slide/Split dock host, empty state, rich Markdown +
 //! interactive table + confirmation conversation, working motion ring & rolling text, closed-panel pill, Slide edge
 //! handle, Model & Effort card (slider + searchable list), Instructions overlay (empty + populated), declared UI card
-//! + media-compatibility warning + CAPTCHA button, and AgentServer-down state.
+//! + media-compatibility warning + challenge button, and AgentServer-down state.
 
 use crate::gallery::registry::GalleryCore;
 use crate::ui::chrome::WindowShell;
@@ -184,6 +184,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                         files: Vec::new(),
                         steer: None,
                         streaming: false,
+                        subagent: false,
                     },
                 ],
                 unseen: false,
@@ -216,6 +217,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                         files: Vec::new(),
                         steer: Some(SteerStatus::Queued),
                         streaming: false,
+                        subagent: false,
                     },
                 ],
                 unseen: state_id == "slide-handle",
@@ -308,6 +310,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                         files: vec!["viewport.png".to_string()],
                         steer: None,
                         streaming: false,
+                        subagent: false,
                     },
                     ConversationStep::simple(
                         StepId(302),
@@ -472,7 +475,7 @@ impl Component for AgentPanelSection {
             "model-card-list" => "Model card · searchable model list",
             "instructions-empty" => "Instructions overlay · empty",
             "instructions-populated" => "Instructions overlay · cards + file",
-            "declared-page-and-media" => "Declared UI + media warning + CAPTCHA",
+            "declared-page-and-media" => "Declared UI + media warning + challenge",
             "service-down" => "AgentServer stopped · trace preserved",
             "no-agents" => "No coding agent installed",
             "empty-float" => "Float layout · empty state",

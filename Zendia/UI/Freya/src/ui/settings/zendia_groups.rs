@@ -14,8 +14,8 @@ use crate::ui::kit::tile::{DETAIL_TILE_HEIGHT, Plate, detail_color, plate_color,
 use crate::ui::kit::{ControlTile, KeyLabel, TILE_RADIUS, focus_ring_border, use_interactive_feedback, use_vivid};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::settings::controls::{
-    ServiceStatusBanner, SettingsButton, SettingsChoiceRow, SettingsPalette, SettingsToggleRow, quiet_note,
-    section_heading, settings_card, settings_group_section, subsection_heading,
+    ServiceStatusBanner, SettingsButton, SettingsChoiceRow, SettingsDropdownRow, SettingsPalette, SettingsToggleRow,
+    quiet_note, section_heading, settings_card, settings_group_section, subsection_heading,
 };
 use crate::ui::settings::tiles::{SettingTile, state_tag, tile_grid, use_page_width};
 use crate::ui::theme::{ResolvedScheme, ThemeRole, use_theme};
@@ -26,7 +26,7 @@ use zendia_browser_core::agent::{AGENT_PANEL_ID, AGENTS_PANEL_ID};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::{SidePanelId, SidePanelLayout, SidePanelSide};
 use zendia_browser_core::input_state::{StatuslineShow, VimWindowColour};
-use zendia_browser_core::model::{Agent, ChatSite, ServiceId, ServiceStatus};
+use zendia_browser_core::model::{Agent, AgentId, ChatSite, ModelInfo, ServiceId, ServiceStatus};
 use zendia_browser_core::modules::service_status_in;
 use zendia_browser_core::webchat::WEBCHAT_PANEL_ID;
 use zendia_module_api::ui::UiTone;
@@ -284,11 +284,21 @@ pub struct AgentsSettingsGroup;
 impl Component for AgentsSettingsGroup {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let (agents, default_agent_id, agent_prefs, agents_prefs, browser_settings, instruction_count, agent_status) = {
+        let (
+            agents,
+            default_agent_id,
+            models_by_agent,
+            agent_prefs,
+            agents_prefs,
+            browser_settings,
+            instruction_count,
+            agent_status,
+        ) = {
             let model = core.model().read();
             (
                 model.agents.clone(),
                 model.default_agent_id.clone(),
+                model.models_by_agent.clone(),
                 model.panel_prefs(&SidePanelId::new(AGENT_PANEL_ID)),
                 model.panel_prefs(&SidePanelId::new(AGENTS_PANEL_ID)),
                 model.settings.clone(),
@@ -297,10 +307,22 @@ impl Component for AgentsSettingsGroup {
             )
         };
 
+        let core_auto_start = core.clone();
+        use_side_effect_with_deps(&browser_settings.ai_enabled, move |&enabled| {
+            if enabled {
+                let status = service_status_in(&core_auto_start.model().peek().services, ServiceId::AgentServer);
+                if matches!(status, ServiceStatus::Stopped { .. }) {
+                    core_auto_start.invoke_in_background(Command::AgentRefresh);
+                }
+            }
+        });
+
         let core_restart = core.clone();
         let core_agent_layout = core.clone();
         let core_agent_side = core.clone();
         let core_agents_layout = core.clone();
+        let core_captcha_agent = core.clone();
+        let core_captcha_model = core.clone();
         let core_dictation = core.clone();
         let core_instr = core.clone();
         let agent_down = !matches!(agent_status, ServiceStatus::Running);
@@ -332,6 +354,189 @@ impl Component for AgentsSettingsGroup {
             })
             .collect();
 
+        let captcha_allowed = zendia_browser_core::captcha::captcha_subagent_allowed();
+        let captcha_section = captcha_allowed.then(|| {
+            let selected_captcha_agent = browser_settings.agent_captcha_agent.trim().to_string();
+            let selected_captcha_model = browser_settings.agent_captcha_model.trim().to_string();
+
+            let mut captcha_agent_options: Vec<(String, String)> =
+                vec![(String::new(), "Auto (smart fallback)".to_string())];
+            for agent in &agents {
+                let label = if agent.available {
+                    agent.name.clone()
+                } else {
+                    format!("{} (not installed)", agent.name)
+                };
+                captcha_agent_options.push((agent.id.0.clone(), label));
+            }
+            if !selected_captcha_agent.is_empty()
+                && !captcha_agent_options.iter().any(|(id, _)| id == &selected_captcha_agent)
+            {
+                captcha_agent_options.push((
+                    selected_captcha_agent.clone(),
+                    format!("{selected_captcha_agent} (saved)"),
+                ));
+            }
+
+            let format_model_label = |m: &ModelInfo, prefix: Option<&str>| -> String {
+                let base = match prefix {
+                    Some(p) => format!("{p} \u{00b7} {}", m.name),
+                    None => m.name.clone(),
+                };
+                if m.inputs_known && !m.supports_images {
+                    format!("{base} (text only)")
+                } else {
+                    base
+                }
+            };
+
+            let mut captcha_model_options: Vec<(String, String)> =
+                vec![(String::new(), "Auto (fast vision)".to_string())];
+            let mut seen_model_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let model_row_desc: String = if !selected_captcha_agent.is_empty() {
+                let chosen_agent = agents.iter().find(|a| a.id.0 == selected_captcha_agent);
+                let catalog = models_by_agent
+                    .get(&AgentId::new(selected_captcha_agent.clone()))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                for m in catalog {
+                    if seen_model_ids.insert(m.id.0.clone()) {
+                        captcha_model_options.push((m.id.0.clone(), format_model_label(m, None)));
+                    }
+                }
+                if chosen_agent.is_some_and(|a| !a.available) {
+                    format!(
+                        "{} is not installed; Zendia will fall back to another installed vision agent.",
+                        chosen_agent.map_or(selected_captcha_agent.as_str(), |a| a.name.as_str())
+                    )
+                } else {
+                    "Auto picks a fast vision model for this CLI and falls back automatically if unavailable."
+                        .to_string()
+                }
+            } else {
+                // Auto CLI: list default agent's models first, then other installed agents' unique models.
+                let mut ordered_agents: Vec<&Agent> = Vec::new();
+                if let Some(ref def_id) = default_agent_id
+                    && let Some(def) = agents.iter().find(|a| a.available && &a.id == def_id)
+                {
+                    ordered_agents.push(def);
+                }
+                for a in &agents {
+                    if a.available && !ordered_agents.iter().any(|x| x.id == a.id) {
+                        ordered_agents.push(a);
+                    }
+                }
+                let multiple_with_models = ordered_agents
+                    .iter()
+                    .filter(|a| models_by_agent.get(&a.id).is_some_and(|v| !v.is_empty()))
+                    .count()
+                    > 1;
+                for a in ordered_agents {
+                    let prefix = multiple_with_models.then_some(a.name.as_str());
+                    if let Some(catalog) = models_by_agent.get(&a.id) {
+                        for m in catalog {
+                            // Avoid ambiguous cross-CLI generic ids like "auto" when CLI itself is Auto.
+                            if multiple_with_models && m.id.0.eq_ignore_ascii_case("auto") {
+                                continue;
+                            }
+                            if seen_model_ids.insert(m.id.0.clone()) {
+                                captcha_model_options.push((m.id.0.clone(), format_model_label(m, prefix)));
+                            }
+                        }
+                    }
+                }
+                "Auto chooses a fast vision-capable model across installed agents (e.g. Haiku, Flash, GPT-5 mini)."
+                    .to_string()
+            };
+            if !selected_captcha_model.is_empty()
+                && !captcha_model_options.iter().any(|(id, _)| id == &selected_captcha_model)
+            {
+                captcha_model_options.push((
+                    selected_captcha_model.clone(),
+                    format!("{selected_captcha_model} (saved)"),
+                ));
+            }
+
+            settings_group_section(vec![
+                subsection_heading(
+                    "Challenge assistant",
+                    Some("How the subagent explains active challenges and which model it uses."),
+                ),
+                tile_grid(
+                    width,
+                    vec![
+                        SettingTile::new("agent.captcha_enabled", "subagent", "Assist with challenges")
+                            .detail(
+                                "Show cropped challenges and step-by-step controls in chat when an agent pauses on a challenge",
+                            )
+                            .into_element(),
+                        SettingTile::new("agent.captcha_labels", "keyboard", "Label challenges for keys")
+                            .detail("Place keyboard jump labels on the challenge before capturing its preview")
+                            .into_element(),
+                    ],
+                ),
+                settings_card(vec![
+                    SettingsDropdownRow::new(
+                        "Browser subagent CLI",
+                        selected_captcha_agent,
+                        captcha_agent_options,
+                        move |val: String| {
+                            core_captcha_agent.invoke_or_log(Command::SettingsSet {
+                                key: "agent.captcha_agent".to_string(),
+                                value: val,
+                            });
+                        },
+                    )
+                    .description("Which installed CLI runs challenge guides; Auto picks a fast vision-capable CLI.")
+                    .key("agent-captcha-agent")
+                    .into_element(),
+                    SettingsDropdownRow::new(
+                        "Browser subagent model",
+                        selected_captcha_model,
+                        captcha_model_options,
+                        move |val: String| {
+                            core_captcha_model.invoke_or_log(Command::SettingsSet {
+                                key: "agent.captcha_model".to_string(),
+                                value: val,
+                            });
+                        },
+                    )
+                    .description(model_row_desc)
+                    .key("agent-captcha-model")
+                    .into_element(),
+                ]),
+            ])
+        });
+
+        let ai_enabled = browser_settings.ai_enabled;
+        let core_ai = core.clone();
+        let master_ai_switch = ControlTile::switch("sparkles", "AI features", ai_enabled)
+            .detail(if ai_enabled {
+                "Agents, Web Chat, Ask menus, and background AgentServer are enabled"
+            } else {
+                "All built-in AI panels, buttons, Ask menus, and AgentServer are turned off"
+            })
+            .on_press(move |()| {
+                core_ai.invoke_or_log(Command::SettingsSet {
+                    key: "ai.enabled".to_string(),
+                    value: if ai_enabled { "false" } else { "true" }.to_string(),
+                });
+            });
+
+        if !ai_enabled {
+            return rect()
+                .width(Size::fill())
+                .spacing(24.0)
+                .child(section_heading(
+                    "Agents",
+                    Some("Turn off all built-in AI panels, toolbar buttons, Ask menus, and background AgentServer."),
+                ))
+                .child(master_ai_switch)
+                .child(quiet_note(
+                    "AI features are off. Turn them back on above whenever you want Agents or Web Chat.",
+                ));
+        }
+
         rect()
             .width(Size::fill())
             .spacing(24.0)
@@ -339,6 +544,7 @@ impl Component for AgentsSettingsGroup {
                 "Agents",
                 Some("Who answers by default, where the panels sit, and what agents may do on their own."),
             ))
+            .child(master_ai_switch)
             .maybe_child(agent_down.then(|| ServiceStatusBanner {
                 service: ServiceId::AgentServer,
                 status: agent_status.clone(),
@@ -449,6 +655,7 @@ impl Component for AgentsSettingsGroup {
                     },
                 )]),
             ]))
+            .maybe_child(captcha_section)
     }
 }
 
@@ -581,14 +788,36 @@ impl Component for WebChatSettingsGroup {
         let mut custom_name = use_state(String::new);
         let mut custom_url = use_state(String::new);
 
-        let (sites, active_site_id, prefs) = {
+        let (ai_enabled, sites, active_site_id, prefs) = {
             let model = core.model().read();
             (
+                model.settings.ai_enabled,
                 model.chat_sites.clone(),
                 model.active_chat_site_id.clone(),
                 model.panel_prefs(&SidePanelId::new(WEBCHAT_PANEL_ID)),
             )
         };
+
+        if !ai_enabled {
+            let core_ai = core.clone();
+            return rect()
+                .width(Size::fill())
+                .spacing(24.0)
+                .child(section_heading(
+                    "Web Chat",
+                    Some("Chat websites in a panel beside the page, signed in with your own cookies."),
+                ))
+                .child(
+                    ControlTile::switch("sparkles", "AI features", false)
+                        .detail("Turn AI features back on to use Web Chat, Ask menus, and Agents")
+                        .on_press(move |()| {
+                            core_ai.invoke_or_log(Command::SettingsSet {
+                                key: "ai.enabled".to_string(),
+                                value: "true".to_string(),
+                            });
+                        }),
+                );
+        }
 
         let core_layout = core.clone();
         let core_side = core.clone();

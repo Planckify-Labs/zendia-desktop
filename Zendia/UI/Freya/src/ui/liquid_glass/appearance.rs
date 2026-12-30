@@ -13,7 +13,7 @@
 //! [`use_glass_appearance`], which also folds in the window's real focus. [`GlassAppearance::from_desktop`] reads what
 //! the desktop says about contrast and motion.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use freya::prelude::*;
 
@@ -84,8 +84,59 @@ impl GlassAppearance {
             if let Some(reduced) = desktop::reduced_motion() {
                 appearance.reduce_motion = reduced;
             }
+            let prefers_dark = desktop::prefers_dark();
+            desktop_scheme().prefers_dark.get_or_insert(prefers_dark);
             appearance
         })
+    }
+
+    /// Returns the cached OS dark-mode preference if the desktop probe has already run (`None` = not yet probed;
+    /// `Some(None)` = probed, desktop stated no preference). On Linux, [`Self::watch_desktop_prefers_dark`] keeps it
+    /// current.
+    pub fn cached_desktop_prefers_dark() -> Option<Option<bool>> {
+        #[cfg(target_os = "windows")]
+        {
+            Some(*desktop_scheme().prefers_dark.get_or_insert_with(desktop::prefers_dark))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            desktop_scheme().prefers_dark
+        }
+    }
+
+    /// Reads the OS dark-mode preference asynchronously off the UI thread (reusing the same cached desktop probe).
+    #[cfg(target_os = "linux")]
+    pub async fn load_desktop_prefers_dark() -> Option<bool> {
+        if let Some(cached) = Self::cached_desktop_prefers_dark() {
+            return cached;
+        }
+        let _ = Self::load_from_desktop().await;
+        Self::cached_desktop_prefers_dark().flatten()
+    }
+
+    /// Follows the desktop's dark-mode preference for as long as the browser runs, on the calling thread. winit reports
+    /// theme changes on Windows and macOS, but not on Linux.
+    #[cfg(target_os = "linux")]
+    pub fn watch_desktop_prefers_dark() {
+        let watched = zendia_browser_core::desktop::watch_system_color_scheme(|stated| {
+            // The portal states no preference for GNOME's default style, for one: ask the desktop's own settings, as
+            // the first read does.
+            set_desktop_prefers_dark(stated.or_else(desktop::prefers_dark));
+        });
+        if let Err(error) = watched {
+            eprintln!("zendia: Unable to watch the desktop's color scheme: {error}");
+        }
+    }
+
+    /// Gets a message after each change of [`Self::cached_desktop_prefers_dark`].
+    #[cfg(target_os = "linux")]
+    pub fn desktop_prefers_dark_changes() -> async_channel::Receiver<()> {
+        // NB: One waiting message is enough, since the receiver reads the newest value.
+        let (sender, receiver) = async_channel::bounded(1);
+        let mut scheme = desktop_scheme();
+        scheme.listeners.retain(|listener| !listener.is_closed());
+        scheme.listeners.push(sender);
+        receiver
     }
 
     /// Returns the cached desktop glass appearance immediately if already queried, or on Windows where
@@ -122,6 +173,38 @@ impl GlassAppearance {
 }
 
 static DESKTOP_APPEARANCE: OnceLock<GlassAppearance> = OnceLock::new();
+
+/// What the desktop last said about dark mode.
+struct DesktopScheme {
+    /// `None` until the desktop has been asked; `Some(None)` when it states no preference.
+    prefers_dark: Option<Option<bool>>,
+    #[cfg(target_os = "linux")]
+    listeners: Vec<async_channel::Sender<()>>,
+}
+
+static DESKTOP_SCHEME: Mutex<DesktopScheme> = Mutex::new(DesktopScheme {
+    prefers_dark: None,
+    #[cfg(target_os = "linux")]
+    listeners: Vec::new(),
+});
+
+fn desktop_scheme() -> MutexGuard<'static, DesktopScheme> {
+    DESKTOP_SCHEME.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(target_os = "linux")]
+fn set_desktop_prefers_dark(prefers_dark: Option<bool>) {
+    let mut scheme = desktop_scheme();
+    if scheme.prefers_dark == Some(prefers_dark) {
+        return;
+    }
+    scheme.prefers_dark = Some(prefers_dark);
+    // A closed window's listener is closed too.
+    scheme.listeners.retain(|listener| !listener.is_closed());
+    for listener in &scheme.listeners {
+        let _ = listener.try_send(());
+    }
+}
 
 /// Provides glass settings to everything inside, starting from `initial`; returns the state to change them by.
 pub fn use_provide_glass_appearance(initial: impl FnOnce() -> GlassAppearance) -> State<GlassAppearance> {
@@ -186,20 +269,18 @@ pub fn use_glass_appearance() -> GlassAppearance {
 
 /// Asks the desktop, through its own tools, with a deadline: none of this may hang the caller.
 mod desktop {
+    #[cfg(not(target_os = "windows"))]
     use std::process::{Command, Stdio};
+    #[cfg(not(target_os = "windows"))]
     use std::time::{Duration, Instant};
 
+    #[cfg(not(target_os = "windows"))]
     fn run(program: &str, args: &[&str]) -> Option<String> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
         let mut child = cmd.spawn().ok()?;
         let deadline = Instant::now() + Duration::from_millis(400);
         loop {
@@ -220,6 +301,7 @@ mod desktop {
     }
 
     /// A setting from the freedesktop settings portal, as `gdbus` prints it: `(<uint32 1>,)`.
+    #[cfg(not(target_os = "windows"))]
     fn portal(namespace: &str, key: &str) -> Option<u32> {
         let has_session_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
             || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
@@ -244,6 +326,7 @@ mod desktop {
         parse_portal_uint(&out)
     }
 
+    #[cfg(any(test, not(target_os = "windows")))]
     pub(super) fn parse_portal_uint(out: &str) -> Option<u32> {
         let at = out.find("uint32")?;
         out[at + "uint32".len()..]
@@ -254,11 +337,68 @@ mod desktop {
             .ok()
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn gsettings(schema: &str, key: &str) -> Option<bool> {
         match run("gsettings", &["get", schema, key])?.as_str() {
             "true" => Some(true),
             "false" => Some(false),
             _ => None,
+        }
+    }
+
+    /// Whether the desktop prefers a dark color scheme: `Some(true)` for dark, `Some(false)` for light, `None` when
+    /// the desktop states no preference or cannot be queried.
+    pub fn prefers_dark() -> Option<bool> {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+            let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+                .encode_utf16()
+                .collect();
+            let value_name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+            let mut data: u32 = 1;
+            let mut data_len = std::mem::size_of::<u32>() as u32;
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    subkey.as_ptr(),
+                    value_name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    std::ptr::null_mut(),
+                    (&mut data as *mut u32).cast(),
+                    &mut data_len,
+                )
+            };
+            return (status == 0).then_some(data == 0);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            // org.freedesktop.appearance color-scheme: 0 = no preference, 1 = prefer dark, 2 = prefer light.
+            match portal("org.freedesktop.appearance", "color-scheme") {
+                Some(1) => return Some(true),
+                Some(2) => return Some(false),
+                _ => {}
+            }
+            if let Some(scheme) = run("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"]) {
+                let lower = scheme.to_ascii_lowercase();
+                if lower.contains("dark") {
+                    return Some(true);
+                }
+                if lower.contains("light") {
+                    return Some(false);
+                }
+            }
+            if let Some(theme) = run("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]) {
+                if theme.to_ascii_lowercase().contains("dark") {
+                    return Some(true);
+                }
+            }
+            if let Some(kde) = run("kreadconfig6", &["--group", "General", "--key", "ColorScheme"]) {
+                if kde.to_ascii_lowercase().contains("dark") {
+                    return Some(true);
+                }
+            }
+            None
         }
     }
 
@@ -308,6 +448,7 @@ mod desktop {
     }
 
     /// A number from hyprctl's JSON answer: `{"option": "decoration:rounding", "int": 15, "set": true }`.
+    #[cfg(any(test, not(target_os = "windows")))]
     pub(super) fn json_number(out: &str, key: &str) -> Option<f32> {
         let quoted = format!("\"{key}\"");
         let at = out.find(&quoted)? + quoted.len();

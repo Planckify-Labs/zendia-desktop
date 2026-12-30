@@ -47,6 +47,31 @@ pub trait TranslationHubSink: Send + Sync {
 }
 
 impl StubBackend {
+    /// Seeds the OS-detected preferred website languages used whenever the user has not explicitly customized
+    /// `preferred_languages` in settings or `<profile>/translations.json`.
+    pub fn set_system_preferred_languages(&self, languages: Vec<String>) {
+        let cleaned: Vec<String> = languages
+            .into_iter()
+            .map(|l| l.trim().replace('_', "-"))
+            .filter(|l| !l.is_empty())
+            .collect();
+        if cleaned.is_empty() {
+            return;
+        }
+        let tr_state = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.settings.preferred_languages.is_empty() {
+                state.model.translation.preferred_languages = cleaned;
+                Some(state.model.translation.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(state) = tr_state {
+            self.bus.publish(Event::TranslationChanged { state });
+        }
+    }
+
     /// Installs the translator backend (typically [`crate::translation::LocalTranslatorBackend`]), loads
     /// `<profile>/translations.json` if `profile_dir` is given, and publishes [`Event::TranslationChanged`].
     pub fn attach_translator_backend(&self, backend: Arc<dyn TranslatorBackend>, profile_dir: Option<PathBuf>) {
@@ -141,7 +166,9 @@ impl StubBackend {
             };
             let t = &state.model.translation;
             let data = TranslationProfileData {
-                preferred_languages: t.preferred_languages.clone(),
+                // Only persist `preferred_languages` when the user has explicitly customized them so
+                // unrelated translation actions (e.g. "Never translate this site") don't freeze OS-default locales.
+                preferred_languages: state.model.settings.preferred_languages.clone(),
                 always_translate_languages: t.always_translate_languages.clone(),
                 never_translate_languages: t.never_translate_languages.clone(),
                 never_translate_sites: t.never_translate_sites.clone(),

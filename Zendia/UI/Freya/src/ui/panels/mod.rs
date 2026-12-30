@@ -244,7 +244,7 @@ pub struct PanelHeaderButton {
     pub shortcut: Option<&'static str>,
     pub enabled: bool,
     pub active: bool,
-    /// Ink at rest (the CAPTCHA button uses the warning colour); `TextMuted` for the rest.
+    /// Ink at rest (the challenge button uses the warning colour); `TextMuted` for the rest.
     pub role: ThemeRole,
     /// Its diameter.
     pub size: f32,
@@ -713,7 +713,10 @@ impl DockFrame {
 impl Component for DockFrame {
     fn render(&self) -> impl IntoElement {
         let core = use_core();
-        let theme = use_theme();
+        // Side panels follow the user's resolved Light/Dark/System theme rather than the space chrome's ink polarity.
+        let panel_scheme = crate::ui::theme::ink::use_raw_theme().scheme;
+        crate::ui::liquid_glass::use_provide_glass_tokens(crate::ui::theme::glass_tokens_for(panel_scheme));
+        let theme = crate::ui::kit::use_surface_theme();
         let dock_state = try_use_dock_state();
         let page_ctx = try_consume_context::<PageSurfaceContext>();
 
@@ -1542,10 +1545,11 @@ impl Component for DockClosedPill {
 
         let active_pill = {
             let model = core.model().read();
-            let server_running = model
-                .services
-                .iter()
-                .any(|s| s.service == ServiceId::AgentServer && matches!(s.status, ServiceStatus::Running));
+            let server_running = model.settings.ai_enabled
+                && model
+                    .services
+                    .iter()
+                    .any(|s| s.service == ServiceId::AgentServer && matches!(s.status, ServiceStatus::Running));
             if !server_running {
                 None
             } else {
@@ -2127,12 +2131,24 @@ pub fn build_dock_slide_handles(
         accent => accent,
     };
 
-    let mut candidate_ids: Vec<(SidePanelId, String)> = vec![
-        (SidePanelId::new(AGENT_PANEL_ID), "Agent panel".to_string()),
-        (SidePanelId::new(AGENTS_PANEL_ID), "Agents panel".to_string()),
-        (SidePanelId::new(WEBCHAT_PANEL_ID), "Web chat panel".to_string()),
-    ];
+    let mut candidate_ids: Vec<(SidePanelId, String)> = if model.settings.ai_enabled {
+        vec![
+            (SidePanelId::new(AGENT_PANEL_ID), "Agent panel".to_string()),
+            (SidePanelId::new(AGENTS_PANEL_ID), "Agents panel".to_string()),
+            (SidePanelId::new(WEBCHAT_PANEL_ID), "Web chat panel".to_string()),
+        ]
+    } else {
+        Vec::new()
+    };
     for contrib in &model.contributions.side_panels {
+        if !model.settings.ai_enabled
+            && matches!(
+                contrib.id.0.as_str(),
+                AGENT_PANEL_ID | AGENTS_PANEL_ID | WEBCHAT_PANEL_ID
+            )
+        {
+            continue;
+        }
         if !candidate_ids.iter().any(|(id, _)| id == &contrib.id) {
             candidate_ids.push((contrib.id.clone(), contrib.title.clone()));
         }

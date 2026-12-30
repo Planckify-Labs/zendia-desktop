@@ -96,6 +96,15 @@ fn query_feedback(connection: &Connection) -> Option<WaylandGpuInfo> {
 /// share a single compositor query instead of repeating Wayland roundtrips and `mmap`/`munmap`.
 static WAYLAND_GPU_INFO: OnceLock<Option<WaylandGpuInfo>> = OnceLock::new();
 
+/// Seeds the cached compositor DRM device from the persisted GPU probe cache so Vulkan initialization
+/// does not issue redundant foreign-display Wayland roundtrips when the probe cache hits.
+pub(crate) fn seed_cached_device(device: DrmDevice, xrgb8888_modifiers: Vec<u64>) {
+    let _ = WAYLAND_GPU_INFO.set(Some(WaylandGpuInfo {
+        device,
+        xrgb8888_modifiers,
+    }));
+}
+
 /// Read the compositor's preferred DRM device from an existing window's Wayland display.
 pub(crate) fn preferred_device(window: &Window) -> Option<DrmDevice> {
     let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {

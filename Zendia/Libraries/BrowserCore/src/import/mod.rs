@@ -985,8 +985,7 @@ pub fn discover_import_sources(env: &ImportEnvironment) -> Vec<ImportSourceInfo>
                 if seen_paths.contains(&canonical) {
                     continue;
                 }
-                let available =
-                    detect_profile_resources(spec.family, &root, &path, &id, cached_ardia_session.as_ref());
+                let available = detect_profile_resources(spec.family, &root, &path, &id, cached_ardia_session.as_ref());
                 if available.is_empty() {
                     continue;
                 }

@@ -38,6 +38,16 @@ pub enum ExtensionIcon {
     Rgba { width: u32, height: u32, bytes: Vec<u8> },
 }
 
+/// Active `chrome.privacy.services.*` overrides set by enabled WebExtensions (e.g. password managers disabling
+/// the browser's built-in password saving or autofill). Layered over user settings in memory only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExtensionPrivacyOverrides {
+    pub password_saving_enabled: Option<bool>,
+    pub autofill_enabled: Option<bool>,
+    pub autofill_address_enabled: Option<bool>,
+    pub autofill_card_enabled: Option<bool>,
+}
+
 /// Pending modal consent prompt requested by `ExtensionServer` (install, permissions, or removal).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionPrompt {

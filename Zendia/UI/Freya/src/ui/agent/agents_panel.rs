@@ -39,8 +39,8 @@ use zendia_browser_core::agent::{
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::SidePanelId;
 use zendia_browser_core::model::{
-    AgentId, Conversation, ConversationId, ConversationStatus, ServiceId, ServiceStatus, StepId, StepKind, StepStatus,
-    TabId,
+    AgentId, Conversation, ConversationId, ConversationStatus, ConversationStep, ServiceId, ServiceStatus, StepId,
+    StepKind, StepStatus, TabId,
 };
 
 /// Estimated height of one roster row for scroll-into-view calculations (`AG-08`).
@@ -202,7 +202,8 @@ impl Component for AgentsPanel {
         });
 
         let (rows, active_tab_id, active_tab_busy, service_status, all_agents) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::TABS | SliceMask::PANELS | SliceMask::PAGE | SliceMask::SETTINGS);
             // Use the unprojected global model when looking up cross-window tabs so live runs in
             // other OS windows show their real tab title/favicon/count instead of "Tab closed".
             let full_model = core.backend().model();
@@ -248,15 +249,17 @@ impl Component for AgentsPanel {
                 })
                 .collect();
 
+            let show_subagent_ui = zendia_browser_core::captcha::captcha_subagent_ui_visible();
             let mut grouped: Vec<RosterRowData> = Vec::new();
             for group in RosterGroup::ALL {
                 for conv in &model.conversations {
-                    let captcha_holds =
-                        conv.tab_id
+                    let captcha_holds = show_subagent_ui
+                        && (conv
+                            .tab_id
                             .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid))
                             || model.conversation_tabs.get(&conv.id).is_some_and(|tabs| {
                                 tabs.iter().any(|tid| model.tab_captcha_findings.contains_key(tid))
-                            });
+                            }));
                     let work = model.conversation_work.get(&conv.id);
                     let state = derive_roster_state_with_work(conv, captcha_holds, work);
                     if state.group != group {
@@ -291,8 +294,13 @@ impl Component for AgentsPanel {
                         StepKind::Confirmation { resolved: None, prompt } => Some((step.id, prompt.clone())),
                         _ => None,
                     });
-                    let progress = work_progress_from_summary(work, &conv.steps);
-                    let activity = recent_roster_activity(&conv.steps, 6);
+                    let visible_steps: Vec<ConversationStep> = if show_subagent_ui {
+                        conv.steps.clone()
+                    } else {
+                        conv.steps.iter().filter(|s| !s.subagent).cloned().collect()
+                    };
+                    let progress = work_progress_from_summary(work, &visible_steps);
+                    let activity = recent_roster_activity(&visible_steps, 6);
 
                     grouped.push(RosterRowData {
                         state,
@@ -359,7 +367,8 @@ impl Component for AgentsPanel {
         }
 
         let theme_accent = theme.color(ThemeRole::Accent);
-        let is_service_down = !matches!(service_status, ServiceStatus::Running);
+        let is_service_stopped = matches!(service_status, ServiceStatus::Stopped { .. });
+        let is_service_starting = matches!(service_status, ServiceStatus::Starting | ServiceStatus::Restarting);
         let service_reason = match &service_status {
             ServiceStatus::Stopped { reason } => reason
                 .clone()
@@ -372,7 +381,9 @@ impl Component for AgentsPanel {
         let count_in = |group: RosterGroup| rows.iter().filter(|row| row.state.group == group).count();
         let (waiting, working) = (count_in(RosterGroup::NeedsYou), count_in(RosterGroup::Working));
         // The most pressing thing first: there is room for one.
-        let (head_state, head_state_role) = if waiting > 0 {
+        let (head_state, head_state_role) = if is_service_starting {
+            ("Starting\u{2026}".to_string(), ThemeRole::TextMuted)
+        } else if waiting > 0 {
             let words = if waiting == 1 { "needs you" } else { "need you" };
             (format!("{waiting} {words}"), ThemeRole::Warning)
         } else if working > 0 {
@@ -448,7 +459,7 @@ impl Component for AgentsPanel {
                     }),
             );
 
-        let service_banner = is_service_down.then(|| {
+        let service_banner = is_service_stopped.then(|| {
             let core_retry = core.clone();
             rect()
                 .width(Size::fill())
@@ -1291,12 +1302,19 @@ impl Component for RosterRow {
         let index = self.index;
         let panel_a11y_id = self.panel_a11y_id;
 
+        let show_subagent_ui = zendia_browser_core::captcha::captcha_subagent_ui_visible();
+        let orb_phase = if show_subagent_ui {
+            OrbPhase::for_conversation(&self.row.conv.steps)
+        } else {
+            let visible: Vec<ConversationStep> = self.row.conv.steps.iter().filter(|s| !s.subagent).cloned().collect();
+            OrbPhase::for_conversation(&visible)
+        };
         let avatar = RosterAvatar {
             agent_id: self.row.conv.agent_id.0.clone(),
             agent_color: self.row.agent_color,
             group,
             kind,
-            orb_phase: OrbPhase::for_conversation(&self.row.conv.steps),
+            orb_phase,
             static_snapshot: self.static_snapshot,
             key: DiffKey::from(&format!("avatar-{}", conv_id.0)),
         };

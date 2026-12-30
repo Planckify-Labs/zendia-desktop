@@ -26,11 +26,11 @@ use crate::bindings::lent_string::{LentUtf16FlyString, LentUtf16String};
 use crate::compositor_connection::CompositorConnection;
 use crate::entries_api::file_system_entry::AnyFileSystemEntry;
 use crate::entries_api::file_system_file_entry::FileSystemFileEntry;
-use crate::file_api::blob::{BlobPropertyBag, EndingType};
+use crate::file_api::blob::{BlobPropertyBag, EndingType, SharedBytes};
 use crate::file_api::file::{File, FilePropertyBag};
+use crate::file_api::file_list::FileList;
 
 unsafe extern "C" {
-    fn web_drag_data_store_delete_byte_buffer(owner: NonNull<NativeByteBuffer>);
     fn web_drag_data_store_encode_file_data(bytes: Span<'_, u8>, result: &mut Base64Result);
     /// The image that a script sets the element as. Answers false if the element has no rendering.
     fn web_drag_data_store_generate_drag_image(element: NonNull<c_void>, image: &mut NativeDragImage) -> bool;
@@ -50,34 +50,8 @@ unsafe extern "C" {
 }
 
 #[repr(C)]
-struct NativeByteBuffer {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
 pub(super) struct Base64Result {
     _opaque: [u8; 0],
-}
-
-#[repr(C)]
-pub(super) struct NativeFileBytes {
-    owner: NonNull<NativeByteBuffer>,
-    data: *const u8,
-    length: usize,
-}
-
-impl NativeFileBytes {
-    pub(super) fn as_slice(&self) -> &[u8] {
-        // SAFETY: The native owner keeps the bytes alive and unchanged until it is deleted.
-        unsafe { ak::slice_from_raw_parts(self.data, self.length) }
-    }
-}
-
-impl Drop for NativeFileBytes {
-    fn drop(&mut self) {
-        // SAFETY: C++ transfers ownership of the buffer to this value.
-        unsafe { web_drag_data_store_delete_byte_buffer(self.owner) };
-    }
 }
 
 /// An image that the compositor keeps, as HTML/DragDataStore.cpp hands it over, with a reference to the connection it is
@@ -186,14 +160,14 @@ impl DragImage {
 
 pub(super) enum FileBytes {
     Rust(Vec<u8>),
-    Native(NativeFileBytes),
+    Shared(SharedBytes),
 }
 
 impl FileBytes {
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Rust(data) => data,
-            Self::Native(data) => data.as_slice(),
+            Self::Shared(data) => data.as_slice(),
         }
     }
 }
@@ -345,12 +319,52 @@ impl DragDataStore {
         });
     }
 
+    /// Replaces any existing file items (such as lightweight hover placeholders) with the real files delivered at drop
+    /// time.
+    pub(super) fn replace_file_items(
+        &self,
+        files: impl IntoIterator<Item = (Utf16FlyString, FileBytes, Utf16String, Option<i64>)>,
+    ) {
+        let mut items = self.item_list.borrow_mut();
+        items.retain(|item| !item.is_file());
+        for (type_string, data, name, last_modified) in files {
+            items.push(DragDataStoreItem {
+                type_string,
+                data: DragDataStoreItemData::File {
+                    data,
+                    name,
+                    last_modified: last_modified.unwrap_or_else(File::default_last_modified),
+                },
+            });
+        }
+    }
+
+    pub(super) fn has_file_item(&self) -> bool {
+        self.item_list.borrow().iter().any(DragDataStoreItem::is_file)
+    }
+
+    pub(super) fn create_file_list(&self, vm: &Vm) -> Ref<FileList> {
+        let list = allocate(vm, |defer_gc| FileList::new(defer_gc, &[]));
+        let count = self.len();
+        for index in 0..count {
+            if self.item(index).0 {
+                let file = self.create_file(vm, index);
+                list.add_file(vm, file);
+            }
+        }
+        list
+    }
+
     pub(super) fn add_file(&self, file: Ref<File>) {
         let blob = file.parent();
         let type_string = Utf16FlyString::from_utf16_string(&blob.type_string().to_ascii_lowercase());
+        let data = blob
+            .share_bytes()
+            .map(FileBytes::Shared)
+            .unwrap_or_else(|| FileBytes::Rust(blob.raw_bytes().to_vec()));
         self.add_file_data(
             type_string,
-            FileBytes::Rust(blob.raw_bytes().to_vec()),
+            data,
             file.name_string().clone(),
             Some(file.last_modified_value()),
         );
@@ -379,7 +393,13 @@ impl DragDataStore {
                 },
                 last_modified: Some(*last_modified),
             };
-            File::create(data.as_slice().to_vec(), name.clone(), &options)
+            match data {
+                FileBytes::Shared(shared) => match shared.try_clone() {
+                    Some(cloned) => File::create_with_shared_bytes(cloned, name.clone(), &options),
+                    None => File::create(shared.as_slice().to_vec(), name.clone(), &options),
+                },
+                FileBytes::Rust(vec) => File::create(vec.clone(), name.clone(), &options),
+            }
         };
         allocate(vm, |_| file)
     }
@@ -486,12 +506,14 @@ pub(super) extern "C" fn web_rust_drag_data_store_add_text(
 pub(super) extern "C" fn web_rust_drag_data_store_add_file(
     store: &DragDataStore,
     type_string: LentUtf16FlyString<'_>,
-    data: NativeFileBytes,
+    shared_bytes_owner: *mut c_void,
     name: LentUtf16String<'_>,
 ) {
+    // SAFETY: C++ hands over an owner produced by `hand_over_shared_blob_bytes`.
+    let shared = unsafe { SharedBytes::from_owner(shared_bytes_owner) };
     store.add_file_data(
         type_string.to_utf16_fly_string(),
-        FileBytes::Native(data),
+        FileBytes::Shared(shared),
         name.to_utf16_string(),
         None,
     );

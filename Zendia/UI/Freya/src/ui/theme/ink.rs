@@ -170,6 +170,63 @@ pub fn use_optional_ink_surface(backdrop: Option<Backdrop>) -> InkSurface {
     }
 }
 
+/// Resets ink, theme, and glass-token contexts to the user's unadapted Light/Dark/System theme.
+///
+/// Floating chrome and page-area surfaces inside [`crate::ui::chrome::WindowShell`] (compact floating sidebar,
+/// floating top bar, floating window controls, toasts, fullscreen notices, drag previews, and page overlays) float
+/// over the web page rather than sitting on the window border's space gradient, so they call this to ensure their
+/// Liquid Glass material and ink always follow the user's chosen Light/Dark/System scheme.
+pub fn use_raw_theme_surface() -> ResolvedTheme {
+    let raw = use_raw_theme();
+    use_provide_ink(None);
+    let mut state = use_provide_context(|| ThemeContext {
+        theme: State::create(raw.clone()),
+    })
+    .theme;
+    if *state.peek() != raw {
+        state.set(raw.clone());
+    }
+    crate::ui::liquid_glass::use_provide_glass_tokens(super::glass_tokens_for(raw.scheme));
+    raw
+}
+
+/// Transparent wrapper component that isolates its child subtree from an enclosing [`use_ink_surface`] by restoring
+/// the user's raw Light/Dark/System [`ThemeContext`], clearing [`InkContext`], and restoring [`GlassTokens`].
+///
+/// Renders its single child directly without an extra wrapper `rect()`, preserving flex/percent sizing, absolute
+/// positioning, and `Layer::OverlayLevel`.
+#[derive(Clone, PartialEq)]
+pub struct RawThemeScope {
+    child: Element,
+    key: DiffKey,
+}
+
+impl KeyExt for RawThemeScope {
+    fn key_mut(&mut self) -> &mut DiffKey {
+        &mut self.key
+    }
+}
+
+impl RawThemeScope {
+    pub fn new(child: impl IntoElement) -> Self {
+        Self {
+            child: child.into_element(),
+            key: DiffKey::None,
+        }
+    }
+}
+
+impl Component for RawThemeScope {
+    fn render(&self) -> impl IntoElement {
+        let _ = use_raw_theme_surface();
+        self.child.clone()
+    }
+
+    fn render_key(&self) -> DiffKey {
+        self.key.clone().or(self.default_key())
+    }
+}
+
 /// Whether the window's ink is on: on, unless `ZENDIA_INK=0` (to compare with the theme's plain colours).
 pub fn window_ink_enabled() -> bool {
     crate::ui::liquid_glass::ink::ink_enabled()

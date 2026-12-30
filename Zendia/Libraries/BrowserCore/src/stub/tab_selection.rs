@@ -195,6 +195,7 @@ impl StubBackend {
                         space_id: tab.space_id,
                         index,
                     },
+                    (TabKind::Background, None) => continue,
                 }
             };
             self.handle_tab_move(tab_id, target)?;

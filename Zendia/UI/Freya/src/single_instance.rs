@@ -144,11 +144,13 @@ impl RunningUi {
     fn end_with(&self, #[cfg(unix)] first_signal: libc::c_int, #[cfg(windows)] _: ()) -> bool {
         #[cfg(unix)]
         {
-            // NB: A stopped process only gets to the signal once it continues.
-            signal(self.ui_pid, first_signal);
-            signal(self.ui_pid, libc::SIGCONT);
-            if !wait_until(EXIT_TIMEOUT, || !self.is_running()) {
-                signal(self.ui_pid, libc::SIGKILL);
+            if is_zendia_ui(self.ui_pid) {
+                // NB: A stopped process only gets to the signal once it continues.
+                signal(self.ui_pid, first_signal);
+                signal(self.ui_pid, libc::SIGCONT);
+                if !wait_until(EXIT_TIMEOUT, || !self.is_running()) && is_zendia_ui(self.ui_pid) {
+                    signal(self.ui_pid, libc::SIGKILL);
+                }
             }
             let ended = wait_until(EXIT_TIMEOUT, || !self.is_running());
             // The Hub ends by itself once its UI is gone, unless it is stuck as well. A launch that reached it before
@@ -181,8 +183,9 @@ fn modified(file: &File) -> Option<SystemTime> {
 
 fn parse_processes(text: &str) -> Option<(u32, u32)> {
     let (ui, hub) = text.trim().split_once(' ')?;
-    let (ui, hub) = (ui.parse().ok()?, hub.parse().ok()?);
-    (ui > 1 && hub > 1).then_some((ui, hub))
+    let (ui, hub): (u32, u32) = (ui.parse().ok()?, hub.parse().ok()?);
+    let max_pid = i32::MAX as u32;
+    (ui > 1 && hub > 1 && ui <= max_pid && hub <= max_pid).then_some((ui, hub))
 }
 
 fn wait_until(timeout: Duration, condition: impl Fn() -> bool) -> bool {
@@ -198,9 +201,35 @@ fn wait_until(timeout: Duration, condition: impl Fn() -> bool) -> bool {
 
 #[cfg(unix)]
 fn signal(pid: u32, signal: libc::c_int) {
-    // SAFETY: kill() takes plain numbers. The PID is that of a process that we saw alive with the profile.
+    let Ok(pid) = i32::try_from(pid) else {
+        return;
+    };
+    if pid <= 1 {
+        return;
+    }
+    // SAFETY: kill() takes a validated positive pid > 1 so it never targets pid 0, -1, or process groups.
     unsafe {
         libc::kill(pid as libc::pid_t, signal);
+    }
+}
+
+/// Verifies `pid` still belongs to a live Zendia UI process before signaling it, guarding against PID reuse or a
+/// corrupted `zendia.processes` file.
+#[cfg(unix)]
+fn is_zendia_ui(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            let name = stat.split_once('(').map_or("", |(_, rest)| rest);
+            let state = stat.rsplit_once(") ").map_or("", |(_, rest)| rest);
+            let comm = name.split(')').next().unwrap_or("");
+            (comm.eq_ignore_ascii_case("zendia") || comm.to_ascii_lowercase().starts_with("zendia-"))
+                && !state.starts_with(['Z', 'X'])
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        pid > 1 && pid <= i32::MAX as u32
     }
 }
 
@@ -296,5 +325,7 @@ mod tests {
         assert_eq!(parse_processes(""), None);
         assert_eq!(parse_processes("0 34"), None);
         assert_eq!(parse_processes("-1 34"), None);
+        assert_eq!(parse_processes("4294967295 34"), None);
+        assert_eq!(parse_processes("12 2147483648"), None);
     }
 }

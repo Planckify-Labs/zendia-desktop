@@ -25,9 +25,11 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const BEGIN_MARKER: &str = "__ZENDIA_SHELL_ENV_BEGIN__";
 const END_MARKER: &str = "__ZENDIA_SHELL_ENV_END__";
-const SHELL_TIMEOUT: Duration = Duration::from_millis(5000);
-const MANAGER_TIMEOUT: Duration = Duration::from_millis(4000);
-const VERSION_TIMEOUT: Duration = Duration::from_millis(5000);
+const SHELL_TIMEOUT: Duration = Duration::from_millis(3000);
+const MANAGER_TIMEOUT: Duration = Duration::from_millis(2500);
+const VERSION_TIMEOUT: Duration = Duration::from_millis(4000);
+/// How long cached login-shell PATH and package-manager global bin dirs remain fresh before re-probing in background.
+const ENV_CACHE_TTL_SECS: u64 = 6 * 3600;
 
 /// Executable extensions tried within a directory on Windows, real executables before batch shims.
 pub const WINDOWS_EXTENSIONS: &[&str] = &[".exe", ".cmd", ".bat"];
@@ -254,6 +256,16 @@ pub struct DetectResult {
     pub path: String,
 }
 
+/// Instant zero-subprocess detection snapshot returned by [`detect_agents_fast`].
+#[derive(Clone, Debug)]
+pub struct FastDetectResult {
+    pub result: DetectResult,
+    /// True when login-shell PATH / package-manager bin dirs have never been cached, expired, or zero agents were found.
+    pub needs_slow_env_probe: bool,
+    /// True when at least one installed agent's executable stamp changed or has no cached version yet.
+    pub needs_version_probe: bool,
+}
+
 /// Unwrapped target of a Windows `.cmd` / `.bat` shim so it can be spawned directly without `cmd.exe`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnwrappedCommand {
@@ -266,6 +278,15 @@ pub struct UnwrappedCommand {
 struct DetectCache {
     #[serde(default)]
     entries: BTreeMap<String, DetectCacheEntry>,
+    /// Cached login-shell PATH directories on Unix so startups skip spawning an interactive login shell.
+    #[serde(default)]
+    shell_dirs: Vec<String>,
+    /// Cached global bin directories discovered from npm/pnpm/yarn/bun.
+    #[serde(default)]
+    manager_dirs: Vec<String>,
+    /// Unix timestamp (seconds) of the last slow environment probe (login shell + package managers).
+    #[serde(default)]
+    env_probed_at_unix: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -657,11 +678,23 @@ pub fn prepare_command(
                 actual_args.extend(unwrapped.args);
                 shim_env = unwrapped.env;
             } else {
-                actual_exe = env_var_lookup("ComSpec").unwrap_or_else(|| "cmd.exe".to_string());
-                actual_args.push("/d".to_string());
-                actual_args.push("/s".to_string());
-                actual_args.push("/c".to_string());
-                actual_args.push(executable.to_string());
+                // Never pass untrusted prompt or shell-metacharacter arguments through `cmd.exe /c`, where
+                // `&`, `|`, `%`, `^`, `!`, `<`, `>`, or newlines can execute arbitrary commands.
+                let args_safe_for_cmd = args.iter().all(|a| {
+                    !a.bytes().any(|b| {
+                        matches!(
+                            b,
+                            b'\r' | b'\n' | b'\0' | b'&' | b'|' | b'<' | b'>' | b'%' | b'^' | b'!' | b'"'
+                        )
+                    })
+                });
+                if args_safe_for_cmd {
+                    actual_exe = env_var_lookup("ComSpec").unwrap_or_else(|| "cmd.exe".to_string());
+                    actual_args.push("/d".to_string());
+                    actual_args.push("/s".to_string());
+                    actual_args.push("/c".to_string());
+                    actual_args.push(executable.to_string());
+                }
             }
         }
     }
@@ -753,9 +786,10 @@ pub fn run_capture(
     let mut stdout_pipe = child.stdout.take();
     let (out_tx, out_rx) = std::sync::mpsc::channel();
     let _reader = std::thread::spawn(move || {
+        const MAX_CAPTURE_BYTES: u64 = 1024 * 1024;
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe.take() {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stdout_pipe.take() {
+            let _ = pipe.take(MAX_CAPTURE_BYTES).read_to_end(&mut buf);
         }
         let _ = out_tx.send(String::from_utf8_lossy(&buf).into_owned());
     });
@@ -788,7 +822,7 @@ pub fn run_capture(
                 break;
             }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
 
     let drain_wait = if timed_out {
@@ -1011,14 +1045,22 @@ fn windows_node_bins() -> Vec<String> {
     dirs
 }
 
-fn winget_package_dirs(spec: &AgentSpec) -> Vec<String> {
+fn winget_package_dirs_from(entries: &[(String, String)], spec: &AgentSpec) -> Vec<String> {
+    let needles = [spec.id.to_ascii_lowercase(), spec.bin.to_ascii_lowercase()];
+    entries
+        .iter()
+        .filter(|(lower_name, _)| needles.iter().any(|needle| lower_name.contains(needle)))
+        .map(|(_, path)| path.clone())
+        .collect()
+}
+
+fn load_winget_packages() -> Vec<(String, String)> {
     let Some(root) = expand_path(r"%LOCALAPPDATA%\Microsoft\WinGet\Packages") else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(&root) else {
         return Vec::new();
     };
-    let needles = [spec.id.to_ascii_lowercase(), spec.bin.to_ascii_lowercase()];
     entries
         .flatten()
         .filter_map(|e| {
@@ -1026,11 +1068,8 @@ fn winget_package_dirs(spec: &AgentSpec) -> Vec<String> {
             if !path.is_dir() {
                 return None;
             }
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            needles
-                .iter()
-                .any(|needle| name.contains(needle))
-                .then(|| path.to_string_lossy().into_owned())
+            let lower_name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            Some((lower_name, path.to_string_lossy().into_owned()))
         })
         .collect()
 }
@@ -1093,96 +1132,184 @@ fn path_separator() -> &'static str {
     if cfg!(windows) { ";" } else { ":" }
 }
 
-fn build_search_dirs(extra_paths: &[String]) -> Vec<String> {
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn push_unique_existing_dir(dirs: &mut Vec<String>, seen: &mut BTreeSet<String>, dir: String) {
+    let cleaned = dir.trim().trim_end_matches(['/', '\\']).to_string();
+    if cleaned.is_empty() {
+        return;
+    }
+    let valid = if cfg!(windows) {
+        is_windows_absolute(&cleaned)
+    } else {
+        cleaned.starts_with('/')
+    };
+    if !valid {
+        return;
+    }
+    let key = if cfg!(windows) {
+        cleaned.to_ascii_lowercase()
+    } else {
+        cleaned.clone()
+    };
+    if !seen.contains(&key) && Path::new(&cleaned).is_dir() {
+        seen.insert(key);
+        dirs.push(cleaned);
+    }
+}
+
+/// Builds search directories using purely in-process lookups (env PATH, Windows Registry PATH, cached shell/manager
+/// dirs, and standard toolchain directories) with zero subprocess spawns. Non-existent toolchain directories are
+/// filtered out once up front so per-agent probing and child `PATH` stay lean on both Linux and Windows.
+fn build_fast_search_dirs(cached_shell_dirs: &[String], cached_manager_dirs: &[String]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut dirs = Vec::new();
-    let mut push = |dir: String| {
-        let cleaned = dir.trim().trim_end_matches(['/', '\\']).to_string();
-        if cleaned.is_empty() {
-            return;
-        }
-        let valid = if cfg!(windows) {
-            is_windows_absolute(&cleaned)
-        } else {
-            cleaned.starts_with('/')
-        };
-        if !valid {
-            return;
-        }
-        let key = if cfg!(windows) {
-            cleaned.to_ascii_lowercase()
-        } else {
-            cleaned.clone()
-        };
-        if seen.insert(key) {
-            dirs.push(cleaned);
-        }
-    };
 
     if cfg!(windows) {
         if let Some(env_path) = env_var_lookup("PATH") {
             for dir in parse_windows_path_with(&env_path, env_var_lookup) {
-                push(dir);
+                push_unique_existing_dir(&mut dirs, &mut seen, dir);
             }
         }
         let reg_path = read_windows_registry_path();
         if !reg_path.is_empty() {
             for dir in parse_windows_path_with(&reg_path, env_var_lookup) {
-                push(dir);
+                push_unique_existing_dir(&mut dirs, &mut seen, dir);
             }
         }
         for dir in WINDOWS_TOOLCHAIN_DIRS {
             if let Some(expanded) = expand_path(dir) {
-                push(expanded);
+                push_unique_existing_dir(&mut dirs, &mut seen, expanded);
             }
         }
         for dir in windows_node_bins() {
-            push(dir);
+            push_unique_existing_dir(&mut dirs, &mut seen, dir);
         }
     } else {
-        if let Some(shell_path) = resolve_login_shell_path() {
-            for part in shell_path.split(':') {
-                push(part.to_string());
-            }
+        for dir in cached_shell_dirs {
+            push_unique_existing_dir(&mut dirs, &mut seen, dir.clone());
         }
         if let Ok(env_path) = env::var("PATH") {
             for part in env_path.split(':') {
-                push(part.to_string());
+                push_unique_existing_dir(&mut dirs, &mut seen, part.to_string());
             }
         }
         for dir in TOOLCHAIN_DIRS {
             if let Some(expanded) = expand_path(dir) {
-                push(expanded);
+                push_unique_existing_dir(&mut dirs, &mut seen, expanded);
             }
         }
         if let Some(prefix_bin) = npm_rc_prefix() {
-            push(prefix_bin);
+            push_unique_existing_dir(&mut dirs, &mut seen, prefix_bin);
         }
         for bin in nvm_node_bins() {
-            push(bin);
+            push_unique_existing_dir(&mut dirs, &mut seen, bin);
         }
     }
-    for dir in extra_paths {
-        push(dir.clone());
+    for dir in cached_manager_dirs {
+        push_unique_existing_dir(&mut dirs, &mut seen, dir.clone());
     }
     dirs
 }
 
-fn discover_package_manager_dirs(current_dirs: &[String], current_path: &str) -> Vec<String> {
-    let mut extra = Vec::new();
-    for mgr in PACKAGE_MANAGERS {
-        let Some(exe) = find_in_dirs(mgr.bin, current_dirs) else {
-            continue;
-        };
-        let args: Vec<String> = mgr.args.iter().map(|s| (*s).to_string()).collect();
-        let (stdout, code) = run_capture(&exe, &args, Some(current_path), &[], None, MANAGER_TIMEOUT);
-        if code == Some(0)
-            && let Some(dir) = parse_manager_dir(&stdout, mgr.prefix)
-        {
-            extra.push(dir);
-        }
+/// Probes login-shell PATH (Unix) and installed package-manager global bin dirs (`npm`, `pnpm`, `yarn`, `bun`)
+/// concurrently so cold environment discovery pays `max(...)` instead of `sum(...)`.
+fn discover_env_dirs_parallel(current_dirs: &[String], current_path: &str) -> (Vec<String>, Vec<String>) {
+    let managers_present: Vec<(&'static PackageManagerSpec, String)> = PACKAGE_MANAGERS
+        .iter()
+        .filter_map(|mgr| find_in_dirs(mgr.bin, current_dirs).map(|exe| (mgr, exe)))
+        .collect();
+
+    std::thread::scope(|scope| {
+        let shell_handle = (!cfg!(windows)).then(|| {
+            scope.spawn(|| {
+                resolve_login_shell_path()
+                    .map(|p| {
+                        p.split(':')
+                            .map(str::trim)
+                            .filter(|s| s.starts_with('/'))
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+        });
+
+        let mgr_handles: Vec<_> = managers_present
+            .into_iter()
+            .map(|(mgr, exe)| {
+                scope.spawn(move || {
+                    let args: Vec<String> = mgr.args.iter().map(|s| (*s).to_string()).collect();
+                    let (stdout, code) = run_capture(&exe, &args, Some(current_path), &[], None, MANAGER_TIMEOUT);
+                    if code == Some(0) {
+                        parse_manager_dir(&stdout, mgr.prefix)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+
+        let shell_dirs = shell_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+        let manager_dirs = mgr_handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().flatten())
+            .collect();
+        (shell_dirs, manager_dirs)
+    })
+}
+
+fn find_agent_executable(
+    spec: &AgentSpec,
+    dirs: &[String],
+    cache: &DetectCache,
+    winget_packages: &mut Option<Vec<(String, String)>>,
+) -> Option<String> {
+    // Fast-path: check the previously verified executable path first (1 stat call).
+    if let Some(entry) = cache.entries.get(spec.id)
+        && is_executable_file(Path::new(&entry.executable))
+    {
+        return Some(entry.executable.clone());
     }
-    extra
+    find_in_dirs(spec.bin, dirs).or_else(|| {
+        if cfg!(windows) {
+            let win_dirs: Vec<String> = spec.win_dirs.iter().filter_map(|d| expand_path(d)).collect();
+            find_in_dirs(spec.bin, &win_dirs).or_else(|| {
+                let packages = winget_packages.get_or_insert_with(load_winget_packages);
+                let pkg_dirs = winget_package_dirs_from(packages, spec);
+                find_in_dirs(spec.bin, &pkg_dirs)
+            })
+        } else {
+            spec.paths
+                .iter()
+                .filter_map(|p| expand_path(p))
+                .find(|p| is_executable_file(Path::new(p)))
+        }
+    })
+}
+
+fn ensure_parent_on_dirs(dirs: &mut Vec<String>, exe: &str) -> bool {
+    let Some(parent) = Path::new(exe).parent().map(|p| p.to_string_lossy().into_owned()) else {
+        return false;
+    };
+    let exists = dirs.iter().any(|existing| {
+        if cfg!(windows) {
+            existing.eq_ignore_ascii_case(&parent)
+        } else {
+            existing == &parent
+        }
+    });
+    if !exists {
+        dirs.push(parent);
+        true
+    } else {
+        false
+    }
 }
 
 fn load_cache(cache_path: &Path) -> DetectCache {
@@ -1197,7 +1324,7 @@ fn save_cache(cache_path: &Path, cache: &DetectCache) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(cache) {
-        let tmp = cache_path.with_extension("json.tmp");
+        let tmp = cache_path.with_extension(format!("json.{}.tmp", std::process::id()));
         if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, cache_path).is_err() {
             let _ = fs::write(cache_path, &json);
             let _ = fs::remove_file(&tmp);
@@ -1205,122 +1332,200 @@ fn save_cache(cache_path: &Path, cache: &DetectCache) {
     }
 }
 
-/// Detects all supported coding agent CLIs, probing `--version` only when the executable stamp changed.
-pub fn detect_agents(cache_dir: &Path, probe_versions: bool) -> DetectResult {
+/// Instant, zero-subprocess CLI detection using `detect-cache.json`, env/registry PATH, and standard toolchain dirs.
+///
+/// Typical latency is < 3ms, allowing `AgentServer` to publish the agent catalog immediately on startup before any
+/// optional background login-shell, package-manager, or `--version` probes run.
+pub fn detect_agents_fast(cache_dir: &Path) -> FastDetectResult {
     let cache_path = cache_dir.join("detect-cache.json");
-    let mut cache = load_cache(&cache_path);
-    let mut dirs = build_search_dirs(&[]);
+    let cache = load_cache(&cache_path);
+    let mut dirs = build_fast_search_dirs(&cache.shell_dirs, &cache.manager_dirs);
     let sep = path_separator();
-    let mut path_str = dirs.join(sep);
 
-    let mut found_execs: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
-    let mut missing_any = false;
-    for spec in ZENDIA_AGENTS {
-        let exe = find_in_dirs(spec.bin, &dirs).or_else(|| {
-            if cfg!(windows) {
-                let win_dirs: Vec<String> = spec.win_dirs.iter().filter_map(|d| expand_path(d)).collect();
-                find_in_dirs(spec.bin, &win_dirs)
-            } else {
-                spec.paths
-                    .iter()
-                    .filter_map(|p| expand_path(p))
-                    .find(|p| is_executable_file(Path::new(p)))
-            }
-        });
-        if exe.is_none() {
-            missing_any = true;
-        }
-        found_execs.insert(spec.id, exe);
-    }
-
-    // Only pay for package manager / WinGet probing if at least one agent wasn't found in PATH/toolchains.
-    if missing_any {
-        let extra = discover_package_manager_dirs(&dirs, &path_str);
-        if !extra.is_empty() {
-            for d in extra {
-                let exists = dirs.iter().any(|existing| {
-                    if cfg!(windows) {
-                        existing.eq_ignore_ascii_case(&d)
-                    } else {
-                        existing == &d
-                    }
-                });
-                if !exists {
-                    dirs.push(d);
-                }
-            }
-            path_str = dirs.join(sep);
-            for spec in ZENDIA_AGENTS {
-                if found_execs.get(spec.id).and_then(|v| v.as_ref()).is_none()
-                    && let Some(exe) = find_in_dirs(spec.bin, &dirs)
-                {
-                    found_execs.insert(spec.id, Some(exe));
-                }
-            }
-        }
-        if cfg!(windows) {
-            for spec in ZENDIA_AGENTS {
-                if found_execs.get(spec.id).and_then(|v| v.as_ref()).is_none() {
-                    let pkg_dirs = winget_package_dirs(spec);
-                    if let Some(exe) = find_in_dirs(spec.bin, &pkg_dirs) {
-                        found_execs.insert(spec.id, Some(exe));
-                    }
-                }
-            }
-        }
-    }
-
-    let mut cache_dirty = false;
     let mut agents = Vec::with_capacity(ZENDIA_AGENTS.len());
+    let mut installed_count = 0usize;
+    let mut needs_version_probe = false;
+    let mut winget_packages: Option<Vec<(String, String)>> = None;
+
     for spec in ZENDIA_AGENTS {
-        let executable = found_execs.get(spec.id).cloned().flatten();
+        let executable = find_agent_executable(spec, &dirs, &cache, &mut winget_packages);
         let mut version = None;
         if let Some(ref exe) = executable {
-            // Ensure the directory holding the found executable is on PATH too.
-            if let Some(parent) = Path::new(exe).parent().map(|p| p.to_string_lossy().into_owned()) {
-                let exists = dirs.iter().any(|existing| {
-                    if cfg!(windows) {
-                        existing.eq_ignore_ascii_case(&parent)
-                    } else {
-                        existing == &parent
-                    }
-                });
-                if !exists {
-                    dirs.push(parent);
-                    path_str = dirs.join(sep);
-                }
-            }
+            installed_count += 1;
+            ensure_parent_on_dirs(&mut dirs, exe);
             let stamp = file_stamp(Path::new(exe)).unwrap_or_default();
             if let Some(entry) = cache.entries.get(spec.id)
                 && entry.executable == *exe
                 && entry.stamp == stamp
             {
                 version = entry.version.clone();
-            } else if probe_versions {
-                let (stdout, code) = run_capture(
-                    exe,
-                    &["--version".to_string()],
-                    Some(&path_str),
-                    &[],
-                    None,
-                    VERSION_TIMEOUT,
-                );
-                if code == Some(0) {
-                    version = parse_version(&stdout);
-                }
-                if version.is_some() {
-                    cache.entries.insert(
-                        spec.id.to_string(),
-                        DetectCacheEntry {
-                            executable: exe.clone(),
-                            stamp,
-                            version: version.clone(),
-                        },
-                    );
-                    cache_dirty = true;
-                }
+            } else {
+                needs_version_probe = true;
             }
         }
+        agents.push(DetectedAgent {
+            id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            description: spec.description.to_string(),
+            icon: spec.icon.to_string(),
+            accent_rgb: spec.accent_rgb,
+            bin: spec.bin.to_string(),
+            install: spec.install_for_os().to_string(),
+            installed: executable.is_some(),
+            executable,
+            version,
+        });
+    }
+
+    let now = now_unix_secs();
+    let env_cache_stale =
+        cache.env_probed_at_unix == 0 || now.saturating_sub(cache.env_probed_at_unix) >= ENV_CACHE_TTL_SECS;
+    let missing_any = installed_count < ZENDIA_AGENTS.len();
+    let needs_slow_env_probe = installed_count == 0 || (missing_any && env_cache_stale);
+
+    FastDetectResult {
+        result: DetectResult {
+            agents,
+            path: dirs.join(sep),
+        },
+        needs_slow_env_probe,
+        needs_version_probe,
+    }
+}
+
+/// Detects all supported coding agent CLIs, running login-shell / package-manager discovery and `--version` probes
+/// concurrently and caching discovered environment paths + version stamps in `detect-cache.json`.
+/// When `force_env_probe` is false, re-probing login-shell and package-manager directories is skipped while the
+/// cached environment snapshot is still within `ENV_CACHE_TTL_SECS`.
+pub fn detect_agents_with_options(cache_dir: &Path, probe_versions: bool, force_env_probe: bool) -> DetectResult {
+    let cache_path = cache_dir.join("detect-cache.json");
+    let mut cache = load_cache(&cache_path);
+    let mut dirs = build_fast_search_dirs(&cache.shell_dirs, &cache.manager_dirs);
+    let sep = path_separator();
+    let mut path_str = dirs.join(sep);
+
+    let mut found_execs: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
+    let mut missing_any = false;
+    let mut installed_count = 0usize;
+    let mut winget_packages: Option<Vec<(String, String)>> = None;
+    for spec in ZENDIA_AGENTS {
+        let exe = find_agent_executable(spec, &dirs, &cache, &mut winget_packages);
+        if exe.is_some() {
+            installed_count += 1;
+        } else {
+            missing_any = true;
+        }
+        found_execs.insert(spec.id, exe);
+    }
+
+    let mut cache_dirty = false;
+    let now = now_unix_secs();
+    let env_cache_stale =
+        cache.env_probed_at_unix == 0 || now.saturating_sub(cache.env_probed_at_unix) >= ENV_CACHE_TTL_SECS;
+
+    // Only pay for login-shell / package-manager probing when forced, stale, or no agents were found yet —
+    // and run all probes concurrently in one scope.
+    if missing_any && (force_env_probe || env_cache_stale || installed_count == 0) {
+        let (shell_dirs, manager_dirs) = discover_env_dirs_parallel(&dirs, &path_str);
+        let mut seen: BTreeSet<String> = dirs
+            .iter()
+            .map(|d| {
+                if cfg!(windows) {
+                    d.to_ascii_lowercase()
+                } else {
+                    d.clone()
+                }
+            })
+            .collect();
+        for d in shell_dirs.iter().chain(manager_dirs.iter()) {
+            push_unique_existing_dir(&mut dirs, &mut seen, d.clone());
+        }
+        path_str = dirs.join(sep);
+        if cache.shell_dirs != shell_dirs || cache.manager_dirs != manager_dirs || cache.env_probed_at_unix != now {
+            cache.shell_dirs = shell_dirs;
+            cache.manager_dirs = manager_dirs;
+            cache.env_probed_at_unix = now;
+            cache_dirty = true;
+        }
+        for spec in ZENDIA_AGENTS {
+            if found_execs.get(spec.id).and_then(|v| v.as_ref()).is_none()
+                && let Some(exe) = find_in_dirs(spec.bin, &dirs)
+            {
+                found_execs.insert(spec.id, Some(exe));
+            }
+        }
+    }
+
+    // Ensure every found executable's parent directory is on PATH before running any `--version` probes.
+    let mut path_changed = false;
+    for exe in found_execs.values().flatten() {
+        if ensure_parent_on_dirs(&mut dirs, exe) {
+            path_changed = true;
+        }
+    }
+    if path_changed {
+        path_str = dirs.join(sep);
+    }
+
+    // Collect agents that need a live `--version` probe (uncached or executable stamp changed) and run them in parallel.
+    let mut cached_versions: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
+    let mut to_probe: Vec<(&'static str, String, String)> = Vec::new();
+    for spec in ZENDIA_AGENTS {
+        if let Some(Some(exe)) = found_execs.get(spec.id) {
+            let stamp = file_stamp(Path::new(exe)).unwrap_or_default();
+            if let Some(entry) = cache.entries.get(spec.id)
+                && entry.executable == *exe
+                && entry.stamp == stamp
+            {
+                cached_versions.insert(spec.id, entry.version.clone());
+            } else if probe_versions {
+                to_probe.push((spec.id, exe.clone(), stamp));
+            }
+        }
+    }
+
+    if !to_probe.is_empty() {
+        let probed: Vec<(&'static str, String, String, Option<String>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = to_probe
+                .into_iter()
+                .map(|(id, exe, stamp)| {
+                    let path_ref = path_str.as_str();
+                    scope.spawn(move || {
+                        let (stdout, code) = run_capture(
+                            &exe,
+                            &["--version".to_string()],
+                            Some(path_ref),
+                            &[],
+                            None,
+                            VERSION_TIMEOUT,
+                        );
+                        let version = (code == Some(0)).then(|| parse_version(&stdout)).flatten();
+                        (id, exe, stamp, version)
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        for (id, exe, stamp, version) in probed {
+            if version.is_some() {
+                cache.entries.insert(
+                    id.to_string(),
+                    DetectCacheEntry {
+                        executable: exe,
+                        stamp,
+                        version: version.clone(),
+                    },
+                );
+                cache_dirty = true;
+            }
+            cached_versions.insert(id, version);
+        }
+    }
+
+    let mut agents = Vec::with_capacity(ZENDIA_AGENTS.len());
+    for spec in ZENDIA_AGENTS {
+        let executable = found_execs.get(spec.id).cloned().flatten();
+        let version = cached_versions.remove(spec.id).flatten();
         agents.push(DetectedAgent {
             id: spec.id.to_string(),
             name: spec.name.to_string(),
@@ -1460,5 +1665,60 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
     fn spec_lookup_normalizes_claude_code_alias() {
         assert_eq!(spec_by_id("claude-code").map(|s| s.id), Some("claude"));
         assert_eq!(spec_by_id("antigravity").map(|s| s.bin), Some("agy"));
+    }
+
+    #[test]
+    fn fast_detect_uses_cached_versions_and_respects_env_ttl() {
+        let dir = env::temp_dir().join(format!(
+            "zendia-detect-fast-test-{}-{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let fake_exe = dir.join(if cfg!(windows) {
+            "fake-claude.exe"
+        } else {
+            "fake-claude"
+        });
+        fs::write(&fake_exe, "#!/bin/sh\necho 9.9.9\n").unwrap();
+        #[cfg(unix)]
+        {
+            let mut perms = fs::metadata(&fake_exe).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&fake_exe, perms).unwrap();
+        }
+        let stamp = file_stamp(&fake_exe).unwrap();
+        let mut cache = DetectCache {
+            entries: BTreeMap::new(),
+            shell_dirs: vec![dir.to_string_lossy().into_owned()],
+            manager_dirs: Vec::new(),
+            env_probed_at_unix: now_unix_secs(),
+        };
+        cache.entries.insert(
+            "claude".to_string(),
+            DetectCacheEntry {
+                executable: fake_exe.to_string_lossy().into_owned(),
+                stamp,
+                version: Some("9.9.9".to_string()),
+            },
+        );
+        save_cache(&dir.join("detect-cache.json"), &cache);
+
+        let fast = detect_agents_fast(&dir);
+        let claude = fast.result.agents.iter().find(|a| a.id == "claude").unwrap();
+        assert!(claude.installed);
+        assert_eq!(claude.executable.as_deref(), Some(fake_exe.to_string_lossy().as_ref()));
+        assert_eq!(claude.version.as_deref(), Some("9.9.9"));
+        assert!(!fast.needs_slow_env_probe);
+
+        // Stale env timestamp should schedule a background env probe when not all agents are installed.
+        cache.env_probed_at_unix = 1;
+        save_cache(&dir.join("detect-cache.json"), &cache);
+        let stale = detect_agents_fast(&dir);
+        if stale.result.agents.iter().any(|a| !a.installed) {
+            assert!(stale.needs_slow_env_probe);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

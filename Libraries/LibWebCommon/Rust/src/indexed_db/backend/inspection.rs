@@ -50,6 +50,16 @@ impl Backend {
         let Some(storage_key) = self.clients.get(&client).cloned() else {
             return InspectionResult::Status(InspectionStatus::NoDatabase);
         };
+        if !self.loaded.contains(&storage_key) && !self.unavailable.contains(&storage_key) {
+            self.load_storage_key(&storage_key);
+        }
+        if matches!(
+            inspection,
+            Inspection::Records { .. } | Inspection::ClearObjectStore { .. } | Inspection::DeleteRecord { .. }
+        ) && !self.unpark_storage_key(&storage_key)
+        {
+            return InspectionResult::Status(InspectionStatus::Failed);
+        }
         match inspection {
             Inspection::Databases => {
                 // NB: A database shows as its last upgrade that committed left it, so one whose first upgrade hasn't

@@ -975,6 +975,12 @@ description = "Toggle Agents Panel"
 
 [[bindings]]
 mode = "n"
+keys = "<leader>ab"
+command = "background_tabs.toggle"
+description = "Toggle Background Tabs"
+
+[[bindings]]
+mode = "n"
 keys = "<leader>as"
 command = "agent.select"
 description = "Select Agent"

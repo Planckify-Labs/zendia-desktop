@@ -10,6 +10,36 @@ use crate::agent::{InstructionAttachment, InstructionId};
 use crate::commands::CommandResult;
 use crate::model::{AgentId, ConversationId, ModelEffort, ModelId, StepId, TabId};
 
+/// Live challenge watch snapshot pushed from `BrowserCore` to `AgentServer` for user handoff coordination.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptchaStateUpdate {
+    /// Tab URL reported by the watcher (empty when cleared).
+    pub url: String,
+    /// One-line human description of the detected challenge(s) (empty when cleared).
+    pub text: String,
+    /// Strongest live state across frames (`open`, `unchecked`, `failed`, `shown`, `checking`, `solved`, `none`).
+    pub state: Option<String>,
+    /// Short explanation of how the live state was inferred.
+    pub how: Option<String>,
+    /// Tells the sound that the challenge can be heard as from any other, where there is one.
+    pub audio: Option<String>,
+    /// Whether the page visibly shows an interactive challenge (`asks_on_page`).
+    pub asks_on_page: bool,
+    /// Whether any detection signal is currently recorded on the tab.
+    pub has_detections: bool,
+}
+
+/// Browser-level agent automation & browser subagent preferences synchronized to `AgentServer`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentSyncSettings {
+    pub loop_enabled: bool,
+    pub steal_focus: bool,
+    pub captcha_enabled: bool,
+    pub captcha_labels: bool,
+    pub captcha_agent: String,
+    pub captcha_model: String,
+}
+
 /// Receives AI agent lifecycle, conversation, settings, and instruction commands from the core and forwards them to
 /// `AgentServer`.
 pub trait AgentSource: Send + Sync {
@@ -94,9 +124,23 @@ pub trait AgentSource: Send + Sync {
     /// Notifies `AgentServer` that a browser tab was closed.
     fn on_tab_closed(&self, tab_id: TabId);
 
-    /// Notifies `AgentServer` that a tab's live CAPTCHA detection state changed (for human-in-the-loop handoff).
-    fn on_captcha_state_changed(&self, tab_id: TabId, state: Option<String>, how: Option<String>, has_detections: bool);
+    /// Notifies `AgentServer` that a browser tab became active in the foreground (e.g., to deliver a deferred
+    /// background-tab challenge prompt without having stolen focus earlier).
+    fn on_tab_activated(&self, _tab_id: TabId) {}
 
-    /// Synchronizes browser-level agent preferences (`agent.loop_enabled`, `agent.steal_focus`) to `AgentServer`.
-    fn sync_settings(&self, _loop_enabled: bool, _steal_focus: bool) {}
+    /// Notifies `AgentServer` that a tab's live challenge detection state changed (for user handoff).
+    fn on_captcha_state_changed(&self, tab_id: TabId, update: CaptchaStateUpdate);
+
+    /// Asks the browser subagent to immediately inspect and summarize the challenge on `tab_id` for the user.
+    fn summarize_captcha(&self, _tab_id: Option<TabId>) -> CommandResult {
+        Ok(())
+    }
+
+    /// Manually confirms that the user solved the challenge on `tab_id` and asks the held agent to resume.
+    fn resume_captcha(&self, _tab_id: Option<TabId>) -> CommandResult {
+        Ok(())
+    }
+
+    /// Synchronizes browser-level agent preferences to `AgentServer`.
+    fn sync_settings(&self, _settings: AgentSyncSettings) {}
 }

@@ -172,6 +172,7 @@ fn kind_name(kind: TabKind) -> &'static str {
         TabKind::Normal => "normal",
         TabKind::Pinned => "pinned",
         TabKind::Essential => "essential",
+        TabKind::Background => "background",
     }
 }
 
@@ -179,6 +180,7 @@ fn kind_of(name: &str) -> TabKind {
     match name {
         "pinned" => TabKind::Pinned,
         "essential" => TabKind::Essential,
+        "background" => TabKind::Background,
         _ => TabKind::Normal,
     }
 }
@@ -216,12 +218,17 @@ pub fn is_saveable_url(url: &str) -> bool {
     !(url.is_empty() || url == "about:blank" || url == "about:newtab" || url == "about:privatebrowsing")
 }
 
-/// Whether a tab is worth restoring: pinned tabs and essentials always, other tabs when they show a page.
+/// Whether a tab is worth restoring: pinned tabs and essentials always, normal tabs and explicitly pinned background
+/// tabs when they show a saveable page. Unpinned background tabs (both user and agent) are ephemeral across restarts.
 fn keeps(model: &BrowserModel, tab: &Tab) -> bool {
     if model.private_tabs.contains(&tab.id) || model.is_glance_tab(tab.id) {
         return false;
     }
-    tab.kind != TabKind::Normal || is_saveable_url(&tab.url)
+    match tab.kind {
+        TabKind::Pinned | TabKind::Essential => true,
+        TabKind::Normal => is_saveable_url(&tab.url),
+        TabKind::Background => model.is_background_tab_pinned(tab.id) && is_saveable_url(&tab.url),
+    }
 }
 
 fn build_tab_record(
@@ -242,7 +249,7 @@ fn build_tab_record(
         order: match tab.kind {
             TabKind::Pinned => model.pinned_tabs.iter().find(|p| p.tab_id == tab.id).map(|p| p.order),
             TabKind::Essential => model.essentials.iter().find(|e| e.tab_id == tab.id).map(|e| e.order),
-            TabKind::Normal => None,
+            TabKind::Normal | TabKind::Background => None,
         },
         pinned_url: model.pinned_urls.get(&tab.id).cloned(),
         muted: tab.is_muted,
@@ -716,6 +723,8 @@ pub fn restore(
     model.tab_windows.clear();
     model.window_space_last_active.clear();
     model.tab_session_history.clear();
+    model.background_tabs.clear();
+    model.pinned_background_tabs.clear();
     model.private_tabs.clear();
 
     model.tabs = first_window
@@ -726,6 +735,11 @@ pub fn restore(
             let kind = kind_of(&record.kind);
             if kind == TabKind::Normal {
                 model.tab_windows.insert(*id, primary_window_id);
+            } else if kind == TabKind::Background {
+                model
+                    .background_tabs
+                    .insert(*id, crate::background_tabs::BackgroundTabOwner::User);
+                model.pinned_background_tabs.insert(*id);
             }
             if let Some(snapshot) = &record.history_snapshot
                 && !snapshot.is_empty()
@@ -737,9 +751,21 @@ pub fn restore(
             Tab {
                 id: *id,
                 view_id: None,
-                space_id: synced_space_at(record.space).or_else(|| synced_space_ids.first().copied()),
-                folder_id: record.folder.and_then(|i| folder_ids.get(i).copied()),
-                split_group_id: record.split.and_then(|i| first_split_ids.get(i).copied()),
+                space_id: if kind == TabKind::Background {
+                    None
+                } else {
+                    synced_space_at(record.space).or_else(|| synced_space_ids.first().copied())
+                },
+                folder_id: if kind == TabKind::Background {
+                    None
+                } else {
+                    record.folder.and_then(|i| folder_ids.get(i).copied())
+                },
+                split_group_id: if kind == TabKind::Background {
+                    None
+                } else {
+                    record.split.and_then(|i| first_split_ids.get(i).copied())
+                },
                 kind,
                 title: record.title.clone(),
                 custom_title: record.custom_title.clone(),
@@ -846,7 +872,10 @@ pub fn restore(
         .collect();
 
     let primary_active_space = synced_space_at(first_window.active_space).or_else(|| synced_space_ids.first().copied());
-    let primary_active_tab = first_window.active_tab.and_then(|i| first_tab_ids.get(i).copied());
+    let primary_active_tab = first_window
+        .active_tab
+        .and_then(|i| first_tab_ids.get(i).copied())
+        .filter(|id| model.tab(*id).is_some_and(|t| t.kind != TabKind::Background));
     let mut restored_windows = vec![Window::new_normal(
         primary_window_id,
         primary_active_space,
@@ -934,7 +963,22 @@ pub fn restore(
             .collect();
 
         for (record, id) in win_record.tabs.iter().zip(&win_tab_ids) {
-            model.tab_windows.insert(*id, win_id);
+            let tab_kind = if kind_of(&record.kind) == TabKind::Background {
+                TabKind::Background
+            } else {
+                TabKind::Normal
+            };
+            if tab_kind == TabKind::Background {
+                model
+                    .background_tabs
+                    .insert(*id, crate::background_tabs::BackgroundTabOwner::User);
+                model.pinned_background_tabs.insert(*id);
+                if kind.is_blank() {
+                    model.tab_windows.insert(*id, win_id);
+                }
+            } else {
+                model.tab_windows.insert(*id, win_id);
+            }
             if let Some(snapshot) = &record.history_snapshot
                 && !snapshot.is_empty()
             {
@@ -945,14 +989,26 @@ pub fn restore(
             model.tabs.push(Tab {
                 id: *id,
                 view_id: None,
-                space_id: win_space_at(record.space).or_else(|| local_space_ids.first().copied()),
+                space_id: if tab_kind == TabKind::Background {
+                    None
+                } else {
+                    win_space_at(record.space).or_else(|| local_space_ids.first().copied())
+                },
                 folder_id: None,
-                split_group_id: record.split.and_then(|i| win_split_ids.get(i).copied()),
-                kind: TabKind::Normal,
+                split_group_id: if tab_kind == TabKind::Background {
+                    None
+                } else {
+                    record.split.and_then(|i| win_split_ids.get(i).copied())
+                },
+                kind: tab_kind,
                 title: record.title.clone(),
                 custom_title: record.custom_title.clone(),
                 url: record.url.clone(),
-                favicon: None,
+                favicon: if tab_kind == TabKind::Background {
+                    crate::onboarding::mark_of_site(&record.url)
+                } else {
+                    None
+                },
                 favicon_image: record.favicon.as_deref().and_then(decode_favicon),
                 is_loading: false,
                 can_navigate_back: false,
@@ -995,8 +1051,14 @@ pub fn restore(
         let win_active_tab = win_record
             .active_tab
             .and_then(|i| win_tab_ids.get(i).copied())
+            .filter(|id| model.tab(*id).is_some_and(|t| t.kind != TabKind::Background))
             .or_else(|| win_record.active_shared_tab.and_then(|i| first_tab_ids.get(i).copied()))
-            .or_else(|| win_tab_ids.first().copied());
+            .or_else(|| {
+                win_tab_ids
+                    .iter()
+                    .copied()
+                    .find(|id| model.tab(*id).is_some_and(|t| t.kind != TabKind::Background))
+            });
 
         if let Some(active) = win_active_tab {
             active_tabs_to_load.insert(active);
@@ -1028,6 +1090,7 @@ pub fn restore(
         .map(|tab| tab.id)
         .filter(|id| !active_tabs_to_load.contains(id))
         .collect();
+    model.unloaded_tabs.extend(model.pinned_background_tabs.iter().copied());
     model.closed_tabs = file
         .closed_tabs
         .iter()
@@ -1062,6 +1125,63 @@ pub fn restore(
         next_folder,
         next_split,
     )
+}
+
+/// Restores ONLY explicitly pinned `TabKind::Background` records from `file` into `model` as sleeping (unloaded),
+/// pinned `User` background tabs without replacing the current windows, spaces, or normal tabs.
+pub fn restore_pinned_background_tabs(
+    model: &mut BrowserModel,
+    file: &SessionFile,
+    mut next_tab: u64,
+) -> (Vec<Tab>, u64) {
+    let mut restored = Vec::new();
+    for win_record in &file.windows {
+        for record in &win_record.tabs {
+            if kind_of(&record.kind) != TabKind::Background || !is_saveable_url(&record.url) {
+                continue;
+            }
+            let id = TabId(next_tab);
+            next_tab += 1;
+            if let Some(snapshot) = &record.history_snapshot
+                && !snapshot.is_empty()
+            {
+                model
+                    .tab_session_history
+                    .insert(id, SessionHistoryBlob::from_hex(snapshot));
+            }
+            let tab = Tab {
+                id,
+                view_id: None,
+                space_id: None,
+                folder_id: None,
+                split_group_id: None,
+                kind: TabKind::Background,
+                title: record.title.clone(),
+                custom_title: record.custom_title.clone(),
+                url: record.url.clone(),
+                favicon: crate::onboarding::mark_of_site(&record.url),
+                favicon_image: record.favicon.as_deref().and_then(decode_favicon),
+                is_loading: false,
+                can_navigate_back: false,
+                can_navigate_forward: false,
+                can_undo: false,
+                can_redo: false,
+                is_node_picker_active: false,
+                is_audible: false,
+                is_muted: record.muted,
+                closing: false,
+            };
+            model.tabs.push(tab.clone());
+            model
+                .background_tabs
+                .insert(id, crate::background_tabs::BackgroundTabOwner::User);
+            model.pinned_background_tabs.insert(id);
+            model.unloaded_tabs.insert(id);
+            model.tab_windows.remove(&id);
+            restored.push(tab);
+        }
+    }
+    (restored, next_tab)
 }
 
 /// Restores a single [`ClosedWindowEntry`] as a new synced normal window inside `model`.
@@ -1450,5 +1570,93 @@ mod tests {
         let (summary, ..) = restore(&mut restored, &legacy, 2000, 500, 300);
         assert_eq!(summary.windows.len(), 1);
         assert_eq!(restored.windows.len(), 1);
+    }
+
+    #[test]
+    fn only_pinned_background_tabs_are_saved_and_restore_as_sleeping_pinned_tabs() {
+        use crate::background_tabs::BackgroundTabOwner;
+        use crate::model::{AgentId, ConversationId};
+
+        let mut model = crate::stub::sample_model(true);
+        let mk_bg = |id: u64, title: &str, url: &str| Tab {
+            id: TabId(id),
+            view_id: Some(id),
+            space_id: None,
+            folder_id: None,
+            split_group_id: None,
+            kind: TabKind::Background,
+            title: title.into(),
+            custom_title: None,
+            url: url.into(),
+            favicon: None,
+            favicon_image: None,
+            is_loading: false,
+            can_navigate_back: false,
+            can_navigate_forward: false,
+            can_undo: false,
+            can_redo: false,
+            is_node_picker_active: false,
+            is_audible: false,
+            is_muted: false,
+            closing: false,
+        };
+
+        // Unpinned user tab, unpinned agent tab, pinned blank URL, and pinned saveable user tab.
+        model
+            .tabs
+            .push(mk_bg(910, "Unpinned User", "https://ephemeral-user.example/"));
+        model.background_tabs.insert(TabId(910), BackgroundTabOwner::User);
+
+        model
+            .tabs
+            .push(mk_bg(911, "Unpinned Agent", "https://ephemeral-agent.example/"));
+        model.background_tabs.insert(
+            TabId(911),
+            BackgroundTabOwner::agent(AgentId::new("claude-code"), ConversationId(1), "Run"),
+        );
+
+        model.tabs.push(mk_bg(912, "Pinned Blank", "about:blank"));
+        model.background_tabs.insert(TabId(912), BackgroundTabOwner::User);
+        model.pinned_background_tabs.insert(TabId(912));
+
+        model.tabs.push(mk_bg(913, "Pinned Music", "https://music.example/"));
+        model.background_tabs.insert(TabId(913), BackgroundTabOwner::User);
+        model.pinned_background_tabs.insert(TabId(913));
+
+        let file = snapshot(&model, 999);
+        let saved_bg: Vec<&str> = file
+            .windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .filter(|t| t.kind == "background")
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(saved_bg, vec!["https://music.example/"]);
+
+        // Full `restore()` restores it as pinned, unloaded, and `User`-owned.
+        let mut full_restored = crate::stub::sample_model(false);
+        let (summary, ..) = restore(&mut full_restored, &file, 3000, 500, 300);
+        let bg_tabs = full_restored.background_tabs_ordered();
+        assert_eq!(bg_tabs.len(), 1);
+        assert_eq!(bg_tabs[0].url, "https://music.example/");
+        assert!(full_restored.is_background_tab_pinned(bg_tabs[0].id));
+        assert!(full_restored.is_tab_unloaded(bg_tabs[0].id));
+        assert_eq!(
+            full_restored.background_tab_owner(bg_tabs[0].id),
+            Some(&BackgroundTabOwner::User)
+        );
+        assert_ne!(summary.primary_active_tab, Some(bg_tabs[0].id));
+
+        // Partial `restore_pinned_background_tabs()` restores ONLY the pinned background tab.
+        let mut partial = crate::stub::sample_model(false);
+        let (tabs, next_id) = restore_pinned_background_tabs(&mut partial, &file, 4000);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(next_id, 4001);
+        assert_eq!(partial.tabs.len(), 1);
+        assert_eq!(partial.tabs[0].id, TabId(4000));
+        assert_eq!(partial.tabs[0].url, "https://music.example/");
+        assert!(partial.is_background_tab_pinned(TabId(4000)));
+        assert!(partial.is_tab_unloaded(TabId(4000)));
+        assert!(!partial.tab_windows.contains_key(&TabId(4000)));
     }
 }

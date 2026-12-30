@@ -81,7 +81,7 @@ pub fn decide_next(work: Option<&mut WorkList>, turn: &TurnOutcome) -> LoopDecis
     if turn.captcha_holds {
         return LoopDecision {
             action: LoopAction::Wait,
-            reason: "a CAPTCHA holds the tab up".to_string(),
+            reason: "a challenge holds the tab up".to_string(),
         };
     }
     let progress_count = (work.final_count() + work.blocked().len()) as isize;
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(decide_next(Some(&mut work), &cont).action, LoopAction::Continue);
         assert_eq!(decide_next(Some(&mut work), &cont).action, LoopAction::Stop);
 
-        // CAPTCHA holds -> Wait without consuming stalls or round budget.
+        // Challenge holds -> Wait without consuming stalls or round budget.
         work.stalls = 0;
         let rounds_before = work.rounds;
         let cap = TurnOutcome {

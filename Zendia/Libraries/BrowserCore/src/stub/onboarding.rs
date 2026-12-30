@@ -473,7 +473,7 @@ mod tests {
                 Ok(())
             }
             fn on_tab_closed(&self, _: TabId) {}
-            fn on_captcha_state_changed(&self, _: TabId, _: Option<String>, _: Option<String>, _: bool) {}
+            fn on_captcha_state_changed(&self, _: TabId, _: crate::agent_source::CaptchaStateUpdate) {}
         }
 
         let core = StubBackend::new_for_external_tabs();

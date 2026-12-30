@@ -122,6 +122,8 @@ mod tests {
             loading: false,
             audible: false,
             muted: false,
+            background: false,
+            owner: None,
         }];
         let held = BTreeMap::from([(4, "Claude Code".to_string())]);
         let block = prompt_block(&mentions(PROMPT), &tabs, &held).unwrap();

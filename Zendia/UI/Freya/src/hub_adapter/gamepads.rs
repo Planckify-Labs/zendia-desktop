@@ -147,73 +147,101 @@ pub fn start(ignore_system_gamepads: bool) {
                 connect(&gilrs, id, &mut handles, &mut last_states);
             }
 
-            loop {
-                for command in receiver.try_iter() {
-                    match command {
-                        GamepadCommand::SetPolling(value) => polling = value,
-                        GamepadCommand::Rumble {
-                            handle,
-                            strong,
-                            weak,
-                            duration_ms,
-                        } => {
-                            let Some(id) = handles.iter().find(|(_, h)| **h == handle).map(|(id, _)| *id) else {
-                                continue;
-                            };
-                            let duration = gilrs::ff::Ticks::from_ms(duration_ms);
-                            let effect = gilrs::ff::EffectBuilder::new()
-                                .add_effect(gilrs::ff::BaseEffect {
-                                    kind: gilrs::ff::BaseEffectType::Strong { magnitude: strong },
-                                    scheduling: gilrs::ff::Replay {
-                                        play_for: duration,
-                                        ..Default::default()
-                                    },
-                                    envelope: Default::default(),
-                                })
-                                .add_effect(gilrs::ff::BaseEffect {
-                                    kind: gilrs::ff::BaseEffectType::Weak { magnitude: weak },
-                                    scheduling: gilrs::ff::Replay {
-                                        play_for: duration,
-                                        ..Default::default()
-                                    },
-                                    envelope: Default::default(),
-                                })
-                                .gamepads(&[id])
-                                .finish(&mut gilrs);
-                            if let Ok(effect) = effect {
-                                let _ = effect.play();
-                                effects.push(effect);
-                                if effects.len() > 8 {
-                                    effects.remove(0);
-                                }
+            let handle_command = |command: GamepadCommand,
+                                  polling: &mut bool,
+                                  gilrs: &mut gilrs::Gilrs,
+                                  handles: &HashMap<gilrs::GamepadId, u32>,
+                                  effects: &mut Vec<gilrs::ff::Effect>| {
+                match command {
+                    GamepadCommand::SetPolling(value) => *polling = value,
+                    GamepadCommand::Rumble {
+                        handle,
+                        strong,
+                        weak,
+                        duration_ms,
+                    } => {
+                        let Some(id) = handles.iter().find(|(_, h)| **h == handle).map(|(id, _)| *id) else {
+                            return;
+                        };
+                        let duration = gilrs::ff::Ticks::from_ms(duration_ms);
+                        let effect = gilrs::ff::EffectBuilder::new()
+                            .add_effect(gilrs::ff::BaseEffect {
+                                kind: gilrs::ff::BaseEffectType::Strong { magnitude: strong },
+                                scheduling: gilrs::ff::Replay {
+                                    play_for: duration,
+                                    ..Default::default()
+                                },
+                                envelope: Default::default(),
+                            })
+                            .add_effect(gilrs::ff::BaseEffect {
+                                kind: gilrs::ff::BaseEffectType::Weak { magnitude: weak },
+                                scheduling: gilrs::ff::Replay {
+                                    play_for: duration,
+                                    ..Default::default()
+                                },
+                                envelope: Default::default(),
+                            })
+                            .gamepads(&[id])
+                            .finish(gilrs);
+                        if let Ok(effect) = effect {
+                            let _ = effect.play();
+                            effects.push(effect);
+                            if effects.len() > 8 {
+                                effects.remove(0);
                             }
                         }
                     }
                 }
+            };
 
-                // Keep 60 Hz polling only while a page actively polls connected gamepads; back off when idle
-                // so a closed game tab does not leave this thread waking 62.5 times/sec indefinitely.
-                let wait = if polling && !handles.is_empty() {
+            loop {
+                if !polling {
+                    // Zero wakeups/sec when no page is polling gamepads: park on the command channel
+                    // instead of waking every 100 ms in `gilrs.next_event_blocking`.
+                    let Ok(command) = receiver.recv() else {
+                        break;
+                    };
+                    handle_command(command, &mut polling, &mut gilrs, &handles, &mut effects);
+                }
+                for command in receiver.try_iter() {
+                    handle_command(command, &mut polling, &mut gilrs, &handles, &mut effects);
+                }
+                if !polling {
+                    continue;
+                }
+
+                // Keep 60 Hz polling while a page actively polls connected gamepads, and 20 Hz while
+                // waiting for a controller to be plugged in. Drain any connect/disconnect events queued
+                // while parked first.
+                let wait = if !handles.is_empty() {
                     Duration::from_millis(16)
-                } else if polling {
-                    Duration::from_millis(50)
                 } else {
-                    Duration::from_millis(100)
+                    Duration::from_millis(50)
                 };
-                while let Some(event) = gilrs.next_event_blocking(Some(wait)) {
-                    match event.event {
-                        gilrs::EventType::Connected => {
-                            if !handles.contains_key(&event.id) {
-                                connect(&gilrs, event.id, &mut handles, &mut last_states);
+                let mut process_event =
+                    |event: gilrs::Event,
+                     gilrs: &gilrs::Gilrs,
+                     handles: &mut HashMap<gilrs::GamepadId, u32>,
+                     last_states: &mut HashMap<u32, Web_Gamepad_GamepadState>| {
+                        match event.event {
+                            gilrs::EventType::Connected => {
+                                if !handles.contains_key(&event.id) {
+                                    connect(gilrs, event.id, handles, last_states);
+                                }
                             }
-                        }
-                        gilrs::EventType::Disconnected => {
-                            if let Some(handle) = handles.remove(&event.id) {
-                                last_states.remove(&handle);
-                                hub::connection().post_or_log(server::GamepadDisconnected { handle });
+                            gilrs::EventType::Disconnected => {
+                                if let Some(handle) = handles.remove(&event.id) {
+                                    last_states.remove(&handle);
+                                    hub::connection().post_or_log(server::GamepadDisconnected { handle });
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
+                    };
+                if let Some(first) = gilrs.next_event_blocking(Some(wait)) {
+                    process_event(first, &gilrs, &mut handles, &mut last_states);
+                    while let Some(event) = gilrs.next_event() {
+                        process_event(event, &gilrs, &mut handles, &mut last_states);
                     }
                 }
 

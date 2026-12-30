@@ -94,7 +94,9 @@ does.
 
 Generic embedder channel (`view_embedder_message` / `view_embedder_reply` for Automation World, and
 `connect_embedder_channel` forwarding engine extension hooks to Zendia's sandboxed `ExtensionServer` process). No
-`cgx-webext` code or C ABI lives in upstream C++. Two small additions for the embedder's look and vim mode:
+`cgx-webext` code or C ABI lives in upstream C++. The Automation World can ask for the addresses of a document's sounds
+and for the bytes of one of them (`__zendiaSounds()` and `__zendiaReadSound(address)` in `PageClient.cpp`), as some CAPTCHAs
+play theirs with an audio element that is in no document, from a site whose files no script may read. Two small additions for the embedder's look and vim mode:
 `view_set_user_style` / `set_user_style` give every page of a view a user style sheet (Zendia's scrollbar colors),
 resent with the other preferences when a view gets a new page; `PageClient` reports the input method state and
 editable-element focus (`email`, `number`, `date`, `select`, `textarea`, `contenteditable`, `designMode`) after each
@@ -104,6 +106,13 @@ generic embedder channel.
 A world name ending in `#activation` runs the script in that world right after the document, and the UI process's
 record of the page, get user activation: Zendia's own controls (the Picture-in-Picture button) start what the web
 reserves for user gestures without a synthetic click into the page. Only the embedder sends these messages.
+`LibWebView::Application::update_website_color_scheme` falls back to virtual `interface_color_scheme()` (and
+`Services/Hub/Application::set_ui_info` propagates live `interface_color_scheme` updates to every view) so the embedder's
+chosen Light/Dark/System theme drives CSS `prefers-color-scheme` / `color-scheme` and `matchMedia` change events live.
+Newer upstream leaves `System` as `Auto` there, and a page then goes by the palette, which Zendia also sends for its own
+theme. So a merge conflicts on our two lines, and may not need them any more. Zendia's own setting for websites writes
+`appearance.websiteColorScheme` through `update_settings`. After a merge `Zendia/Tests/Engine/color_scheme.py` tells
+whether both still work.
 
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
@@ -183,6 +192,11 @@ ligatures, and says U+2F47 for U+65E5. So the frame painted for a document recor
 the PDF, and the SVG writer puts it over the outlines as unseen `<text>`. The processes that paint the frames of other
 sites are told to record it as well (`records_text` of `prepare_remote_descendants_for_screenshot` and
 `paint_contexts_for_screenshot`).
+
+A bitmap can be asked for at another scale than the page is shown at (`device_pixels_per_unit`): the browser subagent
+has small challenges drawn at twice their size, for the agent to read. The Compositor replays the display lists at that
+scale into a bitmap (`CompositorState::paint_scaled_screenshot`), as it does for a document. The tiles that other
+screenshots are composited from are rasters of the page as it is shown, and would only be blown up.
 
 A PDF tab prints its document, not a capture: `pdfjs-zendia-print.mjs`, which the viewer loads, has pdf.js draw the
 pages for the preview and write the document, and `BrowserCore/src/pdf_tab.rs` puts its pages onto the sheets.
@@ -290,7 +304,10 @@ imports (Firefox's own profile migrator copies them) go into the engine's cookie
 `zendia_engine_settings`, `zendia_set_engine_setting` (DNS over HTTPS/TLS, Global Privacy Control, the content blocker
 and its per-site switch), `zendia_estimate_browsing_data` and `zendia_clear_browsing_data` with their answers: Zendia's
 native settings use the engine settings and the clearing that Ladybird's `about:settings` uses, with the same JSON.
+`about:settings` hides its Appearance row: that theme is for Ladybird's own interface, does nothing in Zendia, and looked
+like the row for websites two rows below it.
 
+- `Base/res/ladybird/about-pages/settings.html`
 - `Services/Hub/ConnectionFromUI.cpp`
 - `Services/Hub/HubClient.ipc`
 - `Services/Hub/HubServer.ipc`
@@ -1558,6 +1575,124 @@ and hidden-tab memory reclamation:
 - `Libraries/LibWeb/Rust/src/painting/paint_state.rs`
 - `Libraries/LibWeb/Rust/src/painting/selection.rs`
 - `Libraries/LibWeb/SVG/SVGElement.cpp`
+
+### Extension, IndexedDB, and idle/hidden memory reclamation
+
+Fixes the real-world RAM regression on profiles with installed extensions (500 MB+ empty, 1 GB+ with 2 tabs) across
+both Linux and Windows without sacrificing throughput or features:
+
+- **Hidden extension background views & deferred Compositor**: `Libraries/LibWebView/HeadlessWebView.cpp` starts
+  extension background pages with `VisibilityState::Hidden` so `release_memory_of_hidden_tabs()` runs instead of
+  treating every extension process as a permanently visible foreground tab; `Application.{h,cpp}`,
+  `ViewImplementation.cpp`, `WebContentClient.{h,cpp}`, and `Services/WebContent/WebContentClient.ipc` avoid eagerly
+  launching `Compositor` (`ladybird-gpu`) for hidden extension pages (launching on demand via
+  `ensure_compositor_connection()` if a hidden page ever needs a GPU canvas) and run one-shot post-startup allocator
+  and Windows working-set trimming in `ladybird-hub` and `Services/Compositor/SkiaBackendContext.cpp`.
+- **Shared extension RequestServer & shrinkable IPC buffers**: `Libraries/LibWebView/RequestServerManager.cpp` routes
+  `moz-extension://` and `chrome-extension://` sites through the browser's shared `RequestServer` instead of spawning a
+  dedicated network process per extension; `Libraries/LibWebView/EmbedderExtensionBridge.cpp` shrinks `m_read_buffer`
+  back down after large frames.
+- **Lazy IndexedDB loading & idle record parking**: `Libraries/LibWebCommon/Rust/src/indexed_db/backend/{mod,persistence,store,inspection,tests}.rs`,
+  `Libraries/LibWebCommon/Rust/src/indexed_db/ffi.rs`, `Libraries/LibWebCommon/IndexedDB/Backend.{h,cpp}`, and
+  `Libraries/LibWebView/IndexedDBRegistry.{h,cpp}` defer loading SQLite `IndexedDBRecords` until first access and park
+  record/index payloads of idle connections back on SQLite after a 2.5 s quiet window, reloading transparently on the
+  next transaction while preserving exact `usage()`.
+- **GC block return & hidden-tab page release**: `Libraries/LibGC/Heap.{h,cpp}` preserves Round 12's burst throughput
+  budgets (`256 MiB` floor, `8x` growth) while tuning the idle allocator-release window to 2.5 s, returning `MADV_FREE`
+  (`LazyFree`) freed blocks to the OS (`return_freed_blocks_to_system()`) once burst work settles, and notifying
+  `Services/WebContent/ConnectionFromClient.cpp` to run hidden-renderer memory release once active bursts finish
+  (deferring premature hidden-tab releases mid-burst and calling `Core::Platform::release_program_pages()` on Linux
+  alongside `SetProcessWorkingSetSize` on Windows, plus pre-fork page release in `Services/WebContent/main.cpp`).
+
+- `Libraries/LibGC/Heap.cpp`
+- `Libraries/LibGC/Heap.h`
+- `Libraries/LibWebCommon/IndexedDB/Backend.cpp`
+- `Libraries/LibWebCommon/IndexedDB/Backend.h`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/inspection.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/mod.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/persistence.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/store.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/tests.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/ffi.rs`
+- `Libraries/LibWebView/Application.cpp`
+- `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/EmbedderExtensionBridge.cpp`
+- `Libraries/LibWebView/HeadlessWebView.cpp`
+- `Libraries/LibWebView/IndexedDBRegistry.cpp`
+- `Libraries/LibWebView/IndexedDBRegistry.h`
+- `Libraries/LibWebView/RequestServerManager.cpp`
+- `Libraries/LibWebView/ViewImplementation.cpp`
+- `Libraries/LibWebView/WebContentClient.cpp`
+- `Libraries/LibWebView/WebContentClient.h`
+- `Services/Compositor/SkiaBackendContext.cpp`
+- `Services/WebContent/ConnectionFromClient.cpp`
+- `Services/WebContent/WebContentClient.ipc`
+- `Services/WebContent/main.cpp`
+
+### A page that changes during a style update
+
+Two of upstream's own fixes, taken ahead of the next merge, word for word: `16fd12574da` (#19870, "the host mints new text
+identities in order") and `54c7e20bc41` (#19902, "a read runs style updates until none is pending"). Ordinary pages crashed
+their tab with the first, some loads in three: captcha.com, and by upstream's report Stack Overflow and weather.gov. A merge
+that has both commits takes upstream's version of all of it, and this section goes.
+
+- `Libraries/LibWeb/Rust/src/css/style/engine_calls.rs`
+- `Libraries/LibWeb/Rust/src/css/style/reaction_application.rs`
+- `Libraries/LibWeb/Rust/src/render_state.rs`
+- `Libraries/LibWeb/Rust/src/render_state/document_host.rs`
+- `Tests/LibWeb/Text/expected/HTML/frame-in-flight/starting-style-beside-a-style-drain-that-publishes.txt`
+- `Tests/LibWeb/Text/expected/HTML/frame-in-flight/text-arriving-beside-a-style-drain.txt`
+- `Tests/LibWeb/Text/input/HTML/frame-in-flight/starting-style-beside-a-style-drain-that-publishes.html`
+- `Tests/LibWeb/Text/input/HTML/frame-in-flight/text-arriving-beside-a-style-drain.html`
+
+### File upload memory efficiency, accurate tab memory limits, and website file drag-and-drop
+
+Prevents repeated file uploads on media-heavy web apps (such as WhatsApp Web) from hitting false out-of-memory kills,
+and makes OS-to-website file drag-and-drop work natively across Wayland, X11, and Windows:
+
+- **Zero-copy File/Blob upload paths & GC external-memory accounting**: `File::create(ByteBuffer, ...)` and
+  `Blob::create(ByteBuffer, ...)` adopt `Core::ImmutableBytes` directly without copying on `<input type=file>`
+  selection, `Blob::slice_blob` shares immutable backing storage for large slices, `Blob::array_buffer()` avoids two
+  redundant copies of the already-fresh result `ArrayBuffer`, `FileReader` implements `OWNS_EXTERNAL_MEMORY` with live
+  external-memory accounting and releases `current_read` on completion, and `Fetch::Infrastructure::Body` reports its
+  external bytes to `LibGC`.
+- **Accurate Linux `LazyFree` accounting & reclaim-before-kill tab memory limits**: adds
+  `Core::Platform::process_non_reclaimable_memory_bytes()` (subtracting `LazyFree` `MADV_FREE` pages from
+  `/proc/<pid>/smaps_rollup` on Linux when checking limit exceedance), raises `default_web_content_memory_limit` to
+  `4–8 GiB` (capped at `max(2 GiB, physical_memory / 2)`) while keeping the soft `async_release_memory()` warning
+  capped at `2 GiB`, and gives helpers one 4-second reclaim grace period before forceful termination (unless over 1.5×
+  the limit).
+- **Deferred drop-time file delivery & native `<input type=file>` drops**: `EventHandler::handle_drag_and_drop_event`
+  and `web_html_end_drag_and_drop` accept real `SelectedFile`s (including `last_modified`) on `Drop` to replace
+  lightweight hover placeholders without reading large files during hover (enabling live `dragenter`/`dragover` on
+  Wayland before drop paths arrive), return `EventResult::Accepted` when a `Drop` is unhandled so the browser can fall
+  back to opening the dropped file, and handle native file drops directly onto `<input type=file>` elements.
+
+- `Libraries/LibCore/ImmutableBytes.cpp`
+- `Libraries/LibCore/ImmutableBytes.h`
+- `Libraries/LibCore/Platform/ProcessResourceUsage.h`
+- `Libraries/LibCore/Platform/ProcessStatisticsLinux.cpp`
+- `Libraries/LibCore/Platform/ProcessStatisticsMach.cpp`
+- `Libraries/LibCore/Platform/ProcessStatisticsUnimplemented.cpp`
+- `Libraries/LibCore/Platform/ProcessStatisticsWindows.cpp`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/blob.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/exports.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/file.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/file_api/file_reader.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs`
+- `Libraries/LibWeb/Bindings/Rust/src/html/drag_data_store.rs`
+- `Libraries/LibWeb/Fetch/Infrastructure/HTTP/Bodies.cpp`
+- `Libraries/LibWeb/Fetch/Infrastructure/HTTP/Bodies.h`
+- `Libraries/LibWeb/FileAPI/Blob.cpp`
+- `Libraries/LibWeb/FileAPI/File.cpp`
+- `Libraries/LibWeb/FileAPI/File.h`
+- `Libraries/LibWeb/HTML/DragDataStore.cpp`
+- `Libraries/LibWeb/HTML/HTMLInputElement.cpp`
+- `Libraries/LibWeb/HTML/HTMLInputElement.h`
+- `Libraries/LibWeb/Page/EventHandler.cpp`
+- `Libraries/LibWeb/Rust/src/html/drag_and_drop.rs`
+- `Libraries/LibWebView/ProcessManager.cpp`
+- `Libraries/LibWebView/ProcessManager.h`
 
 ### Coding agent rules and skills
 

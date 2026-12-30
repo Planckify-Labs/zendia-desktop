@@ -64,7 +64,7 @@ const HIDDEN_STORE_RETIREMENT_RETRY_DELAY: Duration = Duration::from_millisecond
 // A tab left in the background for this long is unlikely to be the one the user comes back to next, so its context gives
 // up the store that holds its latest frame too. Until the frame it presents once it is shown again, whoever shows the
 // tab shows the background color of its page.
-const TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE: Duration = Duration::from_milliseconds(20 * 1000);
+const TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE: Duration = Duration::from_milliseconds(5 * 1000);
 // The tiles go shortly after the surplus stores do. While the tab that is shown again rasters its tiles anew, the store
 // that is kept shows its latest frame, or the remote layer that shows it goes on showing the frame of the tab it showed before.
 const TIME_HIDDEN_BEFORE_DROPPING_TILES: Duration = Duration::from_milliseconds(2_500);

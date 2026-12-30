@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-//! CAPTCHA recognition rules, control purpose classification, pure label/cursor geometry math, and the keyboard cursor
-//! (`PointerPad`) state machine, ported from `ZendiaCaptcha.sys.mjs` and `ZendiaPointerContent.sys.mjs` (`CAP-01`..`CAP-09`).
+//! Challenge recognition rules, control purpose classification, pure label/cursor geometry math, and the
+//! keyboard cursor (`PointerPad`) state machine.
 
 use crate::focus::HINT_ALPHABET;
 use crate::model::TabId;
@@ -15,7 +15,46 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use zendia_automation::{CaptchaWatchDetection, CaptchaWatchStateReading, ViewportRect};
 
-/// All check kinds recognized by `ZendiaCaptcha.KINDS`.
+/// Single central switch controlling whether the browser subagent is restricted to development builds.
+///
+/// Set to `false` to ship the browser subagent in packaged production release builds.
+/// At runtime, `ZENDIA_CAPTCHA_SUBAGENT=1` (or `0`) overrides this decision for testing release builds.
+pub const CAPTCHA_SUBAGENT_DEV_ONLY: bool = false;
+
+/// Returns whether the browser subagent (UI controls, settings, preview capture, keyboard labeling, and side
+/// turns) is active for this build.
+pub fn captcha_subagent_allowed() -> bool {
+    if let Ok(val) = std::env::var("ZENDIA_CAPTCHA_SUBAGENT") {
+        let trimmed = val.trim();
+        if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("on") {
+            return true;
+        }
+        if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") || trimmed.eq_ignore_ascii_case("off") {
+            return false;
+        }
+    }
+    !CAPTCHA_SUBAGENT_DEV_ONLY || crate::updater::is_development_build()
+}
+
+/// Returns whether subagent-specific UI elements (toolbar button, active challenge banner, captured challenge
+/// preview card, subagent status notes, and subagent side-turn steps/chat messages) should be shown in the UI.
+///
+/// Shown in local development builds (`is_development_build()`) and hidden in packaged release builds so the
+/// Agent panel presents a clean main-agent workflow. Override at runtime with `ZENDIA_CAPTCHA_SUBAGENT_UI=1` (or `0`).
+pub fn captcha_subagent_ui_visible() -> bool {
+    if let Ok(val) = std::env::var("ZENDIA_CAPTCHA_SUBAGENT_UI") {
+        let trimmed = val.trim();
+        if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("on") {
+            return true;
+        }
+        if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") || trimmed.eq_ignore_ascii_case("off") {
+            return false;
+        }
+    }
+    crate::updater::is_development_build()
+}
+
+/// All check kinds recognized by the challenge watcher.
 pub const KINDS: &[&str] = &[
     "text",
     "image",
@@ -43,20 +82,20 @@ pub const KINDS: &[&str] = &[
     "timing",
 ];
 
-/// Control purposes inside a CAPTCHA challenge, in priority order (`ZendiaCaptcha.PURPOSES`).
+/// Control purposes inside a challenge, in priority order.
 pub const PURPOSES: &[&str] = &["answer", "play", "visual", "audio", "reload", "verify"];
 
-/// Live CAPTCHA states ordered from most user-demanding to least (`ZendiaCaptcha.STATES`).
+/// Live challenge states ordered from most user-demanding to least.
 pub const STATES: &[&str] = &["open", "unchecked", "failed", "shown", "checking", "solved", "none"];
 
 /// Letters used by the keyboard cursor (`PAD_LETTERS`: `HINT_ALPHABET` minus `h`, `j`, `k`, `l`, `v` = 21 letters).
 pub const PAD_LETTERS: &str = "asdfgqweruiopzxcbnmty";
 
-/// Staying CAPTCHA jump prompt (`ZendiaJumpContent.sys.mjs:72-73`, `CAP-09`).
-pub const STAYING_PROMPT: &str = "captcha · label picks · Label holds · Enter verify · Tab answer · ^R new · ^A audio · ^P play · . cursor · , drag · Esc leave";
+/// Staying challenge jump prompt.
+pub const STAYING_PROMPT: &str = "challenge · label picks · Label holds · Enter verify · Tab answer · ^R new · ^A audio · ^P play · . cursor · , drag · Esc leave";
 
-/// Empty-page cursor fallback banner (`ZendiaJumpContent.sys.mjs:1791`, `CAP-09`).
-pub const NO_CAPTCHA_CURSOR_BANNER: &str = "no CAPTCHA found: the cursor is on the page";
+/// Empty-page cursor fallback banner.
+pub const NO_CAPTCHA_CURSOR_BANNER: &str = "no challenge found: the cursor is on the page";
 
 /// Delay after a challenge click before re-reading (`350 ms`, `CHALLENGE_SETTLE_MS`).
 pub const CHALLENGE_SETTLE_MS: u64 = 350;
@@ -64,13 +103,13 @@ pub const CHALLENGE_SETTLE_MS: u64 = 350;
 pub const CHALLENGE_POLL_MS: u64 = 900;
 /// Consecutive empty reads before a staying jump or cursor ends (`3`, `VACANT_POLLS` / `GONE_LOOKS`).
 pub const VACANT_POLLS: u8 = 3;
-/// Delay after a cursor click before checking whether the CAPTCHA is gone (`700 ms`, `WATCH_AFTER_CLICK_MS`).
+/// Delay after a cursor click before checking whether the challenge is gone (`700 ms`, `WATCH_AFTER_CLICK_MS`).
 pub const WATCH_AFTER_CLICK_MS: u64 = 700;
 /// Duration of a `"no <purpose> here"` flash notice (`1500 ms`, `NOTICE_MS`).
 pub const STAYING_NOTICE_MS: u64 = 1500;
 /// Duration of a `"click"` flash notice in the cursor prompt (`600 ms`).
 pub const CURSOR_NOTICE_MS: u64 = 600;
-/// How long a gone subframe holding a CAPTCHA state is kept while waiting for its replacement (`ZendiaCaptchaWatch.REPLACE_WAIT_MS`).
+/// How long a gone subframe holding a challenge state is kept while waiting for its replacement (`REPLACE_WAIT_MS`).
 pub const REPLACE_WAIT_MS: u64 = 2000;
 
 const MAX_DETECTIONS: usize = 50;
@@ -193,7 +232,10 @@ static CAPTCHAS: LazyLock<Vec<CaptchaServiceRule>> = LazyLock::new(|| {
         },
         CaptchaServiceRule {
             name: "Yandex SmartCaptcha",
-            frame: Regex::new(r"smartcaptcha\.yandexcloud\.net/|captcha\.yandex\.").unwrap(),
+            frame: Regex::new(
+                r"smartcaptcha\.yandexcloud\.net/|smartcaptcha\.cloud\.yandex\.\w+/(?:checkbox|advanced|backend)\b|captcha\.yandex\.",
+            )
+            .unwrap(),
             challenge: Some(Regex::new(r"advanced").unwrap()),
             kind: "puzzle",
             widget_kind: Some("checkbox"),
@@ -252,6 +294,44 @@ static CAPTCHAS: LazyLock<Vec<CaptchaServiceRule>> = LazyLock::new(|| {
             frame: Regex::new(r"keycaptcha\.com/").unwrap(),
             challenge: Some(Regex::new(r".").unwrap()),
             kind: "puzzle",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
+        CaptchaServiceRule {
+            name: "Alibaba Cloud Captcha",
+            frame: Regex::new(
+                r"(?:g\.alicdn\.com/sd/ncpc/|alicdn\.com/(?:AWSC|captcha-frontend)/|captcha-open\.aliyuncs\.com/)",
+            )
+            .unwrap(),
+            challenge: Some(Regex::new(r".").unwrap()),
+            kind: "slider",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
+        CaptchaServiceRule {
+            name: "ByteDance Captcha",
+            frame: Regex::new(
+                r"(?:bytedance\.com/captcha|byteoversea\.com/captcha|verify\.snssdk\.com/|captcha\.tiktokv\.com/|verify\.byteintl\.com/)",
+            )
+            .unwrap(),
+            challenge: Some(Regex::new(r".").unwrap()),
+            kind: "slider",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
+        CaptchaServiceRule {
+            name: "Capy Puzzle",
+            frame: Regex::new(r"capy\.me/puzzle/").unwrap(),
+            challenge: Some(Regex::new(r".").unwrap()),
+            kind: "puzzle",
+            widget_kind: None,
+            has_recaptcha_score: false,
+        },
+        CaptchaServiceRule {
+            name: "Vercel Security Checkpoint",
+            frame: Regex::new(r"/\.well-known/vercel/security/").unwrap(),
+            challenge: None,
+            kind: "managed",
             widget_kind: None,
             has_recaptcha_score: false,
         },
@@ -343,7 +423,10 @@ static SCRIPTS: LazyLock<Vec<ScriptRule>> = LazyLock::new(|| {
         },
         ScriptRule {
             name: "Yandex SmartCaptcha",
-            script: Regex::new(r"smartcaptcha\.yandexcloud\.net/|captcha\.yandex\.").unwrap(),
+            script: Regex::new(
+                r"smartcaptcha\.yandexcloud\.net/|smartcaptcha\.cloud\.yandex\.\w+/captcha\.js|captcha\.yandex\.",
+            )
+            .unwrap(),
             kind: "puzzle",
             requires_recaptcha_score: false,
         },
@@ -351,6 +434,37 @@ static SCRIPTS: LazyLock<Vec<ScriptRule>> = LazyLock::new(|| {
             name: "Kasada",
             script: Regex::new(r"/ips\.js(?:[?#]|$)").unwrap(),
             kind: "sensor",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "Cap.js",
+            script: Regex::new(r"@cap\.js/widget|/cap(?:\.min)?\.js(?:[?#]|$)").unwrap(),
+            kind: "proof-of-work",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "Alibaba Cloud Captcha",
+            script: Regex::new(r"(?:g\.alicdn\.com/sd/ncpc/|alicdn\.com/AWSC/|o\.alicdn\.com/captcha-frontend/)")
+                .unwrap(),
+            kind: "slider",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "ByteDance Captcha",
+            script: Regex::new(r"(?:verify\.snssdk\.com/|bytedance\.com/captcha|byteoversea\.com/captcha)").unwrap(),
+            kind: "slider",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "Capy Puzzle",
+            script: Regex::new(r"capy\.me/puzzle/").unwrap(),
+            kind: "puzzle",
+            requires_recaptcha_score: false,
+        },
+        ScriptRule {
+            name: "Vercel Security Checkpoint",
+            script: Regex::new(r"/\.well-known/vercel/security/").unwrap(),
+            kind: "managed",
             requires_recaptcha_score: false,
         },
     ]
@@ -366,10 +480,13 @@ const TOKEN_FIELDS: &[&str] = &[
     "aws-waf-token",
     "fc-token",
     "altcha",
+    "cap-token",
     "geetest_challenge",
     "geetest_validate",
     "geetest_seccode",
     "lemin_answer",
+    "capy_challengekey",
+    "capy_answer",
 ];
 
 static TOKEN_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\.([A-Z][A-Z_]*)$").unwrap());
@@ -403,11 +520,11 @@ static PURPOSE_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ),
         (
             "audio",
-            Regex::new(r"(?i)\baudio\b|\blisten\b|headphone|\bsound\b|\bvoice\b").unwrap(),
+            Regex::new(r"(?i)\baudio\b|\blisten\b|headphone|\bsound\b|\bvoice\b|\bspeak\b|\bchallenge[- ]type\b").unwrap(),
         ),
         (
             "reload",
-            Regex::new(r"(?i)reload|refresh|new challenge|another challenge|try another|try again|start over|restart|^reset\b|new (?:image|picture|puzzle|question)s?\b")
+            Regex::new(r"(?i)reload|refresh|new challenge|another challenge|try another|try again|start over|restart|^reset\b|new (?:image|picture|puzzle|question)s?\b|change the (?:captcha|code|image|picture)\b")
                 .unwrap(),
         ),
         (
@@ -418,12 +535,12 @@ static PURPOSE_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     ]
 });
 static SOLVED_CLASS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|[_-])(?:success|verified|solved|passed)$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[_-])(?:success|verified|solved|passed)(?:_[0-9a-f]{4,12})?$").unwrap());
 static CHALLENGE_PROMPTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     vec![
         (
             "image",
-            Regex::new(r"(?i)^(?:please )?(?:select|click|tap|pick)(?: on)?(?: all| each| every| any)?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes)\b")
+            Regex::new(r"(?i)^(?:please )?(?:select|click|tap|pick|find)(?: on)?(?: all| each| every| any| \d+| (?:one|two|three|four|five))?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes|items?)\b")
                 .unwrap(),
         ),
         (
@@ -433,7 +550,7 @@ static CHALLENGE_PROMPTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|
         ),
         (
             "slider",
-            Regex::new(r"(?i)^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify)|right)\b")
+            Regex::new(r"(?i)^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify|(?:their|its|the) (?:matching|target|correct|proper|right)|match|place|slot|pair|position|outline|shadow)|right|onto|matching pair)\b")
                 .unwrap(),
         ),
         (
@@ -442,7 +559,7 @@ static CHALLENGE_PROMPTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|
         ),
         (
             "click",
-            Regex::new(r"(?i)^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?))? (?:in|with) (?:the |this )?(?:following |given )?order\b")
+            Regex::new(r"(?i)^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?|items?|shapes?|animals?|one))? (?:(?:in|with) (?:the |this )?(?:following |given )?order\b|that (?:breaks?|matches?|does not|doesn't|differs?|is (?:different|unique|odd|missing))\b)")
                 .unwrap(),
         ),
         (
@@ -640,7 +757,12 @@ pub fn purpose_of(control: ControlInfo<'_>) -> Option<&'static str> {
         }
         for (purpose, rule) in PURPOSE_RULES.iter() {
             if rule.is_match(text) {
-                return Some(*purpose);
+                // "Listen to audio" plays the sound where the button is made to play.
+                return Some(if *purpose == "audio" && (name == "play" || name.ends_with(" play")) {
+                    "play"
+                } else {
+                    *purpose
+                });
             }
         }
     }
@@ -817,7 +939,9 @@ pub fn lattice(pieces: &[ViewportRect]) -> Option<Vec<ViewportRect>> {
     let height = pieces[0].height;
     let columns = ((xs[xs.len() - 1] - xs[0]) / pitch).round() as usize + 1;
     let rows = ((ys[ys.len() - 1] - ys[0]) / pitch).round() as usize + 1;
-    if columns < 2 && rows < 2 {
+    // A board lattice is strictly 2D (at least 2 rows and 2 columns); a single row of equal-sized toolbar
+    // buttons (e.g. menu / refresh / logo at the bottom of hCaptcha) must never be mistaken for a board.
+    if columns < 2 || rows < 2 {
         return None;
     }
     let mut cells = Vec::with_capacity(columns * rows);
@@ -894,12 +1018,18 @@ pub fn sanitize_state(reading: &CaptchaWatchStateReading) -> CaptchaWatchStateRe
             state: "none".to_string(),
             name: None,
             how: None,
+            audio: None,
         };
     }
     CaptchaWatchStateReading {
         state,
         name: reading.name.as_deref().map(|s| truncate_chars(s, 64)),
         how: reading.how.as_deref().map(|s| truncate_chars(s, 160)),
+        audio: reading
+            .audio
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 16)),
     }
 }
 
@@ -1000,6 +1130,20 @@ pub fn signature_of_detections(detections: &[CaptchaWatchDetection]) -> String {
     keys.join("|")
 }
 
+/// Whether a list of detections shows the user a CAPTCHA (`ZendiaCaptchaAgent.asksOnPage`).
+///
+/// A service's frame that is shown and can ask (not `score`, `invisible`, or `proof-of-work`), a widget the page drew,
+/// or a page-drawn challenge (`own`) counts. Scripts, token fields, honeypots, and hidden elements alone show nothing.
+pub fn asks_on_page(detections: &[CaptchaWatchDetection]) -> bool {
+    detections.iter().any(|det| {
+        !det.hidden
+            && (det.signal == "widget"
+                || det.signal == "own"
+                || (det.signal == "frame"
+                    && !matches!(det.kind.as_deref(), Some("score" | "invisible" | "proof-of-work"))))
+    })
+}
+
 /// Merged live CAPTCHA finding across all frames of a tab (`ZendiaCaptchaWatch.lastFor`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaptchaWatchRecord {
@@ -1007,9 +1151,18 @@ pub struct CaptchaWatchRecord {
     pub detections: Vec<CaptchaWatchDetection>,
     pub state: String,
     pub how: Option<String>,
+    /// Tells the sound that the challenge can be heard as from any other.
+    pub audio: Option<String>,
     pub text: String,
     pub signature: String,
     pub at_ms: u64,
+}
+
+impl CaptchaWatchRecord {
+    /// Whether this record has at least one visible detection that asks the user.
+    pub fn asks_on_page(&self) -> bool {
+        asks_on_page(&self.detections)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1035,6 +1188,18 @@ impl CaptchaWatchService {
         self.last.get(&tab_id)
     }
 
+    /// Returns all currently active tab CAPTCHA watch records (used to sync `AgentServer` on lazy startup).
+    pub fn all_last(&self) -> Vec<(TabId, CaptchaWatchRecord)> {
+        self.last.iter().map(|(&tab_id, rec)| (tab_id, rec.clone())).collect()
+    }
+
+    /// Returns whether any tab has a deferred subframe drop waiting for its `REPLACE_WAIT_MS` grace window.
+    pub fn has_pending_drops(&self) -> bool {
+        self.frames
+            .values()
+            .any(|frames| frames.values().any(|entry| entry.leaving_until_ms.is_some()))
+    }
+
     /// Merges a single frame's report into `tab_id` and returns `(merged_record, changed_announcement)`.
     #[allow(clippy::too_many_arguments)]
     pub fn report(
@@ -1054,7 +1219,7 @@ impl CaptchaWatchService {
         if !top && state.state != "none" {
             frames.retain(|_, entry| entry.leaving_until_ms.is_none());
         }
-        if !detections.is_empty() || state.state != "none" {
+        if !detections.is_empty() || state.state != "none" || state.audio.is_some() {
             frames.insert(
                 frame_id,
                 FrameWatchEntry {
@@ -1145,7 +1310,9 @@ impl CaptchaWatchService {
             state: "none".to_string(),
             name: None,
             how: None,
+            audio: None,
         };
+        let mut audio: Option<String> = None;
         if let Some(frames) = self.frames.get(&tab_id) {
             for entry in frames.values() {
                 if entry.top || url.is_empty() {
@@ -1155,6 +1322,9 @@ impl CaptchaWatchService {
                     && stronger(&best_state.state, &entry.state.state) == entry.state.state
                 {
                     best_state = entry.state.clone();
+                }
+                if audio.is_none() {
+                    audio.clone_from(&entry.state.audio);
                 }
                 for detection in &entry.detections {
                     let key = signature_of_detections(std::slice::from_ref(detection));
@@ -1177,14 +1347,20 @@ impl CaptchaWatchService {
                 .name
                 .clone()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "CAPTCHA".to_string())
+                .unwrap_or_else(|| "Challenge".to_string())
         };
-        let signature = format!("{}#{}", signature_of_detections(&merged), best_state.state);
+        let signature = format!(
+            "{}#{}#{}",
+            signature_of_detections(&merged),
+            best_state.state,
+            audio.as_deref().unwrap_or_default()
+        );
         let record = CaptchaWatchRecord {
             url,
             detections: merged,
             state: best_state.state,
             how: best_state.how,
+            audio,
             text,
             signature: signature.clone(),
             at_ms: now_ms,
@@ -2064,12 +2240,17 @@ mod tests {
             ("https://geo.captcha-delivery.com/captcha/?initialCid=1", "DataDome"),
             ("https://captcha.px-cdn.net/PX1/captcha.js", "HUMAN"),
             ("https://smartcaptcha.yandexcloud.net/webtest", "Yandex SmartCaptcha"),
+            (
+                "https://smartcaptcha.cloud.yandex.ru/checkbox.en.96a993fab93c1c1f.html?sitekey=x",
+                "Yandex SmartCaptcha",
+            ),
             ("https://octocaptcha.com/?origin=github", "Arkose"),
             ("https://api.friendlycaptcha.com/api/v1/puzzle", "Friendly Captcha"),
         ] {
             assert_eq!(name_of(url), Some(expected), "{url}");
         }
         assert_eq!(name_of("https://www.hcaptcha.com/privacy"), None);
+        assert_eq!(name_of("https://smartcaptcha.cloud.yandex.ru/demo"), None);
     }
 
     #[test]
@@ -2119,6 +2300,10 @@ mod tests {
             ("https://api.friendlycaptcha.com/api/v1/puzzle", "proof-of-work"),
             ("https://service.mtcaptcha.com/mtcv1/demo/abc", "text"),
             ("https://smartcaptcha.yandexcloud.net/webtest", "checkbox"),
+            (
+                "https://smartcaptcha.cloud.yandex.ru/advanced.en.96a993fab93c1c1f.html",
+                "puzzle",
+            ),
         ] {
             assert_eq!(kind_of(url), Some(expected), "{url}");
             assert!(KINDS.contains(&expected));
@@ -2247,6 +2432,25 @@ mod tests {
             }),
             None
         );
+        for (label, name, expected) in [
+            (
+                "Change challenge type",
+                "ActionButtons-ActionButton challenge-type",
+                "audio",
+            ),
+            ("Listen to audio", "AdvancedCaptcha_audio-button play", "play"),
+            ("Listen to audio", "rc-button", "audio"),
+            ("Speak the CAPTCHA code", "BDC_SoundLink", "audio"),
+            ("Change the CAPTCHA code", "BDC_ReloadLink", "reload"),
+        ] {
+            let control = ControlInfo {
+                tag: "button",
+                label,
+                name,
+                ..Default::default()
+            };
+            assert_eq!(purpose_of(control), Some(expected), "{label} {name}");
+        }
 
         assert!(names_own_captcha(
             "/dist/web/assets/captcha-rn1S3orp.jpg normal captcha example _captchaImage_rrn3u_9"
@@ -2519,6 +2723,7 @@ mod tests {
             state: s.to_string(),
             name: name.map(str::to_string),
             how: how.map(str::to_string),
+            audio: None,
         };
 
         // 1. One-line description matches `test_a_finding_is_told_in_one_line`.
@@ -2593,12 +2798,40 @@ mod tests {
         let (r_deferred, changed_def) = watch.drop_frame(tab, 7, 1500);
         assert!(!changed_def);
         assert_eq!(r_deferred.unwrap().state, "unchecked");
+        assert!(watch.has_pending_drops());
 
         // After REPLACE_WAIT_MS expires, subframe is dropped.
         let expired = watch.sweep_expired_drops(1500 + REPLACE_WAIT_MS);
         assert_eq!(expired.len(), 1);
+        assert!(!watch.has_pending_drops());
         assert_eq!(watch.last_for(tab).unwrap().state, "none");
         assert!(!watch.last_for(tab).unwrap().text.contains("HUMAN"));
+
+        // `asks_on_page` matches visible widget/own/interactive frame detections only.
+        assert!(asks_on_page(&[det("widget", None, None, Some("1"))]));
+        assert!(asks_on_page(&[det("own", None, Some("math"), Some("2+2"))]));
+        assert!(asks_on_page(&[det("frame", Some("hCaptcha"), Some("image"), None)]));
+        assert!(!asks_on_page(&[det("frame", Some("reCAPTCHA"), Some("score"), None)]));
+        assert!(!asks_on_page(&[det(
+            "frame",
+            Some("reCAPTCHA"),
+            Some("invisible"),
+            None
+        )]));
+        assert!(!asks_on_page(&[det(
+            "frame",
+            Some("Altcha"),
+            Some("proof-of-work"),
+            None
+        )]));
+        assert!(!asks_on_page(&[
+            det("script", Some("reCAPTCHA"), Some("score"), None),
+            det("token", None, None, Some("g-recaptcha-response")),
+            det("honeypot", None, None, Some("website")),
+        ]));
+        let mut hidden_widget = det("widget", None, None, Some("1"));
+        hidden_widget.hidden = true;
+        assert!(!asks_on_page(&[hidden_widget]));
 
         // Sanitization drops unknown signals and clamps `how` to 160 chars.
         let tab2 = TabId(2);
@@ -2631,5 +2864,56 @@ mod tests {
         let state_only = state_only.unwrap();
         assert_eq!(state_only.state, "solved");
         assert!(state_only.how.unwrap().chars().count() <= 160);
+    }
+
+    #[test]
+    fn lattice_rejects_single_row_toolbar_and_prompts_cover_modern_challenges() {
+        // 3 equal-sized buttons on one horizontal row with a gap (e.g. hCaptcha menu / refresh / logo)
+        // must never form a 2D gobang board lattice.
+        let btn = |x: f32| ViewportRect {
+            x,
+            y: 420.0,
+            width: 36.0,
+            height: 36.0,
+        };
+        assert!(lattice(&[btn(10.0), btn(56.0), btn(194.0)]).is_none());
+
+        // Single vertical column of 3 buttons is also not a 2D board.
+        let vbtn = |y: f32| ViewportRect {
+            x: 10.0,
+            y,
+            width: 36.0,
+            height: 36.0,
+        };
+        assert!(lattice(&[vbtn(10.0), vbtn(56.0), vbtn(148.0)]).is_none());
+
+        // New challenge prompt phrasings from GeeTest SVG & hCaptcha canvas variants.
+        assert_eq!(prompt_kind("Select 1 images with"), Some("image"));
+        assert_eq!(prompt_kind("Find all items that are hollow"), Some("image"));
+        assert_eq!(
+            prompt_kind("Drag TWO characters to their matching pair"),
+            Some("slider")
+        );
+        assert_eq!(
+            prompt_kind("Click the object that breaks the row pattern"),
+            Some("click")
+        );
+
+        // Hash-suffixed solved class and newly added modern providers/tokens.
+        assert!(marks_solved(["geetest_lock_success_a1b2c3"], ""));
+        assert_eq!(
+            name_of("https://o.alicdn.com/captcha-frontend/index.html"),
+            Some("Alibaba Cloud Captcha")
+        );
+        assert_eq!(
+            name_of("https://verify.snssdk.com/captcha/index.html"),
+            Some("ByteDance Captcha")
+        );
+        assert_eq!(name_of("https://www.capy.me/puzzle/iframe"), Some("Capy Puzzle"));
+        assert_eq!(
+            name_of("https://site.example/.well-known/vercel/security/challenge"),
+            Some("Vercel Security Checkpoint")
+        );
+        assert!(is_token_field("cap-token"));
     }
 }

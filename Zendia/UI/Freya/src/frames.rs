@@ -393,6 +393,15 @@ pub struct CpuFrameGpuStage {
 }
 
 impl CpuFrameGpuStage {
+    /// Whether there is no surface to draw with, or the graphics driver that it belonged to is gone.
+    fn has_lost_surface(&mut self) -> bool {
+        self.surface.as_mut().is_none_or(|surface| {
+            surface
+                .recording_context()
+                .is_some_and(|mut context| context.abandoned())
+        })
+    }
+
     pub fn clear(&mut self) {
         self.surface = None;
         self.size = (0, 0);
@@ -507,7 +516,7 @@ impl PresentedFrame {
                     let src_color = image.info.color_type();
                     let fallback_color = canvas.image_info().color_type();
                     let dst_alpha = image.info.alpha_type();
-                    let needs_new = gpu_stage.surface.is_none()
+                    let needs_new = gpu_stage.has_lost_surface()
                         || gpu_stage.size != (w, h)
                         || gpu_stage.alpha_type != Some(dst_alpha)
                         || (gpu_stage.color_type != Some(src_color) && gpu_stage.color_type != Some(fallback_color));
@@ -583,6 +592,9 @@ impl PresentedFrame {
                             return surface.image_snapshot();
                         }
                     }
+                } else if gpu_stage.surface.is_some() {
+                    // Release any stale GPU staging surface when drawing onto a Software fallback canvas.
+                    gpu_stage.clear();
                 }
                 image.sk_image.clone()
             }
@@ -955,6 +967,94 @@ impl ViewBackingStores {
 thread_local! {
     static VIEW_BACKING_STORES: RefCell<HashMap<u64, ViewBackingStores>> = RefCell::new(HashMap::new());
     static PRESENTED_FRAMES: RefCell<HashMap<u64, PresentedFrame>> = RefCell::new(HashMap::new());
+    static LAST_BACKING_STORE_RENEW: Cell<Option<(std::time::Instant, bool)>> = const { Cell::new(None) };
+}
+
+/// Has the graphics driver tell `frames` when it was rebuilt while the browser runs.
+pub struct DriverChangePlugin;
+
+impl freya_winit::plugins::FreyaPlugin for DriverChangePlugin {
+    fn plugin_id(&self) -> &'static str {
+        "zendia-driver-change"
+    }
+
+    fn on_event(&mut self, event: &mut freya_winit::plugins::PluginEvent, _handle: freya_winit::plugins::PluginHandle) {
+        if matches!(event, freya_winit::plugins::PluginEvent::GraphicsDriverChanged { .. }) {
+            renew_view_backing_stores();
+        }
+    }
+}
+
+/// Drops any GPU-imported frames and backing stores tied to a destroyed graphics context before the next redraw
+/// samples them, then asks Hub for fresh backing stores (deduplicated across multi-window TDR recovery bursts).
+fn renew_view_backing_stores() {
+    // 1. Purge GPU-imported presented frames and backing stores immediately before `request_redraw()` can sample
+    //    textures owned by the destroyed GPU context. Disarm release tokens for purged entries because Hub is about
+    //    to replace their backing store set cleanly below.
+    PRESENTED_FRAMES.with(|frames| {
+        frames.borrow_mut().retain(|_, frame| {
+            let is_gpu_imported = match &frame.content {
+                PresentedFrameContent::Cpu { .. } => false,
+                #[cfg(target_os = "linux")]
+                PresentedFrameContent::DmaBuf { .. } => true,
+                #[cfg(target_os = "windows")]
+                PresentedFrameContent::D3DSharedTexture { .. } => true,
+            };
+            if is_gpu_imported {
+                frame.disarm_release();
+                false
+            } else {
+                true
+            }
+        });
+    });
+    VIEW_BACKING_STORES.with(|stores| {
+        for view_stores in stores.borrow_mut().values_mut() {
+            view_stores.stores.retain(|_, store| match store {
+                ViewBackingStore::Cpu(_) => true,
+                #[cfg(target_os = "linux")]
+                ViewBackingStore::DmaBuf { .. } => false,
+                #[cfg(target_os = "windows")]
+                ViewBackingStore::D3DSharedTexture { .. } => false,
+            });
+            if let Some(front_id) = view_stores.front
+                && !view_stores.stores.contains_key(&front_id)
+            {
+                view_stores.front = None;
+                view_stores.front_owned_by_frame_store = false;
+            }
+        }
+    });
+
+    // 2. Deduplicate multi-window GraphicsDriverChanged bursts so recovering N windows from the same TDR does not
+    //    send 2*N redundant ViewSetPresentsFromCpuMemory toggles per view.
+    let presents_from_cpu_memory = !freya_winit::supports_gpu_presentation();
+    let now = std::time::Instant::now();
+    let recently_renewed = LAST_BACKING_STORE_RENEW.with(|slot| {
+        if let Some((prev_at, prev_cpu)) = slot.get()
+            && prev_cpu == presents_from_cpu_memory
+            && now.duration_since(prev_at) < std::time::Duration::from_millis(150)
+        {
+            return true;
+        }
+        slot.set(Some((now, presents_from_cpu_memory)));
+        false
+    });
+    if recently_renewed {
+        return;
+    }
+
+    let views: Vec<u64> = VIEW_BACKING_STORES.with(|stores| stores.borrow().keys().copied().collect());
+    let hub = hub::connection();
+    for view_id in views {
+        // NB: The Compositor makes new backing stores only when this changes.
+        for presents_from_cpu_memory in [!presents_from_cpu_memory, presents_from_cpu_memory] {
+            hub.post_or_log(server::ViewSetPresentsFromCpuMemory {
+                view_id,
+                presents_from_cpu_memory,
+            });
+        }
+    }
 }
 
 pub fn install_view_backing_stores(
@@ -1023,6 +1123,7 @@ pub fn present_view_backing_store(
         let size = frame.size;
         let dpr = frame.device_pixel_ratio;
         let first_frame = PRESENTED_FRAMES.with(|frames| frames.borrow_mut().insert(view_id, frame).is_none());
+        crate::ui::liquid_glass::adapt::notify_backdrop_changed();
         PresentViewResult {
             presented: true,
             first_frame,
@@ -1047,6 +1148,7 @@ pub fn record_view_damage_rect(view_id: u64, bitmap_id: i32, rect: hub_protocol:
             && frame.bitmap_id == bitmap_id
         {
             frame.damage_rect.set(Some((rect.x, rect.y, rect.width, rect.height)));
+            crate::ui::liquid_glass::adapt::notify_backdrop_changed();
         }
     });
 }

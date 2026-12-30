@@ -24,7 +24,7 @@ mod startup_stage;
 pub use arrival::ProfileArrival;
 pub use edit::EditCard;
 pub use first_tab::{FirstTab, FirstTabSurface, shows_first_tab};
-pub use home_tab::{HomeTab, HomeTabSurface, shows_home_tab};
+pub use home_tab::{HomeTab, HomeTabSurface, ProfileLogoCradle, shows_home_tab};
 pub use look_picker::{LookPart, LookPicker};
 pub use mark::{Gaze, ProfileMark};
 pub use naming::{MarkButton, NamingCard};

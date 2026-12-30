@@ -4,11 +4,15 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/kmalloc.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/IndexedDBRegistry.h>
 #include <LibWebView/IndexedDBStore.h>
 
 namespace WebView {
+
+static constexpr auto indexed_db_idle_release_delay = AK::Duration::from_milliseconds(2500);
+static constexpr auto indexed_db_open_park_delay = AK::Duration::from_milliseconds(15000);
 
 IndexedDBRegistry& IndexedDBRegistry::the()
 {
@@ -36,6 +40,7 @@ Optional<u64> IndexedDBRegistry::connect(BrowsingSession& session, String const&
     auto client_id = ++m_next_client_id;
     m_clients.set(client_id, { session.id(), &owner });
     backend_for_session(session).connect_client(client_id, storage_key);
+    schedule_idle_memory_release();
     return client_id;
 }
 
@@ -51,6 +56,7 @@ bool IndexedDBRegistry::handle_request(IndexedDBClientOwner& owner, u64 client_i
     if (!backend.handle_request(client_id, request))
         return false;
     deliver_events(backend);
+    schedule_idle_memory_release();
     return true;
 }
 
@@ -64,6 +70,7 @@ Optional<ByteBuffer> IndexedDBRegistry::inspect(IndexedDBClientOwner& owner, u64
     auto& backend = backend_of_client(*client);
     auto result = backend.inspect(client_id, inspection);
     deliver_events(backend);
+    schedule_idle_memory_release();
     return result;
 }
 
@@ -77,6 +84,36 @@ void IndexedDBRegistry::disconnect(IndexedDBClientOwner& owner, u64 client_id)
     m_clients.remove(client_id);
     backend.disconnect_client(client_id);
     deliver_events(backend);
+    schedule_idle_memory_release();
+}
+
+void IndexedDBRegistry::schedule_idle_memory_release()
+{
+    if (!m_idle_release_timer) {
+        m_idle_release_timer = Core::Timer::create_single_shot(indexed_db_idle_release_delay, [this] {
+            bool released_any = false;
+            for (auto& [_, backend] : m_backends)
+                released_any |= backend->release_idle_memory(false);
+            if (released_any) {
+                ak_release_idle_thread_memory();
+                ak_kmalloc_collect();
+            }
+        });
+    }
+    m_idle_release_timer->restart();
+
+    if (!m_open_park_timer) {
+        m_open_park_timer = Core::Timer::create_single_shot(indexed_db_open_park_delay, [this] {
+            bool released_any = false;
+            for (auto& [_, backend] : m_backends)
+                released_any |= backend->release_idle_memory(true);
+            if (released_any) {
+                ak_release_idle_thread_memory();
+                ak_kmalloc_collect();
+            }
+        });
+    }
+    m_open_park_timer->restart();
 }
 
 void IndexedDBRegistry::remove_owner(IndexedDBClientOwner& owner)

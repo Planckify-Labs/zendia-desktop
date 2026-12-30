@@ -950,7 +950,6 @@ impl Component for BrowserSourceChip {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
         let feedback = use_interactive_feedback(true);
-        let liquid = use_liquid_press(true);
         let hovered = feedback.is_hovered();
         let press = use_liquid_press(true);
         let is_dark = theme.scheme == ResolvedScheme::Dark;
@@ -983,36 +982,32 @@ impl Component for BrowserSourceChip {
         let on_press = self.on_press.clone();
         let pad = Gaps::new(7.0, 12.0, 7.0, 10.0);
         press.attach(
-            liquid.attach(
-                rect()
-                    .child(liquid.lift(Corners::Fixed(10.0)))
-                    .child(press.lift_in(Corners::Fixed(10.0), pad))
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(7.0)
-                    .padding(pad)
-                    .corner_radius(CornerRadius::new_all(10.0))
-                    .background(bg)
-                    .border(Border::new().width(1.25).alignment(BorderAlignment::Inner).fill(border))
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(feedback.on_pointer_over())
-                    .on_pointer_out(feedback.on_pointer_out())
-                    .on_press(move |_| on_press.call(()))
-                    .child(brand_logo_element(&self.source_key, 17.0))
-                    .child(
-                        label()
-                            .text(self.name.clone())
-                            .font_size(12.5)
-                            .font_weight(if self.selected {
-                                FontWeight::SEMI_BOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .color(theme.color(ThemeRole::Text)),
-                    ),
-                Some(feedback),
-            ),
-            None,
+            rect()
+                .child(press.lift_in(Corners::Fixed(10.0), pad))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(7.0)
+                .padding(pad)
+                .corner_radius(CornerRadius::new_all(10.0))
+                .background(bg)
+                .border(Border::new().width(1.25).alignment(BorderAlignment::Inner).fill(border))
+                .cursor(CursorIcon::Pointer)
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |_| on_press.call(()))
+                .child(brand_logo_element(&self.source_key, 17.0))
+                .child(
+                    label()
+                        .text(self.name.clone())
+                        .font_size(12.5)
+                        .font_weight(if self.selected {
+                            FontWeight::SEMI_BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .color(theme.color(ThemeRole::Text)),
+                ),
+            Some(feedback),
         )
     }
 
@@ -1061,10 +1056,11 @@ impl Component for ProfileChip {
             theme.color(ThemeRole::Text)
         };
         let on_press = self.on_press.clone();
+        let pad = Gaps::new(5.0, 11.0, 5.0, 11.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(999.0)))
-                .padding(Gaps::new(5.0, 11.0, 5.0, 11.0))
+                .child(liquid.lift_in(Corners::Fixed(999.0), pad))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(bg)
                 .on_pointer_over(feedback.on_pointer_over())
@@ -1121,15 +1117,16 @@ impl Component for GlassCheckboxRow {
         let next = !self.checked;
         let on_row_toggle = self.on_toggle.clone();
         let on_box_toggle = self.on_toggle.clone();
+        let pad = Gaps::new(5.0, 6.0, 5.0, 6.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(8.0)))
+                .child(liquid.lift_in(Corners::Fixed(8.0), pad))
                 .width(Size::fill())
                 .direction(Direction::Horizontal)
                 .content(Content::Flex)
                 .cross_align(Alignment::start())
                 .spacing(10.0)
-                .padding(Gaps::new(5.0, 6.0, 5.0, 6.0))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(8.0))
                 .background(row_bg)
                 .cursor(CursorIcon::Pointer)
@@ -1186,8 +1183,7 @@ impl KeyExt for GlassActionButton {
 impl Component for GlassActionButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
-        let feedback = use_interactive_feedback(true);
-        let liquid = use_liquid_press(true);
+        let feedback = use_interactive_feedback(self.enabled);
         let hovered = feedback.is_hovered();
         let press = use_liquid_press(self.enabled);
         let is_dark = theme.scheme == ResolvedScheme::Dark;
@@ -1232,44 +1228,40 @@ impl Component for GlassActionButton {
         let on_press = self.on_press.clone();
         let pad = Gaps::new(7.0, 14.0, 7.0, 14.0);
         press.attach(
-            liquid.attach(
-                rect()
-                    .child(liquid.lift(Corners::Fixed(9.0)))
-                    .child(press.lift_in(Corners::Fixed(9.0), pad))
-                    .direction(Direction::Horizontal)
-                    .cross_align(Alignment::center())
-                    .spacing(6.0)
-                    .padding(pad)
-                    .corner_radius(CornerRadius::new_all(9.0))
-                    .background(bg)
-                    .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
-                    .cursor(if enabled {
-                        CursorIcon::Pointer
-                    } else {
-                        CursorIcon::Default
-                    })
-                    .on_pointer_over(feedback.on_pointer_over())
-                    .on_pointer_out(feedback.on_pointer_out())
-                    .on_press(move |_| {
-                        if enabled {
-                            on_press.call(());
-                        }
-                    })
-                    .maybe_child(
-                        self.icon
-                            .clone()
-                            .map(|ic| Icon::new(ic).size(IconSize::Regular).color(fg)),
-                    )
-                    .child(
-                        label()
-                            .text(self.label.clone())
-                            .font_size(12.5)
-                            .font_weight(FontWeight::MEDIUM)
-                            .color(fg),
-                    ),
-                Some(feedback),
-            ),
-            None,
+            rect()
+                .child(press.lift_in(Corners::Fixed(9.0), pad))
+                .direction(Direction::Horizontal)
+                .cross_align(Alignment::center())
+                .spacing(6.0)
+                .padding(pad)
+                .corner_radius(CornerRadius::new_all(9.0))
+                .background(bg)
+                .border(Border::new().width(1.0).alignment(BorderAlignment::Inner).fill(border))
+                .cursor(if enabled {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                })
+                .on_pointer_over(feedback.on_pointer_over())
+                .on_pointer_out(feedback.on_pointer_out())
+                .on_press(move |_| {
+                    if enabled {
+                        on_press.call(());
+                    }
+                })
+                .maybe_child(
+                    self.icon
+                        .clone()
+                        .map(|ic| Icon::new(ic).size(IconSize::Regular).color(fg)),
+                )
+                .child(
+                    label()
+                        .text(self.label.clone())
+                        .font_size(12.5)
+                        .font_weight(FontWeight::MEDIUM)
+                        .color(fg),
+                ),
+            Some(feedback),
         )
     }
 

@@ -19,6 +19,7 @@ use libipc_rust::wire::Utf8String;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use zendia::hub_adapter::translation::{expand_preferred_languages_for_web, system_locale};
 use zendia::single_instance::{self, RunningUi};
 use zendia::ui::liquid_glass::appearance::GlassAppearance;
 use zendia::ui::startup_notice::{self, StartupNotice};
@@ -41,26 +42,6 @@ fn shader_cache_folder() -> Option<PathBuf> {
     Some(caches?.join("shader-cache"))
 }
 
-fn system_locale() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
-        let mut buf = [0u16; 85];
-        let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-        if len > 1 {
-            let tag = String::from_utf16_lossy(&buf[..(len as usize - 1)]).trim().to_string();
-            if !tag.is_empty() {
-                return tag;
-            }
-        }
-    }
-    std::env::var("LANG")
-        .ok()
-        .and_then(|lang| lang.split('.').next().map(|tag| tag.replace('_', "-")))
-        .filter(|tag| !tag.is_empty() && tag != "C" && tag != "POSIX")
-        .unwrap_or_else(|| "en-US".to_string())
-}
-
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn to_hub_capture_auth(perm: zendia_browser_core::permissions::OsCapturePermission) -> WebView_CaptureAuthorization {
     match perm {
@@ -72,22 +53,57 @@ fn to_hub_capture_auth(perm: zendia_browser_core::permissions::OsCapturePermissi
     }
 }
 
+fn system_preferred_languages(locale: &str) -> Vec<Utf8String> {
+    expand_preferred_languages_for_web(&[locale.to_string()])
+        .into_iter()
+        .map(Utf8String::from)
+        .collect()
+}
+
+fn initial_interface_color_scheme() -> Web_CSS_PreferredColorScheme {
+    let saved = zendia_browser_core::settings::browser_settings_profile_path()
+        .and_then(|path| zendia_browser_core::settings::load_browser_settings(&path))
+        .map(|s| s.theme_scheme.trim().to_ascii_lowercase());
+    match saved.as_deref() {
+        Some("dark") => Web_CSS_PreferredColorScheme::Dark,
+        Some("light") => Web_CSS_PreferredColorScheme::Light,
+        _ => match GlassAppearance::cached_desktop_prefers_dark().flatten() {
+            Some(true) => Web_CSS_PreferredColorScheme::Dark,
+            Some(false) => Web_CSS_PreferredColorScheme::Light,
+            None => Web_CSS_PreferredColorScheme::Auto,
+        },
+    }
+}
+
 /// How long starting the Hub waits for the desktop's motion and contrast settings. Zero because `send_late_settings`
 /// already updates Hub asynchronously as soon as the desktop probe returns, keeping boot off D-Bus / registry latency.
 const DESKTOP_SETTINGS_WAIT: Duration = Duration::ZERO;
 
 /// The desktop's settings, when they didn't come in time for the Hub's start.
 type LateDesktopSettings = mpsc::Receiver<GlassAppearance>;
+type OsProbesResult = (
+    bool,
+    Option<Core_GeolocationAuthorization>,
+    Option<WebView_CaptureAuthorization>,
+    Option<WebView_CaptureAuthorization>,
+);
+type LateOsProbes = mpsc::Receiver<OsProbesResult>;
 
-fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
+/// Maximum time startup waits for system D-Bus / OS permission probes after GPU probing completes before continuing
+/// with defaults and delivering the probe answers asynchronously to the Hub.
+const OS_PROBES_WAIT: Duration = Duration::from_millis(250);
+
+fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>, Option<LateOsProbes>) {
     let asked_at = Instant::now();
     let (answer, desktop_settings) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = answer.send(GlassAppearance::from_desktop());
     });
     // Run geolocation and OS capture permission checks concurrently with GPU probing so D-Bus / registry queries
-    // overlap with Wayland/Vulkan/DXGI probing instead of adding serial boot latency.
-    let os_probes = std::thread::spawn(|| {
+    // overlap with Wayland/Vulkan/DXGI probing instead of adding serial boot latency, and bound our wait so a stalled
+    // system bus can never hang startup.
+    let (os_tx, os_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
         let location_authorization = has_location_source.then(|| {
             match zendia_browser_core::permissions::check_os_capture_permission(
@@ -121,17 +137,21 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         );
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         let (microphone_authorization, camera_authorization) = (None, None);
-        (
+        let _ = os_tx.send((
             has_location_source,
             location_authorization,
             microphone_authorization,
             camera_authorization,
-        )
+        ));
     });
 
     let gpu_info = freya_winit::probe_presentation_gpu();
-    let (has_location_source, location_authorization, microphone_authorization, camera_authorization) =
-        os_probes.join().unwrap_or((false, None, None, None));
+    let ((has_location_source, location_authorization, microphone_authorization, camera_authorization), late_os_probes) =
+        match os_rx.recv_timeout(OS_PROBES_WAIT) {
+            Ok(res) => (res, None),
+            Err(mpsc::RecvTimeoutError::Timeout) => ((false, None, None, None), Some(os_rx)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => ((false, None, None, None), None),
+        };
     let presentation_gpu_device = gpu_info.as_ref().map(|info| Gfx_GpuDeviceIdentity {
         bytes: info.device_identity.to_vec(),
     });
@@ -153,7 +173,7 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         browser_shortcuts: Vec::new(),
         ui_font_family: None,
         system_font_family: None,
-        interface_color_scheme: Web_CSS_PreferredColorScheme::Auto,
+        interface_color_scheme: initial_interface_color_scheme(),
         supports_picture_in_picture: true,
         has_location_source,
         has_translator: true,
@@ -177,26 +197,73 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         scrollbar_track_press_jumps: false,
         prefers_reduced_motion: desktop.reduce_motion,
         prefers_more_contrast: desktop.increase_contrast,
-        preferred_languages: vec![Utf8String::from(locale)],
+        preferred_languages: system_preferred_languages(locale),
         presentation_gpu_device,
         presentation_render_node,
         presentation_drm_format_modifiers,
     };
-    (info, late_settings)
+    (info, late_settings, late_os_probes)
 }
 
 /// Tells the Hub the desktop's settings once they come, if they aren't what it was started with.
-fn send_late_settings(late_settings: LateDesktopSettings, mut info: Hub_UIInfo) {
+fn send_late_settings(late_settings: LateDesktopSettings) {
     std::thread::spawn(move || {
         let Ok(desktop) = late_settings.recv() else {
             return;
         };
-        let started_with = (info.prefers_reduced_motion, info.prefers_more_contrast);
-        if (desktop.reduce_motion, desktop.increase_contrast) != started_with {
-            info.prefers_reduced_motion = desktop.reduce_motion;
-            info.prefers_more_contrast = desktop.increase_contrast;
-            hub::connection().post_or_log(server::UiInfoChanged { info });
-        }
+        let desktop_dark = GlassAppearance::cached_desktop_prefers_dark().flatten();
+        hub::update_ui_info(|info| {
+            let mut changed = false;
+            if info.prefers_reduced_motion != desktop.reduce_motion {
+                info.prefers_reduced_motion = desktop.reduce_motion;
+                changed = true;
+            }
+            if info.prefers_more_contrast != desktop.increase_contrast {
+                info.prefers_more_contrast = desktop.increase_contrast;
+                changed = true;
+            }
+            if info.interface_color_scheme == Web_CSS_PreferredColorScheme::Auto
+                && let Some(is_dark) = desktop_dark
+            {
+                info.interface_color_scheme = if is_dark {
+                    Web_CSS_PreferredColorScheme::Dark
+                } else {
+                    Web_CSS_PreferredColorScheme::Light
+                };
+                changed = true;
+            }
+            changed
+        });
+    });
+}
+
+fn send_late_os_probes(late_os_probes: LateOsProbes) {
+    std::thread::spawn(move || {
+        let Ok((has_location_source, location_authorization, microphone_authorization, camera_authorization)) =
+            late_os_probes.recv()
+        else {
+            return;
+        };
+        hub::update_ui_info(|info| {
+            let mut changed = false;
+            if info.has_location_source != has_location_source {
+                info.has_location_source = has_location_source;
+                changed = true;
+            }
+            if info.location_authorization != location_authorization {
+                info.location_authorization = location_authorization;
+                changed = true;
+            }
+            if info.microphone_authorization != microphone_authorization {
+                info.microphone_authorization = microphone_authorization;
+                changed = true;
+            }
+            if info.camera_authorization != camera_authorization {
+                info.camera_authorization = camera_authorization;
+                changed = true;
+            }
+            changed
+        });
     });
 }
 
@@ -596,7 +663,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     }
     let locale = system_locale();
     // NB: The Hub takes the same arguments as the Qt UI does, such as the URLs to open and the profile to use.
-    let (info, late_settings) = ui_info(&locale);
+    let (info, late_settings, late_os_probes) = ui_info(&locale);
     let running_ui = instance_directory
         .as_deref()
         .filter(|_| !may_end_without_handover(&hub_arguments))
@@ -686,6 +753,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
         Web_NavigatorCompatibilityMode::Gecko => zendia_browser_core::devtools::NavigatorCompatMode::Gecko,
         Web_NavigatorCompatibilityMode::WebKit => zendia_browser_core::devtools::NavigatorCompatMode::WebKit,
     };
+    hub::set_ui_info(info);
     hub::set_startup(hub::Startup {
         connection,
         incoming: receiver,
@@ -711,7 +779,10 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
         auto_accept_extension_prompts: cli.auto_accept_extension_prompts,
     });
     if let Some(late_settings) = late_settings {
-        send_late_settings(late_settings, info);
+        send_late_settings(late_settings);
+    }
+    if let Some(late_os_probes) = late_os_probes {
+        send_late_os_probes(late_os_probes);
     }
     Ok(Launch::Browser(child))
 }
@@ -764,6 +835,7 @@ fn offer_to_replace(running_ui: Option<RunningUi>, launch_time: std::time::Syste
 /// for as long as it lives, the Hub hands every launch to a UI that is no more.
 fn report_crash(error: String) {
     eprintln!("zendia: stopped because of an error: {error}");
+    zendia::log_crash_event("Crash", &error);
     if startup_notice::can_show()
         && let Ok(exe) = std::env::current_exe()
         && let Err(error) = std::process::Command::new(exe)
@@ -841,6 +913,15 @@ fn main() {
         }));
     }
 
+    #[cfg(not(windows))]
+    {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            zendia::log_crash_event("Panic", &info.to_string());
+            prev(info);
+        }));
+    }
+
     // NB: A program that shares our process group may use the terminal while another job has it, which stops the whole
     //     group. We never read from the terminal, and what we print to it may be lost.
     #[cfg(unix)]
@@ -850,6 +931,7 @@ fn main() {
         libc::signal(libc::SIGTTOU, libc::SIG_IGN);
     }
 
+    zendia_browser_core::install_default_rustls_provider();
     zendia::perf::mark("main");
     zendia::setup_handoff::read_environment();
     if let Some(error) = std::env::var_os(CRASH_NOTICE_ENV) {
@@ -876,6 +958,7 @@ fn main() {
         Ok(Launch::Unresponsive(running_ui)) => offer_to_replace(running_ui, launch_time),
         Err(error) => {
             eprintln!("zendia: {error}");
+            zendia::log_crash_event("Startup failed", &error.to_string());
             #[cfg(not(windows))]
             if startup_notice::can_show() {
                 startup_notice::show(StartupNotice::failed_to_start(&error.to_string()), || false);
@@ -891,6 +974,13 @@ fn main() {
         }
     };
 
+    // Start watching live desktop dark-mode changes on a dedicated thread only once this process is the browser owner
+    // (not a handover launch).
+    #[cfg(target_os = "linux")]
+    let _ = std::thread::Builder::new()
+        .name("zendia-dark-mode".to_owned())
+        .spawn(GlassAppearance::watch_desktop_prefers_dark);
+
     // Pre-initialize BrowserRuntime (profile loads + async ExtensionServer boot) on a background thread right after
     // Hub is ready so it overlaps completely with winit / Vulkan / ANGLE window creation instead of blocking Frame 1.
     zendia::runtime::prewarm();
@@ -901,7 +991,9 @@ fn main() {
 
     // Cap Skia's per-window GPU resource cache to 64 MiB (down from Freya's 256 MiB default)
     // so UI windows do not hoard hundreds of megabytes of stale glyph/texture caches.
-    let mut launch_config = LaunchConfig::new().with_gpu_resource_cache_limit(64 * 1024 * 1024);
+    let mut launch_config = LaunchConfig::new()
+        .with_gpu_resource_cache_limit(64 * 1024 * 1024)
+        .with_plugin(zendia::frames::DriverChangePlugin);
     if zendia::perf::enabled() {
         launch_config = launch_config.with_plugin(zendia::perf::PerfPlugin::default());
     }

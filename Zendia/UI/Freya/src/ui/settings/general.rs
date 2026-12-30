@@ -765,13 +765,14 @@ impl Component for PersonalWordChip {
             Rgba::from_rgb_alpha(0, 0, 0, 0.05).to_color()
         };
         let on_remove = self.on_remove.clone();
+        let pad = Gaps::new(4.0, 8.0, 4.0, 10.0);
         liquid.attach(
             rect()
-                .child(liquid.lift(Corners::Fixed(999.0)))
+                .child(liquid.lift_in(Corners::Fixed(999.0), pad))
                 .direction(Direction::Horizontal)
                 .cross_align(Alignment::center())
                 .spacing(5.0)
-                .padding(Gaps::new(4.0, 8.0, 4.0, 10.0))
+                .padding(pad)
                 .corner_radius(CornerRadius::new_all(999.0))
                 .background(bg)
                 .on_pointer_over(feedback.on_pointer_over())

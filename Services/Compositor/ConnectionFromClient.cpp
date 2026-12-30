@@ -128,8 +128,14 @@ void ConnectionFromClient::take_screenshot(i32 web_content_connection_id, Compos
 void ConnectionFromClient::zendia_take_vector_screenshot(i32 web_content_connection_id, Compositing::ScreenshotRequestId request_id, Compositing::PageCaptureFormat format, Vector<Gfx::IntRect> sheets, bool grayscale, float device_pixels_per_unit)
 {
     auto connection = m_web_content_connections.get(web_content_connection_id);
-    if (!connection.has_value() || (format != Compositing::PageCaptureFormat::Pdf && format != Compositing::PageCaptureFormat::Svg)) {
-        async_zendia_did_take_vector_screenshot(request_id, {});
+    auto is_bitmap = format == Compositing::PageCaptureFormat::Bitmap;
+    auto is_document = format == Compositing::PageCaptureFormat::Pdf || format == Compositing::PageCaptureFormat::Svg;
+    auto has_scale = isfinite(device_pixels_per_unit) && device_pixels_per_unit > 0;
+    if (!connection.has_value() || (!is_bitmap && !is_document) || !has_scale) {
+        if (is_bitmap)
+            async_did_take_screenshot(request_id, {});
+        else
+            async_zendia_did_take_vector_screenshot(request_id, {});
         return;
     }
     m_compositor_state->request_vector_screenshot(request_id, **connection, { format, move(sheets), grayscale, device_pixels_per_unit });

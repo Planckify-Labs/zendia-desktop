@@ -786,6 +786,9 @@ pub enum Command {
     AgentSummarizeCaptcha {
         tab_id: Option<TabId>,
     },
+    AgentResumeCaptcha {
+        tab_id: Option<TabId>,
+    },
     AgentLog {
         tab_id: Option<TabId>,
     },
@@ -890,6 +893,10 @@ pub enum Command {
     },
     ThemeSetSystemDark {
         prefers_dark: bool,
+    },
+    /// Whether websites are asked for their light or their dark design, or for the one Zendia has (`System`).
+    ThemeSetWebsites {
+        scheme: ThemeScheme,
     },
     LayoutSetToolbarLayout {
         layout: ToolbarLayout,
@@ -2321,7 +2328,7 @@ pub enum Command {
     Chrome(crate::chrome_actions::ChromeAction),
     /// Yank ring and WebChat vim actions.
     YankWebChat(crate::yank_webchat_actions::YankWebChatAction),
-    /// Page-DOM vim actions routed through the Automation World (visual, hints, inputs, CAPTCHA).
+    /// Page-DOM vim actions routed through the Automation World (visual, hints, inputs, challenges).
     Page(crate::page_actions::PageAction),
     /// Developer tools, Task Manager, compositor layers, and crash report actions.
     DevTools(crate::devtools::DevToolsAction),
@@ -2480,6 +2487,51 @@ pub enum Command {
     },
     /// Open the Library on the Synced Tabs section.
     SyncedTabsOpen,
+    /// Toggle the floating Background Tabs view (`Ctrl+Shift+B`).
+    BackgroundTabsToggle,
+    /// Open the floating Background Tabs view, optionally focused on one tab or lane.
+    BackgroundTabsOpen {
+        select_tab: Option<TabId>,
+        scope: Option<crate::background_tabs::BackgroundTabsScope>,
+        collapse_rail: bool,
+    },
+    /// Dismiss the floating Background Tabs view.
+    BackgroundTabsClose,
+    /// Create a user-owned Background Tab outside the main tab list.
+    BackgroundTabNew {
+        url: Option<String>,
+        open_ui: bool,
+    },
+    /// Promote a Background Tab into the current Space's main tab list and activate it.
+    BackgroundTabPromote {
+        tab_id: TabId,
+    },
+    /// Move a main tab (or active tab) off the sidebar into `My Background Tabs`.
+    BackgroundTabDemote {
+        tab_id: Option<TabId>,
+    },
+    /// Toggle whether a Background Tab is explicitly pinned to persist across window closes and restarts.
+    BackgroundTabTogglePin {
+        tab_id: TabId,
+    },
+    /// Unload a Background Tab to free RAM while keeping it parked in Background Tabs.
+    BackgroundTabSleep {
+        tab_id: TabId,
+    },
+    /// Wake a sleeping Background Tab in place without activating it in the main viewport.
+    BackgroundTabWake {
+        tab_id: TabId,
+    },
+    /// Close a specific Background Tab without disturbing the main tab strip.
+    BackgroundTabClose {
+        tab_id: TabId,
+    },
+    /// Close all Background Tabs belonging to one agent conversation.
+    BackgroundTabsCloseAgentRun {
+        conversation_id: ConversationId,
+    },
+    /// Close all Background Tabs belonging to finished or ended agent runs.
+    BackgroundTabsCloseFinishedAgents,
     /// Extension point for commands registered by modules or not yet promoted to a typed variant.
     Custom {
         name: String,
@@ -2779,6 +2831,7 @@ impl Command {
             Self::AgentInstructionRemove { .. } => "agent.instructions.remove",
             Self::AgentInstructionSetFile { .. } => "agent.instructions.set_file",
             Self::AgentSummarizeCaptcha { .. } => "agent.summarize_captcha",
+            Self::AgentResumeCaptcha { .. } => "agent.resume_captcha",
             Self::AgentLog { .. } => "agent.log",
             Self::AgentList => "agent.list",
             Self::AgentRefresh => "agent.refresh",
@@ -2816,6 +2869,7 @@ impl Command {
             Self::WebChatAccountSetSameAsBrowser { .. } => "webchat.account_same_as_browser",
             Self::ThemeSet { .. } => "theme.set",
             Self::ThemeSetSystemDark { .. } => "theme.set_system_dark",
+            Self::ThemeSetWebsites { .. } => "theme.set_websites",
             Self::LayoutSetToolbarLayout { .. } => "layout.set_toolbar_layout",
             Self::LayoutSetCompactMode { .. } => "layout.set_compact_mode",
             Self::SidebarToggleExpanded => "sidebar.toggle_expanded",
@@ -3260,6 +3314,18 @@ impl Command {
             Self::TabSendToDevice { .. } => "tab.send_to_device",
             Self::TabCloseOnDevice { .. } => "tab.close_on_device",
             Self::SyncedTabsOpen => "synced_tabs.open",
+            Self::BackgroundTabsToggle => "background_tabs.toggle",
+            Self::BackgroundTabsOpen { .. } => "background_tabs.open",
+            Self::BackgroundTabsClose => "background_tabs.close",
+            Self::BackgroundTabNew { .. } => "background_tabs.new",
+            Self::BackgroundTabPromote { .. } => "background_tabs.promote",
+            Self::BackgroundTabDemote { .. } => "background_tabs.demote",
+            Self::BackgroundTabTogglePin { .. } => "background_tabs.toggle_pin",
+            Self::BackgroundTabSleep { .. } => "background_tabs.sleep",
+            Self::BackgroundTabWake { .. } => "background_tabs.wake",
+            Self::BackgroundTabClose { .. } => "background_tabs.close_tab",
+            Self::BackgroundTabsCloseAgentRun { .. } => "background_tabs.close_agent_run",
+            Self::BackgroundTabsCloseFinishedAgents => "background_tabs.close_finished",
             Self::Custom { name, .. } => name.as_str(),
         }
     }
@@ -4086,6 +4152,9 @@ impl Command {
                 }),
             }),
             "agent.summarize_captcha" => Ok(Self::AgentSummarizeCaptcha {
+                tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
+            }),
+            "agent.resume_captcha" => Ok(Self::AgentResumeCaptcha {
                 tab_id: parse_optional_u64_arg(name, args, "tab_id")?.map(TabId),
             }),
             "agent.log" => Ok(Self::AgentLog {
@@ -5968,6 +6037,15 @@ impl Command {
             "theme.set_system_dark" => Ok(Self::ThemeSetSystemDark {
                 prefers_dark: parse_bool_arg(name, args, "prefers_dark", true)?,
             }),
+            "theme.set_websites" => {
+                let raw = parse_required_string_arg(name, args, "scheme")?;
+                Ok(Self::ThemeSetWebsites {
+                    scheme: ThemeScheme::parse(&raw).ok_or_else(|| CommandError::InvalidArgument {
+                        command: name.to_string(),
+                        message: format!("unknown theme scheme `{raw}`"),
+                    })?,
+                })
+            }
             "sidebar.set_pinned_collapsed" => {
                 let space_id = SpaceId(parse_required_u64_arg(name, args, "space_id")?);
                 let collapsed = match find_arg(args, "collapsed") {
@@ -6022,6 +6100,9 @@ impl Command {
                 }
                 if let Some(action) = crate::reader::ReaderAction::from_name_and_args(name, args)? {
                     return Ok(Self::Reader(action));
+                }
+                if let Some(cmd) = crate::background_tabs::parse_command(name, args)? {
+                    return Ok(cmd);
                 }
                 Ok(Self::vim_profile_alias(name, args)?.unwrap_or_else(|| Self::Custom {
                     name: name.to_string(),
@@ -6345,6 +6426,20 @@ pub struct CommandDescriptor {
     pub title: String,
     pub description: String,
     pub arguments: Vec<ArgumentSchema>,
+}
+
+/// Whether a command belongs to the agents or the web chat, which are nowhere to be seen while AI features are off.
+pub fn is_ai_command(name: &str) -> bool {
+    let of_agents = [
+        "background_tabs.close_agent_run",
+        "background_tabs.close_finished",
+        "debug.sample_agent",
+        "debug.toggle_agent_service",
+    ];
+    of_agents.contains(&name)
+        || ["agent.", "agents.", "webchat."]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// Errors returned when invoking a command fails.
@@ -7861,6 +7956,17 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
                     "Theme palette, role, glass, and agent color overrides",
                 ),
             ],
+        },
+        CommandDescriptor {
+            name: "theme.set_websites".to_string(),
+            title: "Set Color Scheme of Websites".to_string(),
+            description: "Ask websites for their light or dark design, or for the one Zendia has".to_string(),
+            arguments: vec![ArgumentSchema::new(
+                "scheme",
+                ArgumentType::ThemeScheme,
+                true,
+                "Color scheme (system for Zendia's own, light, or dark)",
+            )],
         },
         CommandDescriptor {
             name: "layout.set_toolbar_layout".to_string(),
@@ -10491,8 +10597,14 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             name: "agent.summarize_captcha".to_string(),
-            title: "Summarize CAPTCHA Finding".to_string(),
-            description: "Summarize the CAPTCHA detected on the active tab".to_string(),
+            title: "Summarize Challenge Finding".to_string(),
+            description: "Summarize the challenge detected on the active tab".to_string(),
+            arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
+        },
+        CommandDescriptor {
+            name: "agent.resume_captcha".to_string(),
+            title: "Resume Agent After Challenge".to_string(),
+            description: "Tell a held agent that the challenge on the active tab is solved so it can continue".to_string(),
             arguments: vec![ArgumentSchema::new("tab_id", ArgumentType::TabId, false, "Target tab")],
         },
         CommandDescriptor {
@@ -11021,6 +11133,10 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
         arguments: Vec::new(),
     });
     descriptors.extend(crate::reader::ReaderAction::descriptors());
+    descriptors.extend(crate::background_tabs::command_descriptors());
+    if !crate::captcha::captcha_subagent_allowed() {
+        descriptors.retain(|d| !matches!(d.name.as_str(), "agent.summarize_captcha" | "agent.resume_captcha"));
+    }
     descriptors
 }
 

@@ -467,6 +467,19 @@ pub fn export_synced_prefs(model: &BrowserModel) -> (BTreeMap<String, Value>, BT
         "zendia.agent.loop_enabled".to_string(),
         Value::Bool(s.agent_loop_enabled),
     );
+    zd.insert("zendia.captcha.agent".to_string(), Value::Bool(s.agent_captcha_enabled));
+    zd.insert(
+        "zendia.captcha.agent.labels".to_string(),
+        Value::Bool(s.agent_captcha_labels),
+    );
+    zd.insert(
+        "zendia.captcha.agent.driver".to_string(),
+        Value::String(s.agent_captcha_agent.clone()),
+    );
+    zd.insert(
+        "zendia.captcha.agent.model".to_string(),
+        Value::String(s.agent_captcha_model.clone()),
+    );
 
     (ff, zd)
 }
@@ -628,6 +641,26 @@ pub fn apply_synced_prefs(
             "zendia.agent.loop_enabled" => {
                 if let Some(b) = v.as_bool() {
                     s.agent_loop_enabled = b;
+                }
+            }
+            "zendia.captcha.agent" => {
+                if let Some(b) = v.as_bool() {
+                    s.agent_captcha_enabled = b;
+                }
+            }
+            "zendia.captcha.agent.labels" => {
+                if let Some(b) = v.as_bool() {
+                    s.agent_captcha_labels = b;
+                }
+            }
+            "zendia.captcha.agent.driver" => {
+                if let Some(text) = v.as_str() {
+                    s.agent_captcha_agent = text.trim().to_ascii_lowercase();
+                }
+            }
+            "zendia.captcha.agent.model" => {
+                if let Some(text) = v.as_str() {
+                    s.agent_captcha_model = text.trim().to_string();
                 }
             }
             _ => {}

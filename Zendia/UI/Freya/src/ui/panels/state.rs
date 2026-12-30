@@ -108,6 +108,9 @@ pub struct DockHostState {
     /// Timestamp of the last Escape key consumed by a side-panel overlay or dock frame, preventing
     /// multiple Escape handlers from dismissing two layers in a single keypress.
     pub last_escape_handled: State<Option<std::time::Instant>>,
+    /// Timestamp of the last pointer press inside selectable panel text (e.g. an Agent reply), preventing the
+    /// panel's focus-change effect from immediately stealing keyboard focus back to the composer input.
+    pub last_panel_text_selection: State<Option<std::time::Instant>>,
 }
 
 impl DockHostState {
@@ -251,6 +254,17 @@ impl DockHostState {
         self.focused_panel.set_if_modified(panel_id);
     }
 
+    /// Closes all transient side-panel popovers (model card, agent/chat pickers, web chat accounts menu).
+    pub fn close_popovers(&mut self) {
+        self.model_card_open.set_if_modified(false);
+        self.model_card_list_view.set_if_modified(false);
+        self.model_card_submenu_open.set_if_modified(false);
+        self.agent_picker_open.set_if_modified(false);
+        self.others_picker_open.set_if_modified(false);
+        self.agents_new_picker_open.set_if_modified(false);
+        self.webchat_accounts_open.set_if_modified(false);
+    }
+
     /// Marks the current Escape keypress as already handled by a side-panel overlay or frame.
     pub fn mark_escape_handled(&mut self) {
         self.last_escape_handled.set(Some(std::time::Instant::now()));
@@ -261,6 +275,19 @@ impl DockHostState {
         self.last_escape_handled
             .peek()
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(30))
+    }
+
+    /// Marks that the user just interacted with selectable text inside a side panel so the composer does not
+    /// immediately steal focus away from that selection when the panel gains focus.
+    pub fn mark_panel_text_selection(&mut self) {
+        self.last_panel_text_selection.set(Some(std::time::Instant::now()));
+    }
+
+    /// Returns whether the user interacted with selectable panel text within the last 250 ms.
+    pub fn recently_selected_panel_text(&self) -> bool {
+        self.last_panel_text_selection
+            .peek()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250))
     }
 
     /// Records whether the pointer is inside slide-mode `panel_id`.
@@ -613,6 +640,7 @@ pub fn use_provide_dock_state() -> DockHostState {
         pending_mentions: use_state(Vec::new),
         composer_caret: use_state(|| None),
         last_escape_handled: use_state(|| None),
+        last_panel_text_selection: use_state(|| None),
     };
     use_provide_context(move || state);
     state

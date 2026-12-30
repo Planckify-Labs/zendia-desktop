@@ -1257,7 +1257,8 @@ void WebContentPage::did_request_embedder_frame_eval(u64 frame_request_id, Web::
 
     static u64 s_next_relay_id = 1;
     auto relay_id = 0x8000'0000'0000'0000ULL | s_next_relay_id++;
-    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(1500), [relay_id] {
+    // The caller stops waiting by itself, after 10 seconds at most (see __zendiaEvalFrameWith in PageClient.cpp).
+    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(10'500), [relay_id] {
         if (auto relay = pending_embedder_frame_eval_relays().take(relay_id); relay.has_value()) {
             if (relay->caller->routed_connection())
                 relay->caller->async_did_reply_embedder_frame_eval(relay->caller_frame_request_id, false, String {});
@@ -2053,37 +2054,37 @@ void WebContentPage::zendia_cdm_create(u64 request_id, Web::HTML::CrossProcessId
 
 void WebContentPage::zendia_cdm_destroy(u64 instance_id)
 {
-    Application::the().widevine_cdm_manager().destroy_instance(instance_id);
+    Application::the().widevine_cdm_manager().destroy_instance(*this, instance_id);
 }
 
 void WebContentPage::zendia_cdm_set_server_certificate(u64 instance_id, u32 promise_id, ByteBuffer certificate)
 {
-    Application::the().widevine_cdm_manager().set_server_certificate(instance_id, promise_id, move(certificate));
+    Application::the().widevine_cdm_manager().set_server_certificate(*this, instance_id, promise_id, move(certificate));
 }
 
 void WebContentPage::zendia_cdm_create_session(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data)
 {
-    Application::the().widevine_cdm_manager().create_session(instance_id, promise_id, session_type, init_data_type, move(init_data));
+    Application::the().widevine_cdm_manager().create_session(*this, instance_id, promise_id, session_type, init_data_type, move(init_data));
 }
 
 void WebContentPage::zendia_cdm_load_session(u64 instance_id, u32 promise_id, u8 session_type, String session_id)
 {
-    Application::the().widevine_cdm_manager().load_session(instance_id, promise_id, session_type, move(session_id));
+    Application::the().widevine_cdm_manager().load_session(*this, instance_id, promise_id, session_type, move(session_id));
 }
 
 void WebContentPage::zendia_cdm_update_session(u64 instance_id, u32 promise_id, String session_id, ByteBuffer response)
 {
-    Application::the().widevine_cdm_manager().update_session(instance_id, promise_id, move(session_id), move(response));
+    Application::the().widevine_cdm_manager().update_session(*this, instance_id, promise_id, move(session_id), move(response));
 }
 
 void WebContentPage::zendia_cdm_close_session(u64 instance_id, u32 promise_id, String session_id)
 {
-    Application::the().widevine_cdm_manager().close_session(instance_id, promise_id, move(session_id));
+    Application::the().widevine_cdm_manager().close_session(*this, instance_id, promise_id, move(session_id));
 }
 
 void WebContentPage::zendia_cdm_remove_session(u64 instance_id, u32 promise_id, String session_id)
 {
-    Application::the().widevine_cdm_manager().remove_session(instance_id, promise_id, move(session_id));
+    Application::the().widevine_cdm_manager().remove_session(*this, instance_id, promise_id, move(session_id));
 }
 
 void WebContentPage::did_request_maximize_window(u64 completion_id)

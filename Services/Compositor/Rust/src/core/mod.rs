@@ -35,7 +35,7 @@ use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::display_list::summary::DisplayListSummary;
 use libcompositing_rust::ipc_types::Compositing_ContextVisibility as ContextVisibility;
 use libcompositing_rust::scrolling::{CompositorContextId, KeyboardScrollState, ScrollStateSnapshot};
-use libgfx_rust::{FloatPoint, IntPoint, IntSize};
+use libgfx_rust::{FloatPoint, FloatSize, IntPoint, IntRect, IntSize};
 use presenting::{PendingAsyncPresent, PresentationCapabilities};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -735,17 +735,19 @@ impl CompositorCore {
         painted
     }
 
-    /// Zendia: replays the context into a surface that writes what is drawn into it as a document.
+    /// Zendia: replays the context into a surface that writes what is drawn into it as a document, or into
+    /// one that shows the area at another scale.
     pub fn paint_vector_screenshot(
         &self,
         context_id: CompositorContextId,
         target: &Rc<PaintingSurface>,
-        origin: IntPoint,
+        area: IntRect,
+        scale: FloatSize,
         now: MonotonicTime,
     ) -> bool {
         let _entered = self.enter();
 
-        let painted = self.paint_vector_screenshot_inner(context_id, target, origin, now);
+        let painted = self.paint_vector_screenshot_inner(context_id, target, area, scale, now);
         self.finish_entry(now);
         painted
     }

@@ -156,7 +156,7 @@ static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
 Application* Application::s_the = nullptr;
 
 static constexpr double default_display_refresh_rate = 60.0;
-static constexpr i32 browsing_database_busy_timeout_ms = 250;
+static constexpr i32 browsing_database_busy_timeout_ms = 3000;
 
 static double sanitized_display_refresh_rate(double refresh_rate)
 {
@@ -384,6 +384,9 @@ Application::~Application()
     m_extension_registry = nullptr;
     ExtensionNativeApplication::end_all_for_exit();
 
+    if (m_spare_web_content_retire_timer)
+        m_spare_web_content_retire_timer->stop();
+    m_spare_web_content_retire_timer = nullptr;
     m_spare_web_content_process = nullptr;
 
     PictureInPictureManager::the().destroy_all_windows();
@@ -1938,7 +1941,8 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
     auto initial_environment_id = Web::HTML::EnvironmentId::generate();
 
     auto client = TRY(WebView::launch_web_content_process(session, initial_page_id, root_navigable_id));
-    ensure_compositor_launched();
+    if (system_visibility_state == Web::HTML::VisibilityState::Visible)
+        ensure_compositor_launched();
     // A process launched while there is no Compositor is connected to it along with every other process once it is up.
     // That goes for a Compositor that died too, whether we know of its death yet or learn of it from this connection.
     if (m_compositor_client && m_compositor_client->is_open()) {
@@ -2742,11 +2746,11 @@ void Application::commit_synchronized_resize(u64 remote_layer_id, u64 token)
     m_compositor_client->async_commit_synchronized_resize(remote_layer_id, token);
 }
 
-Compositing::ScreenshotRequestId Application::request_screenshot(WebContentPage& page, Function<void(Optional<Gfx::ShareableBitmap>)> callback)
+Compositing::ScreenshotRequestId Application::request_screenshot(WebContentPage& page, Function<void(Optional<Gfx::ShareableBitmap>)> callback, Optional<Compositing::VectorScreenshot> scaled)
 {
     auto& web_content_client = page.client();
     auto request_id = Compositing::ScreenshotRequestId { m_next_screenshot_request_id++ };
-    m_pending_screenshots.set(request_id, { web_content_client.make_weak_ptr<WebContentClient>(), page.id(), move(callback) });
+    m_pending_screenshots.set(request_id, { web_content_client.make_weak_ptr<WebContentClient>(), page.id(), move(callback), move(scaled) });
     // A process that is not connected to the Compositor yet has its screenshots asked for once it is.
     if (auto web_content_connection_id = web_content_client.compositor_connection_id({}); web_content_connection_id.has_value())
         ask_compositor_for_screenshot(request_id, *web_content_connection_id);
@@ -2927,29 +2931,36 @@ bool Application::tabs_may_share_processes() const
         && tab_processes() != TabProcesses::PerTab;
 }
 
-ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPrivate is_private)
+ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPrivate is_private, Web::HTML::VisibilityState system_visibility_state)
 {
-    if (m_spare_web_content_process && !m_spare_web_content_process->is_open())
+    if (m_spare_web_content_process && !m_spare_web_content_process->is_open()) {
+        if (m_spare_web_content_retire_timer)
+            m_spare_web_content_retire_timer->stop();
         m_spare_web_content_process = nullptr;
+    }
 
     RefPtr<WebContentClient> web_content_client;
     if (is_private == IsPrivate::Yes) {
-        web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id()));
+        web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id(), {}, {}, {}, {}, system_visibility_state));
     } else if (m_spare_web_content_process) {
+        if (m_spare_web_content_retire_timer)
+            m_spare_web_content_retire_timer->stop();
+        if (system_visibility_state == Web::HTML::VisibilityState::Visible)
+            ensure_compositor_launched();
         web_content_client = m_spare_web_content_process.release_nonnull();
         launch_spare_web_content_process();
     } else {
         launch_spare_web_content_process();
-        web_content_client = TRY(create_web_content_client(default_session(), allocate_page_id()));
+        web_content_client = TRY(create_web_content_client(default_session(), allocate_page_id(), {}, {}, {}, {}, system_visibility_state));
     }
     return web_content_client->open_initial_page_for_new_top_level_traversable();
 }
 
-ErrorOr<NonnullRefPtr<WebContentPage>> Application::zendia_open_page_for_new_tab_in(BrowsingSession& session)
+ErrorOr<NonnullRefPtr<WebContentPage>> Application::zendia_open_page_for_new_tab_in(BrowsingSession& session, Web::HTML::VisibilityState system_visibility_state)
 {
     if (&session == m_default_session.ptr() || session.is_private() == IsPrivate::Yes)
-        return open_page_for_new_tab(session.is_private());
-    auto web_content_client = TRY(create_web_content_client(session, allocate_page_id()));
+        return open_page_for_new_tab(session.is_private(), system_visibility_state);
+    auto web_content_client = TRY(create_web_content_client(session, allocate_page_id(), {}, {}, {}, {}, system_visibility_state));
     return web_content_client->open_initial_page_for_new_top_level_traversable();
 }
 
@@ -3016,6 +3027,14 @@ void Application::launch_spare_web_content_process()
         m_spare_web_content_process = web_content_client.release_value();
         if (auto process = m_process_manager->find_child(m_spare_web_content_process->child_id()); process.has_value())
             process->set_title("(spare)"_utf16);
+        if (!m_spare_web_content_retire_timer) {
+            m_spare_web_content_retire_timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(60), [this] {
+                if (auto spare = move(m_spare_web_content_process); spare && spare->is_open())
+                    spare->close_server_if_unused();
+                ak_kmalloc_collect();
+            });
+        }
+        m_spare_web_content_retire_timer->restart();
     });
 }
 
@@ -3296,7 +3315,15 @@ ErrorOr<void> Application::launch_services()
     } else {
         // Pages opened in the meantime are attached to the Compositor once it is up, as after a crash.
         when_platform_features_are_current([this] {
-            if (defers_helper_launches_until_ui_ready() && m_browser_options.raw_urls.is_empty() && m_web_content_clients.is_empty()) {
+            bool has_visible_web_content = false;
+            WebContentClient::for_each_client([&](WebContentClient& client) {
+                if (client.is_open() && !client.all_tabs_are_hidden()) {
+                    has_visible_web_content = true;
+                    return IterationDecision::Break;
+                }
+                return IterationDecision::Continue;
+            });
+            if (defers_helper_launches_until_ui_ready() && m_browser_options.raw_urls.is_empty() && !has_visible_web_content) {
                 m_compositor_launch_deferred = true;
                 return;
             }
@@ -3843,10 +3870,17 @@ void Application::ensure_compositor_launched()
 
 void Application::ensure_deferred_helpers_launched()
 {
-    // On an empty graphical launch (no CLI URLs; native `about:newtab` with zero web pages), keep the
-    // Compositor deferred until the first real WebView/WebContent process is created so empty startup
-    // stays at 2 processes (~31 MB RAM and ~25 MB VRAM saved). When CLI URLs are present, bring it up now.
-    if (!m_browser_options.raw_urls.is_empty() || !m_web_content_clients.is_empty())
+    // On an empty graphical launch (no CLI URLs; native `about:newtab` with zero visible web pages, even if hidden
+    // extension background pages exist), keep the Compositor deferred until the first rendered view needs it.
+    bool has_visible_web_content = false;
+    WebContentClient::for_each_client([&](WebContentClient& client) {
+        if (client.is_open() && !client.all_tabs_are_hidden()) {
+            has_visible_web_content = true;
+            return IterationDecision::Break;
+        }
+        return IterationDecision::Continue;
+    });
+    if (!m_browser_options.raw_urls.is_empty() || has_visible_web_content)
         ensure_compositor_launched();
 
     if (m_request_server_manager && m_default_session
@@ -3856,10 +3890,17 @@ void Application::ensure_deferred_helpers_launched()
         (void)m_request_server_manager->browser_instance(*m_default_session);
     }
 
-#ifdef AK_OS_LINUX
-    // NB: Most of the code that this process has mapped by now only serves its start, and this process draws nothing.
+#if defined(AK_OS_LINUX) || defined(AK_OS_WINDOWS)
+    // NB: Most of the code and startup heap that this process has mapped by now only serves its start, and this process
+    //     draws nothing.
     static auto& release_start_code = Core::Timer::create_single_shot(AK::Duration::from_seconds(3), [] {
+        ak_release_idle_thread_memory();
+        ak_kmalloc_collect();
+#    ifdef AK_OS_LINUX
         Core::Platform::release_program_pages();
+#    elif defined(AK_OS_WINDOWS)
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#    endif
     }).leak_ref();
     release_start_code.start();
 #endif
@@ -4295,8 +4336,11 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
         break;
     case ProcessType::WebContent:
         if (auto client = process.client<WebContentClient>()) {
-            if (m_spare_web_content_process == client)
+            if (m_spare_web_content_process == client) {
+                if (m_spare_web_content_retire_timer)
+                    m_spare_web_content_retire_timer->stop();
                 m_spare_web_content_process = nullptr;
+            }
             client->did_lose_process();
             if (!report_name.is_empty())
                 client->did_save_crash_report(report_name);
@@ -5007,7 +5051,7 @@ void Application::update_website_color_scheme()
     auto const& appearance = m_settings->appearance();
     auto color_scheme = preferred_color_scheme_for(appearance.website_color_scheme);
     if (color_scheme == Web::CSS::PreferredColorScheme::Auto)
-        color_scheme = preferred_color_scheme_for(appearance.interface_theme);
+        color_scheme = interface_color_scheme();
     if (color_scheme == m_color_scheme)
         return;
     m_color_scheme = color_scheme;
@@ -5034,6 +5078,8 @@ void Application::tab_settings_changed(Badge<ApplicationSettingsObserver>)
     }
 
     // A spare hosts no page, so it closes as the process of a tab does once its last page is closed.
+    if (m_spare_web_content_retire_timer)
+        m_spare_web_content_retire_timer->stop();
     if (auto spare = move(m_spare_web_content_process); spare && spare->is_open())
         spare->close_server_if_unused();
 }

@@ -345,13 +345,14 @@ impl Component for StatusRow {
                     .text_overflow(TextOverflow::Ellipsis),
             )
             .maybe_child(self.toggle_label.map(|lbl| {
+                let pad = Gaps::new(0.0, 8.0, 0.0, 8.0);
                 hovered_lp.attach(
                     rect()
-                        .child(hovered_lp.lift(Corners::Fixed(999.0)))
+                        .child(hovered_lp.lift_in(Corners::Fixed(999.0), pad))
                         .a11y_focusable(true)
                         .a11y_role(AccessibilityRole::Button)
                         .height(Size::px(22.0))
-                        .padding(Gaps::new(0.0, 8.0, 0.0, 8.0))
+                        .padding(pad)
                         .corner_radius(CornerRadius::new_all(999.0))
                         .background(
                             theme

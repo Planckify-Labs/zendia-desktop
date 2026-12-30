@@ -907,6 +907,11 @@ pub fn detect_linux_install_kind() -> InstallKind {
                         install_dir: prefix.to_path_buf(),
                     };
                 }
+                "AppImage" => {
+                    return InstallKind::LinuxAppImage {
+                        appimage_path: exe.clone(),
+                    };
+                }
                 "Flatpak" => return InstallKind::LinuxFlatpak,
                 "DEB" => {
                     return InstallKind::LinuxSystemPackage {
@@ -918,12 +923,39 @@ pub fn detect_linux_install_kind() -> InstallKind {
                         format: "RPM".to_string(),
                     };
                 }
+                "MacOsApp" => {
+                    return InstallKind::MacOsApp {
+                        bundle_path: prefix.to_path_buf(),
+                    };
+                }
+                "WindowsInstall" => {
+                    return InstallKind::WindowsInstall {
+                        install_dir: prefix.to_path_buf(),
+                    };
+                }
                 _ => {}
             }
         }
     }
 
     InstallKind::SourceBuild
+}
+
+/// Returns whether `kind` represents a local source/development checkout rather than a packaged release build.
+pub fn is_development_install_kind(kind: &InstallKind) -> bool {
+    matches!(kind, InstallKind::SourceBuild)
+}
+
+/// Returns `true` when running from a local source checkout (`InstallKind::SourceBuild`), and `false` in packaged
+/// release builds (AppImage, DEB, RPM, Flatpak, local install, tarball, macOS `.app`, Windows installer).
+pub fn is_development_build() -> bool {
+    if std::env::var("ZENDIA_PACKAGE_FORMAT")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        return false;
+    }
+    is_development_install_kind(&detect_linux_install_kind())
 }
 
 /// Zendia's release server: the newest GitHub release of the desktop repository carries `update-feed.json`
@@ -2120,6 +2152,28 @@ mod tests {
         assert!(sanitize_version_for_filename("../evil").is_err());
         assert!(sanitize_version_for_filename("0.3.0\\..\\evil").is_err());
         assert!(sanitize_version_for_filename("").is_err());
+    }
+
+    #[test]
+    fn development_build_gate_matches_only_source_builds() {
+        assert!(is_development_install_kind(&InstallKind::SourceBuild));
+        assert!(!is_development_install_kind(&InstallKind::LinuxFlatpak));
+        assert!(!is_development_install_kind(&InstallKind::LinuxAppImage {
+            appimage_path: PathBuf::from("/opt/Zendia.AppImage"),
+        }));
+        assert!(!is_development_install_kind(&InstallKind::LinuxLocalInstall {
+            install_dir: PathBuf::from("/opt/zendia"),
+            launcher_path: PathBuf::from("/opt/zendia/zendia"),
+        }));
+        assert!(!is_development_install_kind(&InstallKind::LinuxSystemPackage {
+            format: "DEB".to_string(),
+        }));
+        assert!(!is_development_install_kind(&InstallKind::MacOsApp {
+            bundle_path: PathBuf::from("/Applications/Zendia.app"),
+        }));
+        assert!(!is_development_install_kind(&InstallKind::WindowsInstall {
+            install_dir: PathBuf::from("C:\\Program Files\\Zendia"),
+        }));
     }
 }
 

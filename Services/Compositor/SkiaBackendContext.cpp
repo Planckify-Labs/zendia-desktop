@@ -23,6 +23,10 @@
 #include <gpu/ganesh/GrDirectContext.h>
 #include <stdlib.h>
 
+#ifdef AK_OS_WINDOWS
+#    include <AK/Windows.h>
+#endif
+
 #ifdef USE_DIRECTX
 #    include <AK/Windows.h>
 #    include <Compositor/SkiaDirect3DMemoryAllocator.h>
@@ -211,11 +215,17 @@ void SkiaBackendContext::purge_unused_resources_once_idle()
             context->checkAsyncWorkCompletion();
             context->purgeUnlockedResources(GrPurgeResourceOptions::kAllResources);
             ak_kmalloc_collect();
-#ifdef AK_OS_LINUX
-            // NB: AMD's driver brings LLVM along and runs its set-up code, but compiles shaders with another compiler.
-            static Atomic<bool> released_compiler { false };
-            if (!released_compiler.exchange(true))
+#if defined(AK_OS_LINUX) || defined(AK_OS_WINDOWS)
+            // NB: AMD's driver brings LLVM along on Linux and D3D12/DXGI loads cold startup code on Windows. Release
+            //     cold pages once the compositor first goes idle.
+            static Atomic<bool> released_startup_pages { false };
+            if (!released_startup_pages.exchange(true)) {
+#    ifdef AK_OS_LINUX
                 Core::Platform::release_program_pages("libLLVM"sv);
+#    elif defined(AK_OS_WINDOWS)
+                SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#    endif
+            }
 #endif
         });
     }

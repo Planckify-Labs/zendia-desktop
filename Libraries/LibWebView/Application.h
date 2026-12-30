@@ -434,9 +434,9 @@ public:
 
     TabProcesses tab_processes() const;
     bool tabs_may_share_processes() const;
-    ErrorOr<NonnullRefPtr<WebContentPage>> open_page_for_new_tab(IsPrivate);
+    ErrorOr<NonnullRefPtr<WebContentPage>> open_page_for_new_tab(IsPrivate, Web::HTML::VisibilityState = Web::HTML::VisibilityState::Visible);
     // Zendia: The first page of a view whose session is a container's.
-    ErrorOr<NonnullRefPtr<WebContentPage>> zendia_open_page_for_new_tab_in(BrowsingSession&);
+    ErrorOr<NonnullRefPtr<WebContentPage>> zendia_open_page_for_new_tab_in(BrowsingSession&, Web::HTML::VisibilityState = Web::HTML::VisibilityState::Visible);
     struct ChildFrameWebContentProcess {
         NonnullRefPtr<WebContentClient> client;
         Web::PageId page_id { 0 };
@@ -509,7 +509,8 @@ public:
     void take_frame_snapshot(Web::CompositorContextId, Function<void(Optional<Gfx::ShareableBitmap>)>);
     // Asks the Compositor for a screenshot that the page names the context and area of once it is sent the request. The
     // callback is called once the Compositor answers, or the page's process says it won't name them, or goes away.
-    Compositing::ScreenshotRequestId request_screenshot(WebContentPage&, Function<void(Optional<Gfx::ShareableBitmap>)>);
+    // Zendia: `scaled` draws it at another scale than the page is shown at.
+    Compositing::ScreenshotRequestId request_screenshot(WebContentPage&, Function<void(Optional<Gfx::ShareableBitmap>)>, Optional<Compositing::VectorScreenshot> scaled = {});
     // Zendia: the same, answered with a document.
     Compositing::ScreenshotRequestId request_vector_screenshot(WebContentPage&, Compositing::VectorScreenshot, Function<void(Optional<Core::AnonymousBuffer>)>);
     void cancel_screenshot(Compositing::ScreenshotRequestId);
@@ -708,13 +709,13 @@ protected:
 
     bool has_spare_web_content_process() const { return m_spare_web_content_process; }
     bool keeps_spare_web_content_process() const;
+    void update_website_color_scheme();
 
 private:
     friend struct SystemProbeTestAccess;
 
     ErrorOr<void> create_profile(Optional<StringView> profile_name, Optional<StringView> profile_path, bool temporary_profile);
     void create_mach_port_server(ByteString const& profile_identity);
-    void update_website_color_scheme();
     void send_motion_preference_to_compositor();
     ErrorOr<NonnullRefPtr<WebContentClient>> create_web_content_client(BrowsingSession&, Web::PageId initial_page_id, Optional<Web::HTML::CrossProcessId> navigable_to_adopt = {}, Optional<Web::HTML::CrossProcessId> initial_document_state_id = {}, Vector<Web::HTML::RemoteNavigableDescriptor> remote_navigables = {}, Optional<Web::HTML::SessionHistoryEntryDescriptor> canonical_initial_history_entry = {}, Web::HTML::VisibilityState system_visibility_state = Web::HTML::VisibilityState::Hidden);
 
@@ -983,7 +984,7 @@ private:
         WeakPtr<WebContentClient> client;
         Web::PageId page_id;
         Function<void(Optional<Gfx::ShareableBitmap>)> callback;
-        // Zendia: what to write the screenshot as, where it was asked for as a document.
+        // Zendia: what to write the screenshot as, where it was asked for as a document or at another scale.
         Optional<Compositing::VectorScreenshot> vector {};
     };
     void ask_compositor_for_screenshot(Compositing::ScreenshotRequestId, i32 web_content_connection_id);
@@ -1037,6 +1038,7 @@ private:
     CompositorRecoveryState m_compositor_recovery_state { CompositorRecoveryState::Idle };
 
     RefPtr<WebContentClient> m_spare_web_content_process;
+    RefPtr<Core::Timer> m_spare_web_content_retire_timer;
     // Every WebContent client, from its launch until its process exits. A page keeps no hold on its client.
     HashTable<NonnullRefPtr<WebContentClient>> m_web_content_clients;
     bool m_has_queued_task_to_launch_spare_web_content_process { false };

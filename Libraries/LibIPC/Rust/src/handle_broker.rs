@@ -136,10 +136,18 @@ mod broker {
 
     fn decode_response(expected_op: u8, bytes: &[u8]) -> io::Result<(Token, Vec<(u64, u32)>)> {
         let mut decoder = Decoder::new(bytes, std::iter::empty());
-        let op: u8 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        let err: i32 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        let token: u64 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-        let count: u32 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let op: u8 = decoder
+            .decode()
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let err: i32 = decoder
+            .decode()
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let token: u64 = decoder
+            .decode()
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        let count: u32 = decoder
+            .decode()
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
         if op != expected_op {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -149,23 +157,48 @@ mod broker {
         if err != 0 {
             return Err(io::Error::from_raw_os_error(err));
         }
+        const MAX_BROKER_HANDLES: u32 = 256;
+        if count > MAX_BROKER_HANDLES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "broker response handle count exceeds safety limit",
+            ));
+        }
         let mut handles = Vec::with_capacity(count as usize);
         for _ in 0..count {
-            let value: u64 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-            let kind: u32 = decoder.decode().map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            let value: u64 = decoder
+                .decode()
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            let kind: u32 = decoder
+                .decode()
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
             handles.push((value, kind));
         }
         Ok((token, handles))
     }
 
-    #[allow(unsafe_code, reason = "adopting handles duplicated into this process by Hub's HandleBrokerServer")]
+    #[allow(
+        unsafe_code,
+        reason = "adopting handles duplicated into this process by Hub's HandleBrokerServer"
+    )]
     unsafe fn adopt_broker_handles(raw_handles: &[(u64, u32)]) -> io::Result<Vec<Attachment>> {
         let mut out = Vec::with_capacity(raw_handles.len());
+        let mut invalid_kind = false;
         for &(value, raw_kind) in raw_handles {
-            let kind = DescriptorKind::from_raw(raw_kind)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown handle kind from broker"))?;
-            let descriptor = unsafe { OwnedDescriptor::from_raw(value as usize, kind) };
-            out.push(Attachment::from_descriptor(descriptor));
+            if let Some(kind) = DescriptorKind::from_raw(raw_kind) {
+                let descriptor = unsafe { OwnedDescriptor::from_raw(value as usize, kind) };
+                out.push(Attachment::from_descriptor(descriptor));
+            } else {
+                invalid_kind = true;
+            }
+        }
+        if invalid_kind {
+            // Dropping `out` closes all valid handles duplicated into this process before failing.
+            drop(out);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unknown handle kind from broker",
+            ));
         }
         Ok(out)
     }
@@ -200,12 +233,17 @@ mod broker {
             let req = encode_request(OP_REDEEM, token, 0, &[])?;
             let resp = remote.exchange(&req)?;
             let (_, raw_handles) = decode_response(OP_REDEEM, &resp)?;
-            if raw_handles.len() != count {
+            // SAFETY: The remote HandleBrokerServer duplicated each handle into our process before replying;
+            // adopt them even on count mismatch so every duplicated handle is closed instead of leaked.
+            #[allow(
+                unsafe_code,
+                reason = "adopting handles duplicated into this process by Hub's HandleBrokerServer"
+            )]
+            let adopted = unsafe { adopt_broker_handles(&raw_handles) }?;
+            if adopted.len() != count {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            // SAFETY: The remote HandleBrokerServer duplicated each handle into our process before replying.
-            #[allow(unsafe_code, reason = "adopting handles duplicated into this process by Hub's HandleBrokerServer")]
-            return unsafe { adopt_broker_handles(&raw_handles) };
+            return Ok(adopted);
         }
         let (_, attachments) = lock(&PARKED)
             .remove(&token)

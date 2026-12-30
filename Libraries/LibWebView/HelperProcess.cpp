@@ -913,8 +913,8 @@ ErrorOr<MediaServerClientConnection> connect_new_media_server_client(RefPtr<Medi
                 });
             });
         };
-        controller->on_request_cdm_server_connection = [](u64 cdm_instance_id) -> ErrorOr<IPC::TransportHandle> {
-            return Application::the().widevine_cdm_manager().connect_decrypt_client(cdm_instance_id);
+        controller->on_request_cdm_server_connection = [owner_child_id](u64 cdm_instance_id) -> ErrorOr<IPC::TransportHandle> {
+            return Application::the().widevine_cdm_manager().connect_decrypt_client(owner_child_id, cdm_instance_id);
         };
         return {};
     };

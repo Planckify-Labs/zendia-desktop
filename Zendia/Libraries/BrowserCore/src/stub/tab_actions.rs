@@ -493,6 +493,7 @@ impl StubBackend {
                         ))
                     }
                 }
+                TabKind::Background => None,
             }
         })();
         if let Some((tab_id, target)) = move_req {
@@ -842,7 +843,7 @@ impl StubBackend {
                             TabKind::Essential => {
                                 let _ = self.handle_tab_add_to_essentials(tab_id);
                             }
-                            TabKind::Normal => {}
+                            TabKind::Normal | TabKind::Background => {}
                         }
                     }
                 }

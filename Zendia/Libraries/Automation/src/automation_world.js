@@ -421,16 +421,22 @@
     return null;
   }
 
-  async function evalInFrame(frame, requestObj) {
+  // A frame of another process has a second to answer, or the given milliseconds.
+  async function evalInFrame(frame, requestObj, timeout) {
     if (typeof globalThis.__zendiaEvalFrame !== "function" || !frame || frame.nodeType !== 1) return null;
     const payload = JSON.stringify(JSON.stringify(requestObj));
     try {
       let raw = await globalThis.__zendiaEvalFrame(
         frame,
-        "typeof __zendiaAutomation === 'function' ? __zendiaAutomation(" + payload + ") : '__NEED_RUNTIME__'"
+        "typeof __zendiaAutomation === 'function' ? __zendiaAutomation(" + payload + ") : '__NEED_RUNTIME__'",
+        timeout
       );
       if (raw === "__NEED_RUNTIME__") {
-        raw = await globalThis.__zendiaEvalFrame(frame, RUNTIME_SOURCE + "\n__zendiaAutomation(" + payload + ")");
+        raw = await globalThis.__zendiaEvalFrame(
+          frame,
+          RUNTIME_SOURCE + "\n__zendiaAutomation(" + payload + ")",
+          timeout
+        );
       }
       return typeof raw === "string" ? JSON.parse(raw) : null;
     } catch (_) {
@@ -488,18 +494,22 @@
     );
   }
 
+  // Where the document of a frame is drawn, inside the frame's border and padding.
+  // NB: `clientLeft` is no help: the engine says 0 of an inline frame, which most are, whatever its border.
   function frameBox(frame) {
     const box = frame.getBoundingClientRect();
+    const style = getComputedStyle(frame);
+    const edge = side => (parseFloat(style[`border${side}Width`]) || 0) + (parseFloat(style[`padding${side}`]) || 0);
     const scale = (drawn, laid) => {
       const value = laid ? drawn / laid : 1;
       return Number.isFinite(value) && value > 0 ? value : 1;
     };
     const scaleX = scale(box.width, frame.offsetWidth);
     const scaleY = scale(box.height, frame.offsetHeight);
-    const left = box.left + frame.clientLeft * scaleX;
-    const top = box.top + frame.clientTop * scaleY;
-    const width = frame.clientWidth * scaleX;
-    const height = frame.clientHeight * scaleY;
+    const left = box.left + edge("Left") * scaleX;
+    const top = box.top + edge("Top") * scaleY;
+    const width = Math.max(0, box.width - (edge("Left") + edge("Right")) * scaleX);
+    const height = Math.max(0, box.height - (edge("Top") + edge("Bottom")) * scaleY);
     return { left, top, width, height, right: left + width, bottom: top + height, scaleX, scaleY };
   }
 
@@ -640,7 +650,7 @@
     { name: "DataDome", frame: /captcha-delivery\.com\//, challenge: /./, kind: "slider" },
     {
       name: "Yandex SmartCaptcha",
-      frame: /smartcaptcha\.yandexcloud\.net\/|captcha\.yandex\./,
+      frame: /smartcaptcha\.yandexcloud\.net\/|smartcaptcha\.cloud\.yandex\.\w+\/(?:checkbox|advanced|backend)\b|captcha\.yandex\./,
       challenge: /advanced/,
       kind: "puzzle",
       widgetKind: "checkbox",
@@ -657,6 +667,25 @@
     { name: "AWS WAF", frame: /awswaf\.com\//, challenge: /./, kind: "puzzle" },
     { name: "Lemin", frame: /leminnow\.com\//, challenge: /./, kind: "puzzle" },
     { name: "KeyCAPTCHA", frame: /keycaptcha\.com\//, challenge: /./, kind: "puzzle" },
+    {
+      name: "Alibaba Cloud Captcha",
+      frame: /(?:g\.alicdn\.com\/sd\/ncpc\/|alicdn\.com\/(?:AWSC|captcha-frontend)\/|captcha-open\.aliyuncs\.com\/)/,
+      challenge: /./,
+      kind: "slider",
+    },
+    {
+      name: "ByteDance Captcha",
+      frame: /(?:bytedance\.com\/captcha|byteoversea\.com\/captcha|verify\.snssdk\.com\/|captcha\.tiktokv\.com\/|verify\.byteintl\.com\/)/,
+      challenge: /./,
+      kind: "slider",
+    },
+    { name: "Capy Puzzle", frame: /capy\.me\/puzzle\//, challenge: /./, kind: "puzzle" },
+    {
+      name: "Vercel Security Checkpoint",
+      frame: /\/\.well-known\/vercel\/security\//,
+      challenge: null,
+      kind: "managed",
+    },
   ];
 
   const WIDGETS = [
@@ -669,6 +698,8 @@
     ".lemin-captcha-popup",
     "altcha-widget",
     ".altcha",
+    "cap-widget",
+    "#anubis_challenge",
     ".mtcaptcha",
     "#mtcaptcha",
     ".mcaptcha__widget-container",
@@ -677,11 +708,16 @@
     ".gt_popup",
     "[class*='yidun']",
     "[id*='tcaptcha']",
+    ".nc-container",
+    "#aliyunCaptcha-window-popup",
+    ".captcha_verify_container",
+    ".capy-captcha",
     "form[action*='validateCaptcha']",
     "#px-captcha",
     "#cf-challenge-running",
     "#challenge-stage",
     "#challenge-form",
+    "#vercel-challenge",
     "#amzn-captcha-verify-button",
     ".amzn-captcha-modal",
     "awswaf-captcha",
@@ -691,11 +727,14 @@
     ".frc-captcha",
     "altcha-widget",
     ".altcha",
+    "cap-widget",
+    "#anubis_challenge",
     ".mcaptcha__widget-container",
     ".cf-turnstile",
     "#cf-challenge-running",
     "#challenge-stage",
     "#challenge-form",
+    "#vercel-challenge",
     ".mtcaptcha",
     "#mtcaptcha",
     ".g-recaptcha",
@@ -755,10 +794,23 @@
     { name: "MTCaptcha", script: /mtcaptcha\.com\//, kind: "text" },
     {
       name: "Yandex SmartCaptcha",
-      script: /smartcaptcha\.yandexcloud\.net\/|captcha\.yandex\./,
+      script: /smartcaptcha\.yandexcloud\.net\/|smartcaptcha\.cloud\.yandex\.\w+\/captcha\.js|captcha\.yandex\./,
       kind: "puzzle",
     },
     { name: "Kasada", script: /\/ips\.js(?:[?#]|$)/, kind: "sensor" },
+    { name: "Cap.js", script: /@cap\.js\/widget|\/cap(?:\.min)?\.js(?:[?#]|$)/, kind: "proof-of-work" },
+    {
+      name: "Alibaba Cloud Captcha",
+      script: /(?:g\.alicdn\.com\/sd\/ncpc\/|alicdn\.com\/AWSC\/|o\.alicdn\.com\/captcha-frontend\/)/,
+      kind: "slider",
+    },
+    {
+      name: "ByteDance Captcha",
+      script: /(?:verify\.snssdk\.com\/|bytedance\.com\/captcha|byteoversea\.com\/captcha)/,
+      kind: "slider",
+    },
+    { name: "Capy Puzzle", script: /capy\.me\/puzzle\//, kind: "puzzle" },
+    { name: "Vercel Security Checkpoint", script: /\/\.well-known\/vercel\/security\//, kind: "managed" },
   ];
 
   const TOKEN_FIELDS = [
@@ -771,10 +823,13 @@
     "aws-waf-token",
     "fc-token",
     "altcha",
+    "cap-token",
     "geetest_challenge",
     "geetest_validate",
     "geetest_seccode",
     "lemin_answer",
+    "capy_challengekey",
+    "capy_answer",
   ];
   const TOKEN_PLACEHOLDER = /^\.([A-Z][A-Z_]*)$/;
   const PLACEHOLDER_FAILED = /(?:^|_)(?:EXPIRED|ERROR|TIMEOUT|RESET|DESTROYED|FAILED)$/;
@@ -786,6 +841,7 @@
 
   const OWN_CAPTCHA_NAMES =
     /captcha|security[\s_-]?code|verification[\s_-]?code|verify[\s_-]?code|anti[\s_-]?bot|human[\s_-]?check|enter (?:the )?(?:characters|code|text|letters|numbers) (?:you see|shown|above|below|in the (?:image|picture))/i;
+  const CAPTCHA_SETTING = /key|secret|provider|token/i;
   const NOT_OWN_CAPTCHA = /logo|icon|badge|recaptcha-response|captcha-response/i;
   const SERVICE_SITES =
     /^https?:\/\/www\.(?:hcaptcha|arkoselabs|geetest|mtcaptcha|friendlycaptcha|leminnow|keycaptcha)\.(?:com|cn|eu)\//;
@@ -793,7 +849,7 @@
   const CHALLENGE_PROMPTS = [
     [
       "image",
-      /^(?:please )?(?:select|click|tap|pick)(?: on)?(?: all| each| every| any)?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes)\b/i,
+      /^(?:please )?(?:select|click|tap|pick|find)(?: on)?(?: all| each| every| any| \d+| (?:one|two|three|four|five))?(?: of)?(?: the)? (?:images?|squares?|pictures?|tiles?|photos?|boxes|items?)\b/i,
     ],
     [
       "text",
@@ -801,12 +857,12 @@
     ],
     [
       "slider",
-      /^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify)|right)\b/i,
+      /^(?:please )?(?:slide|drag)\b.*\b(?:into place|gap|to (?:complete|fit|verify|(?:their|its|the) (?:matching|target|correct|proper|right)|match|place|slot|pair|position|outline|shadow)|right|onto|matching pair)\b/i,
     ],
     ["rotate", /^(?:please )?(?:rotate|turn) the (?:image|picture|object)\b/i],
     [
       "click",
-      /^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?))? (?:in|with) (?:the |this )?(?:following |given )?order\b/i,
+      /^(?:please )?(?:click|tap|select|pick)(?: on)?(?: the)?(?: (?:icons?|characters?|symbols?|letters?|objects?|images?|items?|shapes?|animals?|one))? (?:(?:in|with) (?:the |this )?(?:following |given )?order\b|that (?:breaks?|matches?|does not|doesn't|differs?|is (?:different|unique|odd|missing))\b)/i,
     ],
     ["math", /^(?:what is|solve|calculate|how much is) \d+ ?[-+x×*÷/] ?\d+/i],
     ["behavioral", /^press (?:&|and) hold\b/i],
@@ -820,6 +876,7 @@
     "click",
     "tap",
     "pick",
+    "find",
     "type",
     "enter",
     "slide",
@@ -836,15 +893,19 @@
   ];
   const PROMPT_MAX = 120;
 
+  const SOUND_FILE = /^[^?#]*\.(?:mp3|wav|ogg|oga|m4a)(?:[?#]|$)/i;
+  const SOUND_READ_MS = 4000;
+  const SOUND_MAX_BYTES = 1024 * 1024;
+
   const PURPOSES = ["answer", "play", "visual", "audio", "reload", "verify"];
   const NOT_A_PURPOSE = /download|help|privacy|terms|report|feedback|logo/i;
   const PURPOSE_RULES = [
     ["play", /\bplay\b|\breplay\b|listen again|play-?button/i],
     ["visual", /\bvisual\b|image-?button|get an? (?:image|picture)|(?:image|picture) challenge instead/i],
-    ["audio", /\baudio\b|\blisten\b|headphone|\bsound\b|\bvoice\b/i],
+    ["audio", /\baudio\b|\blisten\b|headphone|\bsound\b|\bvoice\b|\bspeak\b|\bchallenge[- ]type\b/i],
     [
       "reload",
-      /reload|refresh|new challenge|another challenge|try another|try again|start over|restart|^reset\b|new (?:image|picture|puzzle|question)s?\b/i,
+      /reload|refresh|new challenge|another challenge|try another|try again|start over|restart|^reset\b|new (?:image|picture|puzzle|question)s?\b|change the (?:captcha|code|image|picture)\b/i,
     ],
     [
       "verify",
@@ -852,7 +913,7 @@
     ],
   ];
   const ANSWER_TYPES = new Set(["", "text", "search", "tel", "number", "email", "url"]);
-  const SOLVED_CLASS = /(?:^|[_-])(?:success|verified|solved|passed)$/i;
+  const SOLVED_CLASS = /(?:^|[_-])(?:success|verified|solved|passed)(?:_[0-9a-f]{4,12})?$/i;
   const SOLVED_MARKS = `:is(${WIDGETS}):is([class*=success], [class*=verified], [class*=solved], [class*=passed], [data-state=verified])`;
 
   function serviceOfUrl(url) {
@@ -968,13 +1029,19 @@
     }
     for (const text of [label, name]) {
       for (const [purpose, rule] of PURPOSE_RULES) {
-        if (text && rule.test(text)) return purpose;
+        if (!text || !rule.test(text)) continue;
+        // "Listen to audio" plays the sound where the button is made to play.
+        return purpose === "audio" && /(?:^| )play$/i.test(name) ? "play" : purpose;
       }
     }
     return null;
   }
 
+  // A checkbox at the start of its wide widget sits there as a slider's knob does.
+  const NEVER_A_KNOB = "[role=checkbox], [role=radio], [role=switch], input[type=checkbox], input[type=radio]";
+
   function rawTrackOf(element) {
+    if (element.matches(NEVER_A_KNOB)) return null;
     const knob = element.getBoundingClientRect();
     if (knob.height < 20 || knob.width < 20) return null;
     let track = composedParent(element);
@@ -1210,6 +1277,7 @@
   let drawnChallengesCache = { at: 0, boxes: [] };
 
   const WATCH_MIN_SIDE = 20;
+  const WATCH_MARK_SIDE = 4;
   const WATCH_PICTURE_SIDE = 36;
   const WATCH_OPEN_SIDE = 260;
   const WATCH_FADED = 0.95;
@@ -1218,6 +1286,7 @@
   const WATCH_TASK_SIDE = 100;
   const WATCH_SMALL_WIDTH = 200;
   const WATCH_SMALL_HEIGHT = 50;
+  const WATCH_ACTED_PICTURE_SIDE = 90;
   const WATCH_BOX_MAX_WIDTH = 520;
   const WATCH_BOX_MAX_HEIGHT = 720;
   const WATCH_PROMPT_LEVELS = 6;
@@ -1308,6 +1377,13 @@
       node = parent;
     }
     return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : null;
+  }
+
+  // Whether a success mark is there to see. GeeTest keeps one in its widget from the start, in a box without any width.
+  function markIsSeen(element) {
+    if (!isRendered(element)) return false;
+    const seen = watchVisibleRect(element, null, { viewport: false });
+    return !!seen && seen.width >= WATCH_MARK_SIDE && seen.height >= WATCH_MARK_SIDE;
   }
 
   function extentOf(element) {
@@ -1427,6 +1503,25 @@
     return String(text || "").replace(/\s+/g, " ").trim();
   }
 
+  // A picture named as a CAPTCHA's that is answered on itself, with no field to type in: clicked in its places, or turned
+  // by the buttons next to it. What checks the answer has to be there too, or it is only a picture of a CAPTCHA.
+  function pictureToActOn(picture, names) {
+    const rect = picture.getBoundingClientRect();
+    if (Math.min(rect.width, rect.height) < WATCH_ACTED_PICTURE_SIDE || picture.closest("button, a[href]")) return null;
+    let box = picture.parentElement;
+    for (let level = 0; box && box !== document.body && level < WATCH_PROMPT_LEVELS; level++, box = box.parentElement) {
+      const whole = box.getBoundingClientRect();
+      if (whole.width > WATCH_BOX_MAX_WIDTH || whole.height > WATCH_BOX_MAX_HEIGHT) return null;
+      const buttons = [...box.querySelectorAll("button, [role=button], input[type=submit], input[type=button]")];
+      if (!buttons.some(button => purposeOfElement(button) === "verify")) continue;
+      if (/rotat/i.test(names) || buttons.some(button => /\b(?:rotate|turn)\b/i.test(textOf(button)))) {
+        return { box, kind: "rotate", prompt: "a picture to turn" };
+      }
+      return { box, kind: "click", prompt: "a picture to click in" };
+    }
+    return null;
+  }
+
   function ownChallenges() {
     if (!document.body || isCaptchaFrame()) return [];
     if (activeWatchScanMemo && activeWatchScanMemo.own) {
@@ -1437,7 +1532,7 @@
       let element = text.parentElement;
       if (!element) continue;
       const kind = promptKind(text.data) || promptKind(element.textContent);
-      if (!kind || element.closest(WATCH_NOT_PROMPT)) continue;
+      if (!kind || element.closest(WATCH_NOT_PROMPT) || element.closest(WIDGETS)) continue;
       if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
       if (!checkVisibleStrict(element)) continue;
       const matched = element;
@@ -1459,22 +1554,30 @@
       const own = cleanText(matched.innerText || text.data);
       found.push({ box, kind, prompt: line.includes(own) ? line : own });
     }
-    for (const element of document.querySelectorAll(
-      "input[placeholder], input[aria-label], textarea[placeholder], img[alt], canvas[aria-label]"
-    )) {
-      const label = element.getAttribute("placeholder") || element.getAttribute("aria-label") || element.getAttribute("alt");
-      const kind = promptKind(label);
-      if (!kind || kind === "checkbox" || element.closest(WIDGETS)) continue;
-      if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
-      if (!checkVisibleStrict(element)) continue;
-      const box = boxAround(element, WATCH_PROMPT_LEVELS);
-      if (watchIsShown(box) && (kind !== "text" || box.querySelector("img, canvas, svg"))) {
-        found.push({ box, kind, prompt: cleanText(label) });
+    const hasInputs = document.getElementsByTagName("input").length > 0;
+    const hasTextareas = document.getElementsByTagName("textarea").length > 0;
+    const hasImgs = document.getElementsByTagName("img").length > 0;
+    const hasCanvases = document.getElementsByTagName("canvas").length > 0;
+    if (hasInputs || hasTextareas || hasImgs || hasCanvases) {
+      for (const element of document.querySelectorAll(
+        "input[placeholder], input[aria-label], textarea[placeholder], img[alt], canvas[aria-label]"
+      )) {
+        const label = element.getAttribute("placeholder") || element.getAttribute("aria-label") || element.getAttribute("alt");
+        const kind = promptKind(label);
+        if (!kind || kind === "checkbox" || element.closest(WIDGETS)) continue;
+        if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
+        if (!checkVisibleStrict(element)) continue;
+        const box = boxAround(element, WATCH_PROMPT_LEVELS);
+        if (watchIsShown(box) && (kind !== "text" || box.querySelector("img, canvas, svg"))) {
+          found.push({ box, kind, prompt: cleanText(label) });
+        }
       }
     }
-    for (const picture of document.querySelectorAll("img, canvas")) {
+    if (hasImgs || hasCanvases) {
+      for (const picture of document.querySelectorAll("img, canvas")) {
+      // An address that holds the picture itself says nothing, and is too long to read past.
       const names =
-        (picture.getAttribute("src") || "") +
+        (picture.getAttribute("src") || "").replace(/^data:.*/is, "") +
         " " +
         (picture.getAttribute("alt") || "") +
         " " +
@@ -1494,11 +1597,35 @@
       for (let level = 0; box && level < OWN_CAPTCHA_LEVELS && !box.querySelector(WATCH_ANSWER_FIELDS); level++) {
         box = box.parentElement;
       }
-      if (!box || !box.querySelector(WATCH_ANSWER_FIELDS)) continue;
-      const r = box.getBoundingClientRect();
-      if (r.width <= WATCH_BOX_MAX_WIDTH && r.height <= WATCH_BOX_MAX_HEIGHT) {
-        found.push({ box, kind: "text", prompt: "picture and answer field" });
+      if (!box || !box.querySelector(WATCH_ANSWER_FIELDS)) {
+        const acted = pictureToActOn(picture, names);
+        if (acted) found.push(acted);
+        continue;
       }
+      // The rows of a form are as wide as the form, so what counts is how far the picture and its field reach.
+      const fields = [...box.querySelectorAll(WATCH_ANSWER_FIELDS)].filter(field => checkVisibleStrict(field));
+      const field = fields.find(each => namesOwnCaptcha(`${each.name} ${each.id}`)) || fields[0];
+      const seen = [picture, field || picture].map(each => each.getBoundingClientRect());
+      const reach = Math.max(...seen.map(rect => rect.right)) - Math.min(...seen.map(rect => rect.left));
+      if (reach <= WATCH_BOX_MAX_WIDTH && box.getBoundingClientRect().height <= WATCH_BOX_MAX_HEIGHT) {
+        const label = field ? cleanText([...(field.labels || [])].map(each => each.innerText).join(" ")) : "";
+        found.push({ box, kind: "text", prompt: label || "picture and answer field" });
+      }
+      }
+    }
+    if (hasInputs || hasTextareas) {
+    for (const field of document.querySelectorAll(WATCH_ANSWER_FIELDS)) {
+      const names = ["name", "id", "placeholder", "aria-label"].map(name => field.getAttribute(name) || "").join(" ");
+      if (!namesOwnCaptcha(names) || CAPTCHA_SETTING.test(names) || isSearchField(field)) continue;
+      if (isTokenField(field.name) || field.closest(WIDGETS)) continue;
+      if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
+      if (!checkVisibleStrict(field) || found.some(({ box }) => box.contains(field))) continue;
+      const label = cleanText([...(field.labels || [])].map(each => each.innerText).join(" "));
+      const box = boxAround(field, WATCH_PROMPT_LEVELS);
+      if (!watchIsShown(box)) continue;
+      const prompt = label || cleanText(box.innerText) || cleanText(field.getAttribute("placeholder")) || "a question";
+      found.push({ box, kind: promptKind(prompt) || "word", prompt });
+    }
     }
     const rank = item => (item.kind === "checkbox" ? 1 : 0);
     const kept = [];
@@ -1605,12 +1732,18 @@
   const CHECKBOX_NAMES = /(?:^|[-_])(?:check(?:box)?|cb|tick)(?:$|[-_])/i;
   const CHECKED_NAMES = /(?:^|[-_])(?:checked|is-checked|done|success|verified|passed|solved)(?:$|[-_])/i;
   const WATCH_CLICKABLE = "button, [role=button], [role=checkbox], label, [tabindex], [onclick]";
-  const MANAGED_PASSED = /^(?:success!?|verified|you are verified)$/i;
-  const MANAGED_FAILED = /^(?:verification (?:failed|expired)|failed|expired|error)\b/i;
+  const MANAGED_PASSED =
+    /^(?:success!?|verified|you are verified|验证成功|验证通过|已验证|проверка пройдена|подтверждено|認証成功|確認済み|verificado|vérifié|verifiziert|인증 완료|확인됨)$/i;
+  const MANAGED_FAILED =
+    /^(?:verification (?:failed|expired)|failed|expired|error|验证失败|验证已过期|已过期|ошибка|проверка не пройдена|истекло|認証に失敗|期限切れ|verificación fallida|échec|fehlgeschlagen|falha|인증 실패|만료됨)\b/i;
   const SELF_READ_KINDS = new Set(["checkbox", "managed", "proof-of-work", "score", "invisible"]);
   const STATUS_TEXT_MAX = 80;
-  const EXPIRED_WORDS = /^(?:\S+\s+){0,3}?(?:expired|timed\s+out|time-?out)\b/i;
-  const FAILED_WORDS = /^(?:\S+\s+){0,3}?(?:failed|failure|error)\b/i;
+  const EXPIRED_WORDS =
+    /^(?:\S+\s+){0,5}?(?:expired|timed\s+out|time-?out|已过期|超时|истек|期限切れ|caducado|expiré|abgelaufen|만료)\b/i;
+  const RETRY_WORDS =
+    /\b(?:retry|try again|refresh|reload|start again|verify again|check again|reset|new challenge)\b|重试|刷新|再试|повтор|обновить|再試行|やり直/i;
+  const FAILED_WORDS =
+    /^(?:\S+\s+){0,3}?(?:failed|failure|error|验证失败|失败|ошибка|не пройдена|失敗|fallida|échec|fehlgeschlagen|falha|실패)\b/i;
   const EXPIRED_NAMES = /(?:^|[-_])(?:expired?|expiry|timeout|timed-?out)(?:$|[-_])/i;
   const FAILED_NAMES = /(?:^|[-_])(?:fail|failed|failure|error)(?:$|[-_])/i;
   const PASSED_NAMES = /(?:^|[-_])(?:success|verified|passed|solved)(?:$|[-_])/i;
@@ -1630,6 +1763,8 @@
     return LOADER_NAMES.test(elementNamesOf(element)) && checkVisibleStrict(element);
   }
 
+  const BACKGROUND_PROBE_TIMEOUT_MS = 3500;
+
   function backgroundsLoaded(root) {
     let probes = backgroundProbes.get(document);
     if (!probes) {
@@ -1638,6 +1773,7 @@
     }
     const elements = [root, ...root.querySelectorAll("*")];
     if (elements.length > WATCH_MAX_EXTENT_ELEMENTS) return true;
+    const now = Date.now();
     for (const element of elements) {
       const painted = getComputedStyle(element) ? getComputedStyle(element).backgroundImage : "";
       if (!painted || !painted.includes("url(")) continue;
@@ -1649,26 +1785,22 @@
         let probe = probes.get(url);
         if (!probe) {
           const image = new Image();
-          probe = { ready: false };
+          probe = { ready: false, at: now };
+          const done = () => {
+            probe.ready = true;
+          };
+          image.onload = done;
+          image.onerror = done;
           image.src = url;
-          if (typeof image.decode === "function") {
-            image.decode().then(
-              () => {
-                probe.ready = true;
-              },
-              () => {
-                probe.ready = true;
-              }
-            );
-          } else {
-            image.onload = () => {
-              probe.ready = true;
-            };
-            image.onerror = () => {
-              probe.ready = true;
-            };
+          if (image.complete) {
+            probe.ready = true;
+          } else if (typeof image.decode === "function") {
+            image.decode().then(done, done);
           }
           probes.set(url, probe);
+        }
+        if (!probe.ready && now - probe.at >= BACKGROUND_PROBE_TIMEOUT_MS) {
+          probe.ready = true;
         }
         if (!probe.ready) return false;
       }
@@ -1718,21 +1850,30 @@
     return false;
   }
 
+  function isBackgroundPictureBox(element, rect, bg) {
+    if (!bg || !bg.includes("url(")) return false;
+    if (element.childElementCount <= 1) return true;
+    return (
+      element.childElementCount <= 6 &&
+      rect.width <= WATCH_BOX_MAX_WIDTH &&
+      rect.height <= WATCH_BOX_MAX_HEIGHT &&
+      !element.querySelector("button, input, textarea, select, a[href], h1, h2, h3, p") &&
+      cleanText(element.textContent).length <= 40
+    );
+  }
+
   function picturesShown(element) {
     let count = 0;
     for (const picture of [element, ...element.querySelectorAll("*")]) {
       const tag = picture.localName;
       const mediaTag = tag === "img" || tag === "canvas" || tag === "video" || tag === "image";
-      const painted = !mediaTag && picture.childElementCount <= 1;
+      const rect = picture.getBoundingClientRect();
+      const { width, height } = rect;
+      const bg = mediaTag ? "" : getComputedStyle(picture) ? getComputedStyle(picture).backgroundImage || "" : "";
+      const painted = !mediaTag && isBackgroundPictureBox(picture, rect, bg);
       if (!mediaTag && !painted) continue;
-      const { width, height } = picture.getBoundingClientRect();
-      const bg = getComputedStyle(picture) ? getComputedStyle(picture).backgroundImage || "" : "";
-      if (
-        width < WATCH_PICTURE_SIDE ||
-        height < WATCH_PICTURE_SIDE ||
-        !checkVisibleStrict(picture) ||
-        (painted && !bg.startsWith("url("))
-      ) {
+      const wideTextPic = (tag === "img" || tag === "canvas") && width >= 60 && height >= OWN_PICTURE_MIN.height;
+      if ((!wideTextPic && (width < WATCH_PICTURE_SIDE || height < WATCH_PICTURE_SIDE)) || !checkVisibleStrict(picture)) {
         continue;
       }
       if (tag !== "img" || (picture.complete && picture.naturalWidth > 0)) count++;
@@ -1760,8 +1901,12 @@
     );
     const deepest = named.find(element => !named.some(other => other !== element && element.contains(other)));
     if (deepest) return deepest;
-    for (const element of root.querySelectorAll("*")) {
-      if (element.childElementCount <= 2 && watchClickable(element) && promptKind(element.innerText) === "checkbox") {
+    const says = element =>
+      element.childElementCount <= 2 && watchClickable(element) && promptKind(element.innerText) === "checkbox";
+    for (let element of root.querySelectorAll("*")) {
+      if (says(element)) {
+        // The innermost that says so: a click on a box around a button is none on the button.
+        for (let inner = element; inner; inner = [...element.children].find(says)) element = inner;
         const targetEl = element.closest(WATCH_CLICKABLE);
         return targetEl && root.contains(targetEl) ? targetEl : element;
       }
@@ -1776,22 +1921,78 @@
     );
   }
 
+  // Whether a ticked box also says that the check passed. A tick alone may still be opening the challenge.
+  function saysPassed(control) {
+    return [control, control.parentElement].some(
+      element => element && [...(element.classList || [])].some(name => PASSED_NAMES.test(name))
+    );
+  }
+
+  function retryControlOf(root) {
+    for (const element of deepElements(root)) {
+      if (!watchClickable(element)) continue;
+      if (
+        !element.matches("button, [role=button], a[href], input[type=button], input[type=submit], [tabindex]")
+      ) {
+        continue;
+      }
+      if (purposeOfElement(element) === "reload") return element;
+      const label = [
+        element.getAttribute("aria-label"),
+        element.getAttribute("title"),
+        element.innerText || element.textContent,
+        element.id,
+        element.getAttribute("class"),
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 200);
+      if (RETRY_WORDS.test(label)) return element;
+    }
+    return null;
+  }
+
   function managedCheckbox(peek, name) {
     let control = null;
+    let passed = false;
+    let expired = false;
+    let failed = false;
     for (const element of deepElements(document)) {
       if (element.localName === "input" && element.type === "checkbox" && !control) {
         const holder = element.closest("label") || element;
         if (watchClickable(holder)) control = holder;
       } else if (element.childElementCount === 0 && checkVisibleStrict(element)) {
         const words = cleanText(element.textContent);
-        if (MANAGED_PASSED.test(words)) return { passed: true };
-        if (MANAGED_FAILED.test(words)) return { done: true };
+        if (MANAGED_PASSED.test(words)) {
+          passed = true;
+          break;
+        }
+        if (EXPIRED_WORDS.test(words)) expired = true;
+        else if (MANAGED_FAILED.test(words)) failed = true;
       }
     }
+    if (passed) return { passed: true };
+    if (expired) {
+      const retry = control || retryControlOf(document);
+      if (retry) {
+        if (peek) return { checkbox: true, done: true, expired: true };
+        retry.click();
+        return { opened: true, name };
+      }
+      return { done: true, expired: true };
+    }
+    if (failed) return { done: true };
     if (!control) return null;
     if (peek) return { checkbox: true };
     control.click();
     return { opened: true, name };
+  }
+
+  // The checkbox of a service's frame. An element with the name can be what the checkbox is in (Yandex SmartCaptcha).
+  function checkboxOfFrame() {
+    const real = "[role='checkbox'], input[type='checkbox']";
+    const named = document.querySelector("#recaptcha-anchor") || document.querySelector("#checkbox");
+    return (named && !named.matches(real) && named.querySelector(real)) || named || document.querySelector(real);
   }
 
   function frameCheckbox(peek) {
@@ -1799,16 +2000,26 @@
     const url = document.documentURI || location.href || "";
     const name = nameOfUrl(url);
     const kind = kindOfUrl(url);
-    if (!name || isChallengeUrl(url) || (kind !== "checkbox" && kind !== "managed")) return null;
+    if (!name) return null;
+    if (isChallengeUrl(url)) {
+      if (statusOf(document, false) === "expired") {
+        const retry = retryControlOf(document);
+        if (retry) {
+          if (peek) return { checkbox: true, done: true, expired: true };
+          retry.click();
+          return { opened: true, name };
+        }
+        return { done: true, expired: true };
+      }
+      return null;
+    }
+    if (kind !== "checkbox" && kind !== "managed") return null;
     if (kind === "managed") return managedCheckbox(peek, name);
-    const control =
-      document.querySelector("#recaptcha-anchor") ||
-      document.querySelector("#checkbox") ||
-      document.querySelector("[role='checkbox']") ||
-      document.querySelector("input[type='checkbox']");
+    const control = checkboxOfFrame();
     if (!control) return null;
-    if (control.getAttribute("aria-checked") === "true") return { passed: true };
-    if (peek) return { checkbox: true };
+    if (isCheckedBox(control) || statusOf(document, false) === "passed") return { passed: true };
+    const expired = statusOf(document, false) === "expired";
+    if (peek) return expired ? { checkbox: true, expired: true } : { checkbox: true };
     control.click();
     return { opened: true, name };
   }
@@ -1840,18 +2051,34 @@
   function pageCheckbox(peek) {
     if (isCaptchaFrame()) return null;
     const own = ownChallenges();
+    const shownWidgets = widgetsOf(false).filter(
+      widget => watchIsShown(widget) && !widget.querySelector("iframe, frame")
+    );
+    // Expired in-page widgets (including proof-of-work widgets like Friendly Captcha / Altcha / Cap.js normally
+    // in `NOT_OPENED`, plus GeeTest / custom widgets) may show a clickable Retry button or unchecked checkbox.
+    for (const widget of shownWidgets) {
+      if (statusOf(widget, false) !== "expired") continue;
+      const control =
+        (widget.matches("button, [role=button], input[type=button]") ? widget : null) ||
+        checkboxOf(widget) ||
+        retryControlOf(widget);
+      if (!control) continue;
+      if (peek) return { checkbox: true, expired: true };
+      control.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      control.click();
+      return { opened: true, name: "widget" };
+    }
+    const widgets = shownWidgets.filter(widget => !widget.matches(NOT_OPENED));
     if (own.some(({ kind }) => kind !== "checkbox")) return null;
     if (openWidget()) return null;
     const roots = [
       ...own.map(({ box }) => ({ root: box, name: "page" })),
-      ...widgetsOf(false)
-        .filter(widget => watchIsShown(widget) && !widget.matches(NOT_OPENED) && !widget.querySelector("iframe, frame"))
-        .map(widget => ({ root: widget, name: "widget" })),
+      ...widgets.map(widget => ({ root: widget, name: "widget" })),
     ];
     for (const { root, name } of roots) {
       const control = root.matches("button, [role=button], input[type=button]") ? root : checkboxOf(root);
       if (!control) continue;
-      if (isCheckedBox(control)) return { passed: true };
+      if (isCheckedBox(control)) return { passed: true, ticked: !saysPassed(control) };
       if (peek) return { checkbox: true };
       control.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       control.click();
@@ -1912,7 +2139,7 @@
   }
 
   function loadingFor() {
-    const control = document.querySelector("#recaptcha-anchor, #checkbox, [role=checkbox]");
+    const control = checkboxOfFrame();
     const spinning =
       !!control &&
       (control.getAttribute("aria-busy") === "true" ||
@@ -1928,7 +2155,13 @@
   function frameState() {
     const url = document.documentURI || location.href || "";
     const name = nameOfUrl(url);
-    if (isChallengeUrl(url)) return { state: "none" };
+    if (isChallengeUrl(url)) {
+      const challengeStatus = statusOf(document, false);
+      if (challengeStatus === "expired") {
+        return { state: "failed", name, how: `${name} says the challenge expired` };
+      }
+      return { state: "none" };
+    }
     const kind = kindOfUrl(url);
     const answer = frameCheckbox(true);
     if (kind === "checkbox" && answer && answer.passed) {
@@ -1952,7 +2185,11 @@
       };
     }
     if (answer && answer.done) {
-      return { state: "failed", name, how: `${name} says the check failed or expired` };
+      return {
+        state: "failed",
+        name,
+        how: answer.expired ? `${name} says the check expired` : `${name} says the check failed or expired`,
+      };
     }
     if (answer && answer.checkbox) {
       return { state: "unchecked", name, how: `${name}'s checkbox is not ticked` };
@@ -1993,10 +2230,32 @@
     }
     const popup = openWidget();
     if (popup && !holdsFrame(popup, frames)) {
-      take({ state: "open", name: "widget", how: "a CAPTCHA's popup is open" });
+      take({ state: "open", name: "widget", how: "a challenge's popup is open" });
+    }
+    let widgetExpired = false;
+    for (const widget of widgetsOf(false)) {
+      if (!watchIsShown(widget) || holdsFrame(widget, frames)) continue;
+      const status = statusOf(widget, false);
+      if (status === "expired") {
+        widgetExpired = true;
+        best = { state: "failed", name: "widget", how: "its widget says the check expired" };
+        break;
+      }
+      if (status === "failed") {
+        take({ state: "failed", name: "widget", how: "its widget says the check failed" });
+      }
+    }
+    if (!widgetExpired) {
+      for (const { box } of own) {
+        if (box && statusOf(box, false) === "expired") {
+          widgetExpired = true;
+          best = { state: "failed", name: "page", how: "the page's challenge says the check expired" };
+          break;
+        }
+      }
     }
     const checkbox = pageCheckbox(true);
-    if (checkbox && checkbox.checkbox) {
+    if (checkbox && checkbox.checkbox && !widgetExpired) {
       take({ state: "unchecked", name: "page", how: "its checkbox is not ticked" });
     } else if (checkbox && checkbox.passed) {
       take({ state: "solved", name: "page", how: "its checkbox is ticked" });
@@ -2008,23 +2267,22 @@
       if (filled === "solved") {
         take({ state: "solved", how: `its answer field ${fieldName} is filled` });
       } else if (filled === "failed") {
-        take({ state: "failed", how: `its answer field ${fieldName} says the check expired or failed` });
+        const isExpiredToken = /EXPIRED/i.test(String(field.value || ""));
+        take({
+          state: "failed",
+          how: isExpiredToken
+            ? `its answer field ${fieldName} expired`
+            : `its answer field ${fieldName} says the check failed`,
+        });
       } else if (filled === "checking") {
         take({ state: "checking", how: `its answer field ${fieldName} says the check is running` });
-      }
-    }
-    for (const widget of widgetsOf(false)) {
-      if (!watchIsShown(widget) || holdsFrame(widget, frames)) continue;
-      const status = statusOf(widget, false);
-      if (status === "expired" || status === "failed") {
-        take({ state: "failed", name: "widget", how: `its widget says the check ${status}` });
       }
     }
     const marked = [];
     try {
       for (const widget of document.querySelectorAll(SOLVED_MARKS)) {
         const state = widget.dataset ? widget.dataset.state || "" : "";
-        if (marksSolved(widget.classList, state) && isRendered(widget)) {
+        if (marksSolved(widget.classList, state) && markIsSeen(widget)) {
           marked.push(widget);
           take({ state: "solved", how: "its widget shows the success mark" });
         }
@@ -2038,16 +2296,111 @@
           !marked.some(mark => widget.contains(mark) || mark.contains(widget))
       );
       if (shown || own.length) {
-        take({ state: "shown", name: "page", how: "a CAPTCHA is shown" });
+        take({ state: "shown", name: "page", how: "a challenge is shown" });
       }
     }
     return best;
   }
 
+  // Where a challenge keeps its sound: a CAPTCHA's own frame, or what the page draws of one.
+  function soundRoots() {
+    if (isCaptchaFrame()) return [document];
+    return [...widgetsOf(false), ...ownChallenges().map(({ box }) => box)];
+  }
+
+  // The address of the sound that says the challenge, for who cannot see its picture, or null. Services put it in an audio
+  // element (reCAPTCHA once its audio challenge is chosen, MTCaptcha from the start), older ones link to the file.
+  function soundIn(roots) {
+    for (const root of roots) {
+      let link = null;
+      for (const element of deepElements(root)) {
+        if (element.localName === "audio") {
+          const source = element.getAttribute("src") ? element : element.querySelector("source[src]");
+          if (source) return source.getAttribute("src").startsWith("data:") ? source.getAttribute("src") : source.src;
+        } else if (!link && element.localName === "a" && SOUND_FILE.test(element.getAttribute("href") || "")) {
+          link = element.href;
+        }
+      }
+      if (link) return link;
+    }
+    return isCaptchaFrame() ? soundPlayedBy(document) : null;
+  }
+
+  // A sound can be played by an audio element that is in no document (Yandex SmartCaptcha). While the challenge has a
+  // button to play it, the last sound its frame has made is the one.
+  function soundPlayedBy(root) {
+    const sounds = typeof globalThis.__zendiaSounds === "function" ? JSON.parse(globalThis.__zendiaSounds()) : [];
+    if (!sounds.length) return null;
+    const plays = [...root.querySelectorAll("button, [role=button]")].some(
+      button => purposeOfElement(button) === "play" && isRendered(button)
+    );
+    return plays ? sounds[sounds.length - 1] : null;
+  }
+
+  // Tells one sound from another. An address can hold all of the sound, so only some of it is looked at.
+  function soundKey(address) {
+    let hash = address.length;
+    const step = Math.max(1, Math.floor(address.length / 256));
+    for (let at = 0; at < address.length; at += step) hash = (Math.imul(hash, 31) + address.charCodeAt(at)) | 0;
+    return (hash >>> 0).toString(16);
+  }
+
+  // The sound itself, read where it is allowed to be: in the frame that plays it.
+  async function readSound(address) {
+    let bytes;
+    let type;
+    if (/^https?:/.test(address) && new URL(address).origin !== location.origin && typeof globalThis.__zendiaReadSound === "function") {
+      // The sound of another site can be played, but not be read by script (Yandex SmartCaptcha), so the engine reads it.
+      const read = JSON.parse((await globalThis.__zendiaReadSound(address)) || "null");
+      if (!read) return null;
+      bytes = Uint8Array.from(atob(read.data), letter => letter.charCodeAt(0));
+      type = read.type;
+    } else {
+      const response = await fetch(address, { credentials: "include", signal: AbortSignal.timeout(SOUND_READ_MS) });
+      if (!response.ok) return null;
+      bytes = new Uint8Array(await response.arrayBuffer());
+      type = response.headers.get("content-type");
+    }
+    if (!bytes.length || bytes.length > SOUND_MAX_BYTES) return null;
+    const starts = text => [...text].every((letter, at) => bytes[at] === letter.charCodeAt(0));
+    let mime = null;
+    if (starts("ID3") || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) mime = "audio/mpeg";
+    else if (starts("RIFF")) mime = "audio/wav";
+    else if (starts("OggS")) mime = "audio/ogg";
+    else if (starts("fLaC")) mime = "audio/flac";
+    else {
+      const told = (type || "").split(";")[0].trim().toLowerCase();
+      if (!/^audio\/[\w.+-]+$/.test(told)) return null;
+      mime = told;
+    }
+    let text = "";
+    for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+    return { mime, data: btoa(text) };
+  }
+
+  async function captchaSound() {
+    const address = soundIn(soundRoots());
+    if (address) {
+      try {
+        const sound = await readSound(address);
+        if (sound) return Object.assign(sound, { key: soundKey(address) });
+      } catch (_) {}
+    }
+    const inFrames = await Promise.all(
+      allFrames().map(async frame => {
+        const res = await evalInFrame(frame, { op: "captcha_sound" }, SOUND_READ_MS + 500);
+        return res && res.kind === "agent_result" ? res.data : null;
+      })
+    );
+    return inFrames.find(Boolean) || null;
+  }
+
   function captchaState() {
     try {
       if (!document.documentElement) return { state: "none" };
-      return isCaptchaFrame() ? frameState() : pageState();
+      const state = isCaptchaFrame() ? frameState() : pageState();
+      const sound = soundIn(soundRoots());
+      return sound ? Object.assign({}, state, { audio: soundKey(sound) }) : state;
     } catch (_) {
       return { state: "none" };
     }
@@ -2057,18 +2410,31 @@
     return frameCheckbox(!!peek) || pageCheckbox(!!peek);
   }
 
-  function challengeRect(stay) {
+  // Whether the last look for a challenge found one that is scrolled out of sight.
+  let challengeUnseen = false;
+
+  function challengeRectEntry(stay) {
+    challengeUnseen = false;
     if (!document.documentElement) return null;
     const frames = watchFramesOf().filter(frame => nameOfUrl(frameSrcOf(frame)));
     const own = ownChallenges();
+    const view = innerWidth * innerHeight;
+    const allWidgets = widgetsOf(true);
+    const openWidgets = allWidgets.filter(element => {
+      if (!watchIsShown(element) || holdsFrame(element, frames)) return false;
+      const { width, height } = element.getBoundingClientRect();
+      return width >= WATCH_OPEN_SIDE && height >= WATCH_OPEN_SIDE && width * height < view * WATCH_MOSTLY_VIEW;
+    });
+    const openWidgetSet = new Set(openWidgets);
+    const otherWidgets = allWidgets.filter(element => !openWidgetSet.has(element));
     const kinds = [
       frames.filter(frame => isChallengeUrl(frameSrcOf(frame))),
+      openWidgets,
       frames.filter(frame => !isChallengeUrl(frameSrcOf(frame))),
-      widgetsOf(true),
+      otherWidgets,
       own.filter(({ kind }) => kind !== "checkbox").map(({ box }) => box),
       own.filter(({ kind }) => kind === "checkbox").map(({ box }) => box),
     ];
-    const view = innerWidth * innerHeight;
     for (let kind = 0; kind < kinds.length; kind++) {
       const shown = kinds[kind]
         .filter(element => watchIsShown(element))
@@ -2083,14 +2449,14 @@
       ];
       for (const { element } of ordered) {
         let targetEl = element;
-        if (kind === 2) {
+        if (kind === 1 || kind === 3) {
           const { width, height } = element.getBoundingClientRect();
           targetEl =
             width < WATCH_SMALL_WIDTH || height < WATCH_SMALL_HEIGHT
               ? boxAround(element, WATCH_WIDGET_LEVELS)
               : boxAround(element, WATCH_WIDGET_LEVELS, WATCH_WIDGET_GROWTH);
         }
-        const isFrame = kind <= 1;
+        const isFrame = kind === 0 || kind === 2;
         lastChallengeTarget = targetEl;
         const reach = () => (isFrame ? targetEl.getBoundingClientRect() : extentOf(targetEl));
         let full = reach();
@@ -2107,38 +2473,50 @@
           }
         }
         const rect = watchVisibleRect(targetEl, full);
-        if (!rect || rect.width < WATCH_MIN_SIDE || rect.height < WATCH_MIN_SIDE) continue;
+        if (!rect || rect.width < WATCH_MIN_SIDE || rect.height < WATCH_MIN_SIDE) {
+          challengeUnseen = true;
+          continue;
+        }
         const fInfo = isFrame ? frameInfoOf(element) : null;
-        return Object.assign({}, rect, {
-          fullWidth: full.width,
-          fullHeight: full.height,
-          viewWidth: innerWidth,
-          viewHeight: innerHeight,
-          scrollX,
-          scrollY,
-          challenge: kind === 0 || kind === 3,
-          frame: isFrame,
-          own: kind >= 3,
-          inside: isCaptchaFrame(),
-          drawn: isFrame || (picturesLoaded(targetEl) && !watchArriving(targetEl) && !watchLoading(targetEl)),
-          arriving: watchArriving(targetEl),
-          pictures: isFrame ? null : picturesShown(targetEl),
-          frameId: fInfo ? fInfo.id : null,
-        });
+        return {
+          frameEl: isFrame ? element : null,
+          info: Object.assign({}, rect, {
+            fullWidth: full.width,
+            fullHeight: full.height,
+            viewWidth: innerWidth,
+            viewHeight: innerHeight,
+            scrollX,
+            scrollY,
+            challenge: kind === 0 || kind === 1 || kind === 4,
+            frame: isFrame,
+            own: kind >= 4,
+            inside: isCaptchaFrame(),
+            drawn: isFrame || (picturesLoaded(targetEl) && !watchArriving(targetEl) && !watchLoading(targetEl)),
+            arriving: watchArriving(targetEl),
+            pictures: isFrame ? null : picturesShown(targetEl),
+            frameId: fInfo ? fInfo.id : null,
+          }),
+        };
       }
     }
     return null;
   }
 
-  function challengeDrawn(any) {
+  function challengeRect(stay) {
+    const entry = challengeRectEntry(stay);
+    return entry ? entry.info : null;
+  }
+
+  function challengeDrawn(any, forceRoot) {
     const url = document.documentURI || location.href || "";
-    if (!(any ? nameOfUrl(url) : isChallengeUrl(url)) || window.parent === window) return null;
+    if (!forceRoot && (!(any ? nameOfUrl(url) : isChallengeUrl(url)) || window.parent === window)) return null;
     const body = document.body;
     if (document.readyState !== "complete" || !body || watchArriving(document.documentElement) || watchLoading(body)) {
       return { drawn: false };
     }
     const images = [...(document.images || [])].filter(image => checkVisibleStrict(image));
     if (!backgroundsLoaded(body)) return { drawn: false };
+    if (findPictures("canvas", document).some(isBlankCanvas)) return { drawn: false };
     if (images.length) {
       return { drawn: images.every(image => image.complete && image.naturalWidth > 0) };
     }
@@ -2147,6 +2525,673 @@
       (body.textContent || "").trim() ||
       [body, ...body.querySelectorAll("*")].some(element => shadowRootOf(element));
     return { drawn: !!content };
+  }
+
+  const INSTRUCTION_WORDS =
+    /\b(?:select|click|tap|pick|choose|drag|slide|move|type|enter|rotate|turn|fit|match|identify|find|solve|complete|press|hold|draw|connect|count|listen)\b/i;
+  const NOT_INSTRUCTION =
+    /^(?:powered by|privacy|terms|help|feedback|report|reload|refresh|verify|skip|next|submit|confirm|ok|done|apply|select language|english)\b|©/i;
+  const INSTRUCTION_MAX = 300;
+  const INSTRUCTION_SHARE = 0.45;
+
+  function challengePicturesOf(root) {
+    const pictures = [];
+    const bigEnough = (tag, r) =>
+      (r.width >= WATCH_PICTURE_SIDE && r.height >= WATCH_PICTURE_SIDE) ||
+      ((tag === "img" || tag === "canvas") && r.width >= 60 && r.height >= OWN_PICTURE_MIN.height);
+    for (const element of [root, ...root.querySelectorAll("*")]) {
+      if (pictures.length > WATCH_MAX_EXTENT_ELEMENTS) break;
+      const tag = element.localName;
+      const rect = element.getBoundingClientRect();
+      if (!bigEnough(tag, rect)) continue;
+      const bg = getComputedStyle(element) ? getComputedStyle(element).backgroundImage || "" : "";
+      const picture =
+        tag === "img" ||
+        tag === "canvas" ||
+        tag === "video" ||
+        tag === "svg" ||
+        isBackgroundPictureBox(element, rect, bg);
+      const icon =
+        rect.width < WATCH_ICON_SIDE &&
+        rect.height < WATCH_ICON_SIDE &&
+        element.closest("button, [role=button], a[href]");
+      if (
+        !picture ||
+        icon ||
+        isLoader(element) ||
+        OVERLAY_NAMES.test(elementNamesOf(element)) ||
+        !checkVisibleStrict(element)
+      ) {
+        continue;
+      }
+      const seen = watchVisibleRect(element, rect, { viewport: false });
+      if (seen && bigEnough(tag, seen)) {
+        pictures.push({ element, rect: seen });
+      }
+    }
+    return pictures;
+  }
+
+  function challengeInstructionText(element) {
+    const lines = String(element.innerText ?? element.textContent ?? "")
+      .split(/\n+/)
+      .map(line => cleanText(line))
+      .filter(line => /[\p{L}\p{N}]/u.test(line));
+    let text = "";
+    for (const line of lines) {
+      if (!text) {
+        text = line;
+      } else if (/^[A-Z\u00C0-\u00DE]/.test(line) && !/[.!?:]$/.test(text)) {
+        text += `. ${line}`;
+      } else {
+        text += ` ${line}`;
+      }
+    }
+    return text.slice(0, INSTRUCTION_MAX);
+  }
+
+  function challengeInstructionOf(root, pictures) {
+    const texts = [];
+    for (const element of root.querySelectorAll("*")) {
+      if (element.closest("button, a, select, option, script, style, noscript") || !checkVisibleStrict(element)) {
+        continue;
+      }
+      const own = cleanText(
+        [...(element.childNodes || [])]
+          .filter(node => node.nodeType === 3)
+          .map(node => node.data)
+          .join(" ")
+      );
+      if (own.length >= 3 && !NOT_INSTRUCTION.test(own)) {
+        texts.push({ element, own });
+      }
+    }
+    const kindOf = ({ element, own }) => promptKind(own) || promptKind(element.textContent);
+    let found =
+      texts.find(text => kindOf(text) && kindOf(text) !== "checkbox") ||
+      texts.find(({ own }) => INSTRUCTION_WORDS.test(own));
+    if (!found) {
+      for (const field of root.querySelectorAll("input[placeholder], textarea[placeholder], input[aria-label]")) {
+        const label = field.getAttribute("placeholder") || field.getAttribute("aria-label") || "";
+        if (INSTRUCTION_WORDS.test(label) && checkVisibleStrict(field)) {
+          return { element: null, text: cleanText(label).slice(0, INSTRUCTION_MAX) };
+        }
+      }
+    }
+    if (!found) {
+      found = texts.find(({ element }) => !promptKind(element.textContent));
+    }
+    if (!found) return null;
+    const rootHeight = extentOf(root).height || innerHeight;
+    const held = element => pictures.filter(picture => element.contains(picture)).length;
+    const biggest =
+      pictures.length > 1
+        ? pictures
+            .map(picture => {
+              const { width, height } = picture.getBoundingClientRect();
+              return { picture, size: width * height };
+            })
+            .sort((a, b) => b.size - a.size)[0]?.picture || null
+        : null;
+    let block = found.element;
+    for (let node = block.parentElement; node && node !== root && root.contains(node); node = node.parentElement) {
+      const { height } = node.getBoundingClientRect();
+      if (
+        cleanText(node.textContent).length > INSTRUCTION_MAX ||
+        height > rootHeight * INSTRUCTION_SHARE ||
+        held(node) > 2 ||
+        (biggest && node.contains(biggest)) ||
+        node.querySelector("[role=slider], input:not([type=hidden]), textarea")
+      ) {
+        break;
+      }
+      block = node;
+    }
+    return { element: block, text: challengeInstructionText(block) };
+  }
+
+  function challengeTaskAreaOf(root, instruction) {
+    const whole = extentOf(root);
+    let best = null;
+    for (const element of root.querySelectorAll("*")) {
+      if (
+        element.contains(instruction) ||
+        instruction.contains(element) ||
+        element.closest("button, a, form > input")
+      ) {
+        continue;
+      }
+      const rect = element.getBoundingClientRect();
+      const size = rect.width * rect.height;
+      if (
+        rect.width < WATCH_TASK_SIDE ||
+        rect.height < WATCH_TASK_SIDE ||
+        size > whole.width * whole.height * WATCH_MOSTLY_VIEW ||
+        size <= (best ? best.size : 0) ||
+        !checkVisibleStrict(element)
+      ) {
+        continue;
+      }
+      best = { element, rect, size };
+    }
+    return best && { element: best.element, rect: best.rect };
+  }
+
+  function challengeBoardOf(root, elements, instruction) {
+    const box = members => {
+      if (members.length < 2) return null;
+      let common = members[0].parentElement;
+      while (common && !members.every(element => common.contains(element))) {
+        common = common.parentElement;
+      }
+      if (
+        !common ||
+        !(common === root || root.contains(common)) ||
+        (instruction && common.contains(instruction)) ||
+        !checkVisibleStrict(common)
+      ) {
+        return null;
+      }
+      const whole = common.getBoundingClientRect();
+      if (whole.width > WATCH_BOX_MAX_WIDTH || whole.height > WATCH_BOX_MAX_HEIGHT) return null;
+      const rect = watchVisibleRect(common, whole, { viewport: false });
+      return rect && { element: common, rect };
+    };
+    const found = box(elements);
+    if (found) return found;
+    const sizes = elements.map(element => {
+      const { width, height } = element.getBoundingClientRect();
+      return { element, size: width * height };
+    });
+    const near = (a, b) => Math.abs(a - b) <= Math.max(a, b) / 4;
+    let alike = [];
+    for (const { size } of sizes) {
+      const group = sizes.filter(other => near(other.size, size));
+      if (group.length > alike.length) alike = group;
+    }
+    return alike.length < elements.length ? box(alike.map(({ element }) => element)) : null;
+  }
+
+  function challengeOnBoard(root, area, instruction) {
+    const board = challengeBoardOf(
+      root,
+      area.map(({ element }) => element),
+      instruction
+    );
+    if (board) {
+      area.splice(0, area.length, board);
+    }
+  }
+
+  function challengeParts(forceRoot) {
+    let root = null;
+    if (lastChallengeTarget && lastChallengeTarget.isConnected) {
+      root = lastChallengeTarget;
+    } else if (forceRoot || isCaptchaFrame()) {
+      root = document.body;
+    }
+    if (!root) return null;
+    const pictures = challengePicturesOf(root);
+    const instruction = challengeInstructionOf(
+      root,
+      pictures.map(({ element }) => element)
+    );
+    const inInstruction = element => !!(instruction && instruction.element && instruction.element.contains(element));
+    const wrapsInstruction = element => !!(instruction && instruction.element && element.contains(instruction.element));
+    const area = pictures.filter(({ element }) => !inInstruction(element));
+    if (!area.length && instruction && instruction.element) {
+      const fallback = challengeTaskAreaOf(root, instruction.element);
+      if (fallback) area.push(fallback);
+    }
+    if (!area.length) return null;
+    challengeOnBoard(root, area, instruction ? instruction.element : null);
+    const picturesOnly = new Set(area.map(({ element }) => element));
+    for (const control of root.querySelectorAll(
+      "[role=slider], [class*=slider], [class*=slide], [class*=track], [class*=handle], [class*=knob], [class*=thumb], [class*=geetest_btn], [class*=rotate]"
+    )) {
+      const rect = control.getBoundingClientRect();
+      if (
+        !inInstruction(control) &&
+        !wrapsInstruction(control) &&
+        rect.width >= WATCH_MIN_SIDE &&
+        rect.height >= WATCH_MIN_SIDE &&
+        rect.width <= WATCH_BOX_MAX_WIDTH &&
+        checkVisibleStrict(control)
+      ) {
+        area.push({ element: control, rect });
+      }
+    }
+    for (const btn of root.querySelectorAll("button, [role=button]")) {
+      const lbl = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""} ${btn.textContent || ""}`;
+      if (!/\b(?:rotate|turn)\b/i.test(lbl)) continue;
+      const rect = btn.getBoundingClientRect();
+      if (
+        !inInstruction(btn) &&
+        !wrapsInstruction(btn) &&
+        rect.width >= WATCH_MIN_SIDE &&
+        rect.height >= WATCH_MIN_SIDE &&
+        rect.width <= WATCH_BOX_MAX_WIDTH &&
+        rect.height <= 120 &&
+        checkVisibleStrict(btn)
+      ) {
+        area.push({ element: btn, rect });
+      }
+    }
+    const view = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    let bounds = view;
+    if (root !== document.body) {
+      const drawn = extentOf(root);
+      bounds = {
+        left: Math.max(view.left, drawn.left),
+        top: Math.max(view.top, drawn.top),
+        right: Math.min(view.right, drawn.right),
+        bottom: Math.min(view.bottom, drawn.bottom),
+      };
+    }
+    const union = rects => {
+      const left = Math.max(bounds.left, Math.min(...rects.map(r => r.left)));
+      const top = Math.max(bounds.top, Math.min(...rects.map(r => r.top)));
+      const right = Math.min(bounds.right, Math.max(...rects.map(r => r.left + r.width)));
+      const bottom = Math.min(bounds.bottom, Math.max(...rects.map(r => r.top + r.height)));
+      return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : null;
+    };
+    let areaRect = union(area.map(({ rect }) => rect));
+    if (!areaRect) return null;
+    const told = instruction && instruction.element ? instruction.element.getBoundingClientRect() : null;
+    if (
+      told &&
+      told.right > areaRect.left &&
+      told.left < areaRect.left + areaRect.width &&
+      told.bottom > areaRect.top &&
+      told.top < areaRect.top + areaRect.height
+    ) {
+      const right = areaRect.left + areaRect.width;
+      const bottom = areaRect.top + areaRect.height;
+      const cuts = [
+        Object.assign({}, areaRect, { height: Math.max(0, told.top - areaRect.top) }),
+        Object.assign({}, areaRect, {
+          top: Math.min(bottom, told.bottom),
+          height: Math.max(0, bottom - Math.min(bottom, told.bottom)),
+        }),
+        Object.assign({}, areaRect, { width: Math.max(0, told.left - areaRect.left) }),
+        Object.assign({}, areaRect, {
+          left: Math.min(right, told.right),
+          width: Math.max(0, right - Math.min(right, told.right)),
+        }),
+      ];
+      const picturesIn = cut =>
+        area.reduce((sum, { element, rect }) => {
+          if (!picturesOnly.has(element)) return sum;
+          const wide = Math.min(cut.left + cut.width, rect.left + rect.width) - Math.max(cut.left, rect.left);
+          const tall = Math.min(cut.top + cut.height, rect.top + rect.height) - Math.max(cut.top, rect.top);
+          return sum + Math.max(0, wide) * Math.max(0, tall);
+        }, 0);
+      const kept = cuts
+        .filter(({ width, height }) => width >= WATCH_MIN_SIDE && height >= WATCH_MIN_SIDE)
+        .sort((a, b) => picturesIn(b) - picturesIn(a))[0];
+      if (kept && picturesIn(kept) > 0) {
+        areaRect = kept;
+      }
+    }
+    const pad = (rect, keepOut) => {
+      let room =
+        rect &&
+        union([
+          {
+            left: rect.left - WATCH_PART_ROOM,
+            top: rect.top - WATCH_PART_ROOM,
+            width: rect.width + 2 * WATCH_PART_ROOM,
+            height: rect.height + 2 * WATCH_PART_ROOM,
+          },
+        ]);
+      if (room && keepOut) {
+        let left = room.left;
+        let top = room.top;
+        let right = left + room.width;
+        let bottom = top + room.height;
+        const overlaps = () => keepOut.right > left && keepOut.left < right && keepOut.bottom > top && keepOut.top < bottom;
+        if (overlaps() && keepOut.bottom <= rect.top + 1) top = Math.max(top, keepOut.bottom);
+        if (overlaps() && keepOut.top >= rect.top + rect.height - 1) bottom = Math.min(bottom, keepOut.top);
+        if (overlaps() && keepOut.right <= rect.left + 1) left = Math.max(left, keepOut.right);
+        if (overlaps() && keepOut.left >= rect.left + rect.width - 1) right = Math.min(right, keepOut.left);
+        room = { left, top, width: right - left, height: bottom - top };
+      }
+      return room;
+    };
+    let said = null;
+    if (instruction && instruction.text) {
+      const element = instruction.element;
+      said = {
+        text: instruction.text,
+        rect: element ? pad(union([element.getBoundingClientRect()]), null) : null,
+        pictures: element ? pictures.filter(picture => element.contains(picture.element)).length : 0,
+      };
+    }
+    return {
+      area: pad(areaRect, told),
+      loading: watchLoading(root),
+      // Anchor `still` on the post-board `area` rects (rather than raw individual rotating `<svg>` icons)
+      // so animated/rotating SVG choice grids (e.g. GeeTest SVG) settle immediately.
+      still: area
+        .map(({ rect }) => [rect.left, rect.top, rect.width, rect.height].map(Math.round).join())
+        .join("|"),
+      instruction: said,
+      viewWidth: innerWidth,
+      viewHeight: innerHeight,
+      scrollX,
+      scrollY,
+    };
+  }
+
+  function mapRectFromFrameClamped(box, rect) {
+    if (!box || !rect) return null;
+    const rx = rect.left !== undefined ? rect.left : rect.x;
+    const ry = rect.top !== undefined ? rect.top : rect.y;
+    const mappedLeft = box.left + rx * box.scaleX;
+    const mappedTop = box.top + ry * box.scaleY;
+    const mappedRight = mappedLeft + rect.width * box.scaleX;
+    const mappedBottom = mappedTop + rect.height * box.scaleY;
+    const left = Math.max(0, box.left, mappedLeft);
+    const top = Math.max(0, box.top, mappedTop);
+    const right = Math.min(innerWidth, box.right, mappedRight);
+    const bottom = Math.min(innerHeight, box.bottom, mappedBottom);
+    if (!(right > left && bottom > top)) return null;
+    return { left, top, width: right - left, height: bottom - top };
+  }
+
+  function mapPartsFromFrame(box, parts) {
+    if (!box || !parts || !parts.area) return null;
+    const mappedArea = mapRectFromFrameClamped(box, parts.area);
+    if (!mappedArea) return null;
+    let mappedInstruction = null;
+    if (parts.instruction && parts.instruction.text) {
+      mappedInstruction = {
+        text: parts.instruction.text,
+        pictures: parts.instruction.pictures || 0,
+        rect: parts.instruction.rect ? mapRectFromFrameClamped(box, parts.instruction.rect) : null,
+      };
+    }
+    return {
+      area: mappedArea,
+      loading: !!parts.loading,
+      still: parts.still || "",
+      instruction: mappedInstruction,
+    };
+  }
+
+  // Which frames the checkbox was already clicked in, for the shot being made ready now (`round`): the spinner after a
+  // click is not clicked again, nor is what the frame shows after it.
+  let openedRound = null;
+  let openedHere = false;
+  let openedFrames = new WeakSet();
+
+  async function captchaOpen(round, skip) {
+    if (openedRound !== round) {
+      openedRound = round;
+      openedHere = false;
+      openedFrames = new WeakSet();
+    }
+    const answer = skip || openedHere ? null : openChallenge(false);
+    const here = !!(answer && answer.opened);
+    openedHere = openedHere || here;
+    const opened = here ? [answer.name] : [];
+    await Promise.all(
+      allFrames().map(async frame => {
+        const res = await evalInFrame(frame, { op: "captcha_open", round, skip: openedFrames.has(frame) });
+        const data = res && res.kind === "agent_result" ? res.data : null;
+        if (!data) return;
+        if (data.here) openedFrames.add(frame);
+        opened.push(...data.opened);
+      })
+    );
+    return { here, opened };
+  }
+
+  async function captchaLiveState() {
+    let best = captchaState();
+    // Only a look: the click is captchaOpen's.
+    const peek = openChallenge(true);
+    let passed = !!(peek && peek.passed) || best.state === "solved";
+    let failed = !!(peek && peek.done) || best.state === "failed";
+    let expired = !!(peek && peek.expired) || /expired/i.test(best.how || "");
+    let checkbox = !!(peek && peek.checkbox);
+    let ticked = !!(peek && peek.ticked);
+    let solvedReading =
+      best.state === "solved"
+        ? { state: "solved", name: best.name || null, how: best.how || null }
+        : null;
+    const inCaptchaFrame = isCaptchaFrame();
+    const visibleFrames = inCaptchaFrame
+      ? allFrames()
+      : allFrames().filter(frame => watchIsShown(frame));
+    const childResults = await Promise.all(
+      visibleFrames.map(async frame => {
+        const res = await evalInFrame(frame, { op: "captcha_live_state" });
+        return res && res.kind === "agent_result" ? res.data : null;
+      })
+    );
+    for (const sub of childResults) {
+      if (!sub) continue;
+      if (sub.state === "solved" || sub.passed) {
+        if (!solvedReading) {
+          solvedReading = {
+            state: "solved",
+            name: sub.name || best.name || null,
+            how: sub.how || (sub.name ? `${sub.name}'s checkbox is ticked` : "its checkbox is ticked"),
+          };
+        }
+      }
+      if (sub.expired && best.state === "open") {
+        // An open challenge iframe reporting expiration overrides generic "challenge is open".
+        best = {
+          state: "failed",
+          name: sub.name || best.name || null,
+          how: sub.how || `${sub.name || best.name || "The page"} says the challenge expired`,
+        };
+      } else if (sub.state && sub.state !== best.state && strongerState(best.state, sub.state) === sub.state) {
+        best = { state: sub.state, name: sub.name || null, how: sub.how || null };
+      }
+      passed = passed || !!sub.passed || best.state === "solved";
+      failed = failed || !!sub.failed || best.state === "failed";
+      expired = expired || !!sub.expired || /expired/i.test(sub.how || "");
+      checkbox = checkbox || !!sub.checkbox;
+      ticked = ticked || !!sub.ticked;
+    }
+    // If the page's token field or a visible checkbox already confirmed the CAPTCHA passed and no active challenge
+    // popup or failure/expiry is shown, a stale or secondary `unchecked` / `shown` frame must not clobber `solved`.
+    if (solvedReading && !failed && !expired && best.state !== "open" && best.state !== "solved") {
+      best = solvedReading;
+      passed = true;
+      checkbox = false;
+    }
+    return {
+      state: best.state || "none",
+      name: best.name || null,
+      how: best.how || null,
+      passed,
+      failed,
+      expired,
+      checkbox,
+      ticked,
+    };
+  }
+
+  function captchaFrameInner(wantParts) {
+    const d = challengeDrawn(true, true);
+    return {
+      drawn: !!(d && d.drawn),
+      pictures: document.body ? picturesShown(document.body) : 0,
+      parts: wantParts ? challengeParts(true) : null,
+    };
+  }
+
+  // The frame that a challenge was last found inside of, by its own document: what is left to look at once a click there
+  // has replaced the challenge with one that no frame can name.
+  let lastAnsweringFrame = null;
+
+  function lastAnsweringRect(answers) {
+    const frame = lastAnsweringFrame;
+    if (!frame || !frame.isConnected) return null;
+    const answer = answers.find(item => item && item.frame === frame);
+    const box = frameBox(frame);
+    const whole = { left: 0, top: 0, width: box.width / box.scaleX, height: box.height / box.scaleY };
+    return mapRectFromFrameClamped(box, (answer && answer.lastFrame) || whole);
+  }
+
+  async function captchaInspect(stay, wantParts) {
+    const candidates = [];
+    const answeredBy = new Map();
+    const localEntry = challengeRectEntry(!!stay);
+    if (localEntry) {
+      const info = localEntry.info;
+      if (localEntry.frameEl) {
+        const sub = await evalInFrame(localEntry.frameEl, {
+          op: "captcha_frame_inner",
+          want_parts: !!wantParts,
+        });
+        const inner = sub && sub.kind === "agent_result" ? sub.data : null;
+        const box = frameBox(localEntry.frameEl);
+        candidates.push({
+          left: info.left,
+          top: info.top,
+          width: info.width,
+          height: info.height,
+          fullWidth: info.fullWidth,
+          fullHeight: info.fullHeight,
+          challenge: !!info.challenge,
+          frame: true,
+          own: false,
+          inside: !!info.inside,
+          drawn: !info.arriving && !!(inner && inner.drawn),
+          arriving: !!info.arriving,
+          pictures: inner && typeof inner.pictures === "number" ? inner.pictures : 0,
+          frameKey: info.frameId || "local-frame",
+          parts: inner && inner.parts ? mapPartsFromFrame(box, inner.parts) : null,
+        });
+      } else {
+        const rawParts = wantParts ? challengeParts() : null;
+        candidates.push({
+          left: info.left,
+          top: info.top,
+          width: info.width,
+          height: info.height,
+          fullWidth: info.fullWidth,
+          fullHeight: info.fullHeight,
+          challenge: !!info.challenge,
+          frame: false,
+          own: !!info.own,
+          inside: !!info.inside,
+          drawn: !!info.drawn,
+          arriving: !!info.arriving,
+          pictures: typeof info.pictures === "number" ? info.pictures : 0,
+          frameKey: "local",
+          parts:
+            rawParts && rawParts.area
+              ? {
+                  area: rawParts.area,
+                  loading: !!rawParts.loading,
+                  still: rawParts.still || "",
+                  instruction: rawParts.instruction || null,
+                }
+              : null,
+        });
+      }
+    }
+
+    const otherFrames = allFrames().filter(
+      frame => frame !== (localEntry && localEntry.frameEl) && !nameOfUrl(frameSrcOf(frame))
+    );
+    const ask = async (frame, stays) => {
+      const res = await evalInFrame(frame, { op: "captcha_inspect", stay: stays, want_parts: !!wantParts });
+      const data = res && res.kind === "agent_result" ? res.data : null;
+      return (
+        data && { frame, candidate: data.found ? data.candidate : null, lastFrame: data.lastFrame, unseen: !!data.unseen }
+      );
+    };
+    // Only what has a challenge out of sight scrolls to answer: each that did would move the page under those before it.
+    const childAnswers = await Promise.all(
+      otherFrames.map(async frame => {
+        const answer = await ask(frame, true);
+        return !stay && answer && !answer.candidate && answer.unseen ? ask(frame, false) : answer;
+      })
+    );
+    let unseen = !localEntry && challengeUnseen;
+    const candidateOf = item => {
+      const box = frameBox(item.frame);
+      const mapped = mapRectFromFrameClamped(box, item.candidate);
+      const inSight = !!mapped && mapped.width >= WATCH_MIN_SIDE && mapped.height >= WATCH_MIN_SIDE;
+      if (!inSight && stay) {
+        unseen = true;
+        return null;
+      }
+      const c = item.candidate;
+      return {
+        inSight,
+        left: inSight ? mapped.left : 0,
+        top: inSight ? mapped.top : 0,
+        width: inSight ? mapped.width : 0,
+        height: inSight ? mapped.height : 0,
+        fullWidth: (c.fullWidth || c.width) * box.scaleX,
+        fullHeight: (c.fullHeight || c.height) * box.scaleY,
+        challenge: !!c.challenge,
+        frame: !!c.frame,
+        own: !!c.own,
+        inside: !!c.inside,
+        drawn: !watchArriving(item.frame) && !!c.drawn,
+        arriving: watchArriving(item.frame) || !!c.arriving,
+        pictures: typeof c.pictures === "number" ? c.pictures : 0,
+        frameKey: c.frameKey || "child",
+        parts: c.parts ? mapPartsFromFrame(box, c.parts) : null,
+      };
+    };
+    for (const item of childAnswers) {
+      if (!item) continue;
+      if (item.unseen) unseen = true;
+      const candidate = item.candidate ? candidateOf(item) : null;
+      if (!candidate) continue;
+      candidates.push(candidate);
+      answeredBy.set(candidate, item.frame);
+    }
+
+    const rankOf = c => {
+      let place = 2;
+      if (c.challenge) place = 0;
+      else if (c.frame) place = 1;
+      else if (c.own) place = 3;
+      return (c.inside ? 4 : 0) + place;
+    };
+    const sizeOf = c => (c.fullWidth || c.width) * (c.fullHeight || c.height);
+    candidates.sort((a, b) => rankOf(a) - rankOf(b) || sizeOf(b) - sizeOf(a));
+    let winner = candidates[0] || null;
+    // The page scrolls to the one that is looked at, and says where that is now.
+    while (!stay && winner && answeredBy.has(winner)) {
+      const frame = answeredBy.get(winner);
+      try {
+        frame.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+      } catch (_) {}
+      const answer = await ask(frame, false);
+      const candidate = answer && answer.candidate ? candidateOf(answer) : null;
+      if (candidate && candidate.inSight) {
+        winner = candidate;
+        answeredBy.set(candidate, frame);
+        break;
+      }
+      candidates.shift();
+      winner = candidates[0] || null;
+    }
+    const answering = answeredBy.get(winner) || null;
+    // The top page remembers the frame through answers of its own. In any other, those make the frame itself the one.
+    if (answering || (winner && window.parent !== window)) lastAnsweringFrame = answering;
+    return {
+      found: !!winner,
+      viewWidth: innerWidth,
+      viewHeight: innerHeight,
+      devicePixelRatio: window.devicePixelRatio,
+      candidate: winner,
+      unseen: !winner && unseen,
+      inSubFrame: !!answering,
+      lastFrame: lastAnsweringRect(childAnswers),
+    };
   }
 
   // Tells its followers that the page has changed.
@@ -2308,7 +3353,7 @@
     const end = performance.now();
     watchScanAfter =
       end + Math.min(Math.max((end - begin) / WATCH_SCAN_SHARE, WATCH_RESHOW_DELAY_MS), WATCH_SCAN_MAX_PAUSE_MS);
-    const found = detections.length > 0 || state.state !== "none";
+    const found = detections.length > 0 || state.state !== "none" || !!state.audio;
     const hasWidgets = !!(memo.widgetsAll && memo.widgetsAll.length > 0);
     watchHasDormantCaptcha = found || isCaptchaFrame() || hasWidgets || memo.hasDormantOwn;
     const sent = JSON.stringify([detections, state]);
@@ -2414,14 +3459,20 @@
 
   function drawnChallenges() {
     const now = Date.now();
-    if (drawnChallengesCache.at && now - drawnChallengesCache.at < DRAWN_CACHE_MS) {
-      return drawnChallengesCache.boxes.filter(box => box && box.isConnected);
+    const domCount = document.getElementsByTagName("*").length;
+    if (
+      drawnChallengesCache.at &&
+      now - drawnChallengesCache.at < DRAWN_CACHE_MS &&
+      drawnChallengesCache.count === domCount &&
+      drawnChallengesCache.boxes.every(box => box && box.isConnected)
+    ) {
+      return drawnChallengesCache.boxes;
     }
     let boxes = [];
     try {
       boxes = ownChallenges().map(item => item.box);
     } catch (_) {}
-    drawnChallengesCache = { at: now, boxes };
+    drawnChallengesCache = { at: now, count: domCount, boxes };
     return boxes;
   }
 
@@ -2452,11 +3503,12 @@
     try {
       for (const element of document.querySelectorAll("img, canvas, input:not([type=hidden]), textarea")) {
         const attrs = ["src", "alt", "id", "class", "name", "placeholder", "aria-label", "title"]
-          .map(n => element.getAttribute(n) || "")
+          .map(n => (element.getAttribute(n) || "").replace(/^data:.*/is, ""))
           .join(" ");
         if (!namesOwnCaptcha(attrs)) continue;
         const rect = element.getBoundingClientRect();
         const field = element.localName === "input" || element.localName === "textarea";
+        if (field && isSearchField(element)) continue;
         const least = field ? { width: 20, height: 10 } : OWN_PICTURE_MIN;
         if (
           rect.width >= least.width &&
@@ -2490,6 +3542,28 @@
     return list.filter(box => !list.some(other => other !== box && other.contains(box)));
   }
 
+  // The question of a challenge: its field has a label of its own, and one here would cover the words.
+  function isQuestionOfField(element) {
+    return element.localName === "label" && !!element.control && isField(element.control) && isRendered(element.control);
+  }
+
+  // What only holds the answers of a challenge, and takes the keyboard for them (the tiles of hCaptcha): each has a label.
+  function holdsAnswers(element) {
+    return (
+      element.matches("[role=group], [role=radiogroup], [role=listbox], [role=list], [role=grid]") &&
+      [...element.querySelectorAll(CONTROLS)].some(control => isRendered(control))
+    );
+  }
+
+  // The search of a site about CAPTCHAs names them as an answer field does.
+  function isSearchField(field) {
+    return (
+      field.type === "search" ||
+      !!field.closest("[role=search], [role=searchbox]") ||
+      ["name", "id", "placeholder", "aria-label", "title"].some(name => /^search\b/i.test(field.getAttribute(name) || ""))
+    );
+  }
+
   function inPageCaptcha(element, own) {
     for (let each = element; each; each = composedParent(each)) {
       if (each.matches && each.matches(WIDGETS)) return true;
@@ -2503,7 +3577,7 @@
       type: element.getAttribute("type") || "",
       editable: isEditable(element),
       label: textOf(element) + " " + (element.getAttribute("title") || ""),
-      name: (element.id || "") + " " + (element.getAttribute("class") || ""),
+      name: [element.id, element.getAttribute("class"), element.getAttribute("data-testid")].filter(Boolean).join(" "),
     });
   }
 
@@ -2532,6 +3606,655 @@
     }
     if (right <= left || bottom <= top) return rect;
     return { left, top, width: right - left, height: bottom - top, right, bottom };
+  }
+
+  // What a challenge draws in a canvas is nothing that a page can point at, so it is told by its pixels: which part of the
+  // canvas has a picture (hCaptcha's lies under the question too, with nothing drawn there), where the pieces are that
+  // can be moved (each with a dark "+ Move" pill above its card), and whether a canvas/image draws a separated M x N
+  // choice grid (e.g. hCaptcha 3x3 canvas or GeeTest 3x3 SVG/canvas).
+  const PILL = { minWidth: 28, maxWidth: 190, minHeight: 10, maxHeight: 42, darkest: 100, near: 25, light: 150 };
+  // A piece is drawn on a pale panel that starts behind the middle of its pill. In pixels, but for the last two: how much
+  // lighter the panel has to be than what is around it, and how large a piece is if no panel is found, in pill heights.
+  const PANEL = { least: 48, most: 260, above: 8, below: 2, step: 7, guess: 3.2 };
+  const PIECES_MAX = 24;
+  const pieceMemory = new WeakMap();
+
+  // Stacked sibling `<canvas>` layers sharing the same bounding box (e.g. KonvaJS / hCaptcha multi-layer challenges).
+  function stackedCanvasesOf(canvas) {
+    const parent = composedParent(canvas);
+    if (!parent) return [canvas];
+    const base = canvas.getBoundingClientRect();
+    const layers = [];
+    for (const child of parent.children || []) {
+      if (child.localName !== "canvas" || !child.width || !child.height || !isRendered(child)) continue;
+      const r = child.getBoundingClientRect();
+      if (
+        Math.abs(r.left - base.left) <= 6 &&
+        Math.abs(r.top - base.top) <= 6 &&
+        Math.abs(r.width - base.width) <= 8 &&
+        Math.abs(r.height - base.height) <= 8
+      ) {
+        layers.push(child);
+      }
+    }
+    return layers.length > 1 ? layers : [canvas];
+  }
+
+  function canvasPixels(element) {
+    const rect = element.getBoundingClientRect();
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    if (width < 1 || height < 1 || width * height > 4000000) return null;
+    if (element.localName === "canvas" && (!element.width || !element.height)) return null;
+    if (element.localName === "img" && (!element.complete || !element.naturalWidth || !element.naturalHeight)) return null;
+    try {
+      const copy = document.createElement("canvas");
+      copy.width = width;
+      copy.height = height;
+      const context = copy.getContext("2d", { willReadFrequently: true });
+      if (element.localName === "canvas") {
+        for (const layer of stackedCanvasesOf(element)) {
+          context.drawImage(layer, 0, 0, width, height);
+        }
+      } else {
+        context.drawImage(element, 0, 0, width, height);
+      }
+      return { rect, width, height, data: context.getImageData(0, 0, width, height).data };
+    } catch (_) {
+      // A picture from elsewhere keeps its pixels to itself.
+      return null;
+    }
+  }
+
+  function drawnPartOf(pixels) {
+    const { rect, width, height, data } = pixels;
+    let left = width;
+    let top = -1;
+    let right = -1;
+    let bottom = -1;
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x += 2) {
+        if (data[(y * width + x) * 4 + 3] < 16) continue;
+        if (top < 0) top = y;
+        bottom = Math.min(height, y + 2);
+        left = Math.min(left, x);
+        right = Math.max(right, Math.min(width, x + 2));
+      }
+    }
+    if (top < 0) return rect;
+    return {
+      left: rect.left + left,
+      top: rect.top + top,
+      right: rect.left + right,
+      bottom: rect.top + bottom,
+      width: right - left,
+      height: bottom - top,
+    };
+  }
+
+  // Whether a canvas still waits for its picture: it has nothing but one colour, and so has what is inside its edges.
+  function isBlankCanvas(canvas) {
+    const pixels = canvasPixels(canvas);
+    if (!pixels) return false;
+    const { width, height, data } = pixels;
+    let first = -1;
+    for (let y = 2; y < height; y += 4) {
+      for (let x = 2; x < width; x += 4) {
+        const at = (y * width + x) * 4;
+        if (data[at + 3] < 16) continue;
+        if (first < 0) first = at;
+        else if ([0, 1, 2].some(part => Math.abs(data[at + part] - data[first + part]) > 12)) return false;
+      }
+    }
+    return true;
+  }
+
+  // The "+ Move" pills in a canvas: horizontal dark cap/base bars with light text sandwiched inside.
+  // Detecting horizontal dark cap bars instead of 4-neighbor flood-fill prevents leaking into touching dark
+  // cartoon outlines (below the pill) or dark tray slits between stacked cards, and handles top-clipped pills.
+  function pillsIn(pixels) {
+    const { width, height, data } = pixels;
+    const isDark = (x, y) => {
+      const o = (y * width + x) * 4;
+      return data[o + 3] > 200 && Math.max(data[o], data[o + 1], data[o + 2]) < PILL.darkest;
+    };
+    const caps = [];
+    for (let y = 0; y < height; y++) {
+      let x = 0;
+      while (x < width) {
+        if (!isDark(x, y)) {
+          x++;
+          continue;
+        }
+        const s = x;
+        while (x < width && isDark(x, y)) x++;
+        const e = x - 1;
+        const sw = e - s + 1;
+        if (sw >= PILL.minWidth && sw <= PILL.maxWidth) {
+          const midO = (y * width + ((s + e) >> 1)) * 4;
+          const mr = data[midO];
+          const mg = data[midO + 1];
+          const mb = data[midO + 2];
+          let uniform = 0;
+          for (let xx = s + 2; xx <= e - 2; xx++) {
+            const o = (y * width + xx) * 4;
+            if (Math.abs(data[o] - mr) <= 22 && Math.abs(data[o + 1] - mg) <= 22 && Math.abs(data[o + 2] - mb) <= 22) {
+              uniform++;
+            }
+          }
+          if (uniform >= Math.max(1, (sw - 4) * 0.85)) {
+            caps.push({ y, s, e, r: mr, g: mg, b: mb });
+          }
+        }
+      }
+    }
+    const bars = [];
+    const used = new Uint8Array(caps.length);
+    for (let i = 0; i < caps.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      const base = caps[i];
+      let top = base.y;
+      let bottom = base.y;
+      let left = base.s;
+      let right = base.e;
+      let w0 = right - left + 1;
+      let c0 = (left + right) * 0.5;
+      for (let j = i + 1; j < caps.length; j++) {
+        if (used[j]) continue;
+        const next = caps[j];
+        if (next.y > bottom + 1) {
+          if (next.y > bottom + 2) break;
+          continue;
+        }
+        if (next.y === bottom) continue;
+        const wj = next.e - next.s + 1;
+        const cj = (next.s + next.e) * 0.5;
+        if (
+          Math.abs(cj - c0) <= 6 &&
+          wj >= 0.7 * w0 &&
+          wj <= 1.45 * w0 &&
+          Math.abs(next.r - base.r) <= PILL.near &&
+          Math.abs(next.g - base.g) <= PILL.near &&
+          Math.abs(next.b - base.b) <= PILL.near
+        ) {
+          used[j] = 1;
+          bottom = next.y;
+          if (next.s < left) left = next.s;
+          if (next.e > right) right = next.e;
+          if (wj > w0) {
+            w0 = wj;
+            c0 = cj;
+          }
+        }
+      }
+      bars.push({ top, bottom, left, right, r: base.r, g: base.g, b: base.b });
+    }
+
+    const candidates = [];
+    const barUsed = new Uint8Array(bars.length);
+    for (let i = 0; i < bars.length; i++) {
+      if (barUsed[i]) continue;
+      const b1 = bars[i];
+      const w1 = b1.right - b1.left + 1;
+      const c1 = (b1.left + b1.right) * 0.5;
+      let paired = -1;
+      for (let j = i + 1; j < bars.length; j++) {
+        if (barUsed[j]) continue;
+        const b2 = bars[j];
+        const totalH = b2.bottom - b1.top + 1;
+        if (totalH > PILL.maxHeight) break;
+        const gap = b2.top - b1.bottom - 1;
+        if (gap < 2) continue;
+        const w2 = b2.right - b2.left + 1;
+        const c2 = (b2.left + b2.right) * 0.5;
+        if (
+          Math.abs(c2 - c1) <= 6 &&
+          w2 >= 0.75 * w1 &&
+          w2 <= 1.35 * w1 &&
+          Math.abs(b2.r - b1.r) <= PILL.near &&
+          Math.abs(b2.g - b1.g) <= PILL.near &&
+          Math.abs(b2.b - b1.b) <= PILL.near
+        ) {
+          paired = j;
+          break;
+        }
+      }
+      if (paired >= 0) {
+        barUsed[i] = 1;
+        barUsed[paired] = 1;
+        const b2 = bars[paired];
+        candidates.push({
+          left: Math.min(b1.left, b2.left),
+          top: b1.top,
+          right: Math.max(b1.right, b2.right),
+          bottom: b2.bottom,
+          r: b1.r,
+          g: b1.g,
+          b: b1.b,
+        });
+      } else if (b1.bottom - b1.top + 1 >= 2 && w1 >= 34) {
+        // Bottom base bar of a top-clipped pill (e.g. stacked card overlapping top of "+ Move" pill).
+        candidates.push({
+          left: b1.left,
+          top: Math.max(0, b1.top - 8),
+          right: b1.right,
+          bottom: b1.bottom,
+          r: b1.r,
+          g: b1.g,
+          b: b1.b,
+        });
+      }
+    }
+
+    const pills = [];
+    for (const cand of candidates) {
+      if (pills.length >= PIECES_MAX) break;
+      const pw = cand.right - cand.left + 1;
+      const ph = cand.bottom - cand.top + 1;
+      if (pw < 30 || pw > PILL.maxWidth || ph < PILL.minHeight || ph > PILL.maxHeight || pw < ph * 1.5) continue;
+      let darkCnt = 0;
+      let lightCnt = 0;
+      for (let yy = cand.top; yy <= cand.bottom; yy++) {
+        for (let xx = cand.left; xx <= cand.right; xx++) {
+          const o = (yy * width + xx) * 4;
+          if (data[o + 3] <= 200) continue;
+          const r = data[o];
+          const g = data[o + 1];
+          const b = data[o + 2];
+          if (
+            Math.max(r, g, b) < PILL.darkest + 5 &&
+            Math.abs(r - cand.r) <= 30 &&
+            Math.abs(g - cand.g) <= 30 &&
+            Math.abs(b - cand.b) <= 30
+          ) {
+            darkCnt++;
+          } else if (Math.min(r, g, b) > PILL.light) {
+            lightCnt++;
+          }
+        }
+      }
+      const total = pw * ph;
+      if (darkCnt < total * 0.42 || lightCnt < total * 0.04 || lightCnt > total * 0.45) continue;
+      const chkY = Math.max(cand.top, cand.bottom - 2);
+      const outL = cand.left >= 3 && !isDark(cand.left - 3, chkY);
+      const outR = cand.right + 3 < width && !isDark(cand.right + 3, chkY);
+      if (!outL || !outR) continue;
+      if (pills.some(p => Math.abs(p.left - cand.left) < 10 && Math.abs(p.top - cand.top) < 10)) continue;
+      pills.push({ left: cand.left, top: cand.top, width: pw, height: ph });
+    }
+    return pills;
+  }
+
+  // The piece under a pill: held by its middle, it goes where the cursor goes. `maxBottom` prevents vertically
+  // stacked cards from scanning past the next card's pill.
+  function pieceUnder(pixels, pill, maxBottom) {
+    const { width, height, data } = pixels;
+    const lightness = (x, y) => {
+      const at = (y * width + x) * 4;
+      return data[at] + data[at + 1] + data[at + 2];
+    };
+    const middle = pill.left + pill.width / 2;
+    const top = Math.round(pill.top + pill.height / 2);
+    const under = pill.top + pill.height + 2;
+    const ceiling = maxBottom ? Math.min(height - 2, Math.round(maxBottom)) : height - 2;
+    // The edge at which the panel is most plainly lighter than what is outside it, on both its sides at once.
+    let side = 0;
+    let best = PANEL.step;
+    const rows = Math.min(ceiling, top + PANEL.least) - under;
+    for (let half = PANEL.least / 2; half <= PANEL.most / 2 && rows > 0; half++) {
+      const left = Math.round(middle - half);
+      const right = Math.round(middle + half);
+      if (left < 2 || right > width - 3) break;
+      const steps = [0, 0];
+      for (let y = under; y < under + rows; y++) {
+        steps[0] += lightness(left + 1, y) - lightness(left - 2, y);
+        steps[1] += lightness(right - 2, y) - lightness(right + 1, y);
+      }
+      const step = Math.min(...steps) / 3 / rows;
+      if (step > best) {
+        best = step;
+        side = half;
+      }
+    }
+    const guess = pill.height * PANEL.guess;
+    const half = side || guess / 2 + PANEL.above;
+    let bottom = 0;
+    best = PANEL.step;
+    const from = Math.max(0, Math.round(middle - half * 0.9));
+    const to = Math.min(width - 1, Math.round(middle + half * 0.9));
+    const scanEnd = Math.min(ceiling, top + PANEL.most);
+    for (let y = top + PANEL.least; side && y < scanEnd; y++) {
+      let step = 0;
+      for (let x = from; x <= to; x++) step += lightness(x, y - 2) - lightness(x, y + 1);
+      step /= 3 * (to - from + 1);
+      if (step > best) {
+        best = step;
+        bottom = y;
+      }
+    }
+    const maxTall = maxBottom ? Math.max(PANEL.least * 0.8, maxBottom - top - PANEL.above - PANEL.below) : Infinity;
+    const tall = Math.min(bottom ? bottom - top - PANEL.above - PANEL.below : maxBottom ? maxTall : guess, maxTall);
+    return {
+      left: middle - half + PANEL.above / 2,
+      top: top + PANEL.above,
+      width: half * 2 - PANEL.above,
+      height: tall,
+    };
+  }
+
+  // The part of a picture to act on, in sight.
+  function pictureRectOf(element, pixels) {
+    const shown = visibleElementRect(element);
+    const read = element.localName === "canvas" ? pixels || canvasPixels(element) : null;
+    if (!read) return shown;
+    const drawn = drawnPartOf(read);
+    const left = Math.max(shown.left, drawn.left);
+    const top = Math.max(shown.top, drawn.top);
+    const right = Math.min(shown.right, drawn.right);
+    const bottom = Math.min(shown.bottom, drawn.bottom);
+    if (right - left < PICTURE_MIN.width || bottom - top < PICTURE_MIN.height) return shown;
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
+  }
+
+  // The pieces drawn in a canvas.
+  function drawnPiecesOf(canvas) {
+    const pixels = canvasPixels(canvas);
+    if (!pixels) return [];
+    const { rect } = pixels;
+    const pills = pillsIn(pixels);
+    const boxes = pills.map(pill => {
+      const cx = pill.left + pill.width / 2;
+      let nextBelow = 0;
+      for (const other of pills) {
+        if (other === pill) continue;
+        const ocx = other.left + other.width / 2;
+        if (Math.abs(ocx - cx) < Math.max(pill.width, 60) && other.top > pill.top + pill.height) {
+          const cap = other.top + other.height / 2;
+          if (!nextBelow || cap < nextBelow) nextBelow = cap;
+        }
+      }
+      const box = pieceUnder(pixels, pill, nextBelow || 0);
+      return Object.assign(box, { left: rect.left + box.left, top: rect.top + box.top });
+    });
+    const before = pieceMemory.get(canvas) || [];
+    // One that has not moved keeps its name, and so its label; what is left over goes to the one that did.
+    const middleOf = box => box.left + box.width / 2 - rect.left;
+    const names = boxes.map(box => {
+      const at = before.findIndex(
+        old => old && Math.abs(old.middle - middleOf(box)) < 8 && Math.abs(old.top - box.top + rect.top) < 8
+      );
+      if (at < 0) return -1;
+      before[at] = null;
+      return at;
+    });
+    const taken = new Set(names);
+    let spare = 0;
+    for (let index = 0; index < names.length; index++) {
+      if (names[index] >= 0) continue;
+      while (taken.has(spare)) spare++;
+      names[index] = spare;
+      taken.add(spare);
+    }
+    const memory = [];
+    boxes.forEach((box, index) => (memory[names[index]] = { middle: middleOf(box), top: box.top - rect.top }));
+    pieceMemory.set(canvas, memory);
+    return boxes.map((box, index) => ({
+      id: `${controlId(canvas)}:piece${names[index]}`,
+      rect: Object.assign(box, { right: box.left + box.width, bottom: box.top + box.height }),
+    }));
+  }
+
+  // Expands a large CAPTCHA container (e.g. GeeTest SVG 3x3 grid whose wrapper has `cursor: pointer`, or a bare
+  // `<svg>` grid) into its M x N individual clickable tile elements so each tile receives a direct 1-letter label.
+  function expandGridTiles(container) {
+    if (!container || container.localName === "canvas" || container.localName === "img") return null;
+    const cRect = container.getBoundingClientRect();
+    if (!isPictureRect(cRect)) return null;
+
+    const visibleKids = node =>
+      [...(node.children || [])].filter(ch => {
+        if (!ch || !isRendered(ch)) return false;
+        const tag = ch.localName;
+        if (tag === "defs" || tag === "style" || tag === "title" || tag === "desc" || tag === "script") return false;
+        const r = ch.getBoundingClientRect();
+        return r.width >= 32 && r.height >= 32;
+      });
+
+    const candidateSets = [];
+    const direct = visibleKids(container);
+    if (direct.length >= 4 && direct.length <= 25) candidateSets.push(direct);
+    if (direct.length === 1) {
+      const lvl2 = visibleKids(direct[0]);
+      if (lvl2.length >= 4 && lvl2.length <= 25) candidateSets.push(lvl2);
+      else if (lvl2.length === 1) {
+        const lvl3 = visibleKids(lvl2[0]);
+        if (lvl3.length >= 4 && lvl3.length <= 25) candidateSets.push(lvl3);
+      }
+    }
+    // Rows of cells (e.g. `<table><tbody><tr><td>...` or flex rows holding 3 cells each).
+    if (direct.length >= 2 && direct.length <= 5) {
+      const cells = [];
+      for (const row of direct) {
+        const rk = visibleKids(row);
+        if (rk.length >= 2 && rk.length <= 5) cells.push(...rk);
+      }
+      if (cells.length >= 4 && cells.length <= 25) candidateSets.push(cells);
+    }
+    const tds = [...container.querySelectorAll("td")].filter(td => {
+      if (!isRendered(td)) return false;
+      const r = td.getBoundingClientRect();
+      return r.width >= 32 && r.height >= 32;
+    });
+    if (tds.length >= 4 && tds.length <= 25) candidateSets.push(tds);
+
+    const clusterCenters = vals => {
+      const sorted = [...vals].sort((a, b) => a - b);
+      const groups = [];
+      for (const v of sorted) {
+        if (!groups.length || v - groups[groups.length - 1] > 18) groups.push(v);
+      }
+      return groups;
+    };
+
+    for (const set of candidateSets) {
+      if (set.some(el => purposeOfElement(el) !== null || el.querySelector?.("input, textarea, select"))) continue;
+      const entries = set.map(el => {
+        const r = el.getBoundingClientRect();
+        // Layout size stays constant even when an SVG/div tile is continuously rotating.
+        const lw = el.offsetWidth >= 32 ? el.offsetWidth : r.width;
+        const lh = el.offsetHeight >= 32 ? el.offsetHeight : r.height;
+        return { el, r, lw, lh, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+      });
+      const ws = entries.map(e => e.lw).sort((a, b) => a - b);
+      const hs = entries.map(e => e.lh).sort((a, b) => a - b);
+      const medW = ws[ws.length >> 1];
+      const medH = hs[hs.length >> 1];
+      if (medW < 36 || medH < 36) continue;
+      if (entries.some(e => Math.abs(e.lw - medW) > medW * 0.35 || Math.abs(e.lh - medH) > medH * 0.35)) continue;
+      // Non-overlapping tiles.
+      let overlaps = false;
+      for (let i = 0; i < entries.length && !overlaps; i++) {
+        for (let j = i + 1; j < entries.length; j++) {
+          const a = entries[i].r;
+          const b = entries[j].r;
+          const ow = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const oh = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ow > 0 && oh > 0 && ow * oh > medW * medH * 0.25) {
+            overlaps = true;
+            break;
+          }
+        }
+      }
+      if (overlaps) continue;
+      const cols = clusterCenters(entries.map(e => e.cx));
+      const rows = clusterCenters(entries.map(e => e.cy));
+      if (cols.length < 2 || rows.length < 2 || cols.length > 5 || rows.length > 5) continue;
+      if (entries.length < cols.length * rows.length * 0.75) continue;
+      const sumArea = entries.reduce((acc, e) => acc + e.lw * e.lh, 0);
+      if (sumArea < cRect.width * cRect.height * 0.45) continue;
+      return entries.map(({ el, r }) => ({ el, rect: r }));
+    }
+    return null;
+  }
+
+  // Detects a regular M x N choice grid drawn on a single `<canvas>` or same-origin `<img>` separated by
+  // uniform-color horizontal & vertical gutters (e.g. hCaptcha 3x3 "Find all items..." canvas or GeeTest 3x3).
+  function canvasGridCellsOf(element) {
+    const pixels = canvasPixels(element);
+    if (!pixels) return [];
+    const { rect, width, height, data } = pixels;
+    if (width < 140 || height < 100) return [];
+
+    const lineStats = (isRow, idx) => {
+      const inner = isRow ? width : height;
+      const step = Math.max(1, Math.floor(inner / 40));
+      const rs = [];
+      const gs = [];
+      const bs = [];
+      for (let j = 2; j < inner - 2; j += step) {
+        const o = ((isRow ? idx : j) * width + (isRow ? j : idx)) * 4;
+        if (data[o + 3] < 16) continue;
+        rs.push(data[o]);
+        gs.push(data[o + 1]);
+        bs.push(data[o + 2]);
+      }
+      if (rs.length < 8) return null;
+      const sR = [...rs].sort((a, b) => a - b);
+      const sG = [...gs].sort((a, b) => a - b);
+      const sB = [...bs].sort((a, b) => a - b);
+      const mid = rs.length >> 1;
+      return { rs, gs, bs, med: [sR[mid], sG[mid], sB[mid]] };
+    };
+
+    const checkMode = (refColor, tol) => {
+      const findSegs = isRow => {
+        const outer = isRow ? height : width;
+        const isGutter = new Uint8Array(outer);
+        const lineCols = new Array(outer);
+        for (let i = 0; i < outer; i++) {
+          const st = lineStats(isRow, i);
+          if (!st) continue;
+          const [gr, gg, gb] = refColor || st.med;
+          let close = 0;
+          for (let k = 0; k < st.rs.length; k++) {
+            if (Math.abs(st.rs[k] - gr) <= tol && Math.abs(st.gs[k] - gg) <= tol && Math.abs(st.bs[k] - gb) <= tol) {
+              close++;
+            }
+          }
+          if (close >= st.rs.length * 0.9) isGutter[i] = 1;
+          lineCols[i] = st.med;
+        }
+        const runs = [];
+        let i = 0;
+        while (i < outer) {
+          if (!isGutter[i]) {
+            i++;
+            continue;
+          }
+          const s = i;
+          while (i < outer && isGutter[i]) i++;
+          runs.push([s, i - 1]);
+        }
+        const segs = [];
+        let cur = 0;
+        for (const [gs, ge] of runs) {
+          if (gs - cur >= 28) segs.push([cur, gs - 1]);
+          cur = ge + 1;
+        }
+        if (outer - cur >= 28) segs.push([cur, outer - 1]);
+        if (segs.length < 2 || segs.length > 5) return null;
+        const sizes = segs.map(([a, b]) => b - a + 1);
+        const med = [...sizes].sort((a, b) => a - b)[sizes.length >> 1];
+        if (med < 36 || sizes.some(s => Math.abs(s - med) > med * 0.18)) return null;
+        const gcols = [];
+        for (let k = 0; k < segs.length - 1; k++) {
+          const gap = segs[k + 1][0] - segs[k][1] - 1;
+          if (gap < 2 || gap > 26) return null;
+          const col = lineCols[(segs[k][1] + segs[k + 1][0]) >> 1];
+          if (!col) return null;
+          gcols.push(col);
+        }
+        const [gr, gg, gb] = gcols[0];
+        if (gcols.some(c => Math.abs(c[0] - gr) > 22 || Math.abs(c[1] - gg) > 22 || Math.abs(c[2] - gb) > 22)) {
+          return null;
+        }
+        return { segs, color: [gr, gg, gb] };
+      };
+
+      const rows = findSegs(true);
+      const cols = findSegs(false);
+      if (!rows || !cols) return null;
+      const [gr, gg, gb] = rows.color;
+      if (
+        Math.abs(gr - cols.color[0]) > 24 ||
+        Math.abs(gg - cols.color[1]) > 24 ||
+        Math.abs(gb - cols.color[2]) > 24
+      ) {
+        return null;
+      }
+      const cells = [];
+      for (let ri = 0; ri < rows.segs.length; ri++) {
+        const [rs, re] = rows.segs[ri];
+        for (let ci = 0; ci < cols.segs.length; ci++) {
+          const [cs, ce] = cols.segs[ci];
+          const cw = ce - cs + 1;
+          const ch = re - rs + 1;
+          let nonG = 0;
+          let tot = 0;
+          const yStep = Math.max(1, Math.floor(ch / 10));
+          const xStep = Math.max(1, Math.floor(cw / 10));
+          for (let y = rs + 4; y <= re - 4; y += yStep) {
+            for (let x = cs + 4; x <= ce - 4; x += xStep) {
+              const o = (y * width + x) * 4;
+              tot++;
+              if (Math.abs(data[o] - gr) > 12 || Math.abs(data[o + 1] - gg) > 12 || Math.abs(data[o + 2] - gb) > 12) {
+                nonG++;
+              }
+            }
+          }
+          if (!tot || nonG < tot * 0.15) return null;
+          const left = rect.left + cs;
+          const top = rect.top + rs;
+          cells.push({
+            id: `${controlId(element)}:cell${ri}_${ci}`,
+            relX: (cs + cw / 2) / width,
+            relY: (rs + ch / 2) / height,
+            rect: { left, top, right: left + cw, bottom: top + ch, width: cw, height: ch },
+          });
+        }
+      }
+      return cells;
+    };
+
+    const mode1 = checkMode(null, 16);
+    if (mode1) return mode1;
+    let bestRatio = 0;
+    let bestCol = null;
+    for (const isRow of [true, false]) {
+      const outer = isRow ? height : width;
+      for (let i = Math.floor(outer / 8); i < outer - Math.floor(outer / 8); i++) {
+        const st = lineStats(isRow, i);
+        if (!st) continue;
+        const [mr, mg, mb] = st.med;
+        let close = 0;
+        for (let k = 0; k < st.rs.length; k++) {
+          if (Math.abs(st.rs[k] - mr) <= 10 && Math.abs(st.gs[k] - mg) <= 10 && Math.abs(st.bs[k] - mb) <= 10) {
+            close++;
+          }
+        }
+        const ratio = close / st.rs.length;
+        if (ratio > bestRatio) {
+          bestRatio = ratio;
+          bestCol = st.med;
+        }
+      }
+    }
+    if (bestCol && bestRatio >= 0.9) {
+      const mode2 = checkMode(bestCol, 12);
+      if (mode2) return mode2;
+    }
+    return [];
   }
 
   function isUncoveredCenter(element, rect) {
@@ -2716,11 +4439,11 @@
     let count = 0;
     try {
       for (const field of document.querySelectorAll("input[name], textarea[name]")) {
-        if (field.value && isTokenField(field.name)) count++;
+        if (isTokenField(field.name) && tokenStateOf(field.value) === "solved") count++;
       }
       for (const widget of document.querySelectorAll(SOLVED_MARKS)) {
         const state = widget.dataset ? widget.dataset.state || "" : "";
-        if (marksSolved(widget.classList, state) && isRendered(widget)) count++;
+        if (marksSolved(widget.classList, state) && markIsSeen(widget)) count++;
       }
     } catch (_) {}
     const subCounts = await Promise.all(
@@ -2739,11 +4462,84 @@
     const offered = new Map();
     const controls = findControls();
     const items = [];
+    const expandedGrids = new Set();
     for (const element of controls) {
+      const inCap = inPageCaptcha(element, own);
+      const isCap = inCap || isCaptchaFrame();
+      if (isCap && (isQuestionOfField(element) || holdsAnswers(element))) continue;
+      const field = isField(element);
+      const rawBox = element.getBoundingClientRect();
+      if (isCap && !field && isPictureRect(rawBox)) {
+        const tiles = expandGridTiles(element);
+        if (tiles) {
+          expandedGrids.add(element);
+          for (const { el, rect } of tiles) {
+            const tid = controlId(el);
+            offered.set(tid, { control: el });
+            items.push({
+              id: tid,
+              text: textOf(el),
+              x: rect.left,
+              y: rect.top,
+              width: rect.width,
+              height: rect.height,
+              field: false,
+              href: null,
+              captcha: inCap,
+              challenge: false,
+              drag: false,
+              slider: false,
+              track: null,
+              canvas: false,
+              tile: true,
+              purpose: null,
+            });
+          }
+          continue;
+        }
+        const gridPic =
+          element.localName === "canvas" || element.localName === "img"
+            ? element
+            : element.querySelector?.("canvas, img");
+        if (gridPic) {
+          const gr = gridPic.getBoundingClientRect();
+          const fills = gr.width * gr.height >= rawBox.width * rawBox.height * 0.7;
+          const hasPieces = gridPic.localName === "canvas" && drawnPiecesOf(gridPic).length > 0;
+          if (fills && !hasPieces) {
+            const cells = canvasGridCellsOf(gridPic);
+            if (cells.length) {
+              expandedGrids.add(element);
+              expandedGrids.add(gridPic);
+              for (const cell of cells) {
+                offered.set(cell.id, { canvasCell: gridPic, relX: cell.relX, relY: cell.relY });
+                items.push({
+                  id: cell.id,
+                  text: "",
+                  x: cell.rect.left,
+                  y: cell.rect.top,
+                  width: cell.rect.width,
+                  height: cell.rect.height,
+                  field: false,
+                  href: null,
+                  captcha: inCap,
+                  challenge: false,
+                  drag: false,
+                  slider: false,
+                  track: null,
+                  canvas: false,
+                  tile: true,
+                  purpose: null,
+                });
+              }
+              continue;
+            }
+          }
+        }
+      }
       const id = controlId(element);
       offered.set(id, { control: element });
-      let box = element.getBoundingClientRect();
-      if (isPictureRect(box)) box = visibleElementRect(element);
+      let box = rawBox;
+      if (isPictureRect(box)) box = isCap ? pictureRectOf(element) : visibleElementRect(element);
       const slider = isSlider(element);
       const tr = slider ? trackOf(element) : null;
       items.push({
@@ -2753,11 +4549,11 @@
         y: box.top,
         width: box.width,
         height: box.height,
-        field: isField(element),
+        field,
         href: element.localName === "a" && element.href ? element.href : null,
-        captcha: inPageCaptcha(element, own),
+        captcha: inCap,
         challenge: false,
-        drag: isDraggable(element),
+        drag: element.localName !== "canvas" && isDraggable(element),
         slider,
         track: tr ? { x: tr.x, y: tr.y, width: tr.width, height: tr.height } : null,
         canvas: false,
@@ -2767,15 +4563,101 @@
     const known = new Set(items.map(i => i.id));
     const pictureCandidates = [
       ...findPictures("canvas", document),
-      ...(isCaptchaFrame() ? findPictures("img", document) : []),
+      ...(isCaptchaFrame() ? findPictures("img, svg", document) : []),
       ...(isCaptchaFrame() ? findBackgroundPictures(document) : []),
     ];
     for (const pic of pictureCandidates) {
+      if (expandedGrids.has(pic)) continue;
+      const isAsked = isCaptchaFrame() || inPageCaptcha(pic, own);
+      let hasPieces = false;
+      if (pic.localName === "canvas" && isAsked) {
+        const pieces = drawnPiecesOf(pic);
+        hasPieces = pieces.length > 0;
+        for (const { id, rect } of pieces) {
+          offered.set(id, { pictureOnly: pic });
+          items.push({
+            id,
+            text: "",
+            x: rect.left,
+            y: rect.top,
+            width: rect.width,
+            height: rect.height,
+            field: false,
+            href: null,
+            captcha: true,
+            challenge: false,
+            drag: true,
+            slider: false,
+            track: null,
+            canvas: false,
+            piece: true,
+            purpose: null,
+          });
+        }
+      }
       const id = controlId(pic);
       if (known.has(id) || controls.some(each => each.contains(pic))) continue;
+      if (isAsked && !hasPieces) {
+        const tiles = expandGridTiles(pic);
+        if (tiles) {
+          known.add(id);
+          for (const { el, rect } of tiles) {
+            const tid = controlId(el);
+            offered.set(tid, { control: el });
+            items.push({
+              id: tid,
+              text: textOf(el),
+              x: rect.left,
+              y: rect.top,
+              width: rect.width,
+              height: rect.height,
+              field: false,
+              href: null,
+              captcha: true,
+              challenge: false,
+              drag: false,
+              slider: false,
+              track: null,
+              canvas: false,
+              tile: true,
+              purpose: null,
+            });
+          }
+          continue;
+        }
+        if (pic.localName === "canvas" || pic.localName === "img") {
+          const cells = canvasGridCellsOf(pic);
+          if (cells.length) {
+            known.add(id);
+            for (const cell of cells) {
+              offered.set(cell.id, { canvasCell: pic, relX: cell.relX, relY: cell.relY });
+              items.push({
+                id: cell.id,
+                text: "",
+                x: cell.rect.left,
+                y: cell.rect.top,
+                width: cell.rect.width,
+                height: cell.rect.height,
+                field: false,
+                href: null,
+                captcha: true,
+                challenge: false,
+                drag: false,
+                slider: false,
+                track: null,
+                canvas: false,
+                tile: true,
+                purpose: null,
+              });
+            }
+            continue;
+          }
+        }
+      }
+      if (pic.localName === "svg") continue;
       known.add(id);
       offered.set(id, { pictureOnly: pic });
-      const box = visibleElementRect(pic);
+      const box = isAsked ? pictureRectOf(pic) : visibleElementRect(pic);
       items.push({
         id,
         text: "",
@@ -2785,7 +4667,7 @@
         height: box.height,
         field: false,
         href: null,
-        captcha: isCaptchaFrame() || inPageCaptcha(pic, own),
+        captcha: isAsked,
         challenge: false,
         drag: false,
         slider: false,
@@ -2826,6 +4708,8 @@
           slider: item.slider === true,
           track: mappedTrack ? { x: mappedTrack.x, y: mappedTrack.y, width: mappedTrack.width, height: mappedTrack.height } : null,
           canvas: item.canvas === true,
+          piece: item.piece === true,
+          tile: item.tile === true,
           purpose: PURPOSES.includes(item.purpose) ? item.purpose : null,
         });
       }
@@ -2843,16 +4727,76 @@
     const targets = [];
     const offered = new Map();
     const localControls = findControls();
+    const expandedGrids = new Set();
     for (const element of localControls) {
       const inCap = inPageCaptcha(element, own);
       const field = isField(element);
       if (modeScope !== "all" && !inCap) continue;
+      if (inCap && (isQuestionOfField(element) || holdsAnswers(element))) continue;
       if (fields !== "include" && field !== (fields === "only")) continue;
+      const rawRect = element.getBoundingClientRect();
+      if (inCap && !field && !pattern && isPictureRect(rawRect)) {
+        const tiles = expandGridTiles(element);
+        if (tiles) {
+          expandedGrids.add(element);
+          for (const { el, rect } of tiles) {
+            const tid = controlId(el);
+            offered.set(tid, { control: el });
+            targets.push(
+              target(tid, rect, "control", {
+                nexts: [],
+                distance: distance(rect, from),
+                href: null,
+                challenge: true,
+                drag: false,
+                slider: false,
+                track: null,
+                picture: false,
+                purpose: null,
+              })
+            );
+          }
+          continue;
+        }
+        const gridPic =
+          element.localName === "canvas" || element.localName === "img"
+            ? element
+            : element.querySelector?.("canvas, img");
+        if (gridPic) {
+          const gr = gridPic.getBoundingClientRect();
+          const fills = gr.width * gr.height >= rawRect.width * rawRect.height * 0.7;
+          const hasPieces = gridPic.localName === "canvas" && drawnPiecesOf(gridPic).length > 0;
+          if (fills && !hasPieces) {
+            const cells = canvasGridCellsOf(gridPic);
+            if (cells.length) {
+              expandedGrids.add(element);
+              expandedGrids.add(gridPic);
+              for (const cell of cells) {
+                offered.set(cell.id, { canvasCell: gridPic, relX: cell.relX, relY: cell.relY });
+                targets.push(
+                  target(cell.id, cell.rect, "control", {
+                    nexts: [],
+                    distance: distance(cell.rect, from),
+                    href: null,
+                    challenge: true,
+                    drag: false,
+                    slider: false,
+                    track: null,
+                    picture: false,
+                    purpose: null,
+                  })
+                );
+              }
+              continue;
+            }
+          }
+        }
+      }
       const text = pattern ? textOf(element) : "";
       const found = pattern ? findMatches(text, pattern) : [];
       if (pattern && !found.length) continue;
-      let rect = element.getBoundingClientRect();
-      if (inCap && isPictureRect(rect)) rect = visibleElementRect(element);
+      let rect = rawRect;
+      if (inCap && isPictureRect(rect)) rect = pictureRectOf(element);
       const id = controlId(element);
       offered.set(id, { control: element });
       const slider = inCap && isSlider(element);
@@ -2863,7 +4807,7 @@
           distance: distance(rect, from),
           href: element.localName === "a" && element.href ? element.href : null,
           challenge: inCap,
-          drag: inCap && isDraggable(element),
+          drag: inCap && element.localName !== "canvas" && isDraggable(element),
           slider,
           track: tr ? { x: tr.x, y: tr.y, width: tr.width, height: tr.height } : null,
           picture: inCap && isPictureRect(rect),
@@ -2872,16 +4816,79 @@
       );
     }
     if (modeScope !== "all" && fields !== "only" && !pattern) {
-      const seen = new Set(localControls);
+      const seen = new Set([...localControls, ...expandedGrids]);
+      const pieced = new Set();
       const roots = [...own];
       try {
         roots.push(...document.querySelectorAll(WIDGETS));
       } catch (_) {}
       for (const root of roots) {
-        for (const pic of [...findPictures("img, canvas", root), ...findBackgroundPictures(root)]) {
+        for (const pic of [...findPictures("img, canvas, svg", root), ...findBackgroundPictures(root)]) {
+          let hasPieces = false;
+          if (pic.localName === "canvas" && !pieced.has(pic)) {
+            pieced.add(pic);
+            const pieces = drawnPiecesOf(pic);
+            hasPieces = pieces.length > 0;
+            for (const { id, rect } of pieces) {
+              offered.set(id, { pictureOnly: pic });
+              targets.push(
+                target(id, rect, "control", {
+                  distance: distance(rect, from),
+                  challenge: true,
+                  drag: true,
+                  slider: false,
+                  track: null,
+                  picture: false,
+                  purpose: null,
+                })
+              );
+            }
+          }
           if (seen.has(pic) || localControls.some(each => each.contains(pic))) continue;
           seen.add(pic);
-          const rect = visibleElementRect(pic);
+          if (!hasPieces) {
+            const tiles = expandGridTiles(pic);
+            if (tiles) {
+              for (const { el, rect } of tiles) {
+                const tid = controlId(el);
+                offered.set(tid, { control: el });
+                targets.push(
+                  target(tid, rect, "control", {
+                    distance: distance(rect, from),
+                    challenge: true,
+                    drag: false,
+                    slider: false,
+                    track: null,
+                    picture: false,
+                    purpose: null,
+                  })
+                );
+              }
+              continue;
+            }
+            if (pic.localName === "canvas" || pic.localName === "img") {
+              const cells = canvasGridCellsOf(pic);
+              if (cells.length) {
+                for (const cell of cells) {
+                  offered.set(cell.id, { canvasCell: pic, relX: cell.relX, relY: cell.relY });
+                  targets.push(
+                    target(cell.id, cell.rect, "control", {
+                      distance: distance(cell.rect, from),
+                      challenge: true,
+                      drag: false,
+                      slider: false,
+                      track: null,
+                      picture: false,
+                      purpose: null,
+                    })
+                  );
+                }
+                continue;
+              }
+            }
+          }
+          if (pic.localName === "svg") continue;
+          const rect = pictureRectOf(pic);
           const id = controlId(pic);
           offered.set(id, { pictureOnly: pic });
           targets.push(
@@ -2916,7 +4923,7 @@
         const itemChallenge = isChallengeUrl(fSrc) || item.challenge === true;
         const itemCaptcha = nameOfUrl(fSrc) !== null || item.captcha === true;
         if (modeScope === "all") {
-          if (item.canvas) continue;
+          if (item.canvas || item.piece) continue;
         } else if (modeScope === "challenge") {
           if (!itemChallenge) continue;
         } else if (!itemCaptcha) {
@@ -2940,7 +4947,7 @@
             drag: !!item.drag && inCap,
             slider,
             track: mappedTrack ? { x: mappedTrack.x, y: mappedTrack.y, width: mappedTrack.width, height: mappedTrack.height } : null,
-            picture: inCap && (!!item.canvas || isPictureRect(mapped)),
+            picture: inCap && !item.piece && !item.tile && (!!item.canvas || isPictureRect(mapped)),
             purpose: inCap && PURPOSES.includes(item.purpose) ? item.purpose : null,
           })
         );
@@ -6138,6 +8145,23 @@
       }
       return sub;
     }
+    if (entry.canvasCell) {
+      const element = entry.canvasCell;
+      if (!element.isConnected) return { kind: "ok" };
+      const pinnedEl = activePinnedElement();
+      if (pinnedEl && !composedContains(pinnedEl, element)) {
+        clearPinnedScroller("auto_clear", true);
+      } else if (pinnedFrame) {
+        clearPinnedScroller("auto_clear", true);
+      }
+      const rect = element.getBoundingClientRect();
+      return {
+        kind: "press",
+        x: rect.left + rect.width * entry.relX,
+        y: rect.top + rect.height * entry.relY,
+        ctrl: !!newTab,
+      };
+    }
     if (entry.control) {
       const element = entry.control;
       if (!element.isConnected) return { kind: "ok" };
@@ -6389,6 +8413,24 @@
           watchStart(true);
           await Promise.all(allFrames().map(frame => evalInFrame(frame, { op: "captcha_watch_scan" })));
           response = { kind: "ok" };
+          break;
+        case "captcha_live_state":
+          response = { kind: "agent_result", data: await captchaLiveState() };
+          break;
+        case "captcha_open":
+          response = { kind: "agent_result", data: await captchaOpen(request.round, !!request.skip) };
+          break;
+        case "captcha_sound":
+          response = { kind: "agent_result", data: await captchaSound() };
+          break;
+        case "captcha_frame_inner":
+          response = { kind: "agent_result", data: captchaFrameInner(!!request.want_parts) };
+          break;
+        case "captcha_inspect":
+          response = {
+            kind: "agent_result",
+            data: await captchaInspect(!!request.stay, !!request.want_parts),
+          };
           break;
         case "has_editable_focus":
           response = {
@@ -7556,7 +9598,7 @@
     '[tabindex]:not([tabindex="-1"])',
     ...AGENT_ROLES.map(role => '[role="' + role + '"]'),
   ].join(",");
-  const AGENT_UNSAFE_TYPES = new Set(["password", "file", "hidden"]);
+  const AGENT_UNSAFE_TYPES = new Set(["file", "hidden"]);
   const AGENT_EDITABLE_ROLES = new Set(["textbox", "searchbox", "spinbutton", "slider"]);
   const AGENT_MAX_ELEMENTS = 250;
   const AGENT_MAX_TEXT = 6000;
@@ -7673,30 +9715,9 @@
     cmd: { key: "Meta", code: "MetaLeft", keyCode: 91, flag: "metaKey" },
   };
 
-  // CAPTCHA URL detection (matching ZendiaCaptcha.nameOf) so agent_observe skips CAPTCHA frames.
-  const AGENT_CAPTCHA_FRAME_RULES = [
-    ["reCAPTCHA", /google\.com\/recaptcha\/|recaptcha\.net\//i],
-    ["hCaptcha", /hcaptcha\.com\//i],
-    ["Cloudflare Turnstile", /challenges\.cloudflare\.com\/|\/cdn-cgi\/challenge-platform\//i],
-    ["Arkose", /arkoselabs\.com\/|funcaptcha\.com\/|octocaptcha\.com\//i],
-    ["GeeTest", /geetest\.com\/|geevisit\.com\/|geetest\.cn\//i],
-    ["HUMAN", /px-cdn\.net\/|px-cloud\.net\/|perimeterx\.(?:net|com)\/|human\.com\/captcha/i],
-    ["DataDome", /captcha-delivery\.com\//i],
-    ["Yandex SmartCaptcha", /smartcaptcha\.yandexcloud\.net\/|captcha\.yandex\./i],
-    ["Tencent Captcha", /captcha\.qcloud\.com\/|turing\.captcha\.gtimg\.com\//i],
-    ["NetEase Yidun", /(?:c|captcha)\.dun\.163\.com\//i],
-    ["MTCaptcha", /mtcaptcha\.com\//i],
-    ["Friendly Captcha", /\bfrcapi\.com\/|\b(?:eu-)?api\.friendlycaptcha\.(?:com|eu)\//i],
-    ["AWS WAF", /awswaf\.com\//i],
-    ["Lemin", /leminnow\.com\//i],
-  ];
-
+  // CAPTCHA URL detection (unified with `nameOfUrl` so watch, jump, and agent_observe stay in sync).
   function agentCaptchaOfUrl(url) {
-    const s = String(url || "");
-    for (const [name, pattern] of AGENT_CAPTCHA_FRAME_RULES) {
-      if (pattern.test(s)) return name;
-    }
-    return null;
+    return nameOfUrl(url);
   }
 
   let agentNextId = 1;
@@ -7900,6 +9921,9 @@
       ["checkbox", "radio", "switch", "button"].includes(role) ||
       ["checkbox", "radio", "submit", "reset", "button", "image"].includes(element.type)
     ) {
+      return null;
+    }
+    if (element.localName === "input" && (element.getAttribute("type") || "").toLowerCase() === "password") {
       return null;
     }
     if ("value" in element && element.localName !== "button") {
@@ -8718,6 +10742,37 @@
         return { error: e.message };
       }
     }
+    // Detect active in-page CAPTCHAs (widgets & page-drawn challenges, beyond iframe services) so `page_observe`
+    // redacts their inner controls and tells the main agent to hand off cleanly to the user + browser subagent.
+    const inPageCaptchaBoxes = [];
+    let activeInPageCaptcha = null;
+    let pageCapState = null;
+    if (!scope) {
+      try {
+        const capState = captchaState();
+        pageCapState = capState;
+        if (capState && ["open", "unchecked", "failed", "shown", "checking"].includes(capState.state)) {
+          const capFrames = watchFramesOf();
+          for (const widget of widgetsOf(false)) {
+            if (watchIsShown(widget) && !holdsFrame(widget, capFrames)) {
+              inPageCaptchaBoxes.push(widget);
+            }
+          }
+          for (const { box } of ownChallenges()) {
+            if (box && watchIsShown(box)) {
+              inPageCaptchaBoxes.push(box);
+            }
+          }
+          if (inPageCaptchaBoxes.length > 0 || capState.name === "page" || capState.name === "widget") {
+            activeInPageCaptcha = {
+              state: capState.state,
+              name: capState.name || "page",
+              how: capState.how || "a challenge is shown",
+            };
+          }
+        }
+      } catch (_) {}
+    }
     const elements = [];
     const pagers = [];
     let omitted = 0;
@@ -8725,6 +10780,12 @@
     for (const element of agentControls(root)) {
       if (seen.has(element)) continue;
       seen.add(element);
+      if (
+        inPageCaptchaBoxes.length > 0 &&
+        inPageCaptchaBoxes.some(box => composedContains(box, element))
+      ) {
+        continue;
+      }
       const listed = agentListable(element, !!scope);
       if (!listed) {
         if (!scope && pagers.length < AGENT_MAX_PAGERS) {
@@ -8778,6 +10839,25 @@
           if (sub && sub.data && !sub.data.error) {
             entry.page = sub.data;
           }
+        } else if (isCaptcha) {
+          // Read-only status check so `page_observe` distinguishes an already-completed checkbox/token from an
+          // active blocking challenge without exposing or interacting with the widget's inner controls.
+          const sub = await evalInFrame(frame.element, { op: "captcha_live_state" });
+          const live = sub && sub.kind === "agent_result" ? sub.data : null;
+          const liveSolved = !!(live && (live.state === "solved" || live.passed));
+          const pageSolved =
+            !!(pageCapState && pageCapState.state === "solved") &&
+            !(live && (live.state === "open" || live.state === "failed" || live.expired));
+          if (liveSolved) {
+            entry.captcha_state = "solved";
+            entry.captcha_how = live.how || (pageCapState && pageCapState.how) || "its checkbox is ticked";
+          } else if (pageSolved) {
+            entry.captcha_state = "solved";
+            entry.captcha_how = pageCapState.how || "its answer field is filled";
+          } else if (live && live.state) {
+            entry.captcha_state = live.state;
+            if (live.how) entry.captcha_how = live.how;
+          }
         }
         framesOut.push(entry);
       }
@@ -8795,6 +10875,9 @@
     });
     if (media && (media.items.length || media.session)) {
       out.media = media;
+    }
+    if (activeInPageCaptcha) {
+      out.captcha = activeInPageCaptcha;
     }
     if (!scope) {
       out.data = agentDataRegions();
@@ -10292,12 +12375,6 @@
     };
     if (!window.__zendiaUiBridgeInstalled) {
       window.__zendiaUiBridgeInstalled = true;
-      window.addEventListener("__zendia_ui_bridge", ev => {
-        try {
-          const msg = typeof ev.detail === "string" ? JSON.parse(ev.detail) : ev.detail;
-          forward(msg);
-        } catch (_) {}
-      });
       window.addEventListener("message", ev => {
         try {
           const frame = document.querySelector("iframe");
@@ -10871,12 +12948,270 @@
     return null;
   }
 
+  const EXTENSION_OVERLAY_Z_MIN = 2147480000;
+  const EXTENSION_AFFORDANCE_DEFER_MS = 220;
+
   let trackedDropdownEl = null;
   let trackedDropdownKey = "";
   let trackedDropdownRaf = 0;
-  let trackedDropdownSettleUntil = 0;
   let trackedDropdownWindowBound = false;
+  let trackedDropdownObscured = false;
+  let deferredFocusTimer = 0;
+  let deferredFocusEl = null;
+  let overlayCheckTimers = [];
   const trackedDropdownDocs = new WeakSet();
+
+  // Returns true when `ancestor` contains `descendant` across open Shadow DOM boundaries as well as light DOM.
+  function composedContains(ancestor, descendant) {
+    if (!ancestor || !descendant) return false;
+    try {
+      if (ancestor.contains(descendant)) return true;
+    } catch (_) {}
+    let node = descendant;
+    while (node) {
+      if (node === ancestor) return true;
+      const root = node.getRootNode ? node.getRootNode() : null;
+      if (root && root !== node && root.host) {
+        node = root.host;
+        try {
+          if (ancestor.contains(node)) return true;
+        } catch (_) {}
+      } else {
+        break;
+      }
+    }
+    return false;
+  }
+
+  function isExtensionIframe(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.localName === "iframe") {
+      const src = node.getAttribute("src") || "";
+      return src.startsWith("chrome-extension://") || src.startsWith("moz-extension://");
+    }
+    if (node.shadowRoot) {
+      try {
+        if (node.shadowRoot.querySelector("iframe[src^='chrome-extension://'], iframe[src^='moz-extension://']")) {
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  // Returns true when `candidate` hit at (px, py) in `doc` is an injected floating overlay (such as any password
+  // manager extension's inline icon or dropdown, whether light DOM, open/closed shadow host, popover, or iframe),
+  // never an ancestor/descendant of `field` or regular in-flow page UI.
+  function isExternalOverlayElement(candidate, field, doc, px, py) {
+    if (!candidate || candidate.nodeType !== 1 || candidate === field) return false;
+    if (candidate === doc.body || candidate === doc.documentElement) return false;
+    if (composedContains(candidate, field) || composedContains(field, candidate)) return false;
+    if (isExtensionIframe(candidate)) return true;
+    try {
+      if (candidate.matches && candidate.matches(":popover-open")) return true;
+    } catch (_) {}
+    // Fast O(1) pre-filter before forcing style/layout queries: ordinary static text/form/table tags not mounted at
+    // root and without custom tag / popover / inline style are not extension floating overlays.
+    const tag = candidate.localName;
+    const isCustomEl = tag.includes("-");
+    const atRoot = candidate.parentNode === doc.body || candidate.parentNode === doc.documentElement;
+    if (
+      !isCustomEl &&
+      !atRoot &&
+      !candidate.hasAttribute("popover") &&
+      !candidate.hasAttribute("style") &&
+      /^(p|li|ul|ol|dl|dt|dd|h[1-6]|label|input|textarea|select|option|td|th|tr|tbody|thead|table|br|hr|a|strong|em|b|i|small|code|pre|svg|path)$/.test(
+        tag
+      )
+    ) {
+      return false;
+    }
+    const win = doc.defaultView || window;
+    let cs;
+    let cr;
+    try {
+      cs = win.getComputedStyle(candidate);
+      cr = candidate.getBoundingClientRect();
+    } catch (_) {
+      return false;
+    }
+    if (!cs || cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
+    const z = parseInt(cs.zIndex, 10) || 0;
+    const positioned = cs.position === "fixed" || cs.position === "absolute";
+    // Closed-shadow-root hosts (e.g. Proton Pass, Bitwarden) often have a 0x0 or off-rect light-DOM box while
+    // elementsFromPoint(px, py) hits their fixed-position shadow dropdown and retargets to the host.
+    const outsideOwnRect =
+      cr.width <= 1 ||
+      cr.height <= 1 ||
+      px < cr.left - 2 ||
+      px > cr.right + 2 ||
+      py < cr.top - 2 ||
+      py > cr.bottom + 2;
+    if (positioned && z >= EXTENSION_OVERLAY_Z_MIN) return true;
+    if (isCustomEl && atRoot && (cs.position === "fixed" || (positioned && z >= 10000) || outsideOwnRect)) return true;
+    if (outsideOwnRect && (atRoot || positioned || isCustomEl || z >= 1000)) return true;
+    return false;
+  }
+
+  function hasExtensionOverlayInDoc(doc, rect, field) {
+    if (!doc || !rect || rect.width <= 0 || rect.height <= 0) return false;
+    const win = doc.defaultView || window;
+    const vw = win.innerWidth || 0;
+    const vh = win.innerHeight || 0;
+    if (vw <= 0 || vh <= 0) return false;
+    if (doc.getElementsByTagName("iframe").length > 0) {
+      try {
+        const extIframes = doc.querySelectorAll(
+          "iframe[src^='chrome-extension://'], iframe[src^='moz-extension://']"
+        );
+        for (let i = 0; i < extIframes.length; i++) {
+          const ifr = extIframes[i];
+          if (composedContains(ifr, field)) continue;
+          const ir = ifr.getBoundingClientRect();
+          if (ir.width < 60 || ir.height < 24) continue;
+          const cs = win.getComputedStyle(ifr);
+          if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) continue;
+          const overlapX = ir.left < rect.right + 80 && ir.right > rect.left - 32;
+          const overlapY = ir.top < rect.bottom + 140 && ir.bottom > rect.top - 80;
+          if (overlapX && overlapY) return true;
+        }
+      } catch (_) {}
+    }
+
+    const x1 = rect.left + Math.min(24, rect.width * 0.25);
+    const x2 = rect.left + Math.min(96, rect.width * 0.6);
+    const x3 = rect.right - Math.min(24, rect.width * 0.25);
+    const points = [
+      [x1, rect.bottom + 14],
+      [x2, rect.bottom + 24],
+      [x1, rect.bottom + 46],
+      [x3, rect.bottom + 18],
+    ];
+    if (rect.top > 48) {
+      points.push([x1, rect.top - 16], [x2, rect.top - 28]);
+    }
+    const checked = new Set();
+    for (let p = 0; p < points.length; p++) {
+      const px = points[p][0];
+      const py = points[p][1];
+      if (px < 0 || py < 0 || px >= vw || py >= vh) continue;
+      let hits;
+      try {
+        hits = doc.elementsFromPoint(px, py);
+      } catch (_) {
+        continue;
+      }
+      for (let i = 0; i < hits.length && i < 3; i++) {
+        const hit = hits[i];
+        if (!hit || hit === doc.body || hit === doc.documentElement) break;
+        if (hit === field || composedContains(hit, field)) break;
+        if (checked.has(hit)) continue;
+        checked.add(hit);
+        if (isExternalOverlayElement(hit, field, doc, px, py)) return true;
+      }
+    }
+    return false;
+  }
+
+  function hasExtensionDropdownOverlay(element) {
+    if (!element || !element.isConnected) return false;
+    const doc = element.ownerDocument;
+    if (hasExtensionOverlayInDoc(doc, element.getBoundingClientRect(), element)) return true;
+    if (doc !== document) {
+      const b = loginBox(element);
+      const topRect = { left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height, width: b.width, height: b.height };
+      if (hasExtensionOverlayInDoc(document, topRect, element)) return true;
+    }
+    return false;
+  }
+
+  // Detects an extension's inline button/icon overlaid inside a focused field (e.g. Proton Pass, 1Password,
+  // Bitwarden, KeePassXC), so we can briefly wait for its async dropdown instead of flashing Zendia's dropdown.
+  function hasExtensionFieldAffordance(element) {
+    if (!element || !element.isConnected) return false;
+    const doc = element.ownerDocument;
+    const win = doc.defaultView || window;
+    try {
+      const bg = win.getComputedStyle(element).backgroundImage || "";
+      if (bg.includes("chrome-extension://") || bg.includes("moz-extension://")) return true;
+    } catch (_) {}
+    const r = element.getBoundingClientRect();
+    if (r.width < 24 || r.height < 12) return false;
+    const vw = win.innerWidth || 0;
+    const vh = win.innerHeight || 0;
+    const cy = r.top + r.height / 2;
+    if (cy < 0 || cy >= vh) return false;
+    const pts = [
+      [r.right - 14, cy],
+      [r.right - 28, cy],
+      [r.right - 44, cy],
+      [r.right - 60, cy],
+      [r.left + 16, cy],
+    ];
+    const checked = new Set();
+    for (let p = 0; p < pts.length; p++) {
+      const px = pts[p][0];
+      const py = pts[p][1];
+      if (px < r.left || px > r.right || px < 0 || px >= vw) continue;
+      let hits;
+      try {
+        hits = doc.elementsFromPoint(px, py);
+      } catch (_) {
+        continue;
+      }
+      for (let i = 0; i < hits.length && i < 4; i++) {
+        const hit = hits[i];
+        if (!hit || hit === element || hit === doc.body || hit === doc.documentElement) break;
+        if (composedContains(hit, element)) break;
+        if (checked.has(hit)) continue;
+        checked.add(hit);
+        if (isExternalOverlayElement(hit, element, doc, px, py)) return true;
+      }
+    }
+    return false;
+  }
+
+  function cancelDeferredFocus() {
+    if (deferredFocusTimer) {
+      clearTimeout(deferredFocusTimer);
+      deferredFocusTimer = 0;
+    }
+    deferredFocusEl = null;
+  }
+
+  function clearOverlayCheckTimers() {
+    for (let i = 0; i < overlayCheckTimers.length; i++) clearTimeout(overlayCheckTimers[i]);
+    overlayCheckTimers.length = 0;
+  }
+
+  function checkTrackedDropdownOverlay() {
+    if (!trackedDropdownEl || !trackedDropdownEl.isConnected) return false;
+    const obscured = hasExtensionDropdownOverlay(trackedDropdownEl);
+    if (obscured && deferredFocusTimer && deferredFocusEl === trackedDropdownEl) {
+      cancelDeferredFocus();
+    }
+    if (obscured !== trackedDropdownObscured) {
+      trackedDropdownObscured = obscured;
+      postEvent({
+        kind: "field_overlay_changed",
+        field_ref: loginRef(trackedDropdownEl),
+        obscured,
+      });
+    }
+    return obscured;
+  }
+
+  function scheduleOverlayRechecks() {
+    if (!trackedDropdownEl) return;
+    clearOverlayCheckTimers();
+    for (const delay of [50, 180, 400]) {
+      overlayCheckTimers.push(
+        setTimeout(() => {
+          if (trackedDropdownEl) checkTrackedDropdownOverlay();
+        }, delay)
+      );
+    }
+  }
 
   function loginBox(element) {
     let x = 0;
@@ -10927,9 +13262,6 @@
     trackedDropdownRaf = requestAnimationFrame(() => {
       trackedDropdownRaf = 0;
       emitTrackedDropdownAnchor();
-      if (trackedDropdownEl && performance.now() < trackedDropdownSettleUntil) {
-        scheduleDropdownAnchorUpdate();
-      }
     });
   }
 
@@ -10945,48 +13277,52 @@
         doc.addEventListener("scroll", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
         doc.addEventListener("transitionend", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
         doc.addEventListener("animationend", scheduleDropdownAnchorUpdate, { capture: true, passive: true });
+        doc.addEventListener("pointerdown", scheduleOverlayRechecks, { capture: true, passive: true });
+        doc.addEventListener("click", scheduleOverlayRechecks, { capture: true, passive: true });
+        doc.addEventListener("beforetoggle", scheduleOverlayRechecks, { capture: true, passive: true });
+        doc.addEventListener("toggle", scheduleOverlayRechecks, { capture: true, passive: true });
       }
       const win = doc.defaultView;
       doc = win && win !== window && win.frameElement ? win.frameElement.ownerDocument : null;
     }
   }
 
-  function trackDropdownField(element, initialBox) {
+  function trackDropdownField(element, initialBox, initialObscured) {
     trackedDropdownEl = element;
     trackedDropdownKey = boxKey(initialBox);
-    // Cover CSS slide/reflow transitions right after focus (e.g. Google sign-in step transitions).
-    trackedDropdownSettleUntil = performance.now() + 800;
+    trackedDropdownObscured =
+      typeof initialObscured === "boolean" ? initialObscured : hasExtensionDropdownOverlay(element);
     bindDropdownAnchorWatchers(element);
     if (trackedDropdownRaf) {
       cancelAnimationFrame(trackedDropdownRaf);
       trackedDropdownRaf = 0;
     }
-    scheduleDropdownAnchorUpdate();
+    // Event-driven bounded rechecks (50 / 180 / 400 ms) catch async extension popovers and short post-focus layout
+    // shifts without running a live MutationObserver, a 60 Hz rAF loop, or an indefinite 250 ms polling interval.
+    scheduleOverlayRechecks();
+    overlayCheckTimers.push(
+      setTimeout(() => {
+        if (trackedDropdownEl === element) emitTrackedDropdownAnchor();
+      }, 260)
+    );
   }
 
   function stopTrackingDropdownField(element) {
+    if (deferredFocusEl && (!element || deferredFocusEl === element)) {
+      cancelDeferredFocus();
+    }
     if (!trackedDropdownEl || (element && element !== trackedDropdownEl)) return;
     trackedDropdownEl = null;
     trackedDropdownKey = "";
-    trackedDropdownSettleUntil = 0;
+    trackedDropdownObscured = false;
+    clearOverlayCheckTimers();
     if (trackedDropdownRaf) {
       cancelAnimationFrame(trackedDropdownRaf);
       trackedDropdownRaf = 0;
     }
   }
 
-  function loginPostFocus(element, contextMenu) {
-    const role = loginFieldRole(element);
-    if (!role) return false;
-    const found = loginGroupOf(element);
-    const described = loginDescribe(found.group, found.owner);
-    const roles = loginRoles(described, found.owner);
-    const box = loginBox(element);
-    // Avoid auto-popping the generated-password dropdown on confirmation focus when the new password is already typed,
-    // while still recording FocusedLoginField so right-click menu actions work on either field.
-    const silentFocus =
-      !!contextMenu || (element === roles.confirm && roles.fresh && Boolean(roles.fresh.value));
-    if (!silentFocus) trackDropdownField(element, box);
+  function postLoginFocusEvent(element, described, roles, role, box, silentFocus) {
     const primaryPassword = role === "new_password" ? roles.fresh || roles.confirm : roles.current || roles.fresh;
     const confirmTarget =
       roles.confirm && roles.confirm !== primaryPassword
@@ -11008,6 +13344,42 @@
       max_length: roles.fresh && roles.fresh.maxLength > 0 ? roles.fresh.maxLength : 0,
       context_menu: silentFocus,
     });
+  }
+
+  function loginPostFocus(element, contextMenu) {
+    const role = loginFieldRole(element);
+    if (!role) return false;
+    const found = loginGroupOf(element);
+    const described = loginDescribe(found.group, found.owner);
+    const roles = loginRoles(described, found.owner);
+    const box = loginBox(element);
+    // Avoid auto-popping the generated-password dropdown on confirmation focus when the new password is already typed,
+    // while still recording FocusedLoginField so right-click menu actions work on either field.
+    const silentFocus =
+      !!contextMenu || (element === roles.confirm && roles.fresh && Boolean(roles.fresh.value));
+    const overlayNow = !silentFocus && hasExtensionDropdownOverlay(element);
+    const deferForAffordance = !silentFocus && !overlayNow && hasExtensionFieldAffordance(element);
+    if (!silentFocus) trackDropdownField(element, box, overlayNow);
+    if (overlayNow || deferForAffordance) {
+      postLoginFocusEvent(element, described, roles, role, box, true);
+      if (deferForAffordance) {
+        cancelDeferredFocus();
+        deferredFocusEl = element;
+        deferredFocusTimer = setTimeout(() => {
+          deferredFocusTimer = 0;
+          if (deferredFocusEl !== element || !element.isConnected) return;
+          deferredFocusEl = null;
+          if (element.ownerDocument.activeElement !== element) return;
+          if (hasExtensionDropdownOverlay(element)) {
+            checkTrackedDropdownOverlay();
+            return;
+          }
+          postLoginFocusEvent(element, described, roles, role, loginBox(element), false);
+        }, EXTENSION_AFFORDANCE_DEFER_MS);
+      }
+      return true;
+    }
+    postLoginFocusEvent(element, described, roles, role, box, silentFocus);
     return true;
   }
 
@@ -11018,8 +13390,9 @@
 
   function loginOnBlur(event) {
     const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (loginFieldRole(element)) {
-      stopTrackingDropdownField(element);
+    const wasTracked = element && (element === trackedDropdownEl || element === deferredFocusEl);
+    if (wasTracked) stopTrackingDropdownField(element);
+    if (loginFieldRole(element) || wasTracked) {
       postEvent({ kind: "login_field_blur" });
     }
   }
@@ -11247,11 +13620,7 @@
     return out;
   }
 
-  function autofillOnFocus(event) {
-    const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (!autofillIsField(element) || loginFieldRole(element)) return;
-    const box = loginBox(element);
-    trackDropdownField(element, box);
+  function postAutofillFocusEvent(element, box, suppressDropdown) {
     const scope = element.form || element.ownerDocument;
     const looseLabels = autofillLooseLabels(scope);
     const siblings = autofillFields(
@@ -11259,7 +13628,41 @@
       looseLabels,
       (each) => each === element || (!each.disabled && (each.localName === "select" || autofillIsVisible(each)))
     );
-    postEvent(Object.assign({ kind: "field_focus", origin: location.origin, box, siblings }, autofillInfo(element, looseLabels)));
+    postEvent(
+      Object.assign(
+        { kind: "field_focus", origin: location.origin, box, siblings, suppress_dropdown: !!suppressDropdown },
+        autofillInfo(element, looseLabels)
+      )
+    );
+  }
+
+  function autofillOnFocus(event) {
+    const element = event.composedPath ? event.composedPath()[0] : event.target;
+    if (!autofillIsField(element) || loginFieldRole(element)) return;
+    const box = loginBox(element);
+    const overlayNow = hasExtensionDropdownOverlay(element);
+    const deferForAffordance = !overlayNow && hasExtensionFieldAffordance(element);
+    trackDropdownField(element, box, overlayNow);
+    if (overlayNow || deferForAffordance) {
+      postAutofillFocusEvent(element, box, true);
+      if (deferForAffordance) {
+        cancelDeferredFocus();
+        deferredFocusEl = element;
+        deferredFocusTimer = setTimeout(() => {
+          deferredFocusTimer = 0;
+          if (deferredFocusEl !== element || !element.isConnected) return;
+          deferredFocusEl = null;
+          if (element.ownerDocument.activeElement !== element) return;
+          if (hasExtensionDropdownOverlay(element)) {
+            checkTrackedDropdownOverlay();
+            return;
+          }
+          postAutofillFocusEvent(element, loginBox(element), false);
+        }, EXTENSION_AFFORDANCE_DEFER_MS);
+      }
+      return;
+    }
+    postAutofillFocusEvent(element, box, false);
   }
 
   function autofillOnInput(event) {
@@ -11268,14 +13671,16 @@
     if (autofillInputTimer !== null) clearTimeout(autofillInputTimer);
     autofillInputTimer = setTimeout(() => {
       autofillInputTimer = null;
+      if (checkTrackedDropdownOverlay()) return;
       postEvent({ kind: "field_input", field_ref: loginRef(element), value: element.value || "" });
     }, 80);
   }
 
   function autofillOnBlur(event) {
     const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (autofillIsField(element) && !loginFieldRole(element)) {
-      stopTrackingDropdownField(element);
+    const wasTracked = element && (element === trackedDropdownEl || element === deferredFocusEl);
+    if (wasTracked) stopTrackingDropdownField(element);
+    if ((autofillIsField(element) && !loginFieldRole(element)) || wasTracked) {
       postEvent({ kind: "field_blur" });
     }
   }
@@ -11345,6 +13750,11 @@
     window.addEventListener(
       "pagehide",
       () => {
+        stopTrackingDropdownField();
+        if (autofillInputTimer !== null) {
+          clearTimeout(autofillInputTimer);
+          autofillInputTimer = null;
+        }
         unfollowPage(loginLook);
         loginInputs = new Set();
         for (const [owner, group] of loginGroups()) {

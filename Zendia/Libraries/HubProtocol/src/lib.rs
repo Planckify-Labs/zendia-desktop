@@ -113,7 +113,9 @@ const SYNC_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct HubConnection {
     transport: Arc<Transport>,
     // NB: The UI sends synchronous messages from one thread, one at a time, so one answer at most is ever awaited.
-    responses: Mutex<Receiver<RawMessage>>,
+    // The `usize` tracks timed-out in-flight responses whose late replies must be skipped in FIFO order so they
+    // never desynchronize a subsequent `send_sync` caller.
+    responses: Mutex<(Receiver<RawMessage>, usize)>,
     /// A second handle on the socket, so `shutdown` can end the connection while the transport is still shared.
     #[cfg(all(unix, not(target_vendor = "apple")))]
     shutdown_handle: Option<UnixStream>,
@@ -134,7 +136,7 @@ impl HubConnection {
         let (response_sender, responses) = mpsc::channel();
         let connection = Arc::new(Self {
             transport: Arc::clone(&transport),
-            responses: Mutex::new(responses),
+            responses: Mutex::new((responses, 0)),
             #[cfg(all(unix, not(target_vendor = "apple")))]
             shutdown_handle,
         });
@@ -174,13 +176,34 @@ impl HubConnection {
     }
 
     pub fn send_sync<M: SyncMessage>(&self, message: M) -> Result<M::Response, Error> {
-        let responses = self.responses.lock().unwrap_or_else(|error| error.into_inner());
-        // NB: An answer that came after its sender stopped waiting is no answer to this message.
-        while responses.try_recv().is_ok() {}
+        let mut guard = self.responses.lock().unwrap_or_else(|error| error.into_inner());
+        let (ref responses, ref mut stale_pending) = *guard;
+        // Drain late answers that already arrived for previously timed-out calls.
+        while responses.try_recv().is_ok() {
+            *stale_pending = stale_pending.saturating_sub(1);
+        }
         self.post(message)?;
-        let (bytes, attachments) = match responses.recv_timeout(SYNC_RESPONSE_TIMEOUT) {
-            Ok(response) => response,
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return Err(Error::Disconnected),
+        let deadline = std::time::Instant::now() + SYNC_RESPONSE_TIMEOUT;
+        let (bytes, attachments) = loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                *stale_pending = stale_pending.saturating_add(1);
+                return Err(Error::Disconnected);
+            }
+            match responses.recv_timeout(remaining) {
+                Ok(response) => {
+                    if *stale_pending > 0 {
+                        *stale_pending -= 1;
+                        continue;
+                    }
+                    break response;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    *stale_pending = stale_pending.saturating_add(1);
+                    return Err(Error::Disconnected);
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(Error::Disconnected),
+            }
         };
         let mut decoder = Decoder::new(&bytes, attachments);
         let (_, id) = wire::decode_message_header(&mut decoder)?;

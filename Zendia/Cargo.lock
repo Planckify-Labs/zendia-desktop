@@ -3627,7 +3627,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hub-protocol"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "ak",
  "libc",
@@ -9561,7 +9561,7 @@ dependencies = [
 
 [[package]]
 name = "zendia"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "async-channel",
@@ -9596,7 +9596,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-agent-server"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "rand 0.9.5",
@@ -9611,7 +9611,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-aria2-rpc"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
@@ -9620,7 +9620,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-automation"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9628,7 +9628,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-browser-core"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -9640,6 +9640,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "jiff 0.2.46",
+ "libc",
  "libloading",
  "md-5",
  "open",
@@ -9673,7 +9674,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-download-cli"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tokio",
@@ -9685,7 +9686,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-download-engine"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -9719,7 +9720,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-download-extract"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -9732,7 +9733,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-download-helpers"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "hex",
  "libc",
@@ -9747,7 +9748,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-download-lab"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "md-5",
@@ -9762,7 +9763,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-download-protocol"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9770,7 +9771,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-download-server"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9788,7 +9789,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-extension-server"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -9804,18 +9805,18 @@ dependencies = [
 
 [[package]]
 name = "zendia-headless"
-version = "0.2.7"
+version = "0.3.0"
 
 [[package]]
 name = "zendia-input-server"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "zendia-print",
 ]
 
 [[package]]
 name = "zendia-keymap"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9824,15 +9825,15 @@ dependencies = [
 
 [[package]]
 name = "zendia-module-api"
-version = "0.2.7"
+version = "0.3.0"
 
 [[package]]
 name = "zendia-print"
-version = "0.2.7"
+version = "0.3.0"
 
 [[package]]
 name = "zendia-sandbox"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "libc",
  "windows-sys 0.60.2",
@@ -9840,7 +9841,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-service"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.2.17",
  "libc",
@@ -9851,7 +9852,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-setup"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "freya",
@@ -9868,7 +9869,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-setup-launcher"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "serde",
@@ -9879,7 +9880,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-site-security"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "ring",
  "rustls",
@@ -9889,7 +9890,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-sync-protocol"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -9897,7 +9898,7 @@ dependencies = [
 
 [[package]]
 name = "zendia-sync-server"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -9910,6 +9911,7 @@ dependencies = [
  "hmac",
  "p256",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -9925,12 +9927,13 @@ dependencies = [
 
 [[package]]
 name = "zendia-torrent-server"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "librqbit",
  "quick-xml",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

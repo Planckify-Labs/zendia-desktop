@@ -93,6 +93,9 @@ pub struct AppWindow {
     pub(crate) last_size: winit::dpi::PhysicalSize<u32>,
     /// Last time Skia deferred GPU resource cleanup ran for this window.
     pub(crate) last_gpu_cleanup: Option<Instant>,
+    /// Earliest present timestamp since the last GPU cache purge, so sparse caret-blink presents cannot
+    /// starve scratch GPU cache reclamation indefinitely.
+    pub(crate) first_unpurged_present: Option<Instant>,
     /// Whether unlocked GPU resources have already been purged while this window is idle/unfocused.
     pub(crate) gpu_cache_purged_idle: bool,
 
@@ -264,6 +267,7 @@ impl AppWindow {
         if let Some(window_attributes_hook) = window_config.window_attributes_hook.take() {
             window_attributes = window_attributes_hook(window_attributes, active_event_loop);
         }
+
         let (driver, mut window) = GraphicsDriver::new(
             active_event_loop,
             window_attributes.clone(),
@@ -513,6 +517,7 @@ impl AppWindow {
             last_unseen_frame: None,
             last_size: initial_size,
             last_gpu_cleanup: None,
+            first_unpurged_present: None,
             gpu_cache_purged_idle: false,
 
             render_callbacks: Vec::new(),
@@ -658,8 +663,13 @@ impl AppWindow {
             return;
         };
         self.window.set_visible(true);
-        // This changed the styles of the window, which can reset the frame margins and the backdrop it had while hidden.
-        let _ = crate::backdrop::apply_window_backdrop(&self.window, backdrop, self.window_attributes.transparent);
+        // Only re-apply DWM backdrop if `set_visible(true)` actually cleared it so Windows' open animation isn't
+        // interrupted by a redundant DirectComposition visual-tree rebuild.
+        let _ = crate::backdrop::ensure_window_backdrop_after_show(
+            &self.window,
+            backdrop,
+            self.window_attributes.transparent,
+        );
     }
 
     /// Whether nothing of the window can be seen, as Windows tells of a window in the taskbar: it has no size there.
@@ -680,7 +690,11 @@ impl AppWindow {
 
     /// Draws at `size` from now on, the size the window got.
     pub(crate) fn take_size(&mut self, size: winit::dpi::PhysicalSize<u32>) -> Result<(), crate::drivers::DriverError> {
-        if size.width == 0 || size.height == 0 || size == self.last_size {
+        if size.width == 0 || size.height == 0 {
+            self.driver.on_minimized();
+            return Ok(());
+        }
+        if size == self.last_size {
             return Ok(());
         }
         self.last_size = size;

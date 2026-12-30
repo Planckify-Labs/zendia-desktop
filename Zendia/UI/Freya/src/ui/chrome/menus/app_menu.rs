@@ -121,7 +121,22 @@ impl Component for AppMenuOverlay {
 
         let anchor = *menu_state.app_menu_anchor.read();
         let (items, zoom_level) = if is_open {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(
+                SliceMask::TABS
+                    | SliceMask::SPACES
+                    | SliceMask::LAYOUT
+                    | SliceMask::THEME
+                    | SliceMask::SETTINGS
+                    | SliceMask::VIM
+                    | SliceMask::DOWNLOADS
+                    | SliceMask::OVERLAYS
+                    | SliceMask::PANELS
+                    | SliceMask::PROFILES
+                    | SliceMask::PAGE
+                    | SliceMask::EXTENSIONS
+                    | SliceMask::LIBRARY,
+            );
             let key_table = zendia_browser_core::shortcuts::standard_key_table_shared(&model.shortcut_overrides);
             let resolved = build_app_menu(&model, Some(key_table.as_ref()));
             let zoom = model.zoom_level;
@@ -632,7 +647,8 @@ impl Component for AppMenuInteractive {
         let slide_x = subview_slide.get().value();
 
         let (is_fullscreen, update_status, manual_download_url) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::LAYOUT | SliceMask::SETTINGS);
             (
                 model.fullscreen.is_window_fullscreen(),
                 model.about_update_status.clone(),

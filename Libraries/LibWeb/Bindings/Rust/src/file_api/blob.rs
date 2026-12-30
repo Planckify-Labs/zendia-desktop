@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use ak::{Utf16String, Utf16StringUnits};
 use libjs_rust::api::{
-    ArrayBuffer, ArrayBufferShared, Gc, MarkedVec, Object, Realm, ThrowCompletionOr, Trace, TypedArrayKind, Value, Vm,
+    ArrayBuffer, Gc, MarkedVec, Object, Realm, ThrowCompletionOr, Trace, TypedArrayKind, Value, Vm,
     create_typed_array_on_buffer,
 };
 
@@ -106,8 +106,10 @@ fn array_buffer_of(value: Value) -> Gc<ArrayBuffer> {
 unsafe extern "C" {
     fn web_blob_bytes_destroy(owner: *mut c_void);
     fn web_blob_bytes_to_immutable(owner: *const c_void, bytes: ak::Span<'_, u8>) -> *mut c_void;
+    fn web_blob_bytes_slice(owner: *const c_void, offset: usize, length: usize) -> *mut c_void;
     fn web_blob_bytes_contents(owner: *const c_void, out_length: &mut usize) -> *const u8;
     fn web_blob_bytes_holder_count(owner: *const c_void) -> usize;
+    fn web_blob_bytes_backing_size(owner: *const c_void) -> usize;
 }
 
 /// The enumeration EndingType of FileAPI/Blob.idl.
@@ -236,10 +238,24 @@ impl ForeignBytes {
         unsafe { web_blob_bytes_holder_count(self.owner.as_ptr()) }.max(1)
     }
 
+    /// Total size of the underlying backing storage kept alive by this owner (which may exceed `length` for slices).
+    fn backing_size(&self) -> usize {
+        // SAFETY: The owner is live, and nothing changes what it holds.
+        unsafe { web_blob_bytes_backing_size(self.owner.as_ptr()) }
+    }
+
     /// A new owner of the bytes as immutable bytes, which may be the same storage, or None if they cannot be allocated.
     fn to_immutable(owner: *const c_void, bytes: &[u8]) -> Option<Self> {
         // SAFETY: The owner, if there is one, is live, and the call borrows the bytes and hands over a new owner.
         let owner = NonNull::new(unsafe { web_blob_bytes_to_immutable(owner, ak::Span::new(bytes)) })?;
+        // SAFETY: C++ hands the owner over.
+        Some(unsafe { Self::from_owner(owner) })
+    }
+
+    /// A zero-copy slice of immutable foreign bytes, or None if the backing storage is not immutable bytes.
+    fn slice(&self, offset: usize, length: usize) -> Option<Self> {
+        // SAFETY: The owner is live and C++ hands over a new owner when the storage supports zero-copy slicing.
+        let owner = NonNull::new(unsafe { web_blob_bytes_slice(self.owner.as_ptr(), offset, length) })?;
         // SAFETY: C++ hands the owner over.
         Some(unsafe { Self::from_owner(owner) })
     }
@@ -285,6 +301,11 @@ impl SharedBytes {
         self.0.as_slice()
     }
 
+    /// Increments the underlying immutable buffer refcount without copying its bytes.
+    pub(crate) fn try_clone(&self) -> Option<Self> {
+        ForeignBytes::to_immutable(self.0.owner.as_ptr(), self.0.as_slice()).map(Self)
+    }
+
     /// The owner of the bytes, which the caller hands over to C++.
     pub(crate) fn into_owner(self) -> *mut c_void {
         let owner = self.0.owner.as_ptr();
@@ -317,11 +338,12 @@ pub(crate) struct Blob {
 impl Wrappable for Blob {
     const OWNS_EXTERNAL_MEMORY: bool = true;
 
-    // Each holder of bytes that several share reports its share, so that together they report the bytes once.
+    // Each holder of bytes that several share reports its share of the full backing storage, so that together they
+    // account for the actual pinned buffer size rather than just a small slice length.
     fn external_memory_size(&self) -> usize {
         match &*self.byte_sequence.borrow() {
             ByteSequence::Owned(bytes) => bytes.capacity(),
-            ByteSequence::Foreign(bytes) => bytes.as_slice().len() / bytes.holder_count(),
+            ByteSequence::Foreign(bytes) => bytes.backing_size() / bytes.holder_count(),
         }
     }
 
@@ -502,6 +524,14 @@ impl Blob {
         }
     }
 
+    /// A Blob that refers to immutable shared bytes handed over from C++.
+    pub(crate) fn with_shared_bytes(bytes: SharedBytes, r#type: Utf16String) -> Self {
+        Self {
+            byte_sequence: RefCell::new(ByteSequence::Foreign(bytes.0)),
+            r#type,
+        }
+    }
+
     pub(crate) fn raw_bytes(&self) -> CellRef<'_, [u8]> {
         CellRef::map(self.byte_sequence.borrow(), ByteSequence::as_slice)
     }
@@ -636,10 +666,26 @@ impl Blob {
         // c. S.type = relativeContentType.
         let relative_start = usize::try_from(relative_start).expect("relativeStart is not negative");
         let span = usize::try_from(span).expect("span is not negative");
-        Blob::new(
-            bytes[relative_start..relative_start + span].to_vec(),
-            relative_content_type,
-        )
+        // Share immutable backing storage without copying for large slices relative to the FULL backing buffer, while
+        // copying small slices so chained slicing can never pin a much larger parent buffer in memory.
+        if span > 0 {
+            drop(bytes);
+            if let ByteSequence::Foreign(foreign) = &*self.byte_sequence.borrow()
+                && span >= foreign.backing_size() / 4
+                && let Some(sliced) = foreign.slice(relative_start, span)
+            {
+                return Blob {
+                    byte_sequence: RefCell::new(ByteSequence::Foreign(sliced)),
+                    r#type: relative_content_type,
+                };
+            }
+            let bytes = self.raw_bytes();
+            return Blob::new(
+                bytes[relative_start..relative_start + span].to_vec(),
+                relative_content_type,
+            );
+        }
+        Blob::new(Vec::new(), relative_content_type)
     }
 
     /// The result of get stream on the blob, in the realm, https://w3c.github.io/FileAPI/#blob-get-stream
@@ -666,13 +712,9 @@ impl Blob {
 
     // https://w3c.github.io/FileAPI/#dom-blob-arraybuffer
     pub(crate) fn array_buffer<'w>(&self, cx: &mut BrandedCallContext<'w>) -> WebIdlResult<world::Promise<'w>> {
-        Ok(self.read_all_bytes_then(cx, |cx, (), bytes| {
-            // NB: Return a new ArrayBuffer of the bytes.
-            let bytes = array_buffer_of(bytes.raw());
-            // SAFETY: Copying the bytes neither runs script nor allocates a cell.
-            let copy = unsafe { BufferSource::ArrayBuffer(bytes).with_bytes(<[u8]>::to_vec) };
-            let copy = ArrayBuffer::create_from_bytes(cx.vm(), cx.realm(), &copy, ArrayBufferShared::No);
-            Ok(Value::from_object(copy.upcast::<Object>()).to_world_value(cx))
+        Ok(self.read_all_bytes_then(cx, |_cx, (), bytes| {
+            // NB: read_all_bytes_deprecated already resolves with a fresh, unshared ArrayBuffer in this realm.
+            Ok(bytes)
         }))
     }
 
@@ -776,9 +818,9 @@ impl Blob {
         Ok(Self::new(serialized.read_bytes()?, r#type))
     }
 
-    /// Immutable bytes with the contents of the Blob, which it refers to from then on, for a message to share. None if
-    /// they cannot be allocated.
-    fn share_bytes(&self) -> Option<SharedBytes> {
+    /// Immutable bytes with the contents of the Blob, which it refers to from then on, for a message or drag store to
+    /// share. None if they cannot be allocated.
+    pub(crate) fn share_bytes(&self) -> Option<SharedBytes> {
         let mut byte_sequence = self.byte_sequence.borrow_mut();
         let owner = match &*byte_sequence {
             ByteSequence::Owned(_) => core::ptr::null(),

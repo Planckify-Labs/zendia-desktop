@@ -13,6 +13,7 @@
 #include <AK/String.h>
 #include <AK/Time.h>
 #include <AK/kmalloc.h>
+#include <LibCore/Timer.h>
 #include <LibWebCommon/IndexedDB/Backend.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
@@ -64,9 +65,12 @@ private:
     Web::IndexedDB::Backend& backend_for_session(BrowsingSession&);
     Web::IndexedDB::Backend& backend_of_client(Client const&);
     void deliver_events(Web::IndexedDB::Backend&);
+    void schedule_idle_memory_release();
 
     HashMap<u64, NonnullOwnPtr<Web::IndexedDB::Backend>> m_backends;
     HashMap<u64, Client> m_clients;
+    RefPtr<Core::Timer> m_idle_release_timer;
+    RefPtr<Core::Timer> m_open_park_timer;
     u64 m_next_client_id { 0 };
 };
 

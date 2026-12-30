@@ -571,7 +571,7 @@ pub fn build_agents_picker(model: &BrowserModel) -> PickerRequest {
 pub fn build_builtin_picker(name: &str, model: &BrowserModel) -> Option<PickerRequest> {
     match name.trim().to_ascii_lowercase().as_str() {
         "tabs" => Some(build_tabs_picker(model)),
-        "agents" => Some(build_agents_picker(model)),
+        "agents" if model.settings.ai_enabled => Some(build_agents_picker(model)),
         _ => None,
     }
 }

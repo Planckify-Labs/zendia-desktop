@@ -141,7 +141,7 @@ pub fn focus_mode_captures_keys(model: &BrowserModel) -> bool {
 }
 
 /// Whether the browser keeps a key from the focused page whatever the key engine makes of it: hint labels take every
-/// key (except while a staying CAPTCHA jump yields to an answer field, `CAP-08`), and the explorer, the toolbar and
+/// key (except while a staying challenge jump yields to an answer field, `CAP-08`), and the explorer, the toolbar and
 /// the library are the browser's own.
 pub fn surface_keeps_keys(model: &BrowserModel) -> bool {
     if model.is_pointer_lock_passthrough() || model.is_dom_fullscreen_vim_passthrough() {

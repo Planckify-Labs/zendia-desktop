@@ -656,7 +656,7 @@ void ViewImplementation::server_did_present_frame_in_remote_layer(Badge<WebConte
 
 Optional<Web::CompositorContextId> ViewImplementation::compositor_context_id_of_display_page() const
 {
-    if (!m_top_level_traversable)
+    if (m_is_extension_background_page || !m_top_level_traversable)
         return {};
     auto display_page = m_top_level_traversable->display_page();
     if (!display_page)
@@ -675,7 +675,7 @@ void ViewImplementation::set_scales_frames_to_fit(bool scales_frames_to_fit)
         return;
 
     m_scales_frames_to_fit = scales_frames_to_fit;
-    if (has_traversable())
+    if (has_traversable() && !m_is_extension_background_page)
         Application::the().update_compositor_context_scales_frames_to_fit(page().compositor_context_id(), scales_frames_to_fit);
     if (m_page_host)
         m_page_host->fit_of_view_changed({}, *this);
@@ -708,7 +708,8 @@ void ViewImplementation::set_system_visibility_state(Web::HTML::VisibilityState 
         return;
 
     traversable().set_system_visibility_state(visibility_state);
-    Application::the().update_compositor_context_visibility(page().compositor_context_id(), visibility_state);
+    if (!m_is_extension_background_page)
+        Application::the().update_compositor_context_visibility(page().compositor_context_id(), visibility_state);
     report_permission_presence();
 
     if (visibility_state == Web::HTML::VisibilityState::Visible) {
@@ -1031,7 +1032,8 @@ void ViewImplementation::set_presents_from_cpu_memory(bool presents_from_cpu_mem
         return;
 
     m_presents_from_cpu_memory = presents_from_cpu_memory;
-    Application::the().update_compositor_context_presents_from_cpu_memory(page().compositor_context_id(), presents_from_cpu_memory);
+    if (!m_is_extension_background_page)
+        Application::the().update_compositor_context_presents_from_cpu_memory(page().compositor_context_id(), presents_from_cpu_memory);
 }
 
 void ViewImplementation::set_has_system_focus(bool has_system_focus)
@@ -1484,6 +1486,8 @@ void ViewImplementation::set_frame_rate_capped(bool capped)
 
 void ViewImplementation::update_compositor_display_metadata(WebContentPage& page)
 {
+    if (m_is_extension_background_page)
+        return;
     Application::the().update_compositor_display_metadata(page.compositor_context_id(), m_display_id, m_maximum_frames_per_second, m_high_dynamic_range_headroom);
 }
 
@@ -3327,7 +3331,8 @@ void ViewImplementation::update_ui_overlays()
         m_latest_compositor_layers.clear();
         m_owners_of_visual_context_nodes = {};
     }
-    Application::the().update_compositor_ui_overlays(page().compositor_context_id(), overlays);
+    if (!m_is_extension_background_page)
+        Application::the().update_compositor_ui_overlays(page().compositor_context_id(), overlays);
 }
 
 static u64 key_of_visual_context_node(Compositing::VisualContextNodeKind kind, u32 index)
@@ -4499,7 +4504,7 @@ void ViewImplementation::handle_resize()
 
     // The page forwards its new size to the compositor once it has laid it out. Until then, scaling frames to fit needs
     // the compositor to keep presenting them whole at the size they were laid out for.
-    if (!m_scales_frames_to_fit)
+    if (!m_scales_frames_to_fit && !m_is_extension_background_page)
         Application::the().update_compositor_viewport(page().compositor_context_id(), viewport_size().to_type<int>(), m_device_pixel_ratio, Compositing::WindowResizingInProgress::Yes);
 
     if (m_debugger_paused) {
@@ -4513,7 +4518,7 @@ void ViewImplementation::handle_resize()
 ErrorOr<void> ViewImplementation::initialize_tab(Web::HTML::VisibilityState system_visibility_state, Optional<CanonicalTraversable&> traversable)
 {
     if (!traversable.has_value()) {
-        auto page = TRY(Application::the().zendia_open_page_for_new_tab_in(*m_session));
+        auto page = TRY(Application::the().zendia_open_page_for_new_tab_in(*m_session, system_visibility_state));
         traversable = page->traversable();
     }
     display_traversable(*traversable, system_visibility_state);
@@ -5010,11 +5015,13 @@ void ViewImplementation::prepare_page_for_tab(WebContentPage& page)
         page.async_set_extension_view(Web::WebExtensions::ExtensionViewType::Popup, {}, ExtensionTabs::window_id_of(*this));
     else if (ExtensionTabs::is_tab(*this))
         page.async_set_extension_view(Web::WebExtensions::ExtensionViewType::Tab, view_id(), ExtensionTabs::window_id_of(*this));
-    Application::the().update_compositor_context_scales_frames_to_fit(page.compositor_context_id(), m_scales_frames_to_fit);
+    if (!m_is_extension_background_page)
+        Application::the().update_compositor_context_scales_frames_to_fit(page.compositor_context_id(), m_scales_frames_to_fit);
     if (m_page_host)
         m_page_host->view_prepared_page({}, page);
     page.async_set_viewport(viewport_size(), m_device_pixel_ratio, m_is_fullscreen);
-    Application::the().update_compositor_viewport(page.compositor_context_id(), viewport_size().to_type<int>(), m_device_pixel_ratio);
+    if (!m_is_extension_background_page)
+        Application::the().update_compositor_viewport(page.compositor_context_id(), viewport_size().to_type<int>(), m_device_pixel_ratio);
 }
 
 void ViewImplementation::did_change_display_page(Badge<CanonicalNavigable>, RefPtr<WebContentPage> previous_page)
@@ -5066,7 +5073,8 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
         // Keep showing the outgoing page until the page paints its first frame.
         m_backing_stores->keep_front_as_backup();
         if (previous_page->is_open()) {
-            Application::the().update_compositor_context_visibility(previous_page->compositor_context_id(), Web::HTML::VisibilityState::Hidden);
+            if (!m_is_extension_background_page)
+                Application::the().update_compositor_context_visibility(previous_page->compositor_context_id(), Web::HTML::VisibilityState::Hidden);
             previous_page->async_set_has_devtools_client(false);
         }
 
@@ -5079,13 +5087,17 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     if (auto backing_stores = page.take_presented_backing_stores(); backing_stores.has_value())
         install_backing_stores(move(backing_stores->bitmap_ids), move(backing_stores->backing_stores));
 
-    auto compositor_context_id = page.compositor_context_id();
-    Application::the().update_compositor_context_scales_frames_to_fit(compositor_context_id, m_scales_frames_to_fit);
-    if (m_page_host)
+    if (!m_is_extension_background_page) {
+        auto compositor_context_id = page.compositor_context_id();
+        Application::the().update_compositor_context_scales_frames_to_fit(compositor_context_id, m_scales_frames_to_fit);
+        if (m_page_host)
+            m_page_host->display_page_of_view_changed({}, *this);
+        Application::the().update_compositor_viewport(compositor_context_id, viewport_size().to_type<int>(), m_device_pixel_ratio);
+        Application::the().update_compositor_context_visibility(compositor_context_id, traversable().system_visibility_state());
+        Application::the().update_compositor_context_presents_from_cpu_memory(compositor_context_id, m_presents_from_cpu_memory);
+    } else if (m_page_host) {
         m_page_host->display_page_of_view_changed({}, *this);
-    Application::the().update_compositor_viewport(compositor_context_id, viewport_size().to_type<int>(), m_device_pixel_ratio);
-    Application::the().update_compositor_context_visibility(compositor_context_id, traversable().system_visibility_state());
-    Application::the().update_compositor_context_presents_from_cpu_memory(compositor_context_id, m_presents_from_cpu_memory);
+    }
     page.async_update_visibility_state(traversable().id(), traversable().system_visibility_state());
 
     // An assistive technology's interest is per-page state in WebContent, and a cross-site navigation moves the display
@@ -6516,9 +6528,12 @@ void ViewImplementation::capture_page(Compositing::VectorScreenshot capture, boo
             pending->callback(move(result));
     };
     auto is_document = capture.format != Compositing::PageCaptureFormat::Bitmap;
+    Optional<Compositing::VectorScreenshot> scaled;
+    if (!is_document && capture.device_pixels_per_unit != 1)
+        scaled = capture;
     auto request_id = is_document
         ? Application::the().request_vector_screenshot(page(), move(capture), [answer](Optional<Core::AnonymousBuffer> document) { answer({ .bitmap = {}, .document = move(document) }); })
-        : Application::the().request_screenshot(page(), [answer](Optional<Gfx::ShareableBitmap> bitmap) { answer({ .bitmap = move(bitmap), .document = {} }); });
+        : Application::the().request_screenshot(page(), [answer](Optional<Gfx::ShareableBitmap> bitmap) { answer({ .bitmap = move(bitmap), .document = {} }); }, move(scaled));
     m_pending_page_captures.set(capture_id, { request_id, move(callback) });
     page().async_zendia_capture_page(request_id, from_the_viewport, area, is_document);
 }

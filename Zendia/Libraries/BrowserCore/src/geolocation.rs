@@ -728,15 +728,13 @@ mod linux {
         if let Ok(target) = std::env::var("ZENDIA_GEOCLUE_BUS") {
             let trimmed = target.trim();
             if trimmed.eq_ignore_ascii_case("session") {
-                return Connection::session().map_err(|e| e.to_string());
+                return crate::bounded::session_bus().map_err(|e| e.to_string());
             }
             if !trimmed.is_empty() {
-                return zbus::blocking::connection::Builder::address(trimmed)
-                    .and_then(|b| b.build())
-                    .map_err(|e| e.to_string());
+                return crate::bounded::bus_at(trimmed).map_err(|e| e.to_string());
             }
         }
-        Connection::system().map_err(|e| e.to_string())
+        crate::bounded::system_bus().map_err(|e| e.to_string())
     }
 
     enum WorkerCmd {

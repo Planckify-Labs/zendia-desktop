@@ -165,6 +165,10 @@ public:
     // than it does in other collections.
     bool is_returning_memory_to_system() const { return m_is_returning_memory_to_system; }
 
+    void set_on_idle_memory_release(AK::Function<void()> callback) { m_on_idle_memory_release = move(callback); }
+    bool has_pending_allocator_memory_release() const;
+    u64 total_allocated_bytes() const { return m_total_allocated_bytes; }
+
     // Whether the collection in progress may move cells, which only a collection that does not scan the stack does.
     bool is_moving_cells() const { return m_evacuation; }
 
@@ -518,6 +522,7 @@ private:
     AbandonedObjectGraphState m_abandoned_object_graph_state { AbandonedObjectGraphState::None };
     RefPtr<Core::Timer> m_abandoned_object_graph_timer;
     RefPtr<Core::Timer> m_allocator_memory_release_timer;
+    AK::Function<void()> m_on_idle_memory_release;
     u64 m_total_allocated_bytes { 0 };
     // The context a heap created through LibGC/CAPI.h was created with.
     void* m_foreign_context { nullptr };

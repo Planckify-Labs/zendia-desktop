@@ -12,99 +12,48 @@ use std::{
     cell::Cell,
     collections::HashMap,
     ffi::c_void,
-    io::{
-        Error,
-        ErrorKind,
-        Read,
-        Result,
-        Write,
-    },
+    io::{Error, ErrorKind, Read, Result, Write},
     mem,
-    os::unix::io::{
-        AsRawFd,
-        RawFd,
-    },
+    os::unix::io::{AsRawFd, RawFd},
     rc::Rc,
-    sync::mpsc::{
-        self,
-        Receiver,
-        RecvTimeoutError,
-        Sender as MpscSender,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender as MpscSender},
     },
     thread::JoinHandle,
-    time::{
-        Duration,
-        Instant,
-    },
+    time::{Duration, Instant},
 };
 
 use sctk::{
     activation::ActivationState,
     data_device_manager::{
-        DataDeviceManagerState,
-        WritePipe,
-        data_device::{
-            DataDevice,
-            DataDeviceHandler,
-        },
-        data_offer::{
-            DataOfferError,
-            DataOfferHandler,
-            DragOffer,
-        },
-        data_source::{
-            CopyPasteSource,
-            DataSourceHandler,
-            DragSource,
-        },
+        DataDeviceManagerState, WritePipe,
+        data_device::{DataDevice, DataDeviceHandler},
+        data_offer::{DataOfferError, DataOfferHandler, DragOffer},
+        data_source::{CopyPasteSource, DataSourceHandler, DragSource},
     },
-    delegate_data_device,
-    delegate_pointer,
-    delegate_primary_selection,
-    delegate_registry,
-    delegate_seat,
+    delegate_data_device, delegate_pointer, delegate_primary_selection, delegate_registry, delegate_seat,
     primary_selection::{
         PrimarySelectionManagerState,
-        device::{
-            PrimarySelectionDevice,
-            PrimarySelectionDeviceHandler,
-        },
-        selection::{
-            PrimarySelectionSource,
-            PrimarySelectionSourceHandler,
-        },
+        device::{PrimarySelectionDevice, PrimarySelectionDeviceHandler},
+        selection::{PrimarySelectionSource, PrimarySelectionSourceHandler},
     },
     reexports::{
         calloop::{
-            EventLoop,
-            LoopHandle,
-            PostAction,
-            RegistrationToken,
-            channel::{
-                self,
-                Channel,
-                Sender as CalloopSender,
-            },
+            EventLoop, LoopHandle, PostAction, RegistrationToken,
+            channel::{self, Channel, Sender as CalloopSender},
         },
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection,
-            Dispatch,
-            Proxy,
-            QueueHandle,
+            Connection, Dispatch, Proxy, QueueHandle,
             backend::Backend,
-            globals::{
-                GlobalList,
-                registry_queue_init,
-            },
+            globals::{GlobalList, registry_queue_init},
             protocol::{
                 wl_data_device::WlDataDevice,
                 wl_data_device_manager::DndAction,
                 wl_data_source::WlDataSource,
-                wl_keyboard::{
-                    Event as WlKeyboardEvent,
-                    WlKeyboard,
-                },
+                wl_keyboard::{Event as WlKeyboardEvent, WlKeyboard},
                 wl_pointer::WlPointer,
                 wl_seat::WlSeat,
                 wl_surface::WlSurface,
@@ -112,10 +61,7 @@ use sctk::{
         },
         protocols::wp::{
             pointer_gestures::zv1::client::{
-                zwp_pointer_gesture_pinch_v1::{
-                    self,
-                    ZwpPointerGesturePinchV1,
-                },
+                zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
                 zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
             },
             primary_selection::zv1::client::{
@@ -124,40 +70,20 @@ use sctk::{
             },
         },
     },
-    registry::{
-        ProvidesRegistryState,
-        RegistryState,
-    },
+    registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
-        Capability,
-        SeatHandler,
-        SeatState,
-        pointer::{
-            PointerData,
-            PointerEvent,
-            PointerEventKind,
-            PointerHandler,
-        },
+        Capability, SeatHandler, SeatState,
+        pointer::{PointerData, PointerEvent, PointerEventKind, PointerHandler},
     },
 };
 use wayland_backend::client::ObjectId;
-use winit::{
-    event_loop::EventLoopProxy,
-    window::WindowId,
-};
+use winit::{event_loop::EventLoopProxy, window::WindowId};
 
 use crate::{
     dnd::{
-        ExternalDndOfferKind,
-        ExternalDndPayload,
-        OutgoingDragActions,
-        OutgoingDragPayload,
-        OutgoingDragStatus,
-        classify_offer_kind,
-        normalize_to_lf,
-        parse_incoming_payload,
-        select_incoming_mime,
+        ExternalDndOfferKind, ExternalDndPayload, OutgoingDragActions, OutgoingDragPayload, OutgoingDragStatus,
+        classify_offer_kind, normalize_to_lf, parse_incoming_payload, select_incoming_mime,
     },
     renderer::NativeEvent,
 };
@@ -222,21 +148,70 @@ enum Command {
         surface_ptr: usize,
         token: Option<String>,
     },
+    SurfaceClosed {
+        surface_ptr: usize,
+    },
+    Wake,
     Exit,
+}
+
+struct PendingWaylandWorker {
+    display_ptr: usize,
+    rx_chan: Channel<Command>,
+    reply_tx: MpscSender<(LoadId, Result<String>)>,
+    event_proxy: EventLoopProxy<NativeEvent>,
+    wake_pending: Arc<AtomicBool>,
+}
+
+struct WaylandWorkerControl {
+    started: AtomicBool,
+    pending: std::sync::Mutex<Option<PendingWaylandWorker>>,
+    thread: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl WaylandWorkerControl {
+    fn ensure_started(&self) {
+        if self.started.load(Ordering::Acquire) {
+            return;
+        }
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(init) = pending.take() else {
+            return;
+        };
+        let handle = std::thread::Builder::new()
+            .name(String::from("freya-wayland-data-device"))
+            .spawn(move || {
+                // SAFETY: `WaylandClipboard` holds `OwnedDisplayHandle` for the lifetime of the app.
+                let backend = unsafe { Backend::from_foreign_display((init.display_ptr as *mut c_void).cast()) };
+                let connection = Connection::from_backend(backend);
+                worker_impl(
+                    connection,
+                    init.rx_chan,
+                    init.reply_tx,
+                    init.event_proxy,
+                    init.wake_pending,
+                );
+            })
+            .ok();
+        *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = handle;
+        self.started.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct WaylandDndHandle {
     request_sender: CalloopSender<Command>,
+    wake_pending: Arc<AtomicBool>,
+    worker: Arc<WaylandWorkerControl>,
 }
 
 impl WaylandDndHandle {
-    pub(crate) fn start_drag(
-        &self,
-        window_id: WindowId,
-        surface_ptr: usize,
-        payload: OutgoingDragPayload,
-    ) {
+    pub(crate) fn ensure_started(&self) {
+        self.worker.ensure_started();
+    }
+
+    pub(crate) fn start_drag(&self, window_id: WindowId, surface_ptr: usize, payload: OutgoingDragPayload) {
+        self.worker.ensure_started();
         let _ = self.request_sender.send(Command::StartDrag {
             window_id,
             surface_ptr,
@@ -245,49 +220,75 @@ impl WaylandDndHandle {
     }
 
     pub(crate) fn cancel_drag(&self, window_id: WindowId) {
-        let _ = self.request_sender.send(Command::CancelDrag { window_id });
+        if self.worker.started.load(Ordering::Acquire) {
+            let _ = self.request_sender.send(Command::CancelDrag { window_id });
+        }
+    }
+
+    pub(crate) fn surface_closed(&self, surface_ptr: usize) {
+        if self.worker.started.load(Ordering::Acquire) {
+            let _ = self.request_sender.send(Command::SurfaceClosed { surface_ptr });
+        }
+    }
+
+    /// Wakes the Wayland DnD worker when the main thread (`winit`) drained the shared Wayland socket so any
+    /// `wl_data_device` events queued into this thread's `EventQueue` are dispatched immediately.
+    pub(crate) fn wake(&self) {
+        if !self.worker.started.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.wake_pending.swap(true, Ordering::AcqRel) {
+            let _ = self.request_sender.send(Command::Wake);
+        }
     }
 }
 
 pub(crate) struct WaylandClipboardAndDnd {
     request_sender: CalloopSender<Command>,
+    wake_pending: Arc<AtomicBool>,
     request_receiver: Receiver<(LoadId, Result<String>)>,
     last_load: Cell<LoadId>,
-    worker_thread: Option<JoinHandle<()>>,
+    worker: Arc<WaylandWorkerControl>,
 }
 
 impl WaylandClipboardAndDnd {
     /// # Safety
     /// `display` must be a valid `*mut wl_display` that outlives `Self`.
     pub(crate) unsafe fn new(display: *mut c_void, event_proxy: EventLoopProxy<NativeEvent>) -> Self {
-        let backend = unsafe { Backend::from_foreign_display(display.cast()) };
-        let connection = Connection::from_backend(backend);
-
         let (request_sender, rx_chan) = channel::channel();
         let (reply_tx, request_receiver) = mpsc::channel();
-
-        let worker_thread = std::thread::Builder::new()
-            .name(String::from("freya-wayland-data-device"))
-            .spawn(move || {
-                worker_impl(connection, rx_chan, reply_tx, event_proxy);
-            })
-            .ok();
+        let wake_pending = Arc::new(AtomicBool::new(false));
+        let worker = Arc::new(WaylandWorkerControl {
+            started: AtomicBool::new(false),
+            pending: std::sync::Mutex::new(Some(PendingWaylandWorker {
+                display_ptr: display as usize,
+                rx_chan,
+                reply_tx,
+                event_proxy,
+                wake_pending: Arc::clone(&wake_pending),
+            })),
+            thread: std::sync::Mutex::new(None),
+        });
 
         Self {
             request_sender,
+            wake_pending,
             request_receiver,
             last_load: Cell::new(0),
-            worker_thread,
+            worker,
         }
     }
 
     pub(crate) fn handle(&self) -> WaylandDndHandle {
         WaylandDndHandle {
             request_sender: self.request_sender.clone(),
+            wake_pending: Arc::clone(&self.wake_pending),
+            worker: Arc::clone(&self.worker),
         }
     }
 
     pub(crate) fn load(&self) -> Result<String> {
+        self.worker.ensure_started();
         let load = self.last_load.get().wrapping_add(1);
         self.last_load.set(load);
         let _ = self.request_sender.send(Command::Load(load));
@@ -295,16 +296,13 @@ impl WaylandClipboardAndDnd {
     }
 
     pub(crate) fn store(&self, text: String) {
+        self.worker.ensure_started();
         let _ = self.request_sender.send(Command::Store(text));
     }
 }
 
 /// Waits up to `timeout` for the answer to `load`, and drops answers to loads that were given up on.
-fn receive_answer(
-    answers: &Receiver<(LoadId, Result<String>)>,
-    load: LoadId,
-    timeout: Duration,
-) -> Result<String> {
+fn receive_answer(answers: &Receiver<(LoadId, Result<String>)>, load: LoadId, timeout: Duration) -> Result<String> {
     let deadline = Instant::now() + timeout;
     loop {
         match answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -326,7 +324,7 @@ fn receive_answer(
 impl Drop for WaylandClipboardAndDnd {
     fn drop(&mut self) {
         let _ = self.request_sender.send(Command::Exit);
-        if let Some(handle) = self.worker_thread.take() {
+        if let Some(handle) = self.worker.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = handle.join();
         }
     }
@@ -361,9 +359,7 @@ impl ClipboardMime {
                 "UTF8_STRING" => return Some(Self::Utf8String),
                 "text/plain" => plain_fallback = Some(Self::TextPlain),
                 "text/uri-list" if uri_fallback.is_none() => uri_fallback = Some(Self::UriList),
-                "x-special/gnome-copied-files" if uri_fallback.is_none() => {
-                    uri_fallback = Some(Self::GnomeCopiedFiles)
-                }
+                "x-special/gnome-copied-files" if uri_fallback.is_none() => uri_fallback = Some(Self::GnomeCopiedFiles),
                 _ => {}
             }
         }
@@ -407,6 +403,7 @@ fn worker_impl(
     rx_chan: Channel<Command>,
     reply_tx: MpscSender<(LoadId, Result<String>)>,
     event_proxy: EventLoopProxy<NativeEvent>,
+    wake_pending: Arc<AtomicBool>,
 ) {
     let Ok((globals, event_queue)) = registry_queue_init(&connection) else {
         return;
@@ -428,7 +425,7 @@ fn worker_impl(
     };
 
     if loop_handle
-        .insert_source(rx_chan, |event, _, state| {
+        .insert_source(rx_chan, move |event, _, state| {
             if let channel::Event::Msg(cmd) = event {
                 match cmd {
                     Command::Store(contents) => {
@@ -440,10 +437,9 @@ fn worker_impl(
                         }
                     }
                     Command::Load(load) => {
-                        let _ = state.reply_tx.send((
-                            load,
-                            Err(Error::other("wayland clipboard is not supported")),
-                        ));
+                        let _ = state
+                            .reply_tx
+                            .send((load, Err(Error::other("wayland clipboard is not supported"))));
                     }
                     Command::StartDrag {
                         window_id,
@@ -455,11 +451,12 @@ fn worker_impl(
                     Command::CancelDrag { window_id } => {
                         state.cancel_outgoing_drag(window_id);
                     }
-                    Command::RequestToken {
-                        surface_ptr,
-                        answer,
-                    } => state.hand_over_token(surface_ptr, answer),
+                    Command::RequestToken { surface_ptr, answer } => state.hand_over_token(surface_ptr, answer),
                     Command::Activate { surface_ptr, token } => state.raise(surface_ptr, token),
+                    Command::SurfaceClosed { surface_ptr } => state.clear_surface_references(surface_ptr),
+                    Command::Wake => {
+                        wake_pending.store(false, Ordering::Release);
+                    }
                     Command::Exit => state.exit = true,
                 }
             }
@@ -469,10 +466,7 @@ fn worker_impl(
         return;
     }
 
-    if WaylandSource::new(connection, event_queue)
-        .insert(loop_handle)
-        .is_err()
-    {
+    if WaylandSource::new(connection, event_queue).insert(loop_handle).is_err() {
         return;
     }
 
@@ -581,11 +575,8 @@ impl State {
         let mut seats = HashMap::new();
 
         let data_device_manager_state = DataDeviceManagerState::bind(globals, queue_handle).ok();
-        let primary_selection_manager_state =
-            PrimarySelectionManagerState::bind(globals, queue_handle).ok();
-        let pointer_gestures = globals
-            .bind::<ZwpPointerGesturesV1, _, _>(queue_handle, 1..=3, ())
-            .ok();
+        let primary_selection_manager_state = PrimarySelectionManagerState::bind(globals, queue_handle).ok();
+        let pointer_gestures = globals.bind::<ZwpPointerGesturesV1, _, _>(queue_handle, 1..=3, ()).ok();
 
         if data_device_manager_state.is_none() && primary_selection_manager_state.is_none() {
             return None;
@@ -625,15 +616,11 @@ impl State {
     }
 
     fn emit_outgoing_status(&self, status: OutgoingDragStatus) {
-        let _ = self
-            .event_proxy
-            .send_event(NativeEvent::OutgoingDragStatus(status));
+        let _ = self.event_proxy.send_event(NativeEvent::OutgoingDragStatus(status));
     }
 
     fn emit_pinch(&self, event: WaylandPinchEvent) {
-        let _ = self
-            .event_proxy
-            .send_event(NativeEvent::WaylandPinch(event));
+        let _ = self.event_proxy.send_event(NativeEvent::WaylandPinch(event));
     }
 
     fn ensure_seat_devices(&mut self, qh: &QueueHandle<Self>, seat: &WlSeat) {
@@ -752,8 +739,7 @@ impl State {
                             };
                             state.pending_clipboard_read = None;
                             if started.elapsed() >= CLIPBOARD_ANSWER_TIMEOUT {
-                                state.late_clipboard_text =
-                                    Some((read_offer.clone(), text.clone()));
+                                state.late_clipboard_text = Some((read_offer.clone(), text.clone()));
                             }
                             let _ = state.reply_tx.send((load, Ok(text)));
                             break PostAction::Remove;
@@ -803,12 +789,7 @@ impl State {
         self.send_bytes_pipe(write_pipe, contents);
     }
 
-    fn start_outgoing_drag(
-        &mut self,
-        window_id: WindowId,
-        surface_ptr: usize,
-        payload: OutgoingDragPayload,
-    ) {
+    fn start_outgoing_drag(&mut self, window_id: WindowId, surface_ptr: usize, payload: OutgoingDragPayload) {
         if payload.mime_data.is_empty() {
             return;
         }
@@ -829,14 +810,9 @@ impl State {
                         .is_some_and(|surf| surf.id().as_ptr() as usize == surface_ptr)
             })
             .or_else(|| {
-                self.latest_seat
-                    .as_ref()
-                    .and_then(|id| self.seats.get(id))
-                    .filter(|s| {
-                        s.data_device.is_some()
-                            && s.pointer_press_serial != 0
-                            && s.pointer_press_surface.is_some()
-                    })
+                self.latest_seat.as_ref().and_then(|id| self.seats.get(id)).filter(|s| {
+                    s.data_device.is_some() && s.pointer_press_serial != 0 && s.pointer_press_surface.is_some()
+                })
             });
 
         let Some(seat) = seat_match else {
@@ -848,6 +824,10 @@ impl State {
         let Some(origin) = seat.pointer_press_surface.as_ref() else {
             return;
         };
+        // Guard against stale foreign WlSurface handles after a window closed between press and drag start.
+        if WlSurface::from_id(&self.connection, origin.id()).is_err() {
+            return;
+        }
         let serial = seat.pointer_press_serial;
 
         let actions = map_outgoing_wayland_actions(payload.actions);
@@ -862,6 +842,19 @@ impl State {
             mime_data: payload.mime_data,
             dropped: false,
         });
+    }
+
+    fn clear_surface_references(&mut self, surface_ptr: usize) {
+        for seat in self.seats.values_mut() {
+            if seat
+                .pointer_press_surface
+                .as_ref()
+                .is_some_and(|surf| surf.id().as_ptr() as usize == surface_ptr)
+            {
+                seat.pointer_press_surface = None;
+                seat.pointer_press_serial = 0;
+            }
+        }
     }
 
     fn cancel_outgoing_drag(&mut self, window_id: WindowId) {
@@ -879,13 +872,7 @@ impl SeatHandler for State {
         self.seats.insert(seat.id(), SeatData::default());
     }
 
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: WlSeat,
-        capability: Capability,
-    ) {
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: WlSeat, capability: Capability) {
         let seat_id = seat.id();
         match capability {
             Capability::Keyboard => {
@@ -917,13 +904,7 @@ impl SeatHandler for State {
         }
     }
 
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        seat: WlSeat,
-        capability: Capability,
-    ) {
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat, capability: Capability) {
         let Some(seat_data) = self.seats.get_mut(&seat.id()) else {
             return;
         };
@@ -961,13 +942,7 @@ impl SeatHandler for State {
 }
 
 impl PointerHandler for State {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        pointer: &WlPointer,
-        events: &[PointerEvent],
-    ) {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, pointer: &WlPointer, events: &[PointerEvent]) {
         let Some(ptr_data) = pointer.data::<PointerData>() else {
             return;
         };
@@ -988,6 +963,16 @@ impl PointerHandler for State {
                 PointerEventKind::Release { serial, .. } => {
                     updated_serial = true;
                     seat_state.latest_serial = serial;
+                }
+                PointerEventKind::Leave { .. } => {
+                    if seat_state
+                        .pointer_press_surface
+                        .as_ref()
+                        .is_some_and(|surf| surf.id() == event.surface.id())
+                    {
+                        seat_state.pointer_press_surface = None;
+                        seat_state.pointer_press_serial = 0;
+                    }
                 }
                 _ => {}
             }
@@ -1022,22 +1007,16 @@ impl DataDeviceHandler for State {
                 .filter(|d| d.mime_type.is_some())
                 .map(|d| d.surface_ptr);
 
-            let Some(drag_offer) = seat
-                .data_device
-                .as_ref()
-                .and_then(|d| d.data().drag_offer())
-            else {
+            let Some(drag_offer) = seat.data_device.as_ref().and_then(|d| d.data().drag_offer()) else {
                 if let Some(prev_ptr) = prev_surface {
-                    self.emit_dnd(WaylandDndEvent::Leave {
-                        surface_ptr: prev_ptr,
-                    });
+                    self.emit_dnd(WaylandDndEvent::Leave { surface_ptr: prev_ptr });
                 }
                 return;
             };
 
             let surface_ptr = surface.id().as_ptr() as usize;
-            let (mime, offer_kind) = drag_offer
-                .with_mime_types(|offered| (find_dnd_mime(offered), classify_offer_kind(offered)));
+            let (mime, offer_kind) =
+                drag_offer.with_mime_types(|offered| (find_dnd_mime(offered), classify_offer_kind(offered)));
             if let Some(ref m) = mime {
                 let preferred = preferred_dnd_action(drag_offer.source_actions);
                 drag_offer.accept_mime_type(drag_offer.serial, Some(m.clone()));
@@ -1062,9 +1041,7 @@ impl DataDeviceHandler for State {
         if let Some(prev_ptr) = prev_leave.0
             && prev_ptr != prev_leave.1
         {
-            self.emit_dnd(WaylandDndEvent::Leave {
-                surface_ptr: prev_ptr,
-            });
+            self.emit_dnd(WaylandDndEvent::Leave { surface_ptr: prev_ptr });
         }
         if prev_leave.2 {
             self.emit_dnd(WaylandDndEvent::Hover {
@@ -1092,14 +1069,7 @@ impl DataDeviceHandler for State {
         }
     }
 
-    fn motion(
-        &mut self,
-        conn: &Connection,
-        _: &QueueHandle<Self>,
-        wl_data_device: &WlDataDevice,
-        x: f64,
-        y: f64,
-    ) {
+    fn motion(&mut self, conn: &Connection, _: &QueueHandle<Self>, wl_data_device: &WlDataDevice, x: f64, y: f64) {
         let motion_info = {
             let Some(seat) = self
                 .seats
@@ -1108,10 +1078,7 @@ impl DataDeviceHandler for State {
             else {
                 return;
             };
-            let drag_offer = seat
-                .data_device
-                .as_ref()
-                .and_then(|d| d.data().drag_offer());
+            let drag_offer = seat.data_device.as_ref().and_then(|d| d.data().drag_offer());
 
             let Some(active) = seat.active_drag.as_mut() else {
                 return;
@@ -1122,9 +1089,8 @@ impl DataDeviceHandler for State {
             if active.mime_type.is_none()
                 && let Some(ref offer) = drag_offer
             {
-                let (mime, kind) = offer.with_mime_types(|offered| {
-                    (find_dnd_mime(offered), classify_offer_kind(offered))
-                });
+                let (mime, kind) =
+                    offer.with_mime_types(|offered| (find_dnd_mime(offered), classify_offer_kind(offered)));
                 active.mime_type = mime;
                 active.offer_kind = kind;
             }
@@ -1152,12 +1118,7 @@ impl DataDeviceHandler for State {
         }
     }
 
-    fn drop_performed(
-        &mut self,
-        conn: &Connection,
-        _: &QueueHandle<Self>,
-        wl_data_device: &WlDataDevice,
-    ) {
+    fn drop_performed(&mut self, conn: &Connection, _: &QueueHandle<Self>, wl_data_device: &WlDataDevice) {
         let (offer, surface_ptr, logical_x, logical_y, mime) = {
             let Some(seat) = self
                 .seats
@@ -1167,11 +1128,7 @@ impl DataDeviceHandler for State {
                 return;
             };
             let active = seat.active_drag.take();
-            let Some(offer) = seat
-                .data_device
-                .as_ref()
-                .and_then(|d| d.data().drag_offer())
-            else {
+            let Some(offer) = seat.data_device.as_ref().and_then(|d| d.data().drag_offer()) else {
                 if let Some(prev) = active
                     && prev.mime_type.is_some()
                 {
@@ -1197,10 +1154,6 @@ impl DataDeviceHandler for State {
                 let _ = conn.flush();
                 return;
             };
-
-            let preferred = preferred_dnd_action(offer.source_actions);
-            offer.accept_mime_type(offer.serial, Some(mime.clone()));
-            offer.set_actions(DndAction::Copy | DndAction::Move, preferred);
 
             (offer, surface_ptr, logical_x, logical_y, mime)
         };
@@ -1231,7 +1184,9 @@ impl DataDeviceHandler for State {
                     match file.read(&mut reader_buffer) {
                         Ok(0) => {
                             let payload = parse_incoming_payload(&mime, &raw_bytes);
-                            offer.finish();
+                            if !offer.selected_action.is_empty() {
+                                offer.finish();
+                            }
                             offer.destroy();
                             let _ = state.connection.flush();
                             if let Some(payload) = payload {
@@ -1272,13 +1227,7 @@ impl DataDeviceHandler for State {
 }
 
 impl DataOfferHandler for State {
-    fn source_actions(
-        &mut self,
-        conn: &Connection,
-        _: &QueueHandle<Self>,
-        offer: &mut DragOffer,
-        actions: DndAction,
-    ) {
+    fn source_actions(&mut self, conn: &Connection, _: &QueueHandle<Self>, offer: &mut DragOffer, actions: DndAction) {
         // NOTE: DataOfferData's inner mutex is locked by sctk during this callback;
         // do NOT call `offer.with_mime_types(...)` here.
         let preferred = preferred_dnd_action(actions);
@@ -1286,14 +1235,7 @@ impl DataOfferHandler for State {
         let _ = conn.flush();
     }
 
-    fn selected_action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
-    }
+    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
 }
 
 impl DataSourceHandler for State {
@@ -1319,11 +1261,7 @@ impl DataSourceHandler for State {
 
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, deleted: &WlDataSource) {
         self.data_sources.retain(|s| s.inner() != deleted);
-        if let Some(pos) = self
-            .outgoing_drags
-            .iter()
-            .position(|d| d.source.inner() == deleted)
-        {
+        if let Some(pos) = self.outgoing_drags.iter().position(|d| d.source.inner() == deleted) {
             let drag = self.outgoing_drags.remove(pos);
             self.emit_outgoing_status(OutgoingDragStatus::Finished {
                 window_id: drag.window_id,
@@ -1332,18 +1270,8 @@ impl DataSourceHandler for State {
         }
     }
 
-    fn accept_mime(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        source: &WlDataSource,
-        mime: Option<String>,
-    ) {
-        if let Some(drag) = self
-            .outgoing_drags
-            .iter()
-            .find(|d| d.source.inner() == source)
-        {
+    fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource, mime: Option<String>) {
+        if let Some(drag) = self.outgoing_drags.iter().find(|d| d.source.inner() == source) {
             self.emit_outgoing_status(if mime.is_some() {
                 OutgoingDragStatus::TargetAccepted {
                     window_id: drag.window_id,
@@ -1357,11 +1285,7 @@ impl DataSourceHandler for State {
     }
 
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
-        if let Some(drag) = self
-            .outgoing_drags
-            .iter_mut()
-            .find(|d| d.source.inner() == source)
-        {
+        if let Some(drag) = self.outgoing_drags.iter_mut().find(|d| d.source.inner() == source) {
             drag.dropped = true;
         }
     }
@@ -1369,11 +1293,7 @@ impl DataSourceHandler for State {
     fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
 
     fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
-        if let Some(pos) = self
-            .outgoing_drags
-            .iter()
-            .position(|d| d.source.inner() == source)
-        {
+        if let Some(pos) = self.outgoing_drags.iter().position(|d| d.source.inner() == source) {
             let drag = self.outgoing_drags.remove(pos);
             self.emit_outgoing_status(OutgoingDragStatus::Finished {
                 window_id: drag.window_id,
@@ -1384,13 +1304,7 @@ impl DataSourceHandler for State {
 }
 
 impl PrimarySelectionDeviceHandler for State {
-    fn selection(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &ZwpPrimarySelectionDeviceV1,
-    ) {
-    }
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &ZwpPrimarySelectionDeviceV1) {}
 }
 
 impl PrimarySelectionSourceHandler for State {
@@ -1404,12 +1318,7 @@ impl PrimarySelectionSourceHandler for State {
     ) {
     }
 
-    fn cancelled(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        deleted: &ZwpPrimarySelectionSourceV1,
-    ) {
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, deleted: &ZwpPrimarySelectionSourceV1) {
         self.primary_sources.retain(|s| s.inner() != deleted);
     }
 }
@@ -1554,27 +1463,16 @@ mod tests {
         io::ErrorKind,
         path::PathBuf,
         sync::mpsc,
-        time::{
-            Duration,
-            Instant,
-        },
+        time::{Duration, Instant},
     };
 
     use sctk::reexports::client::protocol::wl_data_device_manager::DndAction;
 
     use super::{
-        find_dnd_mime,
-        lookup_outgoing_mime_bytes,
-        map_outgoing_wayland_actions,
-        preferred_dnd_action,
-        receive_answer,
+        find_dnd_mime, lookup_outgoing_mime_bytes, map_outgoing_wayland_actions, preferred_dnd_action, receive_answer,
     };
     use crate::dnd::{
-        ExternalDndLink,
-        ExternalDndPayload,
-        OutgoingDragActions,
-        parse_incoming_payload,
-        parse_uri_list_bytes,
+        ExternalDndLink, ExternalDndPayload, OutgoingDragActions, parse_incoming_payload, parse_uri_list_bytes,
     };
 
     #[test]
@@ -1597,7 +1495,8 @@ mod tests {
 
     #[test]
     fn parses_wayland_uri_lists_and_gnome_copied_files() {
-        let raw = b"# comment\r\ncopy\r\nfile:///home/user/My%20Docs/report%20(1).pdf\r\nfile://localhost/tmp/shot.png\r\n";
+        let raw =
+            b"# comment\r\ncopy\r\nfile:///home/user/My%20Docs/report%20(1).pdf\r\nfile://localhost/tmp/shot.png\r\n";
         let paths = parse_uri_list_bytes(raw);
         assert_eq!(
             paths,
@@ -1643,10 +1542,7 @@ mod tests {
             Some(ExternalDndPayload::Text("search terms".into()))
         );
 
-        assert_eq!(
-            map_outgoing_wayland_actions(OutgoingDragActions::Copy),
-            DndAction::Copy
-        );
+        assert_eq!(map_outgoing_wayland_actions(OutgoingDragActions::Copy), DndAction::Copy);
         assert_eq!(
             map_outgoing_wayland_actions(OutgoingDragActions::CopyMove),
             DndAction::Copy | DndAction::Move
@@ -1659,10 +1555,7 @@ mod tests {
         assert_eq!(preferred_dnd_action(DndAction::empty()), DndAction::Copy);
 
         let offers = vec![
-            (
-                "text/x-moz-url".into(),
-                b"https://zendia.dev\nZendia".to_vec(),
-            ),
+            ("text/x-moz-url".into(), b"https://zendia.dev\nZendia".to_vec()),
             ("text/uri-list".into(), b"https://zendia.dev\r\n".to_vec()),
         ];
         assert_eq!(

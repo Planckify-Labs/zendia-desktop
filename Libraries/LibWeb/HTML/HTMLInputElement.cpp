@@ -369,7 +369,7 @@ void HTMLInputElement::did_select_files(Span<SelectedFile> selected_files, Multi
         if (mime_type == "application/octet-stream"sv || mime_type.starts_with("extra/"sv))
             mime_type = {};
 
-        auto file = FileAPI::File::create(contents.value(), file_name, Utf16String::from_ascii_without_validation(mime_type.bytes()), selected_file.last_modified());
+        auto file = FileAPI::File::create(contents.release_value(), file_name, Utf16String::from_ascii_without_validation(mime_type.bytes()), selected_file.last_modified());
         files->add_file(file);
     }
 
@@ -395,6 +395,25 @@ void HTMLInputElement::did_select_files(Span<SelectedFile> selected_files, Multi
 
     // 3. Fire an event named change at the input element, with the bubbles attribute initialized to true.
     dispatch_event(create_event_for_element(*this, HTML::EventNames::change, { .bubbles = true }));
+}
+
+bool HTMLInputElement::did_drop_files(GC::Ref<FileAPI::FileList> dropped_files)
+{
+    if (type_state() != TypeAttributeState::FileUpload || !enabled() || dropped_files->length() == 0)
+        return false;
+
+    auto selected_files = dropped_files;
+    if (!has_attribute(HTML::AttributeNames::multiple) && dropped_files->length() > 1) {
+        selected_files = FileAPI::FileList::create();
+        selected_files->add_file(*dropped_files->item(0));
+    }
+
+    ensure_type_specific_state().selected_files = selected_files;
+    DOM::RustFFI::rust_html_input_shadow_tree_step(this, DOM::RustFFI::InputShadowTreeStep::UpdateFileInputShadowTree, false);
+
+    dispatch_event(create_event_for_element(*this, HTML::EventNames::input, { .bubbles = true, .composed = true }));
+    dispatch_event(create_event_for_element(*this, HTML::EventNames::change, { .bubbles = true }));
+    return true;
 }
 
 // NB: libweb_rust works out the value, see Rust/src/html/input_state.rs.
@@ -1291,6 +1310,7 @@ u32 web_html_input_element_dimension(HTMLInputElement*, InputElementDimension);
 FlatPtr web_html_input_element_type(HTMLInputElement*);
 Bindings::RustInterfaceCell* web_html_input_element_files(HTMLInputElement*);
 void web_html_input_element_set_files(HTMLInputElement*, Bindings::RustInterfaceCell* files);
+bool web_html_input_element_did_drop_files(HTMLInputElement*, Bindings::RustInterfaceCell* files);
 }
 
 u32 web_html_input_element_dimension(HTMLInputElement* element, InputElementDimension which)
@@ -1317,6 +1337,13 @@ Bindings::RustInterfaceCell* web_html_input_element_files(HTMLInputElement* elem
 void web_html_input_element_set_files(HTMLInputElement* element, Bindings::RustInterfaceCell* files)
 {
     element->set_files(static_cast<FileAPI::FileList*>(files));
+}
+
+bool web_html_input_element_did_drop_files(HTMLInputElement* element, Bindings::RustInterfaceCell* files)
+{
+    if (!element || !files)
+        return false;
+    return element->did_drop_files(GC::Ref { *static_cast<FileAPI::FileList*>(files) });
 }
 
 }

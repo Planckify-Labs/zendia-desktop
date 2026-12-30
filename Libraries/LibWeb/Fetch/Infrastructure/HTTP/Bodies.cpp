@@ -32,7 +32,13 @@ GC_DEFINE_ALLOCATOR(Body);
 
 GC::Ref<Body> Body::create(GC::Ref<Streams::ReadableStream> stream, FetchBody fetch_body)
 {
-    return GC::Heap::the().allocate<Body>(stream, move(fetch_body), NeverSniffed {});
+    size_t newly_owned_external_bytes = 0;
+    if (auto const& source = fetch_body.source(); source.has_value() && source->holder_count() == 1)
+        newly_owned_external_bytes = source->bytes().size();
+    auto body = GC::Heap::the().allocate<Body>(stream, move(fetch_body), NeverSniffed {});
+    if (newly_owned_external_bytes != 0)
+        GC::Heap::the().did_allocate_external_memory(newly_owned_external_bytes);
+    return body;
 }
 
 GC::Ref<Body> Body::create_over_bytes(GC::Ref<Streams::ReadableStream> stream, Core::ImmutableBytes bytes)
@@ -42,7 +48,11 @@ GC::Ref<Body> Body::create_over_bytes(GC::Ref<Streams::ReadableStream> stream, C
         stream->set_up_with_byte_reading_support();
     }
     auto extracted_body = byte_sequence_as_body(stream, bytes.bytes());
-    auto resource_header = bytes.slice(0, min(bytes.size(), MAX_SNIFF_BYTES));
+    // Copy the <=1445-byte sniff header when the payload is larger so `m_resource_header` never pins a large response
+    // buffer after the body stream has been consumed.
+    auto resource_header = bytes.size() <= MAX_SNIFF_BYTES
+        ? move(bytes)
+        : Core::ImmutableBytes::copy(bytes.bytes().slice(0, MAX_SNIFF_BYTES)).release_value_but_fixme_should_propagate_errors();
     return GC::Heap::the().allocate<Body>(extracted_body->stream(), FetchBody {}, ReadResourceHeader { move(resource_header) });
 }
 
@@ -56,6 +66,16 @@ Body::Body(GC::Ref<Streams::ReadableStream> stream, FetchBody fetch_body, Resour
     , m_fetch_body(move(fetch_body))
     , m_resource_header(move(resource_header))
 {
+}
+
+size_t Body::external_memory_size() const
+{
+    size_t total = 0;
+    if (auto const& source = m_fetch_body.source(); source.has_value())
+        total += source->backing_storage_size() / max<size_t>(source->holder_count(), 1);
+    if (auto const* read = m_resource_header.get_pointer<ReadResourceHeader>())
+        total += read->bytes.backing_storage_size() / max<size_t>(read->bytes.holder_count(), 1);
+    return total;
 }
 
 void Body::visit_edges(Cell::Visitor& visitor)

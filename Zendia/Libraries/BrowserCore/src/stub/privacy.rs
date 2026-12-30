@@ -258,6 +258,11 @@ impl StubBackend {
         self.bus.publish(Event::HistoryChanged { history });
     }
 
+    /// Returns whether an incomplete Clear-on-Exit sanitization file is waiting to run on startup.
+    pub fn has_pending_clear_on_startup(&self) -> bool {
+        pending_clear_on_exit_path().is_some_and(|path| path.exists())
+    }
+
     /// Re-runs any clear-on-exit sanitization that did not finish before the previous process exited.
     pub fn run_pending_clear_on_startup(&self) {
         let Some(path) = pending_clear_on_exit_path() else {
@@ -1100,6 +1105,7 @@ mod tests {
     struct MockPrivacySource {
         engine_settings_json: Mutex<String>,
         set_calls: Mutex<Vec<(String, String)>>,
+        changes: Mutex<Vec<serde_json::Value>>,
         estimate_calls: Mutex<Vec<(u64, i64)>>,
         clear_calls: Mutex<Vec<(u64, String)>>,
         clear_site_calls: Mutex<Vec<String>>,
@@ -1140,6 +1146,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((name.to_string(), value_json.to_string()));
+            Ok(())
+        }
+        fn change_engine_settings(&self, changes: serde_json::Value) -> CommandResult {
+            self.changes.lock().unwrap().push(changes);
             Ok(())
         }
         fn estimate_browsing_data(&self, request_id: u64, since_ms: i64) -> CommandResult {
@@ -1297,6 +1307,87 @@ mod tests {
         // Complete the engine clear callback and verify dialog closes.
         core.feed_browsing_data_cleared(*clear_req_id, true);
         assert!(!core.model().privacy.clear_dialog.open);
+    }
+
+    #[test]
+    fn choosing_a_theme_chooses_it_for_websites_too() {
+        use crate::model::ThemeScheme;
+        use crate::settings::SettingsGroupId;
+        use crate::space_appearance::SpaceColorScheme;
+
+        let core = StubBackend::new();
+        let mock = Arc::new(MockPrivacySource::default());
+        core.attach_tab_source(mock.clone());
+        let sent = || std::mem::take(&mut *mock.changes.lock().unwrap());
+        let saves = |scheme: &str| vec![serde_json::json!({ "appearance": { "websiteColorScheme": scheme } })];
+
+        // What about:settings chose shows up here, and is not sent back.
+        core.feed_engine_website_scheme(ThemeScheme::Light);
+        assert_eq!(core.model().theme.websites, ThemeScheme::Light);
+        assert!(sent().is_empty());
+
+        // Each way to choose a theme: the settings, the space's picker and the key.
+        let toggle = Command::from_name_and_args("theme.toggle_dark", &[]).unwrap();
+        for choose in [
+            Command::ThemeSet {
+                scheme: Some(ThemeScheme::Dark),
+                overrides: None,
+            },
+            Command::SpaceAppearanceSetScheme {
+                space_id: None,
+                scheme: SpaceColorScheme::Dark,
+            },
+            toggle,
+        ] {
+            core.feed_engine_website_scheme(ThemeScheme::Light);
+            core.invoke(choose.clone()).unwrap();
+            assert_eq!(core.model().theme.websites, ThemeScheme::System, "{choose:?}");
+            assert_eq!(sent(), saves("system"), "{choose:?}");
+        }
+
+        // Websites alone, without the theme.
+        let theme = core.model().theme.scheme;
+        core.invoke(Command::from_name_and_args("theme.set_websites", &[("scheme".into(), "dark".into())]).unwrap())
+            .unwrap();
+        assert_eq!(core.model().theme.scheme, theme);
+        assert_eq!(core.model().theme.websites, ThemeScheme::Dark);
+        assert_eq!(sent(), saves("dark"));
+        assert!(Command::from_name_and_args("theme.set_websites", &[("scheme".into(), "blue".into())]).is_err());
+
+        core.invoke(Command::SettingsResetGroup {
+            group: SettingsGroupId::LookAndFeel,
+        })
+        .unwrap();
+        assert_eq!(core.model().theme.websites, ThemeScheme::System);
+        assert_eq!(sent(), saves("system"));
+    }
+
+    #[test]
+    fn websites_are_put_back_to_the_theme_only_once() {
+        use crate::model::ThemeScheme;
+        use crate::settings::BrowserSettings;
+
+        let core = StubBackend::new();
+        let mock = Arc::new(MockPrivacySource::default());
+        core.attach_tab_source(mock.clone());
+        // A profile from before Zendia had this setting.
+        let old: BrowserSettings = serde_json::from_str(r#"{"theme_scheme":"dark"}"#).unwrap();
+        core.apply_browser_settings(old);
+        core.feed_engine_website_scheme(ThemeScheme::Light);
+        assert!(core.follow_theme_on_websites_once());
+        assert_eq!(core.model().theme.websites, ThemeScheme::System);
+        assert_eq!(
+            *mock.changes.lock().unwrap(),
+            vec![serde_json::json!({ "appearance": { "websiteColorScheme": "system" } })]
+        );
+
+        // The next start, after the user asked for light websites.
+        let saved = serde_json::to_string(&core.model().settings).unwrap();
+        core.apply_browser_settings(serde_json::from_str(&saved).unwrap());
+        core.feed_engine_website_scheme(ThemeScheme::Light);
+        assert!(!core.follow_theme_on_websites_once());
+        assert_eq!(core.model().theme.websites, ThemeScheme::Light);
+        assert_eq!(mock.changes.lock().unwrap().len(), 1);
     }
 
     #[test]

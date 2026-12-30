@@ -146,7 +146,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
         name: "pop-out",
         meaning: "Move into its own tab or window",
         duotone: false,
-        motion: IconMotion::Still,
+        motion: IconMotion::Event,
         files: [
             include_bytes!("../../../../../Base/res/icons/ui/12/pop-out.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/16/pop-out.svg"),
@@ -548,6 +548,18 @@ pub const ICON_TABLE: &[IconEntry] = &[
             include_bytes!("../../../../../Base/res/icons/ui/16/background-tab.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/20/background-tab.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/32/background-tab.svg"),
+        ],
+    },
+    IconEntry {
+        name: "background-tabs",
+        meaning: "Background tabs floating behind the main window",
+        duotone: true,
+        motion: IconMotion::Event,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/background-tabs.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/background-tabs.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/background-tabs.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/background-tabs.svg"),
         ],
     },
     IconEntry {
@@ -1967,6 +1979,18 @@ pub const ICON_TABLE: &[IconEntry] = &[
         ],
     },
     IconEntry {
+        name: "subagent",
+        meaning: "A delegated helper subagent working alongside the main agent",
+        duotone: false,
+        motion: IconMotion::Still,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/subagent.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/subagent.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/subagent.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/subagent.svg"),
+        ],
+    },
+    IconEntry {
         name: "unknown-agent",
         meaning: "An agent Zendia has no logo for",
         duotone: false,
@@ -2436,7 +2460,7 @@ pub const ICON_TABLE: &[IconEntry] = &[
     },
     IconEntry {
         name: "captcha",
-        meaning: "A CAPTCHA: a check that you're a person",
+        meaning: "A challenge: a check that you're a person",
         duotone: false,
         motion: IconMotion::Still,
         files: [
@@ -3842,12 +3866,24 @@ pub const ICON_TABLE: &[IconEntry] = &[
         name: "sleeping-tab",
         meaning: "A tab that is not loaded",
         duotone: false,
-        motion: IconMotion::Still,
+        motion: IconMotion::StateChange,
         files: [
             include_bytes!("../../../../../Base/res/icons/ui/12/sleeping-tab.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/16/sleeping-tab.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/20/sleeping-tab.svg"),
             include_bytes!("../../../../../Base/res/icons/ui/32/sleeping-tab.svg"),
+        ],
+    },
+    IconEntry {
+        name: "wake-tab",
+        meaning: "Wake a sleeping tab",
+        duotone: false,
+        motion: IconMotion::StateChange,
+        files: [
+            include_bytes!("../../../../../Base/res/icons/ui/12/wake-tab.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/16/wake-tab.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/20/wake-tab.svg"),
+            include_bytes!("../../../../../Base/res/icons/ui/32/wake-tab.svg"),
         ],
     },
     IconEntry {

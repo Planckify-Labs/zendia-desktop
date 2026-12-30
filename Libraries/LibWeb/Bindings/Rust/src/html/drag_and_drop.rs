@@ -24,7 +24,7 @@ use libweb_rust::dom::event::EventKind;
 use libweb_rust::dom::node_class::NodeClassId;
 use libweb_rust::html::drag_and_drop as dom_steps;
 
-use super::drag_data_store::{DragDataStore, DragImage, FileBytes, NativeFileBytes};
+use super::drag_data_store::{DragDataStore, DragImage, FileBytes};
 use super::drag_event::DragEvent;
 use crate::bindings::cpp_cell::{LentCppCell, cpp_class};
 use crate::bindings::dom_node::DomNode;
@@ -40,6 +40,7 @@ use crate::ui_events::ui_event::{UIEvent, UIEventData};
 unsafe extern "C" {
     /// The WindowProxy of the relevant Window of the node, which it writes to `window` if that is not null.
     fn web_html_relevant_window_proxy(node: *mut c_void, window: *mut *mut c_void) -> *mut c_void;
+    fn web_html_input_element_did_drop_files(element: *mut c_void, files: *mut c_void) -> bool;
     fn web_html_zendia_page_did_start_drag(
         source_node: *mut c_void,
         types_data: *const *const u8,
@@ -100,12 +101,31 @@ impl DragAndDropInput {
     }
 }
 
-/// A file that the user drags into the page from outside it: its contents, whose ownership passes to the operation, and
-/// its name, which the event handler lends for the call.
+/// A file that the user drags into the page from outside it: its immutable shared contents, whose ownership passes to
+/// the operation, and its name, which the event handler lends for the call.
 #[repr(C)]
 pub(crate) struct DraggedFile<'a> {
-    contents: NativeFileBytes,
+    shared_bytes_owner: *mut c_void,
     name: LentUtf16String<'a>,
+    has_last_modified: bool,
+    last_modified: i64,
+}
+
+type OwnedDraggedFile = (Utf16FlyString, FileBytes, Utf16String, Option<i64>);
+
+impl DraggedFile<'_> {
+    fn into_owned(self) -> OwnedDraggedFile {
+        let name = self.name.to_utf16_string();
+        let mime_type = crate::file_system::entry::type_of_file_name(&String::from_utf16_lossy(&name.to_utf16()));
+        // SAFETY: C++ hands over an owner produced by `hand_over_shared_blob_bytes`.
+        let shared = unsafe { crate::file_api::blob::SharedBytes::from_owner(self.shared_bytes_owner) };
+        (
+            Utf16FlyString::from_utf8(&mime_type),
+            FileBytes::Shared(shared),
+            name,
+            self.has_last_modified.then_some(self.last_modified),
+        )
+    }
 }
 
 /// What an iteration of the drag-and-drop operation answers to the event handler, as Page/EventHandler.cpp's
@@ -137,6 +157,7 @@ enum Cancelled {
 struct DeferredEnd {
     cancelled: Cancelled,
     input: DragAndDropInput,
+    files: Vec<OwnedDraggedFile>,
 }
 
 /// Marks an iteration of the drag-and-drop operation as running until it is dropped.
@@ -298,6 +319,20 @@ impl DragAndDropOperation {
             return result;
         };
         if !self.has_ended() {
+            if deferred_end.cancelled == Cancelled::No && !deferred_end.files.is_empty() {
+                self.replace_owned_files(deferred_end.files);
+                if *self.current_drag_operation.borrow() == none()
+                    && let Some(target_node) = self.current_target_element.get()
+                {
+                    let move_result = self.run_a_move_iteration(vm, document, target_node, &deferred_end.input);
+                    if self.has_ended()
+                        || matches!(move_result, DragAndDropResult::Cancelled | DragAndDropResult::Ended)
+                    {
+                        self.deferred_end.take();
+                        return DragAndDropResult::Ended;
+                    }
+                }
+            }
             self.stop(vm, document, deferred_end.cancelled, &deferred_end.input);
             // NB: Ends that arrived while the last iteration was running have nothing left to end.
             self.deferred_end.take();
@@ -314,6 +349,22 @@ impl DragAndDropOperation {
     /// an item with the drag data item type string "text/plain" and the drag data item kind text.
     fn allow_text_drop(&self, cx: impl OnMainThread, node: DomNode) -> bool {
         self.drag_data_store().has_text_item() && dom_steps::is_text_drop_target(cx, node.cell())
+    }
+
+    /// Whether the node is (or is inside the shadow tree of) an enabled `<input type="file">` while dragging files.
+    fn file_input_drop_target(&self, cx: impl OnMainThread, node: DomNode) -> Option<DomNode> {
+        if !self.drag_data_store().has_file_item() {
+            return None;
+        }
+        // SAFETY: The returned node is wrapped immediately before any call into C++.
+        unsafe { dom_steps::file_input_drop_target(cx, node.cell()) }.map(dom_node_of_cell)
+    }
+
+    /// Replaces placeholder file items from hover with the real files delivered at drop time.
+    fn replace_owned_files(&self, files: Vec<OwnedDraggedFile>) {
+        if let Some(store) = self.drag_data_store.borrow().as_ref() {
+            store.replace_file_items(files);
+        }
     }
 
     fn show_drag_feedback(&self, input: &DragAndDropInput) {
@@ -445,7 +496,11 @@ impl DragAndDropOperation {
                     //    type attribute is in the Text state) or an editing host or editable element, and the drag
                     //    data store item list has an item with the drag data item type string "text/plain" and the drag
                     //    data item kind text.
-                    if self.allow_text_drop(on_main_thread(vm), current_target_element) {
+                    if self.allow_text_drop(on_main_thread(vm), current_target_element)
+                        || self
+                            .file_input_drop_target(on_main_thread(vm), current_target_element)
+                            .is_some()
+                    {
                         // Set the current drag operation to either "copy" or "move", as appropriate given the platform
                         // conventions.
                         ak::fly_string!("copy")
@@ -481,6 +536,7 @@ impl DragAndDropOperation {
         document: DomNode,
         cancelled: Cancelled,
         input: &DragAndDropInput,
+        deferred_files: Vec<OwnedDraggedFile>,
     ) -> DragAndDropResult {
         // NB: An end that arrives while an iteration is running ends the operation after it.
         let Some(_iteration) = self.start_iteration() else {
@@ -488,6 +544,7 @@ impl DragAndDropOperation {
             self.deferred_end.set(Some(earlier_end.unwrap_or(DeferredEnd {
                 cancelled,
                 input: *input,
+                files: deferred_files,
             })));
             return DragAndDropResult::Skipped;
         };
@@ -577,6 +634,14 @@ impl DragAndDropOperation {
                     //        text control or editing host or editable element in a manner consistent with
                     //        platform-specific conventions (e.g. inserting it at the current mouse cursor position, or
                     //        inserting it at the end of the field).
+                } else if let Some(file_input) = self.file_input_drop_target(on_main_thread(vm), current_target) {
+                    let file_list = self.drag_data_store().create_file_list(vm);
+                    // SAFETY: Both `file_input` and `file_list` are live cells on the main thread.
+                    let accepted =
+                        unsafe { web_html_input_element_did_drop_files(file_input.as_ptr(), cell_into_abi(file_list)) };
+                    if !accepted {
+                        *self.current_drag_operation.borrow_mut() = none();
+                    }
                 }
                 // -> Otherwise
                 else {
@@ -719,15 +784,8 @@ pub unsafe extern "C" fn web_html_start_drag_and_drop(
     }
 
     for file in files {
-        let mime_type = crate::file_system::entry::type_of_file_name(&String::from_utf16_lossy(
-            &file.name.to_utf16_string().to_utf16(),
-        ));
-        drag_data_store.add_file_data(
-            Utf16FlyString::from_utf8(&mime_type),
-            FileBytes::Native(file.contents),
-            file.name.to_utf16_string(),
-            None,
-        );
+        let (mime_type, data, name, last_modified) = file.into_owned();
+        drag_data_store.add_file_data(mime_type, data, name, last_modified);
     }
 
     // FIXME: 6. If the list of dragged nodes is not empty, then extract the microdata from those nodes into a JSON form,
@@ -914,22 +972,54 @@ pub unsafe extern "C" fn web_html_continue_drag_and_drop(
 /// The last iteration of the drag-and-drop operation, as the user drops what they drag, or cancels the operation, after
 /// which it has ended. https://html.spec.whatwg.org/multipage/dnd.html#drag-and-drop-processing-model
 ///
+/// When `dropped` is true and `file_count > 0`, `files` replaces any lightweight placeholder file items that hover
+/// placed in the drag data store so that the `drop` event exposes the real files (Wayland/deferred file drops).
+///
 /// # Safety
 ///
-/// `operation` must be a live cell of the class.
+/// `operation` must be a live cell of the class, `node` must be null or a live node, and `files` must point to
+/// `file_count` files whose contents pass to the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_html_end_drag_and_drop(
     operation: NonNull<c_void>,
     document: &LentCppCell<cpp_class::Document>,
+    node: *mut c_void,
     dropped: bool,
     input: &DragAndDropInput,
+    files: *mut DraggedFile<'_>,
+    file_count: usize,
 ) -> DragAndDropResult {
     let vm = document.vm();
     let document = document_node(document);
     // SAFETY: Guaranteed by the caller.
     let operation = unsafe { operation_from_abi(operation) };
+    let files: Vec<OwnedDraggedFile> = (0..file_count)
+        .map(|index| unsafe { core::ptr::read(files.add(index)) }.into_owned())
+        .collect();
     let cancelled = if dropped { Cancelled::No } else { Cancelled::Yes };
-    operation.handle_drag_end(vm, document, cancelled, input)
+    // Never mutate the drag data store or borrow `current_drag_operation` reentrantly while an outer iteration is
+    // actively dispatching JS drag events; defer the end (with its dropped files) to run cleanly once that iteration
+    // completes.
+    if operation.iteration_running.get() {
+        return operation.handle_drag_end(vm, document, cancelled, input, files);
+    }
+    if dropped && !files.is_empty() {
+        operation.replace_owned_files(files);
+        // If hover had only placeholder metadata (e.g. empty MIME type on Wayland) and the page did not accept
+        // `dragover` yet, run one move iteration with the real file metadata at the drop target before firing `drop`.
+        if *operation.current_drag_operation.borrow() == none()
+            && let Some(target_node) = dom_node(node)
+        {
+            let move_result = operation.handle_drag_move(vm, document, target_node, input);
+            if matches!(
+                move_result,
+                DragAndDropResult::Cancelled | DragAndDropResult::Ended | DragAndDropResult::Skipped
+            ) {
+                return move_result;
+            }
+        }
+    }
+    operation.handle_drag_end(vm, document, cancelled, input, Vec::new())
 }
 
 /// Ends the drag-and-drop operation without firing any events, as a test starts afresh.

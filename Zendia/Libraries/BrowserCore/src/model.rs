@@ -251,12 +251,14 @@ pub struct Space {
     pub last_active_tab: Option<TabId>,
 }
 
-/// Where a tab lives in the sidebar hierarchy.
+/// Where a tab lives in the sidebar hierarchy, or [`TabKind::Background`] when kept strictly off the main tab list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabKind {
     Normal,
     Pinned,
     Essential,
+    /// Managed exclusively inside the floating Background Tabs UI (never shown in the main sidebar tab list).
+    Background,
 }
 
 /// Largest favicon side (in pixels) retained in memory and persisted to `session.json`.
@@ -1061,6 +1063,8 @@ pub struct ConversationStep {
     pub steer: Option<SteerStatus>,
     /// True while a response step is actively streaming in (enables partial Markdown and veil fade).
     pub streaming: bool,
+    /// True for steps produced by the internal browser subagent (hidden from the Agent panel in release builds).
+    pub subagent: bool,
 }
 
 impl ConversationStep {
@@ -1074,6 +1078,7 @@ impl ConversationStep {
             files: Vec::new(),
             steer: None,
             streaming: false,
+            subagent: false,
         }
     }
 }
@@ -1289,6 +1294,26 @@ pub enum ThemeScheme {
     Dark,
 }
 
+impl ThemeScheme {
+    /// Its name in commands and settings, Zendia's and the engine's.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+}
+
 /// Color override for either both schemes or a light/dark pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeColorOverride {
@@ -1325,6 +1350,9 @@ pub struct ThemeOverrides {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeSettings {
     pub scheme: ThemeScheme,
+    /// What websites are asked to show: `System` is the scheme Zendia has. The engine keeps this setting
+    /// (`appearance.websiteColorScheme`), and `about:settings` changes it too, so this only mirrors it.
+    pub websites: ThemeScheme,
     pub overrides: ThemeOverrides,
 }
 
@@ -1825,6 +1853,10 @@ pub struct BrowserModel {
     pub close_warning: Option<crate::windows::CloseWarningPrompt>,
     /// Compressed `WebView::SessionHistorySnapshot` per non-private tab, persisted into `session.json`.
     pub tab_session_history: BTreeMap<TabId, SessionHistoryBlob>,
+    /// Ownership metadata (`User` vs `Agent { agent_id, conversation_id, run_title }`) for `TabKind::Background` tabs.
+    pub background_tabs: BTreeMap<TabId, crate::background_tabs::BackgroundTabOwner>,
+    /// `TabKind::Background` tabs explicitly pinned by the user to persist across window closes and browser restarts.
+    pub pinned_background_tabs: std::collections::BTreeSet<TabId>,
 }
 
 /// Find in page (`/`, `n`, `N`).
@@ -2280,14 +2312,37 @@ impl BrowserModel {
             .collect()
     }
 
+    /// Whether `tab_id` is a Background Tab kept strictly off the main sidebar tab list.
+    pub fn is_background_tab(&self, tab_id: TabId) -> bool {
+        self.tab(tab_id).is_some_and(|tab| tab.kind == TabKind::Background)
+    }
+
+    /// Whether `tab_id` is a Background Tab explicitly pinned to persist across window closes and restarts.
+    pub fn is_background_tab_pinned(&self, tab_id: TabId) -> bool {
+        self.is_background_tab(tab_id) && self.pinned_background_tabs.contains(&tab_id)
+    }
+
+    /// Returns the owner of `tab_id` if it is a Background Tab.
+    pub fn background_tab_owner(&self, tab_id: TabId) -> Option<&crate::background_tabs::BackgroundTabOwner> {
+        self.is_background_tab(tab_id)
+            .then(|| self.background_tabs.get(&tab_id))
+            .flatten()
+    }
+
+    /// All Background Tabs in tab-list order.
+    pub fn background_tabs_ordered(&self) -> Vec<&Tab> {
+        self.tabs.iter().filter(|tab| tab.kind == TabKind::Background).collect()
+    }
+
     /// The tabs of the section `tab_id` is in, in the sidebar's order: the Essentials, its space's pinned tabs, its
-    /// folder, or its space's other tabs.
+    /// folder, or its space's other tabs. Background tabs are never part of any sidebar section.
     pub fn tab_section(&self, tab_id: TabId) -> Vec<TabId> {
         let Some(tab) = self.tab(tab_id) else {
             return Vec::new();
         };
         let ids = |tabs: Vec<&Tab>| tabs.into_iter().map(|tab| tab.id).collect();
         match (tab.kind, tab.folder_id, tab.space_id.or(self.active_space)) {
+            (TabKind::Background, _, _) => Vec::new(),
             (TabKind::Essential, _, _) => ids(self.essential_tabs()),
             (_, Some(folder_id), _) => self.folder(folder_id).map(|f| f.tab_ids.clone()).unwrap_or_default(),
             (TabKind::Pinned, None, Some(space_id)) => ids(self.pinned_tabs_in_space(space_id)),
@@ -2454,14 +2509,26 @@ impl BrowserModel {
                 .any(|ext| &ext.id == extension_id && ext.private_allowed)
     }
 
-    /// The window's toolbar items: [`Self::extension_shows_here`] decides for extension buttons.
+    /// The window's toolbar items: [`Self::extension_shows_here`] decides for extension buttons, and `settings.ai_enabled`
+    /// hides built-in AI buttons when AI features are turned off.
     pub fn toolbar_items_here(&self) -> Vec<ToolbarItem> {
         let mut items = self.customized_toolbar_items();
-        items.retain(|item| match &item.source {
-            crate::contributions::ContributionSource::Extension { extension_id } => {
-                self.extension_shows_here(&ExtensionId::new(extension_id.clone()))
+        let ai_enabled = self.settings.ai_enabled;
+        items.retain(|item| {
+            if !ai_enabled
+                && matches!(
+                    item.id.as_str(),
+                    "zendia.agents" | "zendia.agent" | "zendia.webchat" | "zendia.chat"
+                )
+            {
+                return false;
             }
-            _ => true,
+            match &item.source {
+                crate::contributions::ContributionSource::Extension { extension_id } => {
+                    self.extension_shows_here(&ExtensionId::new(extension_id.clone()))
+                }
+                _ => true,
+            }
         });
         items
     }
@@ -2492,8 +2559,19 @@ impl BrowserModel {
         let Some(window) = self.window(window_id) else {
             return false;
         };
+        if tab.kind == TabKind::Background {
+            // Non-private background tabs are visible from every synced normal window; private/blank ones stay local.
+            if window.kind.is_synced() {
+                return !self.private_tabs.contains(&tab.id)
+                    && self
+                        .tab_windows
+                        .get(&tab.id)
+                        .is_none_or(|&owner| self.window(owner).is_none_or(|w| w.kind.is_synced()));
+            }
+            return self.tab_windows.get(&tab.id).copied() == Some(window_id);
+        }
         if window.kind.is_synced() {
-            if tab.kind != TabKind::Normal && !self.tab_windows.contains_key(&tab.id) {
+            if matches!(tab.kind, TabKind::Pinned | TabKind::Essential) && !self.tab_windows.contains_key(&tab.id) {
                 return true;
             }
             match self.tab_windows.get(&tab.id).copied() {
@@ -2545,7 +2623,8 @@ impl BrowserModel {
         self.tabs
             .iter()
             .filter(|tab| {
-                self.is_tab_visible_in_window(tab, window_id)
+                tab.kind != TabKind::Background
+                    && self.is_tab_visible_in_window(tab, window_id)
                     && !self.is_glance_tab(tab.id)
                     && !self.unloaded_tabs.contains(&tab.id)
                     && (tab.kind == TabKind::Essential || tab.space_id == window.active_space)
@@ -2561,7 +2640,8 @@ impl BrowserModel {
         self.tabs
             .iter()
             .filter(|tab| {
-                self.is_tab_visible_in_window(tab, window_id)
+                tab.kind != TabKind::Background
+                    && self.is_tab_visible_in_window(tab, window_id)
                     && !self.is_glance_tab(tab.id)
                     && (tab.kind == TabKind::Essential || tab.space_id == window.active_space)
             })
@@ -2637,6 +2717,12 @@ impl BrowserModel {
             .tabs
             .retain(|tab| self.is_tab_visible_in_window(tab, window_id));
         let visible_ids: std::collections::BTreeSet<TabId> = projected.tabs.iter().map(|t| t.id).collect();
+        projected
+            .background_tabs
+            .retain(|tab_id, _| visible_ids.contains(tab_id));
+        projected
+            .pinned_background_tabs
+            .retain(|tab_id| visible_ids.contains(tab_id));
         projected
             .split_groups
             .retain(|group| group.tab_ids.iter().all(|id| visible_ids.contains(id)));
@@ -2742,7 +2828,8 @@ impl BrowserModel {
         })
     }
 
-    /// Returns the model catalog for `agent_id`, falling back to the flat sample `models` list.
+    /// Returns the model catalog for `agent_id`, falling back to the flat sample `models` list only when no live
+    /// per-agent catalog (`models_by_agent`) has been populated yet.
     pub fn models_for_agent(&self, agent_id: &AgentId) -> &[ModelInfo] {
         if let Some(list) = self.models_by_agent.get(agent_id)
             && !list.is_empty()
@@ -2755,6 +2842,9 @@ impl BrowserModel {
             .find(|(k, list)| !list.is_empty() && crate::agent::same_agent_id(&k.0, &agent_id.0))
         {
             return list.as_slice();
+        }
+        if !self.models_by_agent.is_empty() {
+            return &[];
         }
         &self.models
     }
@@ -2896,6 +2986,8 @@ impl BrowserModel {
                 self.private_tabs.remove(tab_id);
                 self.tab_windows.remove(tab_id);
                 self.tab_session_history.remove(tab_id);
+                self.background_tabs.remove(tab_id);
+                self.pinned_background_tabs.remove(tab_id);
                 self.window_space_last_active.retain(|_, tid| tid != tab_id);
                 self.tab_zoom.remove(tab_id);
                 self.tab_captcha_findings.remove(tab_id);
@@ -3347,6 +3439,12 @@ impl BrowserModel {
             } => {
                 self.default_agent_id = default_agent_id.clone();
                 self.agent_selections = selections.clone();
+                if let Some(def_id) = default_agent_id
+                    && let Some(list) = self.models_by_agent.get(def_id)
+                    && !list.is_empty()
+                {
+                    self.models = list.clone();
+                }
                 true
             }
             Event::AgentsCatalogChanged {
@@ -3527,6 +3625,11 @@ impl BrowserModel {
             }
             Event::AgentDrivingTabsChanged { driving_tabs } => {
                 self.driving_tabs = driving_tabs.clone();
+                true
+            }
+            Event::BackgroundTabsChanged { owners, pinned } => {
+                self.background_tabs = owners.clone();
+                self.pinned_background_tabs = pinned.clone();
                 true
             }
             Event::ConversationMetaChanged {

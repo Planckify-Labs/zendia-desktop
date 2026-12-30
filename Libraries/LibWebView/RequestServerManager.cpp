@@ -102,7 +102,9 @@ ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::browser_inst
 
 ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::instance_for_site(BrowsingSession& session, Utf16String const& top_level_site)
 {
-    if (!uses_site_request_servers())
+    if (!uses_site_request_servers()
+        || top_level_site.starts_with(u"moz-extension://"sv)
+        || top_level_site.starts_with(u"chrome-extension://"sv))
         return browser_instance(session);
 
     for (auto& instance : m_instances) {

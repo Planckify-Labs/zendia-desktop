@@ -712,6 +712,32 @@ pub struct AddressBarResult {
     pub badge_accent: Option<(u8, u8, u8)>,
 }
 
+/// Inline URL/origin/path completion computed for the address bar input field (e.g. `"youtu"` -> `"youtube.com"`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineAutofill {
+    /// Full display string beginning with the user's exact typed prefix (e.g. `"youtube.com"` or `"youtube.com/account"`).
+    pub completed_text: String,
+    /// Only the autocompleted suffix appended after the user's typed text (e.g. `"be.com"`).
+    pub suffix: String,
+    /// Canonical navigable URL (e.g. `"https://www.youtube.com/"`).
+    pub url: String,
+    /// Clean display URL for the primary heuristic row (e.g. `"youtube.com"`).
+    pub display_url: String,
+    /// Optional site/page title (e.g. `"YouTube"`).
+    pub title: Option<String>,
+    /// Optional favicon/icon from bookmark or open tab.
+    pub icon: Option<String>,
+    /// True when completing a path beyond the host (e.g. `"youtube.com/ac"` -> `"youtube.com/account"`).
+    pub is_path_match: bool,
+}
+
+/// Combined address bar query output: ranked dropdown rows plus any active inline URL autofill completion.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddressBarQueryOutput {
+    pub results: Vec<AddressBarResult>,
+    pub autofill: Option<InlineAutofill>,
+}
+
 /// One filtered and ranked item computed by `BrowserCore` for the command palette / Actions mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedPaletteItem {
@@ -832,36 +858,622 @@ pub fn fuzzy_score(target: &str, query: &str) -> i32 {
     }
 }
 
+/// Strips leading unread notification counters like `"(46) "` or `"(147) "` from page titles so
+/// `"(46) YouTube"` matches `"youtu"` as a clean prefix and displays cleanly as an autofill title.
+fn strip_unread_count_prefix(title: &str) -> &str {
+    let trimmed = title.trim();
+    if let Some(rest) = trimmed.strip_prefix('(')
+        && let Some((digits, after)) = rest.split_once(')')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit() || b == b'+')
+    {
+        let stripped = after.trim_start();
+        if !stripped.is_empty() {
+            return stripped;
+        }
+    }
+    trimmed
+}
+
+fn contains_word_prefix(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    for (idx, _) in haystack.match_indices(needle) {
+        if idx == 0 {
+            return true;
+        }
+        if let Some(prev) = haystack[..idx].chars().next_back()
+            && !prev.is_alphanumeric()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn frecency_visit_score(visit_count: u32) -> i32 {
+    if visit_count == 0 {
+        return 0;
+    }
+    ((f64::from(visit_count).ln_1p() * 145.0).round() as i32).min(420)
+}
+
+fn frecency_recency_score(visited_at_unix: u64, latest_unix: u64) -> i32 {
+    if visited_at_unix == 0 || latest_unix == 0 {
+        return 0;
+    }
+    let age = latest_unix.saturating_sub(visited_at_unix);
+    if age <= 3_600 {
+        220
+    } else if age <= 86_400 {
+        170
+    } else if age <= 604_800 {
+        110
+    } else if age <= 2_592_000 {
+        60
+    } else {
+        20
+    }
+}
+
+fn url_host_and_is_root(url: &str) -> (Option<String>, bool) {
+    if let Ok(parsed) = url::Url::parse(url.trim())
+        && let Some(host) = parsed.host_str()
+    {
+        let bare = host.strip_prefix("www.").unwrap_or(host).to_ascii_lowercase();
+        let is_root = (parsed.path().is_empty() || parsed.path() == "/")
+            && parsed.query().is_none()
+            && parsed.fragment().is_none();
+        return (Some(bare), is_root);
+    }
+    (None, false)
+}
+
+/// Zero-allocation ASCII case-insensitive prefix check (`prefix_lower` must already be ASCII lowercase).
+#[inline]
+fn starts_with_ascii_ci(haystack: &str, prefix_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let p = prefix_lower.as_bytes();
+    h.len() >= p.len() && h[..p.len()].eq_ignore_ascii_case(p)
+}
+
+/// Zero-allocation ASCII case-insensitive substring check (`needle_lower` must already be ASCII lowercase).
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let first_upper = first.to_ascii_uppercase();
+    let last_start = h.len() - n.len();
+    let mut i = 0;
+    while i <= last_start {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Extracts the bare ASCII host slice (without `http(s)://`, `www.`, port, or path) in O(1) without allocating.
+#[inline]
+fn fast_ascii_bare_host(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    if !trimmed.is_ascii() {
+        return None;
+    }
+    let rest = if starts_with_ascii_ci(trimmed, "https://") {
+        &trimmed[8..]
+    } else if starts_with_ascii_ci(trimmed, "http://") {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = if authority.starts_with('[') {
+        authority
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(if starts_with_ascii_ci(host, "www.") {
+        &host[4..]
+    } else {
+        host
+    })
+}
+
 fn token_match_score(tokens: &[String], title: &str, url: &str) -> i32 {
     if tokens.is_empty() {
         return 0;
     }
-    let title_lower = title.to_lowercase();
-    let url_lower = url.to_lowercase();
-    let combined = format!("{title_lower} {url_lower}");
-    if !tokens.iter().all(|tok| combined.contains(tok.as_str())) {
+    // Fast zero-allocation pre-filter for ASCII tokens (eliminates 99%+ of non-matching history rows
+    // without allocating `to_lowercase()` strings).
+    if tokens.iter().all(|tok| tok.is_ascii())
+        && !tokens
+            .iter()
+            .all(|tok| contains_ascii_ci(title, tok) || contains_ascii_ci(url, tok))
+    {
         return 0;
     }
+    let title_lower = title.to_lowercase();
+    let url_lower = url.to_lowercase();
+    if !tokens
+        .iter()
+        .all(|tok| title_lower.contains(tok.as_str()) || url_lower.contains(tok.as_str()))
+    {
+        return 0;
+    }
+    let clean_title_lower = strip_unread_count_prefix(&title_lower);
     let mut score = 200;
     let joined = tokens.join(" ");
-    if title_lower == joined {
-        score += 400;
-    } else if title_lower.starts_with(&joined) {
-        score += 250;
+
+    // Title relevance (strip unread badges so "(46) YouTube" ranks as a prefix match).
+    if clean_title_lower == joined || title_lower == joined {
+        score += 450;
+    } else if clean_title_lower.starts_with(&joined) || title_lower.starts_with(&joined) {
+        score += 320;
+    } else if contains_word_prefix(clean_title_lower, &joined) {
+        score += 180;
     } else if title_lower.contains(&joined) {
-        score += 140;
+        score += 110;
     }
+
+    // URL / host relevance: strong preference for matching the site's domain prefix and root URL.
     let display = display_url_for_result(url).to_lowercase();
-    if display.starts_with(&joined) {
+    let (bare_host, is_root) = url_host_and_is_root(url);
+    if tokens.len() == 1 {
+        let tok = &tokens[0];
+        if let Some(host) = bare_host.as_deref() {
+            if host == tok || host.strip_suffix(".com") == Some(tok.as_str()) {
+                score += 520;
+            } else if host.starts_with(tok) {
+                score += 460;
+            } else if host.split('.').any(|label| label.starts_with(tok)) {
+                score += 280;
+            }
+        }
+        if display.starts_with(tok) {
+            score += 120;
+        } else if url_lower.contains(tok) {
+            score += 60;
+        }
+    } else if display.starts_with(&joined) {
         score += 220;
     } else if url_lower.contains(&joined) {
         score += 90;
+    }
+
+    if is_root {
+        score += 210;
     }
     score
 }
 
 fn normalize_url_key(url: &str) -> String {
     url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn canonical_url_dedup_key(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Ok(parsed) = url::Url::parse(trimmed)
+        && matches!(parsed.scheme(), "http" | "https")
+        && let Some(host) = parsed.host_str()
+    {
+        let bare = host.strip_prefix("www.").unwrap_or(host).to_ascii_lowercase();
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        let path = parsed.path().trim_end_matches('/');
+        let mut out = format!("{bare}{port}{path}");
+        if let Some(q) = parsed.query() {
+            out.push('?');
+            out.push_str(q);
+        }
+        return out.to_ascii_lowercase();
+    }
+    normalize_url_key(trimmed)
+}
+
+const INTERNAL_ABOUT_PAGES: &[(&str, &str)] = &[
+    ("about:settings", "Settings"),
+    ("about:history", "History"),
+    ("about:bookmarks", "Bookmarks"),
+    ("about:downloads", "Downloads"),
+    ("about:profiles", "Profiles"),
+    ("about:newtab", "New Tab"),
+];
+
+/// Computes an inline URL / origin / path autofill completion for `raw_query` from the browser's bookmarks,
+/// essentials, pinned/open tabs, and history ranked by frecency.
+///
+/// Returns `None` when `raw_query` is empty, contains whitespace (indicating a search phrase or trailing space),
+/// starts with `@`/`?`/`/`, or has no matching visited/bookmarked/open prefix longer than `raw_query`.
+pub fn compute_inline_autofill(model: &BrowserModel, raw_query: &str) -> Option<InlineAutofill> {
+    if raw_query.is_empty() || raw_query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if raw_query.starts_with('@') || raw_query.starts_with('?') || raw_query.starts_with('/') {
+        return None;
+    }
+    let query_lower = raw_query.to_ascii_lowercase();
+
+    // Built-in `about:` pages (e.g. `about:se` -> `about:settings`).
+    if query_lower.starts_with("about:") {
+        for &(page, title) in INTERNAL_ABOUT_PAGES {
+            if page.len() > query_lower.len() && page.starts_with(&query_lower) {
+                let suffix = page[query_lower.len()..].to_string();
+                return Some(InlineAutofill {
+                    completed_text: format!("{raw_query}{suffix}"),
+                    suffix,
+                    url: page.to_string(),
+                    display_url: page.to_string(),
+                    title: Some(title.to_string()),
+                    icon: Some("globe".to_string()),
+                    is_path_match: false,
+                });
+            }
+        }
+        return None;
+    }
+
+    // Separate optional explicit scheme (`https://` / `http://`) and check if the user is typing a path (`host/path`).
+    let (typed_scheme, after_scheme) = if let Some(rest) = query_lower.strip_prefix("https://") {
+        (Some("https"), rest)
+    } else if let Some(rest) = query_lower.strip_prefix("http://") {
+        (Some("http"), rest)
+    } else if query_lower.contains("://") {
+        return None;
+    } else {
+        (None, query_lower.as_str())
+    };
+    if after_scheme.is_empty() {
+        return None;
+    }
+    let typed_www = after_scheme.starts_with("www.");
+    let after_www = after_scheme.strip_prefix("www.").unwrap_or(after_scheme);
+    let host_prefix_check = after_www.split('/').next().unwrap_or("");
+    let is_path_query = after_scheme.contains('/');
+    let single_char_query = typed_scheme.is_none() && raw_query.chars().count() < 2;
+
+    let latest_unix = model.history.iter().map(|h| h.visited_at_unix).max().unwrap_or(0);
+    let essential_tabs: HashSet<TabId> = model.essentials.iter().map(|e| e.tab_id).collect();
+    let pinned_tabs: HashSet<TabId> = model.pinned_tabs.iter().map(|p| p.tab_id).collect();
+
+    struct RawCandidate {
+        scheme: String,
+        host_with_port: String,
+        bare_host_with_port: String,
+        path_and_query: String,
+        is_root: bool,
+        title: Option<String>,
+        icon: Option<String>,
+        frecency: i32,
+        strong_source: bool,
+    }
+
+    let parse_candidate = |url: &str,
+                           title: Option<&str>,
+                           icon: Option<String>,
+                           frecency: i32,
+                           strong_source: bool|
+     -> Option<RawCandidate> {
+        let trimmed = url.trim();
+        // Zero-allocation scheme + ASCII host-prefix pre-filter so non-matching history entries never pay for
+        // `url::Url::parse` or temporary `String` allocations.
+        let rest_after_scheme = if starts_with_ascii_ci(trimmed, "https://") {
+            if typed_scheme == Some("http") {
+                return None;
+            }
+            &trimmed[8..]
+        } else if starts_with_ascii_ci(trimmed, "http://") {
+            if typed_scheme == Some("https") {
+                return None;
+            }
+            &trimmed[7..]
+        } else {
+            return None;
+        };
+        if !host_prefix_check.is_empty() && host_prefix_check.is_ascii() && trimmed.is_ascii() {
+            let bare_rest = if starts_with_ascii_ci(rest_after_scheme, "www.") {
+                &rest_after_scheme[4..]
+            } else {
+                rest_after_scheme
+            };
+            if !starts_with_ascii_ci(bare_rest, host_prefix_check) {
+                return None;
+            }
+        }
+        let parsed = url::Url::parse(trimmed).ok()?;
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        let host_lower = host.to_ascii_lowercase();
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        let host_with_port = format!("{host_lower}{port}");
+        let bare = host_lower.strip_prefix("www.").unwrap_or(&host_lower);
+        let bare_host_with_port = format!("{bare}{port}");
+        let mut path_and_query = parsed.path().to_string();
+        if let Some(q) = parsed.query() {
+            path_and_query.push('?');
+            path_and_query.push_str(q);
+        }
+        let is_root = (parsed.path().is_empty() || parsed.path() == "/") && parsed.query().is_none();
+        let clean_title = title
+            .map(strip_unread_count_prefix)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        Some(RawCandidate {
+            scheme: scheme.to_string(),
+            host_with_port,
+            bare_host_with_port,
+            path_and_query,
+            is_root,
+            title: clean_title,
+            icon,
+            frecency,
+            strong_source,
+        })
+    };
+
+    let mut candidates = Vec::new();
+
+    for bookmark in &model.bookmarks {
+        let space_bonus =
+            if bookmark.spaces.is_empty() || model.active_space.is_some_and(|sid| bookmark.spaces.contains(&sid)) {
+                250
+            } else {
+                0
+            };
+        if let Some(c) = parse_candidate(
+            &bookmark.url,
+            Some(&bookmark.title),
+            bookmark.favicon.clone(),
+            1_800 + space_bonus,
+            true,
+        ) {
+            candidates.push(c);
+        }
+    }
+
+    for tab in &model.tabs {
+        if model.is_glance_tab(tab.id) || tab.url.is_empty() || tab.url == "about:blank" || tab.url == "about:newtab" {
+            continue;
+        }
+        let base = if essential_tabs.contains(&tab.id) {
+            2_200
+        } else if pinned_tabs.contains(&tab.id) {
+            1_700
+        } else if tab.space_id == model.active_space || tab.space_id.is_none() {
+            1_350
+        } else {
+            1_100
+        };
+        let title = tab.display_title();
+        if let Some(c) = parse_candidate(&tab.url, Some(&title), tab.favicon.clone(), base, true) {
+            candidates.push(c);
+        }
+    }
+
+    for entry in &model.history {
+        let frecency = 400
+            + frecency_visit_score(entry.visit_count) * 2
+            + frecency_recency_score(entry.visited_at_unix, latest_unix) * 2;
+        let strong = entry.visit_count >= 2;
+        if let Some(c) = parse_candidate(&entry.url, Some(&entry.title), None, frecency, strong) {
+            candidates.push(c);
+        }
+    }
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    if is_path_query {
+        // Path mode: match full URL paths (e.g. `youtube.com/ac` -> `youtube.com/account`).
+        let mut best: Option<(i32, usize, InlineAutofill)> = None;
+        for c in &candidates {
+            if let Some(req_scheme) = typed_scheme
+                && c.scheme != req_scheme
+            {
+                continue;
+            }
+            if c.is_root {
+                continue;
+            }
+            let host_str = if typed_www {
+                if c.host_with_port.starts_with("www.") {
+                    c.host_with_port.clone()
+                } else {
+                    format!("www.{}", c.bare_host_with_port)
+                }
+            } else {
+                c.bare_host_with_port.clone()
+            };
+            let clean_path = c.path_and_query.trim_end_matches('/');
+            if clean_path.is_empty() {
+                continue;
+            }
+            let target_lower = if let Some(req_scheme) = typed_scheme {
+                format!("{req_scheme}://{host_str}{clean_path}")
+            } else {
+                format!("{host_str}{clean_path}")
+            };
+            if target_lower.len() <= query_lower.len() || !target_lower.starts_with(&query_lower) {
+                continue;
+            }
+            // Prefer shorter/cleaner paths and higher frecency.
+            let depth_penalty =
+                (clean_path.matches('/').count() as i32) * 80 + if clean_path.contains('?') { 260 } else { 0 };
+            let score = c.frecency - depth_penalty;
+            let suffix = target_lower[query_lower.len()..].to_string();
+            let completed_text = format!("{raw_query}{suffix}");
+            let display_url = format!("{host_str}{clean_path}");
+            let full_url = format!("{}://{}{}", c.scheme, c.host_with_port, c.path_and_query);
+            let candidate_out = InlineAutofill {
+                completed_text,
+                suffix,
+                url: full_url,
+                display_url,
+                title: c.title.clone(),
+                icon: c.icon.clone(),
+                is_path_match: true,
+            };
+            let better = match &best {
+                None => true,
+                Some((best_score, best_len, _)) => {
+                    score > *best_score || (score == *best_score && target_lower.len() < *best_len)
+                }
+            };
+            if better {
+                best = Some((score, target_lower.len(), candidate_out));
+            }
+        }
+        return best.map(|(_, _, af)| af);
+    }
+
+    // Origin mode: aggregate frecency per canonical host so `youtube.com` combines root visits, subpage visits,
+    // bookmarks, and open tabs cleanly.
+    struct OriginBucket {
+        bare_host_with_port: String,
+        canonical_host: String,
+        canonical_scheme: String,
+        total_frecency: i32,
+        best_single_frecency: i32,
+        has_root_visit: bool,
+        strong_source: bool,
+        root_title: Option<String>,
+        fallback_title: Option<String>,
+        icon: Option<String>,
+    }
+
+    let mut origins: std::collections::HashMap<String, OriginBucket> = std::collections::HashMap::new();
+    for c in candidates {
+        if let Some(req_scheme) = typed_scheme
+            && c.scheme != req_scheme
+        {
+            continue;
+        }
+        let entry = origins
+            .entry(c.bare_host_with_port.clone())
+            .or_insert_with(|| OriginBucket {
+                bare_host_with_port: c.bare_host_with_port.clone(),
+                canonical_host: c.host_with_port.clone(),
+                canonical_scheme: c.scheme.clone(),
+                total_frecency: 0,
+                best_single_frecency: 0,
+                has_root_visit: false,
+                strong_source: false,
+                root_title: None,
+                fallback_title: None,
+                icon: None,
+            });
+        // Aggregate with diminishing addition so many random subpages help, while root/bookmark stays dominant.
+        let contribution = if c.is_root {
+            c.frecency + 350
+        } else {
+            c.frecency / 2 + 120
+        };
+        entry.total_frecency = entry.total_frecency.saturating_add(contribution);
+        if c.frecency > entry.best_single_frecency {
+            entry.best_single_frecency = c.frecency;
+            if c.is_root || !entry.has_root_visit {
+                entry.canonical_host = c.host_with_port.clone();
+                entry.canonical_scheme = c.scheme.clone();
+            }
+            if c.icon.is_some() {
+                entry.icon = c.icon.clone();
+            }
+        }
+        if c.is_root {
+            entry.has_root_visit = true;
+            if c.title.is_some() {
+                entry.root_title = c.title;
+            }
+        } else if entry.fallback_title.is_none() && c.title.is_some() {
+            entry.fallback_title = c.title;
+        }
+        if c.strong_source {
+            entry.strong_source = true;
+        }
+        if entry.icon.is_none() && c.icon.is_some() {
+            entry.icon = c.icon;
+        }
+    }
+
+    let mut best: Option<(i32, usize, InlineAutofill)> = None;
+    for bucket in origins.into_values() {
+        if single_char_query && !bucket.strong_source {
+            continue;
+        }
+        let display_host = if typed_www {
+            if bucket.canonical_host.starts_with("www.") {
+                bucket.canonical_host.clone()
+            } else {
+                format!("www.{}", bucket.bare_host_with_port)
+            }
+        } else {
+            bucket.bare_host_with_port.clone()
+        };
+        let target_lower = if let Some(req_scheme) = typed_scheme {
+            format!("{req_scheme}://{display_host}")
+        } else {
+            display_host.clone()
+        };
+        if target_lower.len() <= query_lower.len() || !target_lower.starts_with(&query_lower) {
+            continue;
+        }
+        // Favor root-visited origins and shorter primary domains (e.g. `youtube.com` over `youtube-nocookie.com`).
+        let root_bonus = if bucket.has_root_visit { 400 } else { 0 };
+        let subdomain_penalty = (bucket.bare_host_with_port.matches('.').count().saturating_sub(1) as i32) * 180;
+        let score = bucket.total_frecency + root_bonus - subdomain_penalty;
+        let suffix = target_lower[query_lower.len()..].to_string();
+        let completed_text = format!("{raw_query}{suffix}");
+        let nav_scheme = typed_scheme.unwrap_or(bucket.canonical_scheme.as_str());
+        let nav_host = if typed_www {
+            &display_host
+        } else {
+            &bucket.canonical_host
+        };
+        let nav_url = format!("{nav_scheme}://{nav_host}/");
+        let title = bucket.root_title.or(bucket.fallback_title);
+        let candidate_out = InlineAutofill {
+            completed_text,
+            suffix,
+            url: nav_url,
+            display_url: display_host,
+            title,
+            icon: bucket.icon,
+            is_path_match: false,
+        };
+        let better = match &best {
+            None => true,
+            Some((best_score, best_len, _)) => {
+                score > *best_score || (score == *best_score && target_lower.len() < *best_len)
+            }
+        };
+        if better {
+            best = Some((score, target_lower.len(), candidate_out));
+        }
+    }
+
+    best.map(|(_, _, af)| af)
 }
 
 fn shortcut_display_rank(sequence: &zendia_keymap::KeySequence) -> u8 {
@@ -875,6 +1487,43 @@ fn shortcut_display_rank(sequence: &zendia_keymap::KeySequence) -> u8 {
         (false, true) => 1,
         (true, false) => 2,
         (true, true) => 3,
+    }
+}
+
+/// Indexed view of `KeyTable` bindings by command name for O(1) shortcut resolution across palette queries.
+struct ShortcutIndex<'a> {
+    by_command: std::collections::HashMap<&'a str, Vec<&'a zendia_keymap::Binding>>,
+}
+
+impl<'a> ShortcutIndex<'a> {
+    fn new(key_table: &'a KeyTable) -> Self {
+        let mut by_command: std::collections::HashMap<&'a str, Vec<&'a zendia_keymap::Binding>> =
+            std::collections::HashMap::with_capacity(key_table.bindings().len());
+        for binding in key_table.bindings() {
+            by_command
+                .entry(binding.invocation.command.as_str())
+                .or_default()
+                .push(binding);
+        }
+        Self { by_command }
+    }
+
+    fn lookup(&self, command: &str, args: &[(String, String)]) -> Option<String> {
+        let bindings = self.by_command.get(command)?;
+        let mut best_exact: Option<(u8, String)> = None;
+        let mut best_fallback: Option<(u8, String)> = None;
+        for binding in bindings {
+            let binding_args = binding.invocation.args_as_pairs();
+            let rank = shortcut_display_rank(&binding.keys);
+            if binding_args == args || (args.is_empty() && binding_args.is_empty()) {
+                if best_exact.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+                    best_exact = Some((rank, binding.keys.display_human()));
+                }
+            } else if args.is_empty() && best_fallback.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+                best_fallback = Some((rank, binding.keys.display_human()));
+            }
+        }
+        best_exact.or(best_fallback).map(|(_, display)| display)
     }
 }
 
@@ -905,7 +1554,7 @@ pub fn shortcut_for_command_with_args(
 }
 
 /// Computes ranked address bar results for `query` from the browser core model (open tabs across all spaces,
-/// bookmarks, browsing history, default search engine, URL classification, and inline quick actions).
+/// bookmarks, browsing history, default search engine, URL classification, inline autofill, and inline quick actions).
 pub fn query_address_bar(
     model: &BrowserModel,
     query: &str,
@@ -923,8 +1572,23 @@ pub fn query_address_bar_filtered(
     key_table: Option<&KeyTable>,
     max_results: usize,
 ) -> Vec<AddressBarResult> {
+    query_address_bar_with_autofill(model, query, filter, key_table, max_results, true).results
+}
+
+/// Computes ranked address bar results together with any inline URL/domain/path autofill completion.
+///
+/// Pass `allow_autofill = false` when the user explicitly dismissed the inline completion (e.g. pressed Backspace)
+/// so Row 0 falls back cleanly to search without re-autofilling until the user types forward again.
+pub fn query_address_bar_with_autofill(
+    model: &BrowserModel,
+    query: &str,
+    filter: AddressBarFilter,
+    key_table: Option<&KeyTable>,
+    max_results: usize,
+    allow_autofill: bool,
+) -> AddressBarQueryOutput {
     if max_results == 0 {
-        return Vec::new();
+        return AddressBarQueryOutput::default();
     }
 
     let trimmed = query.trim();
@@ -933,7 +1597,7 @@ pub fn query_address_bar_filtered(
     match filter {
         AddressBarFilter::Search => {
             if trimmed.is_empty() {
-                return Vec::new();
+                return AddressBarQueryOutput::default();
             }
             let mut out = vec![AddressBarResult {
                 id: format!("search:{trimmed}"),
@@ -970,7 +1634,10 @@ pub fn query_address_bar_filtered(
                     badge_accent: None,
                 });
             }
-            return out;
+            return AddressBarQueryOutput {
+                results: out,
+                autofill: None,
+            };
         }
         AddressBarFilter::Tabs => {
             let active_tab_id = model.active_tab;
@@ -1023,7 +1690,14 @@ pub fn query_address_bar_filtered(
                     score: 800 + match_score + space_bonus,
                     heuristic: false,
                     shortcut_hint: None,
-                    badge_text: Some("Switch to Tab".to_string()),
+                    badge_text: Some(
+                        if tab.kind == crate::model::TabKind::Background {
+                            "Background Tab"
+                        } else {
+                            "Switch to Tab"
+                        }
+                        .to_string(),
+                    ),
                     badge_accent: None,
                 });
             }
@@ -1074,31 +1748,42 @@ pub fn query_address_bar_filtered(
             }
             out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
             out.truncate(max_results);
-            return out;
+            return AddressBarQueryOutput {
+                results: out,
+                autofill: None,
+            };
         }
         AddressBarFilter::History => {
-            let mut history: Vec<_> = model.history.iter().collect();
-            history.sort_by(|a, b| {
+            let latest_unix = model.history.iter().map(|h| h.visited_at_unix).max().unwrap_or(0);
+            let mut matched: Vec<(&crate::model::HistoryEntry, i32)> = model
+                .history
+                .iter()
+                .filter_map(|entry| {
+                    let match_score = if tokens.is_empty() {
+                        200
+                    } else {
+                        let s = token_match_score(&tokens, &entry.title, &entry.url);
+                        if s == 0 {
+                            return None;
+                        }
+                        s
+                    };
+                    Some((entry, match_score))
+                })
+                .collect();
+            matched.sort_by(|(a, _), (b, _)| {
                 b.visited_at_unix
                     .cmp(&a.visited_at_unix)
                     .then_with(|| b.visit_count.cmp(&a.visit_count))
             });
             let mut seen_urls = HashSet::new();
             let mut out = Vec::new();
-            for entry in history {
-                let match_score = if tokens.is_empty() {
-                    200
-                } else {
-                    let s = token_match_score(&tokens, &entry.title, &entry.url);
-                    if s == 0 {
-                        continue;
-                    }
-                    s
-                };
-                if !seen_urls.insert(normalize_url_key(&entry.url)) {
+            for (entry, match_score) in matched {
+                if !seen_urls.insert(canonical_url_dedup_key(&entry.url)) {
                     continue;
                 }
-                let visit_bonus = (entry.visit_count as i32 * 4).min(120);
+                let visit_bonus = frecency_visit_score(entry.visit_count);
+                let recency_bonus = frecency_recency_score(entry.visited_at_unix, latest_unix);
                 out.push(AddressBarResult {
                     id: format!("history:{}", entry.id.0),
                     kind: AddressBarResultKind::History {
@@ -1108,18 +1793,24 @@ pub fn query_address_bar_filtered(
                     title: entry.title.clone(),
                     subtitle: Some(display_url_for_result(&entry.url)),
                     icon: Some("history".to_string()),
-                    score: 400 + match_score + visit_bonus,
+                    score: 400 + match_score + visit_bonus + recency_bonus,
                     heuristic: false,
                     shortcut_hint: None,
                     badge_text: None,
                     badge_accent: None,
                 });
+                if tokens.is_empty() && out.len() >= max_results {
+                    break;
+                }
             }
             if !tokens.is_empty() {
                 out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
             }
             out.truncate(max_results);
-            return out;
+            return AddressBarQueryOutput {
+                results: out,
+                autofill: None,
+            };
         }
         AddressBarFilter::Bookmarks => {
             let mut seen_urls = HashSet::new();
@@ -1134,7 +1825,7 @@ pub fn query_address_bar_filtered(
                     }
                     s
                 };
-                if !seen_urls.insert(normalize_url_key(&bookmark.url)) {
+                if !seen_urls.insert(canonical_url_dedup_key(&bookmark.url)) {
                     continue;
                 }
                 out.push(AddressBarResult {
@@ -1157,7 +1848,10 @@ pub fn query_address_bar_filtered(
                 out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
             }
             out.truncate(max_results);
-            return out;
+            return AddressBarQueryOutput {
+                results: out,
+                autofill: None,
+            };
         }
         AddressBarFilter::All => {}
     }
@@ -1168,7 +1862,7 @@ pub fn query_address_bar_filtered(
         let mut seen_urls = HashSet::new();
 
         for bookmark in &model.bookmarks {
-            let key = normalize_url_key(&bookmark.url);
+            let key = canonical_url_dedup_key(&bookmark.url);
             if !seen_urls.insert(key) {
                 continue;
             }
@@ -1188,7 +1882,10 @@ pub fn query_address_bar_filtered(
                 badge_accent: None,
             });
             if results.len() >= max_results {
-                return results;
+                return AddressBarQueryOutput {
+                    results,
+                    autofill: None,
+                };
             }
         }
 
@@ -1200,7 +1897,7 @@ pub fn query_address_bar_filtered(
         });
 
         for entry in history {
-            let key = normalize_url_key(&entry.url);
+            let key = canonical_url_dedup_key(&entry.url);
             if !seen_urls.insert(key) {
                 continue;
             }
@@ -1224,60 +1921,120 @@ pub fn query_address_bar_filtered(
             }
         }
 
-        return results;
+        return AddressBarQueryOutput {
+            results,
+            autofill: None,
+        };
     }
 
     let mut results = Vec::new();
     let mut seen_urls = HashSet::new();
+    let classified = classify_location_input(trimmed, &model.search_engine);
+    let explicit_url_typed = matches!(classified, Some(LocationInputKind::Url { .. }));
 
-    // 1. Primary heuristic row: direct URL navigation or default search engine query.
-    if let Some(classified) = classify_location_input(trimmed, &model.search_engine) {
-        match classified {
-            LocationInputKind::Url {
-                normalized_url,
-                display_url,
-            } => {
-                seen_urls.insert(normalize_url_key(&normalized_url));
-                results.push(AddressBarResult {
-                    id: format!("url:{normalized_url}"),
-                    kind: AddressBarResultKind::NavigateUrl {
-                        url: normalized_url,
-                        display_url: display_url.clone(),
-                    },
-                    title: display_url,
-                    subtitle: Some("Visit".to_string()),
-                    icon: Some("globe".to_string()),
-                    score: EXACT_MATCH_SCORE,
-                    heuristic: true,
-                    shortcut_hint: None,
-                    badge_text: None,
-                    badge_accent: None,
-                });
-            }
-            LocationInputKind::Search { query, search_url } => {
-                results.push(AddressBarResult {
-                    id: format!("search:{query}"),
-                    kind: AddressBarResultKind::Search {
-                        query: query.clone(),
-                        engine_name: model.search_engine.name.clone(),
-                        search_url,
-                    },
-                    title: query,
-                    subtitle: Some(format!("Search with {}", model.search_engine.name)),
-                    icon: Some("search".to_string()),
-                    score: EXACT_MATCH_SCORE,
-                    heuristic: true,
-                    shortcut_hint: None,
-                    badge_text: None,
-                    badge_accent: None,
-                });
+    // 1. Primary heuristic row: inline URL/origin/path autofill (when enabled and matched),
+    //    explicitly typed URL navigation, or default search engine query.
+    let autofill = if allow_autofill {
+        compute_inline_autofill(model, query)
+    } else {
+        None
+    };
+    let autofill_search_fallback = if let Some(ref af) = autofill {
+        seen_urls.insert(canonical_url_dedup_key(&af.url));
+        results.push(AddressBarResult {
+            id: format!("autofill:{}", af.url),
+            kind: AddressBarResultKind::NavigateUrl {
+                url: af.url.clone(),
+                display_url: af.display_url.clone(),
+            },
+            title: af.display_url.clone(),
+            subtitle: Some(af.title.clone().unwrap_or_else(|| "Visit".to_string())),
+            icon: af.icon.clone().or_else(|| Some("globe".to_string())),
+            score: EXACT_MATCH_SCORE,
+            heuristic: true,
+            shortcut_hint: None,
+            badge_text: None,
+            badge_accent: None,
+        });
+        // Keep the user's raw search one arrow press away when a non-URL token was autofilled to a domain.
+        if !explicit_url_typed {
+            Some(AddressBarResult {
+                id: format!("search:{trimmed}"),
+                kind: AddressBarResultKind::Search {
+                    query: trimmed.to_string(),
+                    engine_name: model.search_engine.name.clone(),
+                    search_url: model.search_engine.search_url_for(trimmed),
+                },
+                title: trimmed.to_string(),
+                subtitle: Some(format!("Search with {}", model.search_engine.name)),
+                icon: Some("search".to_string()),
+                score: 480,
+                heuristic: false,
+                shortcut_hint: None,
+                badge_text: None,
+                badge_accent: None,
+            })
+        } else {
+            None
+        }
+    } else {
+        if let Some(classified) = classified {
+            match classified {
+                LocationInputKind::Url {
+                    normalized_url,
+                    display_url,
+                } => {
+                    seen_urls.insert(canonical_url_dedup_key(&normalized_url));
+                    results.push(AddressBarResult {
+                        id: format!("url:{normalized_url}"),
+                        kind: AddressBarResultKind::NavigateUrl {
+                            url: normalized_url,
+                            display_url: display_url.clone(),
+                        },
+                        title: display_url,
+                        subtitle: Some("Visit".to_string()),
+                        icon: Some("globe".to_string()),
+                        score: EXACT_MATCH_SCORE,
+                        heuristic: true,
+                        shortcut_hint: None,
+                        badge_text: None,
+                        badge_accent: None,
+                    });
+                }
+                LocationInputKind::Search { query, search_url } => {
+                    results.push(AddressBarResult {
+                        id: format!("search:{query}"),
+                        kind: AddressBarResultKind::Search {
+                            query: query.clone(),
+                            engine_name: model.search_engine.name.clone(),
+                            search_url,
+                        },
+                        title: query,
+                        subtitle: Some(format!("Search with {}", model.search_engine.name)),
+                        icon: Some("search".to_string()),
+                        score: EXACT_MATCH_SCORE,
+                        heuristic: true,
+                        shortcut_hint: None,
+                        badge_text: None,
+                        badge_accent: None,
+                    });
+                }
             }
         }
-    }
+        None
+    };
 
     let tokens: Vec<String> = trimmed.split_whitespace().map(|part| part.to_lowercase()).collect();
+    let latest_unix = model.history.iter().map(|h| h.visited_at_unix).max().unwrap_or(0);
+    let essential_tabs: HashSet<TabId> = model.essentials.iter().map(|e| e.tab_id).collect();
+    let pinned_tabs: HashSet<TabId> = model.pinned_tabs.iter().map(|p| p.tab_id).collect();
 
     let mut secondary = Vec::new();
+    // Track matched tab/bookmark indices so we only compute history frecency boosts for their URLs
+    // instead of parsing every history entry with `url::Url::parse` on every keystroke.
+    let mut frecency_targets: Vec<(usize, String, i32)> = Vec::new();
+    let mut needed_hosts: HashSet<String> = HashSet::new();
+    let mut need_unfiltered_history_scan = false;
 
     // 2. Open tabs across ALL spaces ("Switch to Tab").
     let active_tab_id = model.active_tab;
@@ -1292,7 +2049,7 @@ pub fn query_address_bar_filtered(
     });
 
     for tab in candidate_tabs {
-        if Some(tab.id) == active_tab_id {
+        if Some(tab.id) == active_tab_id || model.is_glance_tab(tab.id) {
             continue;
         }
         if tab.url.is_empty() || tab.url == "about:blank" || tab.url == "about:newtab" {
@@ -1303,21 +2060,34 @@ pub fn query_address_bar_filtered(
         if match_score == 0 {
             continue;
         }
-        let url_key = normalize_url_key(&tab.url);
+        let url_key = canonical_url_dedup_key(&tab.url);
         if !seen_tab_urls.insert(url_key.clone()) {
             continue;
         }
-        seen_urls.insert(url_key);
+        // Keep open tabs available as "Switch to Tab" even if Row 0 autofilled their origin, unless identical non-tab.
+        seen_urls.insert(url_key.clone());
         let space_name = tab
             .space_id
             .filter(|&sid| Some(sid) != active_space_id)
             .and_then(|sid| model.space(sid))
             .map(|space| space.name.clone());
         let space_bonus = if tab.space_id == active_space_id || tab.space_id.is_none() {
-            60
+            90
+        } else {
+            20
+        };
+        let pin_bonus = if essential_tabs.contains(&tab.id) || pinned_tabs.contains(&tab.id) {
+            110
         } else {
             0
         };
+        if let Some(host) = fast_ascii_bare_host(&tab.url) {
+            needed_hosts.insert(host.to_ascii_lowercase());
+        } else {
+            need_unfiltered_history_scan = true;
+        }
+        let idx = secondary.len();
+        frecency_targets.push((idx, url_key, 3));
         secondary.push(AddressBarResult {
             id: format!("tab:{}", tab.id.0),
             kind: AddressBarResultKind::SwitchToTab {
@@ -1329,10 +2099,17 @@ pub fn query_address_bar_filtered(
             title,
             subtitle: space_name,
             icon: tab.favicon.clone().or_else(|| Some("globe".to_string())),
-            score: 800 + match_score + space_bonus,
+            score: 520 + match_score + space_bonus + pin_bonus,
             heuristic: false,
             shortcut_hint: None,
-            badge_text: Some("Switch to Tab".to_string()),
+            badge_text: Some(
+                if tab.kind == crate::model::TabKind::Background {
+                    "Background Tab"
+                } else {
+                    "Switch to Tab"
+                }
+                .to_string(),
+            ),
             badge_accent: None,
         });
     }
@@ -1358,7 +2135,7 @@ pub fn query_address_bar_filtered(
                 if match_score == 0 {
                     continue;
                 }
-                let url_key = normalize_url_key(&remote_tab.url);
+                let url_key = canonical_url_dedup_key(&remote_tab.url);
                 if !seen_urls.insert(url_key) {
                     continue;
                 }
@@ -1373,7 +2150,7 @@ pub fn query_address_bar_filtered(
                     title,
                     subtitle: Some(display_url_for_result(&remote_tab.url)),
                     icon: Some(device_icon.to_string()),
-                    score: 700 + match_score,
+                    score: 460 + match_score,
                     heuristic: false,
                     shortcut_hint: None,
                     badge_text: Some(device.device_name.clone()),
@@ -1413,7 +2190,7 @@ pub fn query_address_bar_filtered(
             } else {
                 folder.icon.clone()
             }),
-            score: 650 + match_score,
+            score: 470 + match_score,
             heuristic: false,
             shortcut_hint: None,
             badge_text: Some("Open".to_string()),
@@ -1427,10 +2204,23 @@ pub fn query_address_bar_filtered(
         if match_score == 0 {
             continue;
         }
-        let url_key = normalize_url_key(&bookmark.url);
-        if !seen_urls.insert(url_key) {
+        let url_key = canonical_url_dedup_key(&bookmark.url);
+        if !seen_urls.insert(url_key.clone()) {
             continue;
         }
+        let space_bonus =
+            if bookmark.spaces.is_empty() || active_space_id.is_some_and(|sid| bookmark.spaces.contains(&sid)) {
+                50
+            } else {
+                0
+            };
+        if let Some(host) = fast_ascii_bare_host(&bookmark.url) {
+            needed_hosts.insert(host.to_ascii_lowercase());
+        } else {
+            need_unfiltered_history_scan = true;
+        }
+        let idx = secondary.len();
+        frecency_targets.push((idx, url_key, 2));
         secondary.push(AddressBarResult {
             id: format!("bookmark:{}", bookmark.id.0),
             kind: AddressBarResultKind::Bookmark {
@@ -1440,7 +2230,7 @@ pub fn query_address_bar_filtered(
             title: bookmark.title.clone(),
             subtitle: Some(display_url_for_result(&bookmark.url)),
             icon: bookmark.favicon.clone().or_else(|| Some("bookmark".to_string())),
-            score: 600 + match_score,
+            score: 500 + match_score + space_bonus,
             heuristic: false,
             shortcut_hint: None,
             badge_text: None,
@@ -1448,17 +2238,59 @@ pub fn query_address_bar_filtered(
         });
     }
 
-    // 4. Browsing history.
-    for entry in &model.history {
-        let match_score = token_match_score(&tokens, &entry.title, &entry.url);
-        if match_score == 0 {
-            continue;
+    // Apply history frecency boosts only to the handful of matched tabs and bookmarks.
+    if !frecency_targets.is_empty() && !model.history.is_empty() {
+        let mut history_frecency: std::collections::HashMap<String, i32> =
+            std::collections::HashMap::with_capacity(frecency_targets.len());
+        for (_, key, _) in &frecency_targets {
+            history_frecency.entry(key.clone()).or_insert(0);
         }
-        let url_key = normalize_url_key(&entry.url);
+        for entry in &model.history {
+            if !need_unfiltered_history_scan {
+                let Some(host) = fast_ascii_bare_host(&entry.url) else {
+                    continue;
+                };
+                if !needed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+                    continue;
+                }
+            }
+            let key = canonical_url_dedup_key(&entry.url);
+            if let Some(slot) = history_frecency.get_mut(&key) {
+                let boost = frecency_visit_score(entry.visit_count)
+                    + frecency_recency_score(entry.visited_at_unix, latest_unix);
+                if boost > *slot {
+                    *slot = boost;
+                }
+            }
+        }
+        for (idx, key, divisor) in frecency_targets {
+            if let Some(&boost) = history_frecency.get(&key) {
+                secondary[idx].score += boost / divisor;
+            }
+        }
+    }
+
+    // 4. Browsing history (filter first so we only sort matching entries, preserving visit count & recency order).
+    let mut history_matched: Vec<(&crate::model::HistoryEntry, i32)> = model
+        .history
+        .iter()
+        .filter_map(|entry| {
+            let match_score = token_match_score(&tokens, &entry.title, &entry.url);
+            (match_score > 0).then_some((entry, match_score))
+        })
+        .collect();
+    history_matched.sort_by(|(a, _), (b, _)| {
+        b.visit_count
+            .cmp(&a.visit_count)
+            .then_with(|| b.visited_at_unix.cmp(&a.visited_at_unix))
+    });
+    for (entry, match_score) in history_matched {
+        let url_key = canonical_url_dedup_key(&entry.url);
         if !seen_urls.insert(url_key) {
             continue;
         }
-        let visit_bonus = (entry.visit_count as i32 * 4).min(120);
+        let visit_bonus = frecency_visit_score(entry.visit_count);
+        let recency_bonus = frecency_recency_score(entry.visited_at_unix, latest_unix);
         secondary.push(AddressBarResult {
             id: format!("history:{}", entry.id.0),
             kind: AddressBarResultKind::History {
@@ -1468,7 +2300,7 @@ pub fn query_address_bar_filtered(
             title: entry.title.clone(),
             subtitle: Some(display_url_for_result(&entry.url)),
             icon: Some("history".to_string()),
-            score: 400 + match_score + visit_bonus,
+            score: 380 + match_score + visit_bonus + recency_bonus,
             heuristic: false,
             shortcut_hint: None,
             badge_text: None,
@@ -1577,62 +2409,66 @@ pub fn query_address_bar_filtered(
     secondary.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
     let remaining = max_results.saturating_sub(results.len() + placed_actions.len());
 
-    // Merge remote search suggestions following Firefox's muxing rules:
-    // - Only when the heuristic wasn't a direct URL navigation, suggestions are enabled (and allowed for private tabs),
-    //   and suggestions match the current query.
-    // - Flex budget: up to MAX_REMOTE_SUGGESTIONS_MIXED when competing with local results, expanding to fill unused
-    //   slots up to `remaining` when there are fewer local results.
+    // Merge local matches and remote search suggestions relevance-first:
+    // - Strong local matches (open tabs, bookmarks, folders, visited history) appear ABOVE generic remote search
+    //   suggestions so visited sites and open tabs are never buried under search guesses or rug-pulled when async
+    //   suggestions arrive.
+    // - Remote search suggestions still receive a flex budget at the bottom (and fill all remaining slots when there
+    //   are no local hits, e.g. general web searches).
     let active_is_private = model.active_tab.is_some_and(|id| model.private_tabs.contains(&id));
     let allow_suggestions = model.settings.search_suggestions_enabled
         && (!active_is_private || model.settings.search_suggestions_in_private)
-        && !url_heuristic;
+        && !explicit_url_typed;
     let remote = if allow_suggestions {
         matching_remote_suggestions(model, trimmed)
     } else {
         Vec::new()
     };
 
-    if remote.is_empty() {
+    let mut search_tail: Vec<AddressBarResult> = Vec::new();
+    if let Some(fallback_search) = autofill_search_fallback {
+        search_tail.push(fallback_search);
+    }
+    for (idx, suggestion) in remote.into_iter().enumerate() {
+        search_tail.push(AddressBarResult {
+            id: format!("suggest:{suggestion}"),
+            kind: AddressBarResultKind::Search {
+                query: suggestion.clone(),
+                engine_name: model.search_engine.name.clone(),
+                search_url: model.search_engine.search_url_for(&suggestion),
+            },
+            title: suggestion,
+            subtitle: Some(format!("Search with {}", model.search_engine.name)),
+            icon: Some("search".to_string()),
+            score: 300 - idx as i32,
+            heuristic: false,
+            shortcut_hint: None,
+            badge_text: None,
+            badge_accent: None,
+        });
+    }
+
+    if search_tail.is_empty() {
         results.extend(secondary.into_iter().take(remaining));
+    } else if secondary.is_empty() {
+        results.extend(search_tail.into_iter().take(remaining));
     } else {
-        let remote_budget = if secondary.is_empty() {
+        let search_budget = search_tail.len().min(MAX_REMOTE_SUGGESTIONS_MIXED);
+        let local_slots = remaining.saturating_sub(search_budget).max(
             remaining
-        } else {
-            let local_need = secondary
-                .len()
-                .min(remaining.saturating_sub(MAX_REMOTE_SUGGESTIONS_MIXED));
-            remaining.saturating_sub(local_need)
-        };
-        let taken_remote: Vec<AddressBarResult> = remote
-            .into_iter()
-            .take(remote_budget)
-            .enumerate()
-            .map(|(idx, suggestion)| AddressBarResult {
-                id: format!("suggest:{suggestion}"),
-                kind: AddressBarResultKind::Search {
-                    query: suggestion.clone(),
-                    engine_name: model.search_engine.name.clone(),
-                    search_url: model.search_engine.search_url_for(&suggestion),
-                },
-                title: suggestion,
-                subtitle: Some(format!("Search with {}", model.search_engine.name)),
-                icon: Some("search".to_string()),
-                score: 500 - idx as i32,
-                heuristic: false,
-                shortcut_hint: None,
-                badge_text: None,
-                badge_accent: None,
-            })
-            .collect();
-        let local_slots = remaining.saturating_sub(taken_remote.len());
-        results.extend(taken_remote);
-        results.extend(secondary.into_iter().take(local_slots));
+                .min(secondary.len())
+                .min(remaining.saturating_sub(search_budget.min(3))),
+        );
+        let taken_local: Vec<AddressBarResult> = secondary.into_iter().take(local_slots).collect();
+        let search_slots = remaining.saturating_sub(taken_local.len());
+        results.extend(taken_local);
+        results.extend(search_tail.into_iter().take(search_slots));
     }
     for (place, item) in placed_actions {
         let at = place.min(results.len());
         results.insert(at, item);
     }
-    results
+    AddressBarQueryOutput { results, autofill }
 }
 
 fn matching_remote_suggestions(model: &BrowserModel, trimmed_query: &str) -> Vec<String> {
@@ -2129,6 +2965,9 @@ fn default_icon_for_command(name: &str) -> &'static str {
 
 /// Evaluates Zen's context-aware `isAvailable` rules against the current browser model.
 pub fn is_palette_entry_available(model: &BrowserModel, entry: &PaletteEntry) -> bool {
+    if !model.settings.ai_enabled && crate::commands::is_ai_command(&entry.command) {
+        return false;
+    }
     let active_tab = model.active_tab();
     let has_active_tab = active_tab.is_some();
     let active_folders = model
@@ -2289,6 +3128,9 @@ pub fn query_palette(
         title_score.max(cmd_score).max(detail_score)
     };
 
+    let is_hidden = |command: &str| !model.settings.ai_enabled && crate::commands::is_ai_command(command);
+    let shortcut_index = key_table.map(ShortcutIndex::new);
+
     let mut covered_commands: HashSet<&str> = HashSet::with_capacity(model.contributions.palette_entries.len() + 2);
     covered_commands.insert("tab.toggle_pin");
     covered_commands.insert("tab.toggle_essential");
@@ -2304,8 +3146,9 @@ pub fn query_palette(
             if !is_palette_entry_available(model, entry) {
                 continue;
             }
-            let shortcut_hint = key_table
-                .and_then(|table| shortcut_for_command_with_args(table, &entry.command, &entry.command_args))
+            let shortcut_hint = shortcut_index
+                .as_ref()
+                .and_then(|idx| idx.lookup(&entry.command, &entry.command_args))
                 .or_else(|| entry.shortcut_hint.clone());
             items.push(ResolvedPaletteItem {
                 id: entry.id.as_str().to_string(),
@@ -2327,14 +3170,14 @@ pub fn query_palette(
 
         // 2. Remaining registered commands from the registry so every zero-arg/defaultable command is reachable.
         for desc in commands {
-            if covered_commands.contains(desc.name.as_str()) {
+            if covered_commands.contains(desc.name.as_str()) || is_hidden(&desc.name) {
                 continue;
             }
             let has_required_arg = desc.arguments.iter().any(|arg| arg.required);
             if has_required_arg {
                 continue;
             }
-            let shortcut_hint = key_table.and_then(|table| shortcut_for_command_with_args(table, &desc.name, &[]));
+            let shortcut_hint = shortcut_index.as_ref().and_then(|idx| idx.lookup(&desc.name, &[]));
             let category = desc
                 .name
                 .split('.')
@@ -2393,8 +3236,9 @@ pub fn query_palette(
         if best <= PALETTE_MIN_SCORE {
             continue;
         }
-        let shortcut_hint = key_table
-            .and_then(|table| shortcut_for_command_with_args(table, &entry.command, &entry.command_args))
+        let shortcut_hint = shortcut_index
+            .as_ref()
+            .and_then(|idx| idx.lookup(&entry.command, &entry.command_args))
             .or_else(|| entry.shortcut_hint.clone());
         filtered.push((
             best,
@@ -2431,7 +3275,7 @@ pub fn query_palette(
 
     // 2. Score remaining registered commands before resolving shortcuts or allocating strings.
     for desc in commands {
-        if covered_commands.contains(desc.name.as_str()) {
+        if covered_commands.contains(desc.name.as_str()) || is_hidden(&desc.name) {
             continue;
         }
         let has_required_arg = desc.arguments.iter().any(|arg| arg.required);
@@ -2449,7 +3293,7 @@ pub fn query_palette(
         if best <= PALETTE_MIN_SCORE {
             continue;
         }
-        let shortcut_hint = key_table.and_then(|table| shortcut_for_command_with_args(table, &desc.name, &[]));
+        let shortcut_hint = shortcut_index.as_ref().and_then(|idx| idx.lookup(&desc.name, &[]));
         let category = desc
             .name
             .split('.')
@@ -2773,6 +3617,32 @@ mod tests {
     }
 
     #[test]
+    fn palette_has_no_ai_when_it_is_off() {
+        let mut model = sample_model(true);
+        let commands = builtin_command_descriptors();
+        let count = |model: &BrowserModel, query: &str| {
+            query_palette(model, &commands, query, None)
+                .iter()
+                .filter(|item| crate::commands::is_ai_command(&item.command))
+                .count()
+        };
+        for query in ["", "agent", "chat"] {
+            assert_ne!(count(&model, query), 0, "{query:?} finds nothing while AI is on");
+        }
+        model.settings.ai_enabled = false;
+        for query in ["", "agent", "chat"] {
+            assert_eq!(count(&model, query), 0, "{query:?} finds AI while it is off");
+        }
+        let titles: Vec<String> = query_palette(&model, &commands, "agent", None)
+            .into_iter()
+            .map(|item| item.title)
+            .filter(|title| title.contains("Agent"))
+            .collect();
+        assert_eq!(titles, ["Spoof User Agent"]);
+        assert!(!query_palette(&model, &commands, "download", None).is_empty());
+    }
+
+    #[test]
     fn palette_filters_context_aware_actions() {
         let mut model = sample_model(true);
         let commands = builtin_command_descriptors();
@@ -2838,5 +3708,177 @@ mod tests {
             "evil.example/login"
         );
         assert_eq!(display_url_for_result("https://www.wikipedia.org/"), "wikipedia.org");
+    }
+
+    #[test]
+    fn inline_autofill_completes_visited_origins_paths_and_about_pages() {
+        let mut model = sample_model(true);
+        model.tabs.retain(|t| !t.url.contains("youtube.com"));
+        model.bookmarks.retain(|b| !b.url.contains("youtube.com"));
+        model.history.retain(|h| !h.url.contains("youtube.com"));
+        model.history.push(crate::model::HistoryEntry {
+            id: HistoryEntryId(901),
+            url: "https://www.youtube.com/".to_string(),
+            title: "(46) YouTube".to_string(),
+            visited_at_unix: 1_765_000_500,
+            visit_count: 46,
+        });
+        model.history.push(crate::model::HistoryEntry {
+            id: HistoryEntryId(902),
+            url: "https://www.youtube.com/account".to_string(),
+            title: "YouTube".to_string(),
+            visited_at_unix: 1_765_000_200,
+            visit_count: 4,
+        });
+        model.history.push(crate::model::HistoryEntry {
+            id: HistoryEntryId(903),
+            url: "https://youtu.be/abc".to_string(),
+            title: "Short video".to_string(),
+            visited_at_unix: 1_765_000_000,
+            visit_count: 1,
+        });
+
+        let af = compute_inline_autofill(&model, "youtu").expect("youtube.com should autofill");
+        assert_eq!(af.completed_text, "youtube.com");
+        assert_eq!(af.suffix, "be.com");
+        assert_eq!(af.url, "https://www.youtube.com/");
+        assert_eq!(af.title.as_deref(), Some("YouTube"));
+        assert!(!af.is_path_match);
+
+        // Preserves typed casing, `www.`, and explicit scheme.
+        let cased = compute_inline_autofill(&model, "YouTu").unwrap();
+        assert_eq!(cased.completed_text, "YouTube.com");
+        assert_eq!(cased.suffix, "be.com");
+
+        let www = compute_inline_autofill(&model, "www.you").unwrap();
+        assert_eq!(www.completed_text, "www.youtube.com");
+        assert_eq!(www.suffix, "tube.com");
+
+        let path = compute_inline_autofill(&model, "youtube.com/ac").unwrap();
+        assert_eq!(path.completed_text, "youtube.com/account");
+        assert_eq!(path.suffix, "count");
+        assert!(path.is_path_match);
+
+        let about = compute_inline_autofill(&model, "about:se").unwrap();
+        assert_eq!(about.completed_text, "about:settings");
+        assert_eq!(about.suffix, "ttings");
+
+        // Spaces suppress autofill so search phrases never hijack input.
+        assert_eq!(compute_inline_autofill(&model, "youtu "), None);
+        assert_eq!(compute_inline_autofill(&model, "youtube music"), None);
+    }
+
+    #[test]
+    fn relevant_local_sites_and_tabs_rank_above_remote_search_suggestions() {
+        let mut model = sample_model(true);
+        model.tabs.retain(|t| !t.url.contains("youtube.com"));
+        model.bookmarks.retain(|b| !b.url.contains("youtube.com"));
+        model.history.retain(|h| !h.url.contains("youtube.com"));
+        model.history.push(crate::model::HistoryEntry {
+            id: HistoryEntryId(910),
+            url: "https://www.youtube.com/".to_string(),
+            title: "(46) YouTube".to_string(),
+            visited_at_unix: 1_765_000_900,
+            visit_count: 46,
+        });
+        model.history.push(crate::model::HistoryEntry {
+            id: HistoryEntryId(911),
+            url: "https://www.youtube.com/account".to_string(),
+            title: "YouTube".to_string(),
+            visited_at_unix: 1_765_000_800,
+            visit_count: 5,
+        });
+        let base_tab = model.tabs[0].clone();
+        model.tabs.push(crate::model::Tab {
+            id: TabId(920),
+            title: "(147) Five stories to watch in 2027 | The Economist - YouTube".to_string(),
+            url: "https://www.youtube.com/watch?v=123".to_string(),
+            space_id: model.active_space,
+            ..base_tab.clone()
+        });
+        model.tabs.push(crate::model::Tab {
+            id: TabId(921),
+            title: "YouTube Music".to_string(),
+            url: "https://music.youtube.com/".to_string(),
+            space_id: model.spaces.get(1).map(|s| s.id),
+            ..base_tab
+        });
+        model.search_suggestions = SearchSuggestionsState {
+            query: "youtu".to_string(),
+            engine_name: model.search_engine.name.clone(),
+            items: vec![
+                "youtube".to_string(),
+                "youtube music".to_string(),
+                "youtube studio".to_string(),
+                "youtube to mp3 player".to_string(),
+            ],
+            last_low_results_query: None,
+        };
+
+        let out = query_address_bar_with_autofill(&model, "youtu", AddressBarFilter::All, None, 10, true);
+        assert_eq!(
+            out.autofill.as_ref().map(|a| a.completed_text.as_str()),
+            Some("youtube.com")
+        );
+        // Row 0 is the autofilled site navigation (heuristic = true).
+        assert!(out.results[0].heuristic);
+        assert!(matches!(
+            &out.results[0].kind,
+            AddressBarResultKind::NavigateUrl { display_url, .. } if display_url == "youtube.com"
+        ));
+        // Only Row 0 is marked heuristic.
+        assert_eq!(out.results.iter().filter(|r| r.heuristic).count(), 1);
+
+        // Local tabs & history appear BEFORE remote search suggestions.
+        let first_suggest = out
+            .results
+            .iter()
+            .position(|r| r.id.starts_with("suggest:"))
+            .expect("remote suggestions still present below local hits");
+        let music_tab = out
+            .results
+            .iter()
+            .position(|r| r.id == "tab:921")
+            .expect("YouTube Music tab present");
+        let watch_tab = out
+            .results
+            .iter()
+            .position(|r| r.id == "tab:920")
+            .expect("YouTube watch tab present");
+        let account_hist = out
+            .results
+            .iter()
+            .position(|r| r.id == "history:911")
+            .expect("youtube.com/account history present");
+        assert!(
+            music_tab < first_suggest,
+            "local tab should beat search suggestions: {:?}",
+            out.results
+        );
+        assert!(
+            watch_tab < first_suggest,
+            "local tab should beat search suggestions: {:?}",
+            out.results
+        );
+        assert!(
+            account_hist < first_suggest,
+            "local history should beat search suggestions: {:?}",
+            out.results
+        );
+
+        // Dismissing autofill (`allow_autofill = false`) restores Search as Row 0 while keeping local matches above suggestions.
+        let dismissed = query_address_bar_with_autofill(&model, "youtu", AddressBarFilter::All, None, 10, false);
+        assert!(dismissed.autofill.is_none());
+        assert!(matches!(dismissed.results[0].kind, AddressBarResultKind::Search { .. }));
+        let first_suggest_d = dismissed
+            .results
+            .iter()
+            .position(|r| r.id.starts_with("suggest:"))
+            .unwrap();
+        let root_hist_d = dismissed.results.iter().position(|r| r.id == "history:910").unwrap();
+        assert!(
+            root_hist_d < first_suggest_d,
+            "youtube.com history should outrank remote search guesses"
+        );
     }
 }

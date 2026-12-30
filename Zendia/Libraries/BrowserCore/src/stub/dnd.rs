@@ -185,13 +185,38 @@ impl StubBackend {
                 message: "drop target does not accept this payload".to_string(),
             });
         }
-        let search_engine = {
+        let (search_engine, bg_tab_target) = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.model.search_engine.clone()
+            let bg = match target {
+                DropTarget::Tab { tab_id } if state.model.is_background_tab(tab_id) => {
+                    Some((tab_id, state.model.is_tab_unloaded(tab_id)))
+                }
+                _ => None,
+            };
+            (state.model.search_engine.clone(), bg)
         };
+        if let Some((tab_id, is_unloaded)) = bg_tab_target {
+            if matches!(payload, DragPayload::Tabs { .. }) {
+                return Err(CommandError::InvalidArgument {
+                    command: "dnd.drop".to_string(),
+                    message: "cannot group main sidebar tabs onto a background tab".to_string(),
+                });
+            }
+            if is_unloaded {
+                self.invoke(Command::BackgroundTabWake { tab_id })?;
+            }
+        }
         let commands = dnd::commands_for_drop(&target, &payload, &search_engine, in_background);
         for cmd in commands {
-            self.invoke(cmd)?;
+            let effective = if bg_tab_target.is_some() {
+                match cmd {
+                    Command::TabNew { url, .. } => Command::BackgroundTabNew { url, open_ui: false },
+                    other => other,
+                }
+            } else {
+                cmd
+            };
+            self.invoke(effective)?;
         }
         Ok(())
     }
@@ -710,5 +735,55 @@ mod tests {
         core.invoke(back_cmd).unwrap();
         assert_eq!(core.model().tab(selected[0]).unwrap().folder_id, Some(outer_folder));
         assert_eq!(core.model().tab(selected[1]).unwrap().folder_id, Some(outer_folder));
+    }
+
+    #[test]
+    fn dnd_drop_multiple_files_on_background_tab_stays_in_background_tabs() {
+        let core = StubBackend::new();
+        let initial_main_count = core.model().tabs_in_active_space_order().len();
+
+        core.invoke(Command::BackgroundTabNew {
+            url: Some("https://example.com".to_string()),
+            open_ui: false,
+        })
+        .unwrap();
+        let bg_tab = core
+            .model()
+            .tabs
+            .iter()
+            .find(|t| t.kind == crate::model::TabKind::Background)
+            .unwrap()
+            .id;
+
+        // Put the background tab to sleep first to verify drop wakes it cleanly too.
+        core.invoke(Command::BackgroundTabSleep { tab_id: bg_tab }).unwrap();
+        assert!(core.model().is_tab_unloaded(bg_tab));
+
+        core.invoke(Command::DndDrop {
+            target: DropTarget::Tab { tab_id: bg_tab },
+            payload: DragPayload::Files {
+                paths: vec![
+                    std::path::PathBuf::from("/tmp/first.pdf"),
+                    std::path::PathBuf::from("/tmp/second.png"),
+                ],
+            },
+            in_background: false,
+        })
+        .unwrap();
+
+        let model = core.model();
+        // Main sidebar tab count must remain completely unchanged.
+        assert_eq!(model.tabs_in_active_space_order().len(), initial_main_count);
+        // Sleeping background tab woke and navigated to the first file.
+        assert!(!model.is_tab_unloaded(bg_tab));
+        assert_eq!(model.tab(bg_tab).unwrap().url, "file:///tmp/first.pdf");
+        // Second dropped file opened as a new background tab, never a main tab.
+        let bg_tabs: Vec<_> = model
+            .tabs
+            .iter()
+            .filter(|t| t.kind == crate::model::TabKind::Background)
+            .collect();
+        assert_eq!(bg_tabs.len(), 2);
+        assert!(bg_tabs.iter().any(|t| t.url == "file:///tmp/second.png"));
     }
 }

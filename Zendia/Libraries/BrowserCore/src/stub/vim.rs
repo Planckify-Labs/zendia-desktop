@@ -116,7 +116,7 @@ impl StubBackend {
         match command {
             VimCommand::ModeNormal => {
                 // <Esc> in a field leaves it, so the keys that follow are normal mode's and not typed into it.
-                // When a staying CAPTCHA jump yielded to the answer field (`CAP-08`), `<Esc>` blurs the field and
+                // When a staying challenge jump yielded to the answer field (`CAP-08`), `<Esc>` blurs the field and
                 // returns the keys directly to the staying labels!
                 let target = self.effective_keyed_tab();
                 if let Some(tab_id) = target {
@@ -563,7 +563,7 @@ impl StubBackend {
 
     /// Resets document-scoped vim state (`Visual`, `I`, hints, caret, pending keys) on navigation or unload (`MD-02`, `MD-03`).
     pub fn on_tab_navigated(&self, tab_id: TabId, new_url: Option<&str>) {
-        let (changed, cleared_captcha) = {
+        let (changed, cleared_captcha, had_watch) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let page = state.vim.pages.entry(tab_id).or_default();
             if let Some(url) = new_url {
@@ -584,13 +584,18 @@ impl StubBackend {
             page.visual_caret = None;
             page.scroll_focus = None;
             page.mode_transition_pending = false;
-            state.captcha_watch.clear_tab(tab_id);
+            let had_watch = state.captcha_watch.clear_tab(tab_id);
             let cleared_captcha = state.model.tab_captcha_findings.remove(&tab_id).is_some();
-            (true, cleared_captcha)
+            (true, cleared_captcha, had_watch)
         };
         if cleared_captcha {
             self.bus
                 .publish(Event::TabCaptchaFindingChanged { tab_id, finding: None });
+        }
+        if (had_watch || cleared_captcha)
+            && let Some(source) = self.current_agent_source()
+        {
+            source.on_captcha_state_changed(tab_id, crate::agent_source::CaptchaStateUpdate::default());
         }
         // A new document is out of reader view, and has not been checked for it yet.
         self.on_tab_reader_cleared(tab_id);

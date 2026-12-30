@@ -439,7 +439,7 @@ impl StubBackend {
                 icon: t.favicon.clone(),
                 last_used_secs: (crate::passwords::now_millis().max(0) as u64) / 1000,
                 inactive: state.model.unloaded_tabs.contains(&t.id),
-                pinned: t.kind != TabKind::Normal,
+                pinned: matches!(t.kind, TabKind::Pinned | TabKind::Essential),
                 window_id: state
                     .model
                     .tab_windows
@@ -1323,8 +1323,11 @@ fn build_spaces_snapshot_locked(state: &mut super::StubState) -> SyncedSpacesSna
         let Some(tid) = tab_sync_by_id.get(&t.id).cloned() else {
             continue;
         };
+        if t.kind == TabKind::Background {
+            continue;
+        }
         let is_essential = t.kind == TabKind::Essential;
-        let is_pinned = t.kind != TabKind::Normal;
+        let is_pinned = matches!(t.kind, TabKind::Pinned | TabKind::Essential);
         let url = if is_pinned {
             state
                 .model
@@ -1375,7 +1378,7 @@ fn build_spaces_snapshot_locked(state: &mut super::StubState) -> SyncedSpacesSna
                 .tab_ids
                 .first()
                 .and_then(|tid| tabs_list.iter().find(|t| t.id == *tid))
-                .is_some_and(|t| t.kind != TabKind::Normal);
+                .is_some_and(|t| matches!(t.kind, TabKind::Pinned | TabKind::Essential));
             let grid_type = match g.direction {
                 SplitDirection::Horizontal => "vsep",
                 SplitDirection::Vertical => "hsep",

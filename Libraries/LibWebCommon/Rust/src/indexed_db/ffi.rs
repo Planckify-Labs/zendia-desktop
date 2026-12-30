@@ -357,6 +357,38 @@ pub unsafe extern "C" fn rust_indexed_db_backend_usage(
     })
 }
 
+/// Releases idle in-memory database record trees that are already backed by persistence.
+///
+/// # Safety
+///
+/// `backend` must be live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_release_idle_memory(backend: *mut IndexedDbBackend) -> bool {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend.
+        let backend = unsafe { &mut *backend };
+        backend.0.release_idle_memory()
+    })
+}
+
+/// Releases idle persisted IndexedDB memory; when `park_open_connections` is false, only unloads storage keys with
+/// zero open connections so active tabs avoid park/unpark churn on short idle pauses.
+///
+/// # Safety
+///
+/// `backend` must be live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_release_idle_memory_with_options(
+    backend: *mut IndexedDbBackend,
+    park_open_connections: bool,
+) -> bool {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend.
+        let backend = unsafe { &mut *backend };
+        backend.0.release_idle_memory_with_options(park_open_connections)
+    })
+}
+
 /// The most bytes that one message of events carries, unless a single event is larger.
 const EVENTS_PER_MESSAGE_BUDGET: usize = 16 * 1024 * 1024;
 

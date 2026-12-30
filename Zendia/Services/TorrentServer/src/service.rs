@@ -28,7 +28,49 @@ pub fn run(ui_stream: IpcStream) -> Result<(), String> {
     run_with_sandbox(ui_stream, true)
 }
 
-pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
+pub fn run_with_sandbox(mut ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
+    // Handle `hello` and `init` synchronously while single-threaded so Landlock and seccomp restrict the main thread
+    // BEFORE Tokio worker threads and the IPC reader thread are spawned.
+    let mut boot_init: Option<(u64, String, PathBuf, PathBuf)> = None;
+    let mut deferred_frames = Vec::new();
+    while boot_init.is_none() {
+        let Some(frame) =
+            zendia_service::read_frame(&mut ui_stream).map_err(|e| format!("failed to read bootstrap frame: {e}"))?
+        else {
+            return Ok(());
+        };
+        if frame.kind == FrameKind::Request {
+            match frame.op().unwrap_or_default() {
+                "hello" => {
+                    let _ = zendia_service::write_frame(
+                        &mut ui_stream,
+                        &Frame::response_ok(
+                            frame.id,
+                            json!({ "service": TORRENT_SERVICE_NAME, "protocolVersion": TORRENT_PROTOCOL_VERSION }),
+                        ),
+                    );
+                }
+                "init" => match prepare_and_sandbox_init(&frame.json, enforce_sandbox) {
+                    Ok((status, state_dir, default_folder)) => {
+                        boot_init = Some((frame.id, status, state_dir, default_folder));
+                    }
+                    Err(err) => {
+                        let _ = zendia_service::write_frame(&mut ui_stream, &Frame::response_err(frame.id, &err));
+                        return Err(err);
+                    }
+                },
+                _ => {
+                    deferred_frames.push(frame);
+                    break;
+                }
+            }
+        } else {
+            deferred_frames.push(frame);
+            break;
+        }
+    }
+
+    let sandbox_entered = boot_init.is_some();
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
@@ -44,6 +86,7 @@ pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(
     let torrents_for_cb = Arc::clone(&torrents);
     let runtime_for_cb = Arc::clone(&runtime);
     let done_for_shutdown = done_tx.clone();
+    let done_for_deferred = done_tx.clone();
     let conn = ServiceConnection::start(
         ui_stream,
         "zendia-torrent-server-ipc",
@@ -56,7 +99,7 @@ pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(
                 &runtime_for_cb,
                 &torrents_for_cb,
                 &done_for_shutdown,
-                enforce_sandbox,
+                enforce_sandbox && !sandbox_entered,
                 frame,
             );
         },
@@ -65,7 +108,29 @@ pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(
         },
     )
     .map_err(|e| format!("failed to start IPC reader: {e}"))?;
-    *conn_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(conn);
+    *conn_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&conn));
+
+    if let Some((req_id, status, state_dir, default_folder)) = boot_init {
+        let emit_conn = Arc::clone(&conn);
+        let created = Torrents::new(
+            Arc::clone(&runtime),
+            state_dir,
+            default_folder,
+            Arc::new(move |event| emit(&emit_conn, event)),
+        );
+        *torrents.lock().unwrap_or_else(|e| e.into_inner()) = Some(created);
+        let _ = conn.send(&Frame::response_ok(req_id, json!({ "sandbox": status })));
+    }
+    for frame in deferred_frames {
+        handle_frame(
+            &conn,
+            &runtime,
+            &torrents,
+            &done_for_deferred,
+            enforce_sandbox && !sandbox_entered,
+            frame,
+        );
+    }
 
     let _ = done_rx.recv();
     if let Some(torrents) = torrents.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -133,13 +198,7 @@ fn handle_frame(
     }
 }
 
-fn handle_init(
-    payload: &Value,
-    conn: &Arc<ServiceConnection>,
-    runtime: &Arc<tokio::runtime::Runtime>,
-    torrents: &Arc<Mutex<Option<Arc<Torrents>>>>,
-    enforce_sandbox: bool,
-) -> Result<String, String> {
+fn prepare_and_sandbox_init(payload: &Value, enforce_sandbox: bool) -> Result<(String, PathBuf, PathBuf), String> {
     let parsed: InitPayload =
         serde_json::from_value(payload.clone()).map_err(|e| format!("invalid init payload: {e}"))?;
     let data_dir = PathBuf::from(&parsed.data_dir);
@@ -152,6 +211,15 @@ fn handle_init(
         download_dirs.push(PathBuf::from(home).join("Downloads"));
     }
     let _ = fs::create_dir_all(&state_dir);
+    let private_tmp = state_dir.join("tmp");
+    let _ = fs::create_dir_all(&private_tmp);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&private_tmp, fs::Permissions::from_mode(0o700));
+        // SAFETY: Called during single-threaded bootstrap before Tokio / IPC threads spawn.
+        unsafe { std::env::set_var("TMPDIR", &private_tmp) };
+    }
     for dir in &download_dirs {
         let _ = fs::create_dir_all(dir);
     }
@@ -160,24 +228,36 @@ fn handle_init(
         .cloned()
         .unwrap_or_else(|| state_dir.join("downloads"));
 
+    let status = if !enforce_sandbox {
+        "Disabled".to_string()
+    } else {
+        let outcome = enter_sandbox(&SandboxProfile::TorrentServer {
+            download_dirs,
+            state_dir: state_dir.clone(),
+        })
+        .map_err(|e| format!("sandbox setup failed: {e}"))?;
+        format!("{outcome:?}")
+    };
+    Ok((status, state_dir, default_folder))
+}
+
+fn handle_init(
+    payload: &Value,
+    conn: &Arc<ServiceConnection>,
+    runtime: &Arc<tokio::runtime::Runtime>,
+    torrents: &Arc<Mutex<Option<Arc<Torrents>>>>,
+    enforce_sandbox: bool,
+) -> Result<String, String> {
+    let (status, state_dir, default_folder) = prepare_and_sandbox_init(payload, enforce_sandbox)?;
     let emit_conn = Arc::clone(conn);
     let created = Torrents::new(
         Arc::clone(runtime),
-        state_dir.clone(),
+        state_dir,
         default_folder,
         Arc::new(move |event| emit(&emit_conn, event)),
     );
     *torrents.lock().unwrap_or_else(|e| e.into_inner()) = Some(created);
-
-    if !enforce_sandbox {
-        return Ok("Disabled".to_string());
-    }
-    let outcome = enter_sandbox(&SandboxProfile::TorrentServer {
-        download_dirs,
-        state_dir,
-    })
-    .map_err(|e| format!("sandbox setup failed: {e}"))?;
-    Ok(format!("{outcome:?}"))
+    Ok(status)
 }
 
 fn dispatch(torrents: &Arc<Mutex<Option<Arc<Torrents>>>>, done_tx: &mpsc::Sender<()>, cmd: TorrentCoreToServer) {

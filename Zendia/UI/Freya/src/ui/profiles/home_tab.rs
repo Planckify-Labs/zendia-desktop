@@ -134,6 +134,113 @@ fn cradle_height(disc: f32) -> f32 {
     disc / 2.0 + (RESTS + BOWL) * disc / (2.0 * DISC)
 }
 
+/// Non-interactive Zendia logo centerpiece: the active profile's avatar resting in the glass bowl of Zendia's logo
+/// with eyes softly following the pointer and blinking, without any customization controls or click actions.
+#[derive(Clone, PartialEq)]
+pub struct ProfileLogoCradle {
+    pub profile: Option<ProfileSummary>,
+    pub size: f32,
+    pub static_snapshot: bool,
+}
+
+impl ProfileLogoCradle {
+    pub fn new(profile: Option<ProfileSummary>) -> Self {
+        Self {
+            profile,
+            size: 100.0,
+            static_snapshot: false,
+        }
+    }
+
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn static_snapshot(mut self, static_snapshot: bool) -> Self {
+        self.static_snapshot = static_snapshot;
+        self
+    }
+}
+
+impl Component for ProfileLogoCradle {
+    fn render(&self) -> impl IntoElement {
+        let still = use_glass_appearance().reduce_motion || self.static_snapshot;
+        let mut middle = use_state(|| None::<(f32, f32)>);
+        let mut seen = use_state(|| (0.0f32, 0.0f32));
+        let mut across = use_spring_spec(0.0, LOOK_ROUND);
+        let mut down = use_spring_spec(0.0, LOOK_ROUND);
+        let lids = use_transition(0.0);
+
+        use_hook(move || {
+            if !still {
+                blink(lids, Duration::from_millis(760));
+            }
+        });
+
+        let wanted = if still { (0.0, 0.0) } else { *seen.read() };
+        if across.peek().target != wanted.0 {
+            across.set(wanted.0, still, None);
+        }
+        if down.peek().target != wanted.1 {
+            down.set(wanted.1, still, None);
+        }
+        let gaze = Gaze {
+            towards: (across.value(), down.value()),
+            shut: lids.value(),
+        };
+
+        let look = self
+            .profile
+            .as_ref()
+            .map(|p| p.look)
+            .unwrap_or_else(|| zendia_browser_core::profiles::look::look_for_name("Default", &[]));
+        let name = self.profile.as_ref().map(|p| p.name.as_str()).unwrap_or("Zendia");
+
+        let scale = self.size / (2.0 * DISC);
+        let (height, width) = (cradle_height(self.size), 2.0 * BOWL * scale);
+        let rim = height - BOWL * scale;
+        let mut hangs = use_spring_spec(if still { RESTS } else { HANGS }, SINK);
+        if hangs.peek().target != RESTS {
+            hangs.set(RESTS, still, None);
+        }
+        let disc_top = rim - hangs.value() * scale - self.size / 2.0;
+        let glass = use_gliding_colour(mark_color(look.colour));
+
+        let disc = rect()
+            .position(Position::new_absolute().left((width - self.size) / 2.0).top(disc_top))
+            .corner_radius(CornerRadius::new_all(self.size / 2.0))
+            .shadow(Shadow::new().y(6.0).blur(18.0).color(Color::from_argb(36, 0, 0, 0)))
+            .on_sized(move |e: Event<SizedEventData>| {
+                middle.set_if_modified(Some((
+                    e.area.min_x() + e.area.width() / 2.0,
+                    e.area.min_y() + e.area.height() / 2.0,
+                )));
+            })
+            .on_global_pointer_move(move |e: Event<PointerEventData>| {
+                if !still && let Some(middle) = *middle.peek() {
+                    let at = e.global_location();
+                    seen.set_if_modified(towards(middle, (at.x as f32, at.y as f32)));
+                }
+            })
+            .child(ProfileMark::new(look, name).size(self.size).gaze(gaze));
+
+        rect()
+            .width(Size::px(width))
+            .height(Size::px(height))
+            .child(disc)
+            .child(
+                rect()
+                    .position(Position::new_absolute().left(-SHADOW).top(0.0))
+                    .width(Size::px(width + 2.0 * SHADOW))
+                    .height(Size::px(height + SHADOW))
+                    .interactive(Interactive::No)
+                    .layer(Layer::Relative(OVER_DISC))
+                    .background(bowl_picture(glass, rim, scale, 0.34)),
+            )
+    }
+}
+
 /// The profile's mark in the bowl, looking at the pointer, or down at the address bar while that is open. It rises out of
 /// the bowl while it can be changed.
 #[derive(Clone, PartialEq)]
@@ -603,7 +710,12 @@ impl Component for HomeTabSurface {
         let core = use_core();
         let bar = try_use_address_bar_state();
         let in_front = self.in_front;
-        let mut room = use_state(|| (0.0f32, 0.0f32));
+        let mut room = use_state(|| {
+            let root = *Platform::get().current_window().root_size.peek();
+            let w = if root.width > 1.0 { root.width } else { 1280.0 };
+            let h = if root.height > 1.0 { root.height } else { 860.0 };
+            (w, h)
+        });
         let mut field = use_state(|| None::<AnchorRect>);
         use_drop(move || {
             if let Some(mut home_field) = bar.map(|bar| bar.home_field)

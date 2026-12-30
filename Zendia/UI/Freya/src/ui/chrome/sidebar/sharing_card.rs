@@ -130,14 +130,15 @@ impl Component for SharingCardItem {
         };
 
         let focus_core = core.clone();
+        let header_pad = Gaps::new(2.0, 4.0, 2.0, 4.0);
         let header = header_press.attach(
             rect()
-                .child(header_press.lift(Corners::Fixed(8.0)))
+                .child(header_press.lift_in(Corners::Fixed(8.0), header_pad))
                 .a11y_focusable(true)
                 .a11y_role(AccessibilityRole::Button)
                 .a11y_alt(format!("Switch to {}", self.entry.title))
                 .width(Size::fill())
-                .padding(Gaps::new(2.0, 4.0, 2.0, 4.0))
+                .padding(header_pad)
                 .spacing(8.0)
                 .direction(Direction::Horizontal)
                 .content(Content::Flex)

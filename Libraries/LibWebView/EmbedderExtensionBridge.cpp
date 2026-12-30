@@ -269,7 +269,7 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::try_parse_fram
     memcpy(&json_len_raw, body + 9, 4);
     u64 id = AK::convert_between_host_and_little_endian(id_raw);
     u32 json_len = AK::convert_between_host_and_little_endian(json_len_raw);
-    if (13u + json_len > body_len) {
+    if (json_len > body_len - 13u) {
         disconnect();
         return {};
     }
@@ -280,7 +280,7 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::try_parse_fram
     if (!parsed.is_error() && parsed.value().is_object())
         obj = parsed.release_value().as_object();
 
-    size_t bin_offset = 13u + json_len;
+    size_t bin_offset = 13uz + static_cast<size_t>(json_len);
     size_t bin_len = body_len - bin_offset;
     ByteBuffer binary;
     if (bin_len > 0) {
@@ -294,9 +294,15 @@ Optional<EmbedderExtensionBridge::Frame> EmbedderExtensionBridge::try_parse_fram
 
     size_t total_consumed = 4u + body_len;
     size_t remaining = m_read_buffer.size() - total_consumed;
-    if (remaining > 0)
+    if (remaining > 0) {
         memmove(m_read_buffer.data(), m_read_buffer.data() + total_consumed, remaining);
-    m_read_buffer.resize(remaining);
+        m_read_buffer.resize(remaining);
+    } else if (m_read_buffer.capacity() > 64 * KiB) {
+        m_read_buffer.clear();
+        ak_kmalloc_collect();
+    } else {
+        m_read_buffer.resize(0);
+    }
 
     return Frame {
         .kind = static_cast<FrameKind>(kind_byte),

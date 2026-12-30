@@ -57,6 +57,11 @@ size_t ImmutableBytes::holder_count() const
     return m_impl ? m_impl->ref_count() : 0;
 }
 
+size_t ImmutableBytes::backing_storage_size() const
+{
+    return m_impl ? m_impl->bytes().size() : 0;
+}
+
 ReadonlyBytes ImmutableBytes::bytes() const
 {
     if (!m_impl)

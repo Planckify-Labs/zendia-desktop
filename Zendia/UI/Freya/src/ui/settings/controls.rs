@@ -561,7 +561,10 @@ impl Component for SettingsDropdownRow {
         let area_val = *trigger_area.read();
         let window = *Platform::get().current_window().root_size.read();
         let popup_width = area_val.map(|a| a.width().max(260.0)).unwrap_or(280.0);
-        let popup_height = self.options.len() as f32 * 34.0 + 10.0;
+        let raw_popup_height = self.options.len() as f32 * 34.0 + 10.0;
+        let max_popup_height = (window.height - 32.0).clamp(180.0, 360.0);
+        let needs_scroll = raw_popup_height > max_popup_height;
+        let popup_height = raw_popup_height.min(max_popup_height);
         let origin = area_val
             .map(|a| {
                 let anchor = AnchorRect {
@@ -743,14 +746,25 @@ impl Component for SettingsDropdownRow {
                     .button(area_val.map(AnchorRect::from_area))
                     .on_backdrop_mouse_down(move |_| open.set(false))
                     .on_global_key_down(on_popup_key_down)
-                    .child(
+                    .child(if needs_scroll {
+                        GlassPanel::new()
+                            .width(Size::px(popup_width))
+                            .padding(Gaps::new_all(5.0))
+                            .corner_radius(16.0)
+                            .child(
+                                ScrollView::new()
+                                    .width(Size::fill())
+                                    .height(Size::px((popup_height - 10.0).max(120.0)))
+                                    .child(rect().width(Size::fill()).spacing(2.0).children(option_rows)),
+                            )
+                    } else {
                         GlassPanel::new()
                             .width(Size::px(popup_width))
                             .padding(Gaps::new_all(5.0))
                             .spacing(2.0)
                             .corner_radius(16.0)
-                            .children(option_rows),
-                    ),
+                            .children(option_rows)
+                    }),
             )
     }
 

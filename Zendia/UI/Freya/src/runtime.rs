@@ -44,7 +44,6 @@ use zendia_browser_core::extension_source::ExtensionSource;
 use zendia_browser_core::model::{FaviconImage, TabId, WindowId};
 use zendia_browser_core::modules::ExtensionContextMenuItem;
 use zendia_browser_core::page_dialog::PageDialogKind;
-use zendia_browser_core::session_store::SessionFile;
 use zendia_browser_core::stub::StubBackend;
 use zendia_browser_core::sync_source::SyncSource;
 use zendia_browser_core::tab_source::TabSource;
@@ -266,6 +265,8 @@ pub struct BrowserRuntime {
     pub hub_adapter: Arc<HubTabAdapter>,
     pub ext_adapter: Arc<ExtensionAdapter>,
     pub agent_adapter: Arc<AgentAdapter>,
+    /// Whether AI features were on when the settings last changed.
+    ai_was_enabled: AtomicBool,
     pub download_adapter: Arc<DownloadAdapter>,
     pub sync_adapter: Arc<SyncAdapter>,
     pub dictation_controller: Arc<DictationController>,
@@ -280,7 +281,7 @@ pub struct BrowserRuntime {
     page_a11y_trees: Mutex<HashMap<u64, zendia_browser_core::accessibility::PageAccessibilityTree>>,
     windows: Mutex<HashMap<WindowId, RegisteredWindow>>,
     restore_once: bool,
-    startup_session: Mutex<Option<SessionFile>>,
+    session_loaded: AtomicBool,
     rich_clipboard: Mutex<Option<Web_Clipboard_SystemClipboardItem>>,
     tasks_started: AtomicBool,
     initial_tabs_opened: AtomicBool,
@@ -559,9 +560,14 @@ impl BrowserRuntime {
         let user_json_meta =
             zendia_browser_core::settings::load_user_keymap_json().map(|(_, raw)| stub.set_user_keymap_json(Some(raw)));
         // NB: The saved settings come first; the vim profile below carries a few of them too, and agrees.
-        if let Some(settings) = zendia_browser_core::settings::browser_settings_profile_path()
-            .and_then(|path| zendia_browser_core::settings::load_browser_settings(&path))
-        {
+        let settings_path = zendia_browser_core::settings::browser_settings_profile_path();
+        let saved_settings = settings_path
+            .as_deref()
+            .and_then(zendia_browser_core::settings::load_browser_settings);
+        // NB: A damaged file is left for the user to inspect until they change a setting.
+        let had_saved_settings = saved_settings.is_some();
+        let may_save_settings = had_saved_settings || settings_path.as_deref().is_some_and(|path| !path.exists());
+        if let Some(settings) = saved_settings {
             stub.apply_browser_settings(settings);
         }
         let vim_cfg = zendia_browser_core::settings::vim_config_profile_path()
@@ -618,21 +624,39 @@ impl BrowserRuntime {
             .unwrap_or_else(|| startup().data_directory.join("secrets.json"));
         let secrets: Arc<dyn zendia_browser_core::download_prefs::SecretStore> = LazySecretStore::spawn(secrets_path);
         stub.set_secret_store(Arc::clone(&secrets));
-        stub.attach_logins(
-            zendia_browser_core::passwords::logins_profile_path(),
-            Arc::clone(&secrets),
-        );
-        stub.attach_autofill(
-            zendia_browser_core::autofill::profile_file(zendia_browser_core::autofill::AUTOFILL_FILE),
-            zendia_browser_core::autofill::profile_file(zendia_browser_core::autofill::FORM_HISTORY_FILE),
-        );
+        let logins_path = zendia_browser_core::passwords::logins_profile_path();
+        let autofill_path = zendia_browser_core::autofill::profile_file(zendia_browser_core::autofill::AUTOFILL_FILE);
+        let form_history_path =
+            zendia_browser_core::autofill::profile_file(zendia_browser_core::autofill::FORM_HISTORY_FILE);
+        let history_path = zendia_browser_core::history_store::history_profile_path();
+        let has_pending_clear = stub.has_pending_clear_on_startup();
+        // Only load history/autofill synchronously when an interrupted Clear-on-Exit must purge them before session
+        // restore; on normal launches defer logins (OS keyring D-Bus), history, autofill, and sync IDs off Frame 1.
+        if has_pending_clear {
+            stub.attach_autofill(autofill_path.clone(), form_history_path.clone());
+        }
         stub.feed_engine_site_settings(
             startup().settings.content_blocker_disabled_sites.clone(),
             startup().settings.autoplay_site_filters.clone(),
         );
         stub.feed_engine_permission_defaults(startup().settings.permission_defaults);
+        stub.feed_engine_website_scheme(startup().settings.website_scheme);
         adapter.load_persisted_engine_permissions(&startup().config_directory);
         stub.apply_new_profile_start();
+        // NB: Before any page opens, so that none starts with the old scheme. Nothing listens for changed settings yet.
+        // On a brand-new profile with no `settings.json` yet and the default `System` website scheme, keep the
+        // one-time flag in memory without forcing a startup disk write.
+        let had_non_system_website_scheme =
+            stub.model().theme.websites != zendia_browser_core::model::ThemeScheme::System;
+        let should_persist_website_scheme = had_saved_settings || had_non_system_website_scheme;
+        if may_save_settings
+            && stub.follow_theme_on_websites_once()
+            && should_persist_website_scheme
+            && let Some(path) = &settings_path
+            && let Err(error) = zendia_browser_core::settings::save_browser_settings(path, &stub.model().settings)
+        {
+            eprintln!("zendia: failed to save settings.json: {error}");
+        }
         {
             let interaction_adapter = Arc::clone(&adapter);
             crate::ui::page::set_page_interaction_hook(move |view_id| {
@@ -675,16 +699,19 @@ impl BrowserRuntime {
                 timeout_ms: Some(5000),
             });
         }
-        stub.attach_history(zendia_browser_core::history_store::history_profile_path());
+        if has_pending_clear {
+            stub.attach_history(history_path.clone());
+        }
         stub.feed_engine_privacy_snapshot(startup().settings.privacy_snapshot.clone());
         // Retry any Clear-on-Exit that did not finish before the previous process exited (before session restore).
-        stub.run_pending_clear_on_startup();
+        if has_pending_clear {
+            stub.run_pending_clear_on_startup();
+        }
         stub.sync_startup_privacy_settings_to_engine();
         let sync_ids_path = zendia_browser_core::sync::sync_ids_profile_path()
             .or_else(|| Some(startup().data_directory.join(zendia_browser_core::sync::SYNC_IDS_FILE)));
         let sync_dir =
             zendia_browser_core::sync::sync_state_dir().unwrap_or_else(|| startup().data_directory.join("sync"));
-        stub.attach_sync_ids(sync_ids_path);
         let sync_adapter = SyncAdapter::new(
             Arc::clone(&stub),
             Arc::clone(&adapter),
@@ -704,10 +731,36 @@ impl BrowserRuntime {
         }
         stub.attach_sync_source(Arc::clone(&sync_adapter) as Arc<dyn SyncSource>);
 
+        {
+            let ext_for_wake = Arc::clone(&ext);
+            adapter.set_before_view_created_hook(Arc::new(move || {
+                ext_for_wake.wake_runtime_if_deferred();
+            }));
+        }
+
+        let restore_once = std::env::var("ZENDIA_RESTORE_SESSION_ONCE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+        let has_initial_web_urls = startup()
+            .initial_urls
+            .iter()
+            .any(|u| u.as_str() != "about:welcome" && crate::settings::new_tab_url(u.as_str()) != "about:newtab");
+        let will_restore_session = restore_once
+            || (stub.model().settings.continue_where_left_off
+                && zendia_browser_core::session_store::session_profile_path().is_some_and(|p| p.exists()));
+        let opens_initial_web_view = will_restore_session
+            || has_initial_web_urls
+            || !startup().initial_downloads.is_empty()
+            || startup().settings.new_tab_page_url != "about:newtab"
+            || !startup().load_extensions.is_empty();
+        let defer_ext_runtime = !opens_initial_web_view;
+        ext.set_defer_runtime_on_init(defer_ext_runtime);
+
         // Start ExtensionServer asynchronously so it overlaps with window/GPU startup; if no extensions are installed
-        // on disk or passed on the CLI, unblock initial tab loads immediately (0 ms wait).
+        // on disk or passed on the CLI, or if startup opens on viewless `about:newtab` with runtime deferred, unblock
+        // initial tab setup immediately (0 ms wait).
         let has_startup_exts = ExtensionAdapter::has_startup_extensions();
-        if !has_startup_exts {
+        if !has_startup_exts || defer_ext_runtime {
             ext.signal_startup_network_ready();
         }
         let shield_enabled = stub.model().shield_enabled;
@@ -723,17 +776,40 @@ impl BrowserRuntime {
                 });
         }
 
-        // Defer non-critical platform probes and conditional background helper services off the Frame 1 critical path.
-        // Unused helpers (DownloadServer, TorrentServer, SyncServer, AgentServer) stay unspawned until first use.
+        // Pre-warm AgentServer asynchronously off the Frame 1 path for those who use agents, so that opening the Agent
+        // panel is instant without flashing "Starting AgentServer…". For everybody else it stays unspawned until they
+        // open that panel.
+        let ai_enabled = stub.model().settings.ai_enabled;
+        if ai_enabled && crate::agents::was_used() {
+            let agent_boot = Arc::clone(&agent);
+            let _ = std::thread::Builder::new()
+                .name("zendia-agent-boot".to_string())
+                .spawn(move || {
+                    if let Err(err) = agent_boot.ensure_started() {
+                        eprintln!("zendia: AgentServer failed to start: {err}");
+                    }
+                });
+        }
+
+        // Defer non-critical platform probes, OS keyring / large profile stores, and conditional background helper
+        // services off the Frame 1 critical path so cold gnome-keyring D-Bus or large JSON files never stall the
+        // Wayland/Win32 event loop during window creation.
         {
             let deferred_stub = Arc::clone(&stub);
             let deferred_adapter = Arc::clone(&adapter);
             let deferred_downloads = Arc::clone(&downloads);
             let deferred_torrents = Arc::clone(&torrents);
             let deferred_sync = Arc::clone(&sync_adapter);
+            let deferred_secrets = Arc::clone(&secrets);
             let _ = std::thread::Builder::new()
                 .name("zendia-deferred-init".to_string())
                 .spawn(move || {
+                    if !has_pending_clear {
+                        deferred_stub.attach_history(history_path);
+                        deferred_stub.attach_autofill(autofill_path, form_history_path);
+                    }
+                    deferred_stub.attach_sync_ids(sync_ids_path);
+                    deferred_stub.attach_logins(logins_path, deferred_secrets);
                     crate::hub_adapter::push::start_push_service(push_path);
                     deferred_adapter.start_notification_backend();
                     deferred_adapter.start_geolocation_backend();
@@ -775,28 +851,16 @@ impl BrowserRuntime {
                     }
 
                     deferred_stub.refresh_archive_password_count();
+                    trim_process_memory();
                 });
         }
-        // NB: Read the last session before anything is saved over it; the window restores it once its stage is
-        //     measured (`open_initial_tabs_once`), or keeps it for Restore Previous Session.
-        let restore_once = std::env::var("ZENDIA_RESTORE_SESSION_ONCE")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
-        let should_restore_session = restore_once || stub.model().settings.continue_where_left_off;
-        let saved_session = zendia_browser_core::session_store::session_profile_path()
-            .and_then(|path| zendia_browser_core::session_store::load(&path));
-        if !should_restore_session {
-            stub.set_last_session_file(saved_session.clone());
-        }
-        let startup_session = saved_session.filter(|_| should_restore_session);
-        let prev_session = zendia_browser_core::session::rotate_session_on_startup();
-        stub.set_last_session(prev_session);
 
         Self {
             core: stub,
             hub_adapter: adapter,
             ext_adapter: ext,
             agent_adapter: agent,
+            ai_was_enabled: AtomicBool::new(ai_enabled),
             download_adapter: downloads,
             sync_adapter,
             dictation_controller: dictation,
@@ -810,8 +874,8 @@ impl BrowserRuntime {
             page_ime_states: Mutex::new(HashMap::new()),
             page_a11y_trees: Mutex::new(HashMap::new()),
             windows: Mutex::new(HashMap::new()),
-            startup_session: Mutex::new(startup_session),
             restore_once,
+            session_loaded: AtomicBool::new(false),
             rich_clipboard: Mutex::new(None),
             tasks_started: AtomicBool::new(false),
             initial_tabs_opened: AtomicBool::new(false),
@@ -917,21 +981,44 @@ impl BrowserRuntime {
     }
 
     fn finish_open_initial_tabs(&self) {
-        let restored = self
-            .startup_session
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-            .map(|file| {
+        // Read the saved session off the UI thread (protected by `session_loaded` so an early quit never overwrites
+        // `session.json` before restore finishes).
+        let should_restore_session = self.restore_once || self.core.model().settings.continue_where_left_off;
+        let saved_session = zendia_browser_core::session_store::session_profile_path()
+            .and_then(|path| zendia_browser_core::session_store::load(&path));
+        let restored = if should_restore_session {
+            saved_session.map(|file| {
                 // NB: A restart after an update carries on where it was; opening the browser starts on the empty tab.
                 if self.restore_once {
                     self.core.restore_session_file(&file)
                 } else {
                     self.core.restore_session_at_startup(&file)
                 }
-            });
+            })
+        } else {
+            if let Some(ref file) = saved_session {
+                self.core.restore_pinned_background_tabs_from_session(file);
+            }
+            self.core.set_last_session_file(saved_session);
+            None
+        };
+        let prev_session = zendia_browser_core::session::rotate_session_on_startup();
+        self.core.set_last_session(prev_session);
+        self.session_loaded.store(true, Ordering::Release);
+
+        let had_restored = restored.is_some();
         self.core.note_spaces_are_here();
         self.hub_adapter.open_initial_tabs(restored);
+        if !had_restored
+            && self
+                .core
+                .model()
+                .tabs
+                .iter()
+                .all(|t| t.kind == zendia_browser_core::model::TabKind::Background)
+        {
+            let _ = self.hub_adapter.open_url_tab(None, None, true);
+        }
         // Reclaim transient JSON/session-file parsing buffers immediately after startup restore.
         trim_process_memory();
     }
@@ -1037,9 +1124,9 @@ impl BrowserRuntime {
         }
     }
 
-    /// Starts AgentServer on a thread of its own, if it isn't running yet.
+    /// Starts AgentServer on a thread of its own, if it isn't running yet and AI features are enabled.
     fn start_agent_server(&self) {
-        if self.agent_adapter.is_started() {
+        if !self.core.model().settings.ai_enabled || self.agent_adapter.is_started() {
             return;
         }
         let agent = Arc::clone(&self.agent_adapter);
@@ -1116,12 +1203,16 @@ impl BrowserRuntime {
     }
 
     fn schedule_session_save(self: &Arc<Self>) {
+        if !self.session_loaded.load(Ordering::Acquire) {
+            return;
+        }
         let mine = self.session_save_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let seq = Arc::clone(&self.session_save_seq);
         let core = Arc::clone(&self.core);
+        let rt = Arc::clone(self);
         spawn_global(async move {
             timer(std::time::Duration::from_millis(700)).await;
-            if seq.load(Ordering::Relaxed) != mine {
+            if seq.load(Ordering::Relaxed) != mine || !rt.session_loaded.load(Ordering::Acquire) {
                 return;
             }
             if let Some(path) = zendia_browser_core::session_store::session_profile_path()
@@ -1151,6 +1242,9 @@ impl BrowserRuntime {
     }
 
     fn save_session_now(&self) {
+        if !self.session_loaded.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(path) = zendia_browser_core::session_store::session_profile_path() {
             let _ = zendia_browser_core::session_store::save(&path, &self.core.session_file());
         }
@@ -1387,6 +1481,12 @@ impl BrowserRuntime {
                         Incoming::Message(message) => rt.handle_hub_message(*message),
                         Incoming::Disconnected => {
                             eprintln!("zendia: The Hub went away");
+                            if !rt.quitting.load(Ordering::SeqCst) && !rt.shut_down.load(Ordering::SeqCst) {
+                                crate::log_crash_event(
+                                    "Hub disconnected",
+                                    "The Hub process closed its IPC connection unexpectedly while Zendia was running.",
+                                );
+                            }
                             Platform::get().exit();
                             break;
                         }
@@ -1467,15 +1567,23 @@ impl BrowserRuntime {
                                     );
                                     timer(std::time::Duration::from_millis(backoff_ms)).await;
                                 }
-                                match download_adapter.start() {
-                                    Ok(()) => {
+                                let (done_tx, done_rx) = async_channel::bounded(1);
+                                let adapter_bg = Arc::clone(&download_adapter);
+                                let _ = std::thread::Builder::new().name("zendia-dl-restart".to_string()).spawn(
+                                    move || {
+                                        let _ = done_tx.send_blocking(adapter_bg.start());
+                                    },
+                                );
+                                match done_rx.recv().await {
+                                    Ok(Ok(())) => {
                                         download_adapter.enable_hub_offers();
                                         download_adapter.resume_active_after_restart();
                                         core.on_download_server_started();
                                     }
-                                    Err(err) => {
+                                    Ok(Err(err)) => {
                                         eprintln!("zendia: DownloadServer restart failed: {err}");
                                     }
+                                    Err(_) => {}
                                 }
                             } else {
                                 eprintln!(
@@ -1513,7 +1621,14 @@ impl BrowserRuntime {
                                     );
                                     timer(std::time::Duration::from_millis(backoff_ms)).await;
                                 }
-                                if let Err(err) = sync_adapter.start() {
+                                let (done_tx, done_rx) = async_channel::bounded(1);
+                                let adapter_bg = Arc::clone(&sync_adapter);
+                                let _ = std::thread::Builder::new()
+                                    .name("zendia-sync-restart".to_string())
+                                    .spawn(move || {
+                                        let _ = done_tx.send_blocking(adapter_bg.start());
+                                    });
+                                if let Ok(Err(err)) = done_rx.recv().await {
                                     eprintln!("zendia: SyncServer restart failed: {err}");
                                 }
                             } else {
@@ -1570,7 +1685,14 @@ impl BrowserRuntime {
                                         "zendia: {reason}; restarting ExtensionServer (attempt {consecutive_restarts})"
                                     );
                                 }
-                                if let Err(err) = rt.ext_adapter.start() {
+                                let (done_tx, done_rx) = async_channel::bounded(1);
+                                let adapter_bg = Arc::clone(&rt.ext_adapter);
+                                let _ = std::thread::Builder::new()
+                                    .name("zendia-ext-restart".to_string())
+                                    .spawn(move || {
+                                        let _ = done_tx.send_blocking(adapter_bg.start());
+                                    });
+                                if let Ok(Err(err)) = done_rx.recv().await {
                                     eprintln!("zendia: ExtensionServer restart failed: {err}");
                                 }
                             } else {
@@ -1627,6 +1749,84 @@ impl BrowserRuntime {
                                 });
                             }
                         }
+                        AgentUiEvent::CaptchaCaptureCrops {
+                            tab_id,
+                            crops,
+                            view_width_css,
+                            reply,
+                        } => {
+                            let view_id = rt.core.model().tab(tab_id).and_then(|t| t.view_id);
+                            let Some(view_id) = view_id else {
+                                let _ = reply.send(Err("tab is unloaded or has no active view".to_string()));
+                                continue;
+                            };
+                            let zoom = rt.hub_adapter.view_capabilities(view_id).zoom_level;
+                            let hints = rt.core.page_hints_for_tab(tab_id);
+                            if let Some((frame, _, dpr)) = frames::latest_image_handle(view_id) {
+                                let results = crops
+                                    .iter()
+                                    .map(|spec| {
+                                        crate::captcha_shot::render_crop_jpeg(
+                                            &frame.image,
+                                            dpr,
+                                            zoom,
+                                            spec,
+                                            hints.as_ref(),
+                                        )
+                                    })
+                                    .collect();
+                                let _ = reply.send(Ok(results));
+                            } else {
+                                let hub = Arc::clone(&rt.hub_adapter);
+                                std::thread::spawn(move || {
+                                    hub.set_tab_keep_awake(tab_id, true);
+                                    let req_id = hub.request_screenshot(view_id, false);
+                                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+                                    let res = loop {
+                                        if let Some(captured) = hub.take_screenshot_result(req_id) {
+                                            break match captured {
+                                                Some((w, h, rgba)) => {
+                                                    match crate::captcha_shot::image_from_rgba(w, h, &rgba) {
+                                                        Ok(img) => {
+                                                            let z = if zoom.is_finite() && zoom > 0.05 {
+                                                                zoom
+                                                            } else {
+                                                                1.0
+                                                            };
+                                                            let dpr = view_width_css
+                                                                .filter(|vw| vw.is_finite() && *vw > 1.0)
+                                                                .map(|vw| f64::from(w) / (f64::from(vw) * f64::from(z)))
+                                                                .unwrap_or(1.0);
+                                                            Ok(crops
+                                                                .iter()
+                                                                .map(|spec| {
+                                                                    crate::captcha_shot::render_crop_jpeg(
+                                                                        &img,
+                                                                        dpr,
+                                                                        z,
+                                                                        spec,
+                                                                        hints.as_ref(),
+                                                                    )
+                                                                })
+                                                                .collect())
+                                                        }
+                                                        Err(err) => Err(err),
+                                                    }
+                                                }
+                                                None => {
+                                                    Err("Hub could not capture screenshot for this tab".to_string())
+                                                }
+                                            };
+                                        }
+                                        if std::time::Instant::now() >= deadline {
+                                            break Err("Challenge tab screenshot timed out".to_string());
+                                        }
+                                        std::thread::sleep(std::time::Duration::from_millis(30));
+                                    };
+                                    let _ = reply.send(res);
+                                });
+                            }
+                        }
                         AgentUiEvent::OpenLogFile { path } => {
                             let url = if path.starts_with("file://") {
                                 path
@@ -1648,6 +1848,9 @@ impl BrowserRuntime {
                             });
                         }
                         AgentUiEvent::ServiceDisconnected { reason } => {
+                            if !rt.core.model().settings.ai_enabled {
+                                continue;
+                            }
                             let is_manual = reason == "Restarting AgentServer";
                             if is_manual {
                                 consecutive_restarts = 0;
@@ -1660,7 +1863,14 @@ impl BrowserRuntime {
                                         "zendia: {reason}; restarting AgentServer (attempt {consecutive_restarts})"
                                     );
                                 }
-                                if let Err(err) = rt.agent_adapter.start() {
+                                let (done_tx, done_rx) = async_channel::bounded(1);
+                                let adapter_bg = Arc::clone(&rt.agent_adapter);
+                                let _ = std::thread::Builder::new()
+                                    .name("zendia-agent-restart".to_string())
+                                    .spawn(move || {
+                                        let _ = done_tx.send_blocking(adapter_bg.start());
+                                    });
+                                if let Ok(Err(err)) = done_rx.recv().await {
                                     eprintln!("zendia: AgentServer restart failed: {err}");
                                 }
                             } else {
@@ -1693,16 +1903,21 @@ impl BrowserRuntime {
                     });
                 }
                 self.schedule_session_save();
+                crate::idle_memory::schedule_post_close_trim();
             }
             CoreEvent::WindowsChanged { .. }
             | CoreEvent::ClosedWindowsChanged { .. }
             | CoreEvent::ImportFinished { .. } => {
                 self.schedule_session_save();
             }
-            CoreEvent::TabOpened { .. } | CoreEvent::TabUpdated { .. } => {
+            CoreEvent::TabOpened { tab, .. } | CoreEvent::TabUpdated { tab } => {
                 self.core.note_tabs_of_new_profile();
                 self.ext_adapter.push_browser_state();
-                self.schedule_session_save();
+                let ephemeral_bg = tab.kind == zendia_browser_core::model::TabKind::Background
+                    && !self.core.model().pinned_background_tabs.contains(&tab.id);
+                if !ephemeral_bg {
+                    self.schedule_session_save();
+                }
             }
             CoreEvent::ZoomChanged { .. } => {
                 self.ext_adapter.push_browser_state();
@@ -1715,6 +1930,22 @@ impl BrowserRuntime {
             | CoreEvent::TabUnloadedChanged { .. } => {
                 self.ext_adapter.push_browser_state();
                 self.schedule_session_save();
+            }
+            CoreEvent::BackgroundTabsChanged { pinned, .. } => {
+                // Only pinned background tabs are persisted in `session.json`; avoid disk writes when
+                // ephemeral agent/user background tabs open, update, or close.
+                static LAST_PINNED_BG: std::sync::OnceLock<
+                    std::sync::Mutex<std::collections::BTreeSet<zendia_browser_core::model::TabId>>,
+                > = std::sync::OnceLock::new();
+                let mut prev = LAST_PINNED_BG
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeSet::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if *prev != *pinned {
+                    *prev = pinned.clone();
+                    drop(prev);
+                    self.schedule_session_save();
+                }
             }
             CoreEvent::SpaceSwitched { .. }
             | CoreEvent::SpacesUpdated { .. }
@@ -1747,6 +1978,7 @@ impl BrowserRuntime {
                 clear_global_view_mounts(view_id);
                 self.ext_adapter.push_browser_state();
                 self.schedule_session_save();
+                crate::idle_memory::schedule_post_close_trim();
             }
             CoreEvent::PrintDialogChanged { dialog: None } => {
                 crate::print::clear_jobs();
@@ -1889,6 +2121,13 @@ impl BrowserRuntime {
                 crate::aria2::apply(&self.core);
             }
             CoreEvent::BrowserSettingsChanged { settings } => {
+                // NB: This comes for every setting. AgentServer starts only for the switch, whose page lists the agents.
+                let was_enabled = self.ai_was_enabled.swap(settings.ai_enabled, Ordering::Relaxed);
+                if !settings.ai_enabled && self.agent_adapter.is_started() {
+                    self.agent_adapter.stop_if_running();
+                } else if settings.ai_enabled && !was_enabled {
+                    self.start_agent_server();
+                }
                 self.hub_adapter.push_glance_config();
                 self.hub_adapter.push_pip_config();
                 crate::widevine::sync_cdm_to_hub(&self.core);

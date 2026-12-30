@@ -114,7 +114,7 @@ impl SpaceColorScheme {
     }
 }
 
-/// Surface grain/texture style controlled by the rotary dial in the gradient generator.
+/// Surface grain/texture style controlled by the texture selector in the gradient generator.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TextureKind {
     None,
@@ -123,10 +123,18 @@ pub enum TextureKind {
     Sand,
     Denim,
     Tweed,
+    Hexagon,
 }
 
 impl TextureKind {
-    pub const ALL: [TextureKind; 5] = [Self::None, Self::Grain, Self::Sand, Self::Denim, Self::Tweed];
+    pub const ALL: [TextureKind; 6] = [
+        Self::None,
+        Self::Grain,
+        Self::Sand,
+        Self::Denim,
+        Self::Tweed,
+        Self::Hexagon,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -135,6 +143,7 @@ impl TextureKind {
             Self::Sand => "sand",
             Self::Denim => "denim",
             Self::Tweed => "tweed",
+            Self::Hexagon => "hexagon",
         }
     }
 
@@ -145,6 +154,7 @@ impl TextureKind {
             Self::Sand => "Sand",
             Self::Denim => "Denim",
             Self::Tweed => "Tweed",
+            Self::Hexagon => "Hexagon",
         }
     }
 
@@ -155,6 +165,7 @@ impl TextureKind {
             "sand" => Some(Self::Sand),
             "denim" => Some(Self::Denim),
             "tweed" => Some(Self::Tweed),
+            "hexagon" | "hex" => Some(Self::Hexagon),
             _ => None,
         }
     }
@@ -1455,7 +1466,7 @@ pub fn command_descriptors() -> Vec<CommandDescriptor> {
                     "kind",
                     ArgumentType::String,
                     true,
-                    "Texture style: none, grain, sand, denim, or tweed",
+                    "Texture style: none, grain, sand, denim, tweed, or hexagon",
                 ),
                 ArgumentSchema::new("amount", ArgumentType::Float, true, "Texture intensity in 0.0..=1.0"),
             ],

@@ -237,9 +237,8 @@ pub(crate) fn enable_event(icon: &str) -> IconEvent {
         "notifications" => IconEvent::Swing,
         "sound" | "trim" | "chapters" | "cover-art" | "skip-sponsors" | "activity-log" | "open-file" | "file-check"
         | "tint" | "blur" | "transparency" | "adaptive-glass" | "frame-rate" | "swipe" | "pinch" | "edge-hover"
-        | "flash-toolbar" | "slide-sidebar" | "recent-tabs" | "new-tab-top" | "video-out" | "harmony" | "texture" => {
-            IconEvent::Enable
-        }
+        | "flash-toolbar" | "slide-sidebar" | "recent-tabs" | "new-tab-top" | "video-out" | "harmony" | "texture"
+        | "background-tabs" | "pop-out" => IconEvent::Enable,
         _ => IconEvent::Bounce,
     }
 }
@@ -756,8 +755,9 @@ struct SegmentButton {
 impl Component for SegmentButton {
     fn render(&self) -> impl IntoElement {
         let theme = use_theme();
+        let inside_glass = crate::ui::liquid_glass::use_inside_glass();
         let feedback = use_interactive_feedback(true);
-        let liquid = use_liquid_press(true);
+        let liquid = use_liquid_press(!inside_glass);
         let a11y_id = use_a11y();
         let focus = use_focus(a11y_id);
         let role = if self.selected {
@@ -766,48 +766,54 @@ impl Component for SegmentButton {
             ThemeRole::TextMuted
         };
         let on_press = self.on_press.clone();
-        liquid.attach(
-            rect()
-                .child(liquid.lift(Corners::Capsule))
-                .a11y_id(a11y_id)
-                .a11y_focusable(true)
-                .a11y_role(AccessibilityRole::RadioButton)
-                .a11y_alt(self.segment.label.clone())
-                .width(Size::px(self.segment.width))
-                .height(Size::px(self.height))
-                .corner_radius(CornerRadius::new_all(self.height / 2.0))
-                .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
-                .direction(Direction::Horizontal)
-                .main_align(Alignment::center())
-                .cross_align(Alignment::center())
-                .spacing(6.0)
-                .cursor(CursorIcon::Pointer)
-                .on_pointer_over(feedback.on_pointer_over())
-                .on_pointer_out(feedback.on_pointer_out())
-                .on_press(move |e: Event<PressEventData>| {
+        let button = rect()
+            .maybe_child((!inside_glass).then(|| liquid.lift(Corners::Capsule)))
+            .a11y_id(a11y_id)
+            .a11y_focusable(true)
+            .a11y_role(AccessibilityRole::RadioButton)
+            .a11y_alt(self.segment.label.clone())
+            .width(Size::px(self.segment.width))
+            .height(Size::px(self.height))
+            .corner_radius(CornerRadius::new_all(self.height / 2.0))
+            .border(focus_ring_border(focus() == Focus::Keyboard, &theme, Border::new()))
+            .direction(Direction::Horizontal)
+            .main_align(Alignment::center())
+            .cross_align(Alignment::center())
+            .spacing(6.0)
+            .cursor(CursorIcon::Pointer)
+            .on_pointer_over(feedback.on_pointer_over())
+            .on_pointer_out(feedback.on_pointer_out())
+            .on_press(move |e: Event<PressEventData>| {
+                e.stop_propagation();
+                on_press.call(());
+            })
+            .on_key_down(move |e: Event<KeyboardEventData>| {
+                if is_activation(&e) {
                     e.stop_propagation();
-                    on_press.call(());
-                })
-                .on_key_down(move |e: Event<KeyboardEventData>| {
-                    if is_activation(&e) {
-                        e.stop_propagation();
-                    }
-                })
-                .maybe_child(
-                    self.segment
-                        .icon
-                        .map(|name| Icon::new(name).size(IconSize::Regular).role(role)),
-                )
-                .child(
-                    label()
-                        .text(self.segment.label.clone())
-                        .font_size(12.0)
-                        .font_weight(FontWeight::SEMI_BOLD)
-                        .max_lines(1)
-                        .color(theme.color(role)),
-                ),
-            Some(feedback),
-        )
+                }
+            })
+            .maybe_child(
+                self.segment
+                    .icon
+                    .map(|name| Icon::new(name).size(IconSize::Regular).role(role)),
+            )
+            .child(
+                label()
+                    .text(self.segment.label.clone())
+                    .font_size(12.0)
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .max_lines(1)
+                    .color(theme.color(role)),
+            );
+
+        if inside_glass {
+            button
+                .scale((feedback.scale(), feedback.scale()))
+                .on_pointer_down(feedback.on_pointer_down())
+                .on_global_pointer_up(feedback.on_pointer_up())
+        } else {
+            liquid.attach(button, Some(feedback))
+        }
     }
 
     fn render_key(&self) -> DiffKey {

@@ -327,6 +327,8 @@ pub struct TextField {
     on_submit: Option<EventHandler<String>>,
     on_blur: Option<EventHandler<String>>,
     on_pre_key_down: Option<Callback<Event<KeyboardEventData>, bool>>,
+    inline_completion: Option<String>,
+    on_inline_completion: Option<EventHandler<bool>>,
     masked: bool,
     key: DiffKey,
 }
@@ -371,6 +373,8 @@ impl TextField {
             on_submit: None,
             on_blur: None,
             on_pre_key_down: None,
+            inline_completion: None,
+            on_inline_completion: None,
             masked: false,
             key: DiffKey::None,
         }
@@ -528,6 +532,20 @@ impl TextField {
     /// Pre-handler called before the field processes a key event. Return `true` to continue, `false` to consume.
     pub fn on_pre_key_down(mut self, cb: impl Into<Callback<Event<KeyboardEventData>, bool>>) -> Self {
         self.on_pre_key_down = Some(cb.into());
+        self
+    }
+
+    /// Optional inline autocomplete suffix drawn highlighted right after the value when the caret is at the end
+    /// with no active selection (e.g. `"be.com"` after `"youtu"`).
+    pub fn inline_completion(mut self, suffix: Option<String>) -> Self {
+        self.inline_completion = suffix.filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Called when the user accepts (`true`, via `ArrowRight`/`End`) or dismisses (`false`, via
+    /// `Backspace`/`Delete`/`ArrowLeft`/click/shortcut) an active [`Self::inline_completion`].
+    pub fn on_inline_completion(mut self, handler: impl Into<EventHandler<bool>>) -> Self {
+        self.on_inline_completion = Some(handler.into());
         self
     }
 }
@@ -784,6 +802,13 @@ impl Component for TextField {
         let on_submit = self.on_submit.clone();
         let on_change = self.on_change.clone();
         let max_chars = self.max_chars;
+        let has_inline_completion = !self.multiline
+            && !self.masked
+            && !self.read_only
+            && self.inline_completion.as_deref().is_some_and(|s| !s.is_empty());
+        let on_inline_completion_key = self.on_inline_completion.clone();
+        let on_inline_completion_press_input = self.on_inline_completion.clone();
+        let on_inline_completion_press_para = self.on_inline_completion.clone();
 
         let on_key_down = move |e: Event<KeyboardEventData>| {
             let key = e.key.clone();
@@ -813,6 +838,37 @@ impl Component for TextField {
             // A value written since the last frame (a mention just picked, a draft cleared on send) is what this key
             // edits; without this it would be overwritten by the text from before.
             take_external(value, editable, caret_request, selection_out);
+
+            // 0. Inline autocomplete interaction when the caret sits at the end with no selection.
+            let inline_showing = has_inline_completion && {
+                let ed = editable.editor().peek();
+                !ed.has_preedit() && ed.get_selection_range().is_none() && ed.cursor_pos() == ed.len_utf16_cu()
+            };
+            if inline_showing {
+                let no_cmd_mod = !modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META);
+                let plain_key = no_cmd_mod && !modifiers.contains(Modifiers::SHIFT);
+                if no_cmd_mod && matches!(&key, Key::Named(NamedKey::Backspace | NamedKey::Delete)) {
+                    // First Backspace/Delete removes only the highlighted completion suffix, keeping typed text intact.
+                    if let Some(handler) = &on_inline_completion_key {
+                        handler.call(false);
+                    }
+                    return;
+                }
+                if plain_key && matches!(&key, Key::Named(NamedKey::ArrowRight | NamedKey::End)) {
+                    // ArrowRight/End accepts the inline completion into the input field.
+                    if let Some(handler) = &on_inline_completion_key {
+                        handler.call(true);
+                    }
+                    return;
+                }
+                if matches!(&key, Key::Named(NamedKey::ArrowLeft | NamedKey::Home))
+                    || modifiers.intersects(Modifiers::CONTROL | Modifiers::META)
+                {
+                    if let Some(handler) = &on_inline_completion_key {
+                        handler.call(false);
+                    }
+                }
+            }
 
             // 1. Enter on single-line submits.
             if matches!(&key, Key::Named(NamedKey::Enter)) && !multiline {
@@ -918,6 +974,9 @@ impl Component for TextField {
                 listener.0.call(());
             }
             if !read_only {
+                if has_inline_completion && let Some(handler) = &on_inline_completion_press_input {
+                    handler.call(false);
+                }
                 let next_epoch = blink_epoch.peek().wrapping_add(1);
                 blink_epoch.set(next_epoch);
                 is_dragging.set_if_modified(true);
@@ -943,6 +1002,9 @@ impl Component for TextField {
                 listener.0.call(());
             }
             if !read_only {
+                if has_inline_completion && let Some(handler) = &on_inline_completion_press_para {
+                    handler.call(false);
+                }
                 let next_epoch = blink_epoch.peek().wrapping_add(1);
                 blink_epoch.set(next_epoch);
                 is_dragging.set_if_modified(true);
@@ -1011,17 +1073,29 @@ impl Component for TextField {
             }
         };
 
-        let (background, cursor_index, text_selection) = if self.enabled && is_focused {
-            (
-                self.focus_background,
-                Some(editable.editor().read().cursor_pos()),
-                editable
-                    .editor()
-                    .read()
-                    .get_visible_selection(EditorLine::SingleParagraph),
-            )
+        let (background, cursor_index, text_selection, active_inline_suffix) = if self.enabled && is_focused {
+            let editor = editable.editor().read();
+            let cursor = editor.cursor_pos();
+            let visible_sel = editor.get_visible_selection(EditorLine::SingleParagraph);
+            let suffix = if has_inline_completion
+                && !display_placeholder
+                && !editor.has_preedit()
+                && visible_sel.is_none()
+                && cursor == editor.len_utf16_cu()
+            {
+                self.inline_completion.clone()
+            } else {
+                None
+            };
+            let highlights = if let Some(ref s) = suffix {
+                let end = cursor + s.encode_utf16().count();
+                Some((cursor, end))
+            } else {
+                visible_sel
+            };
+            (self.focus_background, Some(cursor), highlights, suffix)
         } else {
-            (self.background, None, None)
+            (self.background, None, None, None)
         };
 
         let border = if is_focused && self.focus_border_width > 0.0 {
@@ -1154,7 +1228,11 @@ impl Component for TextField {
                                         );
                                         from = range.end;
                                     }
-                                    el.span(text[from..].to_string())
+                                    el = el.span(text[from..].to_string());
+                                    if let Some(ref suffix) = active_inline_suffix {
+                                        el = el.span(Span::new(suffix.clone()).color(text_color));
+                                    }
+                                    el
                                 }
                             }),
                     ),

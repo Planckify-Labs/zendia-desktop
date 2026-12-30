@@ -45,6 +45,7 @@ use std::sync::{Arc, Mutex};
 
 mod agent;
 mod archives;
+mod background_tabs;
 mod bookmark_changes;
 mod chrome_actions;
 mod debrid;
@@ -199,6 +200,8 @@ struct StubState {
     history_store: Option<crate::history_store::HistoryStore>,
     /// Addresses, cards, form history and the focused form field.
     autofill_runtime: autofill::AutofillRuntime,
+    /// Active `chrome.privacy.services.*` overrides set by enabled WebExtensions (never persisted to settings.json).
+    extension_privacy_overrides: crate::modules::ExtensionPrivacyOverrides,
     /// Where bookmarks persist (`bookmarks.json`); `None` keeps them in memory.
     bookmark_store_path: Option<std::path::PathBuf>,
     /// What `bookmark.remove` and `bookmark.folder.remove` took away, newest last, for `bookmark.restore`.
@@ -305,6 +308,44 @@ struct StubState {
     translation_profile_dir: Option<std::path::PathBuf>,
     /// Pending re-translation after reloading an already-translated tab to switch target language.
     translation_pending_retranslate: std::collections::HashMap<TabId, (Option<String>, String, String)>,
+}
+
+impl StubState {
+    pub(super) fn effective_passwords_remember(&self) -> bool {
+        self.model.settings.passwords_remember
+            && self.extension_privacy_overrides.password_saving_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_passwords_autofill(&self) -> bool {
+        self.model.settings.passwords_autofill
+            && self.extension_privacy_overrides.password_saving_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_passwords_generate(&self) -> bool {
+        self.model.settings.passwords_generate
+            && self.extension_privacy_overrides.password_saving_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_autofill_addresses(&self) -> bool {
+        self.model.settings.autofill_addresses
+            && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
+            && self
+                .extension_privacy_overrides
+                .autofill_address_enabled
+                .unwrap_or(true)
+    }
+
+    pub(super) fn effective_autofill_cards(&self) -> bool {
+        self.model.settings.autofill_cards
+            && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
+            && self.extension_privacy_overrides.autofill_card_enabled.unwrap_or(true)
+    }
+
+    pub(super) fn effective_form_history(&self) -> bool {
+        self.model.settings.history_mode != crate::privacy::HistoryMode::NeverRemember
+            && self.model.settings.form_history
+            && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
+    }
 }
 
 type ClipboardReader = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -452,6 +493,7 @@ impl StubBackend {
                 logins_runtime: Default::default(),
                 history_store: None,
                 autofill_runtime: Default::default(),
+                extension_privacy_overrides: Default::default(),
                 bookmark_store_path: None,
                 removed_bookmarks: Vec::new(),
                 autoplay_passthrough: Vec::new(),
@@ -1399,6 +1441,31 @@ impl StubBackend {
         self.bus.publish(Event::ExtensionPromptChanged { prompt });
     }
 
+    /// Updates active `chrome.privacy.services.*` overrides pushed from `ExtensionServer`, closing any open
+    /// built-in password or autofill dropdown that an extension just disabled.
+    pub fn feed_extension_privacy_overrides(&self, overrides: crate::modules::ExtensionPrivacyOverrides) {
+        let should_close_dropdown = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.extension_privacy_overrides == overrides {
+                return;
+            }
+            state.extension_privacy_overrides = overrides;
+            state.model.login_dropdown.as_ref().is_some_and(|dropdown| {
+                dropdown.entries.iter().any(|entry| match entry {
+                    crate::passwords::LoginDropdownEntry::Login { .. }
+                    | crate::passwords::LoginDropdownEntry::Unlock => !state.effective_passwords_autofill(),
+                    crate::passwords::LoginDropdownEntry::Generated { .. } => !state.effective_passwords_generate(),
+                    crate::passwords::LoginDropdownEntry::Address { .. } => !state.effective_autofill_addresses(),
+                    crate::passwords::LoginDropdownEntry::Card { .. } => !state.effective_autofill_cards(),
+                    crate::passwords::LoginDropdownEntry::History { .. } => !state.effective_form_history(),
+                })
+            })
+        };
+        if should_close_dropdown {
+            self.set_login_dropdown(None);
+        }
+    }
+
     /// Gives the open install prompt its extension icon, if `token` still names it.
     pub fn feed_extension_prompt_icon(&self, token: u64, icon: crate::modules::ExtensionIcon) {
         let prompt = {
@@ -1812,6 +1879,11 @@ impl StubBackend {
         self.on_tab_switched_for_fullscreen(prev_active, resolved_tab);
         self.on_effective_page_changed(prev_effective);
         self.sync_explorer_cursor_on_tab_activated(resolved_tab);
+        if let Some(tid) = resolved_tab
+            && let Some(source) = self.current_agent_source()
+        {
+            source.on_tab_activated(tid);
+        }
     }
 
     /// Records a tab closed by an attached [`TabSource`] and returns the suggested next tab to activate if the closed
@@ -1830,6 +1902,7 @@ impl StubBackend {
             closed_view_id,
             window_to_auto_close,
             windows_event,
+            bg_owners_event,
         ) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let index = state.model.tabs.iter().position(|tab| tab.id == tab_id)?;
@@ -1870,6 +1943,9 @@ impl StubBackend {
                 state.closed_kind_stack.push(crate::windows::ClosedItemKind::Tab);
                 closed_tabs_snapshot = Some(state.model.closed_tabs.clone());
             }
+            let closed_is_background = closed_tab.kind == TabKind::Background;
+            let closed_background_removed = state.model.background_tabs.remove(&tab_id).is_some()
+                | state.model.pinned_background_tabs.remove(&tab_id);
             state.model.tab_windows.remove(&tab_id);
             state.model.private_tabs.remove(&tab_id);
             state.model.tab_session_history.remove(&tab_id);
@@ -1998,26 +2074,35 @@ impl StubBackend {
             }
 
             // Close window when its last tab closes if `browser.tabs.closeWindowWithLastTab` is true OR it is a Blank window.
-            let window_to_auto_close = owner_window.filter(|&wid| {
-                let Some(win) = state.model.window(wid) else {
-                    return false;
-                };
-                let should_close_with_last =
-                    win.kind.closes_with_last_tab() || state.model.settings.close_window_with_last_tab;
-                if !should_close_with_last {
-                    return false;
-                }
-                let remaining_tabs = state
-                    .model
-                    .tabs
-                    .iter()
-                    .filter(|t| {
-                        state.model.is_tab_visible_in_window(t, wid)
-                            && !orphan_glances.contains(&t.id)
-                            && !state.model.is_glance_tab(t.id)
-                    })
-                    .count();
-                remaining_tabs == 0
+            // Closing a background tab never closes a browser window.
+            let window_to_auto_close = (!closed_is_background)
+                .then_some(owner_window)
+                .flatten()
+                .filter(|&wid| {
+                    let Some(win) = state.model.window(wid) else {
+                        return false;
+                    };
+                    let should_close_with_last =
+                        win.kind.closes_with_last_tab() || state.model.settings.close_window_with_last_tab;
+                    if !should_close_with_last {
+                        return false;
+                    }
+                    let remaining_tabs = state
+                        .model
+                        .tabs
+                        .iter()
+                        .filter(|t| {
+                            t.kind != TabKind::Background
+                                && state.model.is_tab_visible_in_window(t, wid)
+                                && !orphan_glances.contains(&t.id)
+                                && !state.model.is_glance_tab(t.id)
+                        })
+                        .count();
+                    remaining_tabs == 0
+                });
+            let bg_owners_event = closed_background_removed.then(|| Event::BackgroundTabsChanged {
+                owners: state.model.background_tabs.clone(),
+                pinned: state.model.pinned_background_tabs.clone(),
             });
             let windows_event = state.model.windows_changed_event();
             (
@@ -2029,6 +2114,7 @@ impl StubBackend {
                 closed_view_id,
                 window_to_auto_close,
                 windows_event,
+                bg_owners_event,
             )
         };
 
@@ -2039,6 +2125,9 @@ impl StubBackend {
                 self.bus.publish(ev);
             }
             self.bus.publish(Event::TabClosed { tab_id });
+            if let Some(bg_event) = bg_owners_event {
+                self.bus.publish(bg_event);
+            }
             self.bus.publish(windows_event);
             if glance_changed {
                 self.publish_glances(crate::split::GlanceTransition::Closed);
@@ -2427,6 +2516,9 @@ impl StubBackend {
     }
 
     fn handle_address_bar_switch_to_tab(&self, tab_id: TabId, tab_source: Option<Arc<dyn TabSource>>) -> CommandResult {
+        if self.model().is_background_tab(tab_id) {
+            return self.reveal_background_tab(tab_id, tab_source);
+        }
         let (pending_split, empty_pane) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             (
@@ -4009,12 +4101,7 @@ impl StubBackend {
                     state.model.space_appearance(id)
                 };
                 appearance.scheme = scheme;
-                let theme_settings = {
-                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-                    state.model.theme.scheme = scheme.to_theme_scheme();
-                    state.model.theme.clone()
-                };
-                self.bus.publish(Event::SettingsChanged { theme: theme_settings });
+                self.handle_theme_set(Some(scheme.to_theme_scheme()), None)?;
                 self.apply_space_appearance(id, appearance);
                 Ok(())
             }
@@ -5201,7 +5288,7 @@ impl StubBackend {
                     space_id: Some(space_id),
                     index: state.model.pinned_tabs_in_space(space_id).len(),
                 },
-                TabKind::Normal | TabKind::Essential => TabMoveTarget::Normal {
+                TabKind::Normal | TabKind::Essential | TabKind::Background => TabMoveTarget::Normal {
                     space_id: Some(space_id),
                     index: state.model.normal_tabs_in_space(space_id).len(),
                 },
@@ -5705,7 +5792,7 @@ impl StubBackend {
     }
 
     fn handle_panel_toggle(&self, panel_id: SidePanelId) -> CommandResult {
-        let (known, will_open) = {
+        let (known, will_open, ai_enabled) = {
             let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let known = state
                 .model
@@ -5714,13 +5801,16 @@ impl StubBackend {
                 .iter()
                 .any(|panel| panel.id == panel_id);
             let will_open = !state.vim.open_panels.contains(&panel_id);
-            (known, will_open)
+            (known, will_open, state.model.settings.ai_enabled)
         };
         if !known {
             return Err(CommandError::TargetNotFound {
                 command: "panel.toggle".to_string(),
                 target: format!("panel {}", panel_id.as_str()),
             });
+        }
+        if will_open && !ai_enabled && Self::is_ai_panel(&panel_id) {
+            return Ok(());
         }
         if will_open {
             self.enforce_panel_open_rules(&panel_id);
@@ -6257,18 +6347,26 @@ impl StubBackend {
             }
         }
 
+        // Choosing a theme chooses it for websites too, in what the profile's engine saves as well. Another scheme for
+        // them only, chosen before, would otherwise win over it.
+        let websites = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .theme
+            .websites;
+        if scheme.is_some() && websites != ThemeScheme::System {
+            self.handle_theme_set_websites(ThemeScheme::System)?;
+        }
+
         let (updated, settings_update) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let mut settings_changed = false;
             if let Some(scheme) = scheme {
                 state.model.theme.scheme = scheme;
-                let scheme_str = match scheme {
-                    ThemeScheme::System => "system",
-                    ThemeScheme::Light => "light",
-                    ThemeScheme::Dark => "dark",
-                };
-                if state.model.settings.theme_scheme != scheme_str {
-                    state.model.settings.theme_scheme = scheme_str.to_string();
+                if state.model.settings.theme_scheme != scheme.as_str() {
+                    state.model.settings.theme_scheme = scheme.as_str().to_string();
                     settings_changed = true;
                 }
             }
@@ -6286,6 +6384,52 @@ impl StubBackend {
             self.bus.publish(Event::BrowserSettingsChanged { settings });
         }
         Ok(())
+    }
+
+    fn handle_theme_set_websites(&self, scheme: ThemeScheme) -> CommandResult {
+        if let Some(source) = self.current_tab_source() {
+            source.change_engine_settings(serde_json::json!({
+                "appearance": { "websiteColorScheme": scheme.as_str() }
+            }))?;
+        }
+        self.feed_engine_website_scheme(scheme);
+        Ok(())
+    }
+
+    /// Makes websites follow the theme, once in a profile, and says whether to save the settings. The scheme of websites
+    /// used to be on `about:settings` only, so a profile could ask websites for a light design forever while Zendia was
+    /// dark, and nothing in Zendia said so. What the user chooses since then stays.
+    pub fn follow_theme_on_websites_once(&self) -> bool {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.settings.websites_follow_theme_done {
+                return false;
+            }
+            if state.model.theme.websites == ThemeScheme::System {
+                state.model.settings.websites_follow_theme_done = true;
+                return true;
+            }
+        }
+        if let Err(error) = self.handle_theme_set_websites(ThemeScheme::System) {
+            eprintln!("zendia: could not make websites follow the theme: {error}");
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.model.settings.websites_follow_theme_done = true;
+        true
+    }
+
+    /// Mirrors what the engine says websites are asked to show, which `about:settings` can change as well.
+    pub fn feed_engine_website_scheme(&self, scheme: ThemeScheme) {
+        let theme = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            if state.model.theme.websites == scheme {
+                return;
+            }
+            state.model.theme.websites = scheme;
+            state.model.theme.clone()
+        };
+        self.bus.publish(Event::SettingsChanged { theme });
     }
 
     fn handle_layout_set_toolbar_layout(&self, layout: ToolbarLayout) -> CommandResult {
@@ -6606,6 +6750,18 @@ impl BrowserCore for StubBackend {
             | Command::TabSendToDevice { .. }
             | Command::TabCloseOnDevice { .. }
             | Command::SyncedTabsOpen) => self.handle_sync_command(command),
+            Command::BackgroundTabsToggle
+            | Command::BackgroundTabsOpen { .. }
+            | Command::BackgroundTabsClose
+            | Command::BackgroundTabNew { .. }
+            | Command::BackgroundTabPromote { .. }
+            | Command::BackgroundTabDemote { .. }
+            | Command::BackgroundTabTogglePin { .. }
+            | Command::BackgroundTabSleep { .. }
+            | Command::BackgroundTabWake { .. }
+            | Command::BackgroundTabClose { .. }
+            | Command::BackgroundTabsCloseAgentRun { .. }
+            | Command::BackgroundTabsCloseFinishedAgents => self.handle_background_tabs_command(command, tab_source),
             Command::TabClose { tab_id, force } => {
                 // The shown Glance is the page in front, so closing the tab closes it, with its animation (Zen's
                 // `manageTabClose`).
@@ -6631,7 +6787,7 @@ impl BrowserCore for StubBackend {
                         let has_active_tab = window.and_then(|w| w.active_tab).is_some();
                         let space = window.and_then(|w| w.active_space);
                         let has_list_tabs = model.tabs.iter().any(|tab| {
-                            tab.kind != TabKind::Essential
+                            !matches!(tab.kind, TabKind::Essential | TabKind::Background)
                                 && space.zip(tab.space_id).is_none_or(|(wanted, own)| wanted == own)
                                 && model.is_tab_visible_in_window(tab, wid)
                                 && !model.is_glance_tab(tab.id)
@@ -6668,6 +6824,9 @@ impl BrowserCore for StubBackend {
             }
             Command::TabActivate { tab_id } => {
                 let target = self.resolve_target_tab(Some(tab_id), &name)?;
+                if self.model().is_background_tab(target) {
+                    return self.reveal_background_tab(target, tab_source);
+                }
                 if let Some(source) = tab_source {
                     source.activate_tab(target)
                 } else {
@@ -7627,6 +7786,19 @@ impl BrowserCore for StubBackend {
             Command::NotificationDismiss { notification_id } => self.handle_notification_dismiss(notification_id),
             Command::SplitAdd { tab_id, direction } => self.handle_split_add(tab_id, direction),
             Command::PanelToggle { panel_id } => self.handle_panel_toggle(panel_id),
+            // They'd open the chat, or show something in it, which isn't there while AI features are off.
+            Command::AgentSend { .. }
+            | Command::WebChatAsk { .. }
+            | Command::WebChatAskRun { .. }
+            | Command::WebChatAskPrepared { .. }
+            | Command::WebChatPickImageChosen { .. }
+            | Command::WebChatAttach { .. }
+            | Command::WebChatDropData { .. }
+            | Command::WebChatNewChat { .. }
+                if !self.ai_features_enabled() =>
+            {
+                Ok(())
+            }
             Command::AgentSend {
                 conversation_id,
                 agent_id,
@@ -7658,6 +7830,7 @@ impl BrowserCore for StubBackend {
             | Command::AgentInstructionRemove { .. }
             | Command::AgentInstructionSetFile { .. }
             | Command::AgentSummarizeCaptcha { .. }
+            | Command::AgentResumeCaptcha { .. }
             | Command::AgentLog { .. }
             | Command::AgentList
             | Command::AgentRefresh
@@ -7712,6 +7885,7 @@ impl BrowserCore for StubBackend {
                 state.model.system_prefers_dark = Some(prefers_dark);
                 Ok(())
             }
+            Command::ThemeSetWebsites { scheme } => self.handle_theme_set_websites(scheme),
             Command::LayoutSetToolbarLayout { layout } => self.handle_layout_set_toolbar_layout(layout),
             Command::LayoutSetCompactMode { enabled } => self.handle_layout_set_compact_mode(enabled),
             Command::SidebarToggleExpanded => self.handle_sidebar_toggle_expanded(),
@@ -8136,7 +8310,7 @@ fn loaded_list_tab(
     skip: &[TabId],
 ) -> Option<TabId> {
     let is_candidate = |tab: &Tab| {
-        tab.kind != TabKind::Essential
+        !matches!(tab.kind, TabKind::Essential | TabKind::Background)
             && space.zip(tab.space_id).is_none_or(|(wanted, own)| wanted == own)
             && !model.unloaded_tabs.contains(&tab.id)
             && !skip.contains(&tab.id)
@@ -9542,6 +9716,8 @@ pub fn sample_model(include_sample_tabs: bool) -> BrowserModel {
         closed_windows: Vec::new(),
         close_warning: None,
         tab_session_history: BTreeMap::new(),
+        background_tabs: BTreeMap::new(),
+        pinned_background_tabs: std::collections::BTreeSet::new(),
         privacy: crate::privacy::PrivacyRuntimeState::default(),
         sync: crate::sync::SyncState::default(),
     }
@@ -10042,6 +10218,7 @@ mod tests {
                 theme: ThemeSettings {
                     scheme: ThemeScheme::Light,
                     overrides: overrides.clone(),
+                    ..ThemeSettings::default()
                 }
             }
         );

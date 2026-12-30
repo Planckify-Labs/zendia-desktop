@@ -96,7 +96,7 @@ pub fn snapshot_from_model(model: &BrowserModel) -> SessionSnapshot {
     let mut tabs = Vec::new();
     let mut active_tab_index = None;
     for tab in &model.tabs {
-        if model.is_glance_tab(tab.id) {
+        if model.is_glance_tab(tab.id) || tab.kind == TabKind::Background {
             continue;
         }
         if tab.url.is_empty() || tab.url == "about:blank" || tab.url == "about:newtab" {
@@ -148,6 +148,7 @@ pub fn save_session_to(path: &Path, snapshot: &SessionSnapshot) -> std::io::Resu
             TabKind::Normal => "normal",
             TabKind::Pinned => "pinned",
             TabKind::Essential => "essential",
+            TabKind::Background => "background",
         };
         let space_str = tab.space_index.map(|i| i.to_string()).unwrap_or_default();
         let custom_str = tab.custom_title.as_deref().map(escape_field).unwrap_or_default();
@@ -190,6 +191,7 @@ pub fn load_session_from(path: &Path) -> Option<SessionSnapshot> {
                 let kind = match parts[0] {
                     "pinned" => TabKind::Pinned,
                     "essential" => TabKind::Essential,
+                    "background" => TabKind::Background,
                     _ => TabKind::Normal,
                 };
                 let space_index = if parts[1].is_empty() {

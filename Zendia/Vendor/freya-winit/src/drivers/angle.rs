@@ -16,7 +16,7 @@ use std::{
     mem::ManuallyDrop,
     rc::{Rc, Weak},
     sync::{
-        Once, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -29,7 +29,10 @@ use freya_engine::prelude::{
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::HMODULE;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use winit::{
     dpi::PhysicalSize,
     event_loop::ActiveEventLoop,
@@ -71,6 +74,7 @@ const EGL_PLATFORM_ANGLE_ANGLE: EglEnum = 0x3202;
 const EGL_PLATFORM_ANGLE_TYPE_ANGLE: EglInt = 0x3203;
 const EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE: EglInt = 0x3208;
 const EGL_CONTEXT_LOST: EglInt = 0x300E;
+const EGL_CORE_NATIVE_ENGINE: EglInt = 0x305B;
 const EGL_DIRECT_COMPOSITION_ANGLE: EglInt = 0x33A5;
 const EGL_DEVICE_EXT: EglInt = 0x322C;
 const EGL_D3D11_DEVICE_ANGLE: EglInt = 0x33A1;
@@ -114,6 +118,7 @@ const IID_ID3D11_TEXTURE2D: ComGuid = ComGuid {
 // `ID3D11Device1` (`GetImmediateContext1`..`CreateDeviceContextState` = slots 43..47, `OpenSharedResource1` = slot 48).
 const COM_SLOT_QUERY_INTERFACE: usize = 0;
 const COM_SLOT_RELEASE: usize = 2;
+const ID3D11_DEVICE_SLOT_GET_DEVICE_REMOVED_REASON: usize = 39;
 const ID3D11_DEVICE1_SLOT_OPEN_SHARED_RESOURCE1: usize = 48;
 
 unsafe fn com_query_interface(obj: *mut c_void, iid: &ComGuid) -> Option<*mut c_void> {
@@ -151,10 +156,20 @@ unsafe fn d3d11_device1_open_shared_resource1(
     if hr >= 0 && !out.is_null() { Ok(out) } else { Err(hr) }
 }
 
+/// Why Direct3D took the device away, or a success code while it is there.
+unsafe fn d3d11_device_removed_reason(device: *mut c_void) -> i32 {
+    let vtbl = unsafe { *(device as *const *const *const c_void) };
+    let reason: unsafe extern "system" fn(*mut c_void) -> i32 =
+        unsafe { core::mem::transmute(*vtbl.add(ID3D11_DEVICE_SLOT_GET_DEVICE_REMOVED_REASON)) };
+    unsafe { reason(device) }
+}
+
 type EglGetProcAddressFn = unsafe extern "system" fn(*const c_char) -> *const c_void;
 type EglGetDisplayFn = unsafe extern "system" fn(EglNativeDisplayType) -> EglDisplay;
 type EglGetPlatformDisplayExtFn = unsafe extern "system" fn(EglEnum, *mut c_void, *const EglInt) -> EglDisplay;
 type EglInitializeFn = unsafe extern "system" fn(EglDisplay, *mut EglInt, *mut EglInt) -> EglBoolean;
+type EglTerminateFn = unsafe extern "system" fn(EglDisplay) -> EglBoolean;
+type EglWaitNativeFn = unsafe extern "system" fn(EglInt) -> EglBoolean;
 type EglChooseConfigFn =
     unsafe extern "system" fn(EglDisplay, *const EglInt, *mut EglConfig, EglInt, *mut EglInt) -> EglBoolean;
 type EglBindApiFn = unsafe extern "system" fn(EglEnum) -> EglBoolean;
@@ -189,6 +204,8 @@ struct AngleLibrary {
     egl_get_display: EglGetDisplayFn,
     egl_get_platform_display_ext: Option<EglGetPlatformDisplayExtFn>,
     egl_initialize: EglInitializeFn,
+    egl_terminate: EglTerminateFn,
+    egl_wait_native: EglWaitNativeFn,
     egl_choose_config: EglChooseConfigFn,
     egl_bind_api: EglBindApiFn,
     egl_create_context: EglCreateContextFn,
@@ -220,13 +237,34 @@ impl AngleLibrary {
     fn load() -> Result<&'static Self, String> {
         static LIB: OnceLock<Result<AngleLibrary, String>> = OnceLock::new();
         LIB.get_or_init(|| unsafe {
-            let egl_w: Vec<u16> = "libEGL.dll\0".encode_utf16().collect();
-            let gles_w: Vec<u16> = "libGLESv2.dll\0".encode_utf16().collect();
-            let lib_egl = LoadLibraryW(egl_w.as_ptr());
+            let load_bundled_dll = |file_name: &str| -> HMODULE {
+                use std::os::windows::ffi::OsStrExt;
+                if let Ok(exe) = std::env::current_exe()
+                    && let Some(dir) = exe.parent()
+                {
+                    let full = dir.join(file_name);
+                    let wide: Vec<u16> = full.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+                    let handle = LoadLibraryExW(
+                        wide.as_ptr(),
+                        core::ptr::null_mut(),
+                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+                    );
+                    if !handle.is_null() {
+                        return handle;
+                    }
+                }
+                let wide: Vec<u16> = file_name.encode_utf16().chain(std::iter::once(0)).collect();
+                LoadLibraryExW(
+                    wide.as_ptr(),
+                    core::ptr::null_mut(),
+                    LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                )
+            };
+            let lib_egl = load_bundled_dll("libEGL.dll");
             if lib_egl.is_null() {
                 return Err("could not load libEGL.dll".to_string());
             }
-            let lib_gles = LoadLibraryW(gles_w.as_ptr());
+            let lib_gles = load_bundled_dll("libGLESv2.dll");
             if lib_gles.is_null() {
                 return Err("could not load libGLESv2.dll".to_string());
             }
@@ -245,6 +283,8 @@ impl AngleLibrary {
                 load_sym!(lib_egl, "eglGetProcAddress", EglGetProcAddressFn);
             let egl_get_display: EglGetDisplayFn = load_sym!(lib_egl, "eglGetDisplay", EglGetDisplayFn);
             let egl_initialize: EglInitializeFn = load_sym!(lib_egl, "eglInitialize", EglInitializeFn);
+            let egl_terminate: EglTerminateFn = load_sym!(lib_egl, "eglTerminate", EglTerminateFn);
+            let egl_wait_native: EglWaitNativeFn = load_sym!(lib_egl, "eglWaitNative", EglWaitNativeFn);
             let egl_choose_config: EglChooseConfigFn = load_sym!(lib_egl, "eglChooseConfig", EglChooseConfigFn);
             let egl_bind_api: EglBindApiFn = load_sym!(lib_egl, "eglBindAPI", EglBindApiFn);
             let egl_create_context: EglCreateContextFn = load_sym!(lib_egl, "eglCreateContext", EglCreateContextFn);
@@ -309,6 +349,8 @@ impl AngleLibrary {
                 egl_get_display,
                 egl_get_platform_display_ext,
                 egl_initialize,
+                egl_terminate,
+                egl_wait_native,
                 egl_choose_config,
                 egl_bind_api,
                 egl_create_context,
@@ -382,18 +424,31 @@ impl AngleLibrary {
 
     /// Initializes `display`, the one that [`Self::d3d11_display`] gives, and lets it keep the shaders it compiles.
     unsafe fn initialize(&self, display: EglDisplay) -> EglBoolean {
-        static KEEP_SHADERS: Once = Once::new();
         let (mut major, mut minor) = (0, 0);
         let initialized = unsafe { (self.egl_initialize)(display, &mut major, &mut minor) };
         // A display takes the functions only once, and has them before any thread can make a context with it.
         if initialized != EGL_FALSE
             && shader_cache::is_on()
             && let Some(set_functions) = self.egl_set_blob_cache_funcs_android
+            && !KEEPS_SHADERS.swap(true, Ordering::AcqRel)
         {
-            KEEP_SHADERS
-                .call_once(|| unsafe { set_functions(display, shader_cache::set_blob, shader_cache::get_blob) });
+            unsafe { set_functions(display, shader_cache::set_blob, shader_cache::get_blob) };
         }
         initialized
+    }
+
+    /// Ends `display`, whose device is lost, so that [`Self::initialize`] makes a new device. Without this it does nothing:
+    /// ANGLE has one display for the whole process, which stays lost, and refuses everything, until it is terminated.
+    /// Every context, surface and image it had is gone after this, and their handles can be given to new ones.
+    unsafe fn terminate_lost(&self, display: EglDisplay) {
+        let nothing = core::ptr::null_mut();
+        // NB: A context that is still current would keep the device.
+        let _ = unsafe { (self.egl_make_current)(display, nothing, nothing, nothing) };
+        CURRENT_EGL_BINDING.with(|cell| cell.set((nothing, nothing, nothing)));
+        if unsafe { (self.egl_terminate)(display) } == EGL_FALSE {
+            tracing::error!("ANGLE eglTerminate failed: 0x{:x}", unsafe { (self.egl_get_error)() });
+        }
+        KEEPS_SHADERS.store(false, Ordering::Release);
     }
 }
 
@@ -411,6 +466,8 @@ pub(crate) fn prewarm() {
     }
 }
 
+/// Whether the display has the functions that keep its shaders. It forgets them when it is terminated.
+static KEEPS_SHADERS: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ANGLE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_ANGLE_D3D_SHARING: AtomicBool = AtomicBool::new(false);
 
@@ -422,6 +479,8 @@ thread_local! {
     /// What `eglMakeCurrent` bound last. Every call to it has to update this, or a window goes on drawing to nothing.
     static CURRENT_EGL_BINDING: Cell<(EglDisplay, EglSurface, EglContext)> =
         const { Cell::new((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())) };
+    /// Whether the display lost its device, and has to be terminated before it can make another context.
+    static IS_DISPLAY_LOST: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_ANGLE_PRESENT_RESOURCES: RefCell<Option<Vec<Rc<dyn Any>>>> = const { RefCell::new(None) };
 }
 
@@ -465,6 +524,9 @@ struct AngleInner {
     d3d11_device1: *mut c_void,
     d3d_sharing_supported: bool,
     gpu_name: Option<String>,
+    /// Whether its device is lost. The handles are then no longer its own: once another context was made they can be that
+    /// one's, so nothing may be done with them, not even destroying them.
+    is_lost: Cell<bool>,
 }
 
 impl AngleInner {
@@ -472,6 +534,9 @@ impl AngleInner {
     /// EGL error (caller must skip drawing rather than draw into the wrong surface), and `Err(DriverError::DeviceLost)`
     /// when `EGL_CONTEXT_LOST` occurs.
     fn bind(&self, surface: EglSurface) -> Result<bool, DriverError> {
+        if self.is_lost.get() {
+            return Err(DriverError::DeviceLost);
+        }
         let wanted = (self.display, surface, self.context);
         if CURRENT_EGL_BINDING.with(|cell| cell.get()) == wanted {
             return Ok(true);
@@ -494,14 +559,29 @@ impl AngleInner {
         tracing::error!("ANGLE {call} failed: 0x{error:x}");
         CURRENT_EGL_BINDING
             .with(|cell| cell.set((core::ptr::null_mut(), core::ptr::null_mut(), core::ptr::null_mut())));
-        if error == EGL_CONTEXT_LOST {
-            // Evict the lost shared context immediately so subsequent windows/recovery create a fresh context.
-            SHARED_ANGLE.with(|slot| *slot.borrow_mut() = Weak::new());
-            ACTIVE_ANGLE.with(|slot| *slot.borrow_mut() = None);
-            Err(DriverError::DeviceLost)
+        if error == EGL_CONTEXT_LOST || self.is_device_removed() {
+            Err(self.lose())
         } else {
             Ok(())
         }
+    }
+
+    /// Whether Direct3D took the device away, as it does when the graphics driver hung and was started again.
+    fn is_device_removed(&self) -> bool {
+        // SAFETY: The device is referenced by `self`.
+        !self.d3d11_device1.is_null() && unsafe { d3d11_device_removed_reason(self.d3d11_device1) } < 0
+    }
+
+    /// Gives this context up, so that the windows and pages that come next get a new one.
+    fn lose(&self) -> DriverError {
+        if !self.is_lost.replace(true) {
+            // NB: Skia must not release what it has. Its names of textures mean others in the context that comes next.
+            self.gr_context.borrow_mut().abandon();
+            SHARED_ANGLE.with(|slot| *slot.borrow_mut() = Weak::new());
+            ACTIVE_ANGLE.with(|slot| *slot.borrow_mut() = None);
+            IS_DISPLAY_LOST.set(true);
+        }
+        DriverError::DeviceLost
     }
 
     /// Makes the context current for work that draws to no window. Which window's surface comes with it doesn't matter.
@@ -525,6 +605,9 @@ impl AngleInner {
     /// cleanly without assuming `EGL_KHR_surfaceless_context` when no surfaces remain).
     fn remove_surface(&self, surface: EglSurface) {
         self.surfaces.borrow_mut().retain(|&other| other != surface);
+        if self.is_lost.get() {
+            return;
+        }
         if CURRENT_EGL_BINDING.with(|cell| cell.get().1) == surface {
             if let Some(other) = self.surfaces.borrow().last().copied() {
                 let _ = self.bind(other);
@@ -553,6 +636,10 @@ impl Drop for AngleInner {
         // SAFETY: The context belongs to `self`; release Skia GPU resources before destroying it.
         unsafe {
             ManuallyDrop::drop(self.gr_context.get_mut());
+            if self.is_lost.get() {
+                com_release(self.d3d11_device1);
+                return;
+            }
             let _ = (self.lib.egl_make_current)(
                 self.display,
                 core::ptr::null_mut(),
@@ -613,6 +700,9 @@ impl AngleInner {
                 return Err("eglGetPlatformDisplayEXT(D3D11) returned null".into());
             }
 
+            if IS_DISPLAY_LOST.take() {
+                lib.terminate_lost(display);
+            }
             if lib.initialize(display) == EGL_FALSE {
                 return Err(format!("eglInitialize failed: 0x{:x}", (lib.egl_get_error)()).into());
             }
@@ -752,6 +842,7 @@ impl AngleInner {
                 d3d11_device1,
                 d3d_sharing_supported,
                 gpu_name,
+                is_lost: Cell::new(false),
             });
             Ok((inner, surface))
         }
@@ -770,6 +861,11 @@ pub struct ImportedD3DTexture {
 }
 
 impl ImportedD3DTexture {
+    /// Returns whether this imported texture still belongs to a live, non-lost ANGLE context.
+    pub fn is_alive(&self) -> bool {
+        self.inner.upgrade().is_some_and(|inner| !inner.is_lost.get())
+    }
+
     pub fn sk_image(&self) -> &SkImage {
         &self.sk_image
     }
@@ -789,6 +885,9 @@ impl ImportedD3DTexture {
     pub fn read_bgra_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
         let inner = self.inner.upgrade()?;
         inner.ensure_current();
+        if inner.is_lost.get() {
+            return None;
+        }
         let w = self.width as usize;
         let h = self.height as usize;
         let row_bytes = w.checked_mul(4)?;
@@ -818,8 +917,8 @@ impl ImportedD3DTexture {
 
 impl Drop for ImportedD3DTexture {
     fn drop(&mut self) {
-        if let Some(inner) = self.inner.upgrade() {
-            inner.ensure_current();
+        let inner = self.inner.upgrade().inspect(|inner| inner.ensure_current());
+        if let Some(inner) = inner.filter(|inner| !inner.is_lost.get()) {
             // Drop Skia's borrowed `SkImage` before deleting the underlying GL texture and EGLImage.
             unsafe {
                 ManuallyDrop::drop(&mut self.sk_image);
@@ -851,6 +950,10 @@ pub fn import_d3d_shared_texture(
     let inner = ACTIVE_ANGLE
         .with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade))
         .ok_or_else(|| "no active ANGLE context for D3D shared texture import".to_string())?;
+    inner.ensure_current();
+    if inner.is_lost.get() {
+        return Err("the Direct3D device was lost".into());
+    }
     if !inner.d3d_sharing_supported || inner.d3d11_device1.is_null() {
         return Err("active ANGLE context does not support D3D11 shared texture import".into());
     }
@@ -888,6 +991,12 @@ pub fn import_d3d_shared_texture(
     }
 
     inner.ensure_current();
+    if inner.is_lost.get() {
+        unsafe {
+            let _ = egl_destroy_image(inner.display, egl_image);
+        }
+        return Err("the Direct3D device was lost".into());
+    }
     let mut gl_texture: c_uint = 0;
     unsafe {
         gl_gen_textures(1, &mut gl_texture);
@@ -961,6 +1070,9 @@ pub struct AngleDriver {
     /// Holds release tokens for D3D12 shared textures sampled in the most recently submitted frame
     /// until the next frame has been submitted and swapped.
     previous_frame_resources: Vec<Rc<dyn Any>>,
+    /// Whether the window was in the taskbar when this was made, and has been there since. The driver is then made for no
+    /// area at all, and nothing tells it when the window is back, as that has the size it had before.
+    has_no_area: bool,
 }
 
 impl Drop for AngleDriver {
@@ -971,11 +1083,17 @@ impl Drop for AngleDriver {
         self.previous_frame_resources.clear();
         // If this is the final window sharing `AngleInner`, release Skia GPU resources while `self.surface` is still
         // bound so `AngleInner::drop` never needs `EGL_KHR_surfaceless_context`.
-        if Rc::strong_count(&self.inner) == 1 {
+        if Rc::strong_count(&self.inner) == 1 && !self.inner.is_lost.get() {
             self.inner.gr_context.borrow_mut().release_resources_and_abandon();
         }
         self.inner.remove_surface(self.surface);
     }
+}
+
+/// Whether the window is in the taskbar, where it has no size.
+fn has_no_area(window: &Window) -> bool {
+    let size = window.inner_size();
+    size.width == 0 || size.height == 0
 }
 
 fn wrap_window_framebuffer(gr_context: &mut DirectContext, size: PhysicalSize<u32>) -> Option<SkiaSurface> {
@@ -1038,14 +1156,22 @@ impl AngleDriver {
         gpu_resource_cache_limit: usize,
         transparent: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let shared = SHARED_ANGLE.with(|slot| slot.borrow().upgrade());
+        // A window can open before any other has noticed that the device is gone.
+        let shared = SHARED_ANGLE.with(|slot| slot.borrow().upgrade()).filter(|inner| {
+            let is_removed = inner.is_device_removed();
+            if is_removed {
+                inner.lose();
+            }
+            !is_removed
+        });
         let (inner, surface) = match shared {
             Some(inner) => {
                 let surface = inner.add_surface(window, transparent)?;
                 (inner, surface)
             }
             None => {
-                let (inner, surface) = AngleInner::new(window, gpu_resource_cache_limit, transparent)?;
+                let (inner, surface) = AngleInner::new(window, gpu_resource_cache_limit, transparent)
+                    .inspect_err(|_| IS_DISPLAY_LOST.set(true))?;
                 SHARED_ANGLE.with(|slot| *slot.borrow_mut() = Rc::downgrade(&inner));
                 (inner, surface)
             }
@@ -1067,6 +1193,7 @@ impl AngleDriver {
 
         Ok(Self {
             skia_surface: ManuallyDrop::new(skia_surface),
+            has_no_area: has_no_area(window),
             inner,
             surface,
             vsync_enabled,
@@ -1078,6 +1205,13 @@ impl AngleDriver {
     pub fn present(&mut self, window: &Window, render: impl FnOnce(&mut SkiaSurface)) -> Result<(), DriverError> {
         if !self.inner.bind(self.surface)? {
             return Ok(());
+        }
+        if self.has_no_area && !has_no_area(window) {
+            self.has_no_area = false;
+            // SAFETY: The window's surface is current. This has ANGLE look at the window's size, which it otherwise does
+            //         only after a frame, so that the first one would be lost.
+            unsafe { (self.inner.lib.egl_wait_native)(EGL_CORE_NATIVE_ENGINE) };
+            self.resize(window.inner_size())?;
         }
         ACTIVE_ANGLE_PRESENT_RESOURCES.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
         render(&mut self.skia_surface);
@@ -1091,6 +1225,10 @@ impl AngleDriver {
         let swapped = unsafe { (self.inner.lib.egl_swap_buffers)(self.inner.display, self.surface) } != EGL_FALSE;
         if !swapped {
             self.inner.check_for_lost_device("eglSwapBuffers")?;
+        } else if self.inner.is_device_removed() {
+            // ANGLE calls some failed presents a success.
+            tracing::error!("The Direct3D device was removed");
+            return Err(self.inner.lose());
         }
         // Release backing store tokens from the previous frame only after the replacement frame has
         // been submitted and swapped, ensuring D3D11 finishes sampling before D3D12 reuses a store.
@@ -1122,6 +1260,12 @@ impl AngleDriver {
         self.inner.gr_context.borrow_mut().purge_unlocked_resources(opts);
     }
 
+    pub fn on_minimized(&mut self) {
+        self.inner.ensure_current();
+        self.inner.gr_context.borrow_mut().flush_and_submit();
+        self.previous_frame_resources.clear();
+    }
+
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), DriverError> {
         if size.width == 0 || size.height == 0 {
             return Ok(());
@@ -1129,6 +1273,10 @@ impl AngleDriver {
         if !self.inner.bind(self.surface)? {
             return Ok(());
         }
+        // Flush pending Skia GPU work and release previous D3D12/D3D11 shared-texture tokens before
+        // recreating the window framebuffer so rapid maximize/restore transitions never stall the GPU queue.
+        self.inner.gr_context.borrow_mut().flush_and_submit();
+        self.previous_frame_resources.clear();
         *self.skia_surface =
             wrap_window_framebuffer(&mut self.inner.gr_context.borrow_mut(), size).ok_or(DriverError::DeviceLost)?;
         Ok(())
@@ -1199,6 +1347,48 @@ mod tests {
         let picture = surface.image_snapshot();
         gr_context.flush_and_submit();
         picture
+    }
+
+    fn recover(window: &Window) -> AngleDriver {
+        AngleDriver::from_window(window, CACHE_LIMIT, false).expect("a driver on a new device")
+    }
+
+    /// Has a Direct3D device say that it was removed, for as long as this lives.
+    struct LostDevice {
+        slot: *mut *const c_void,
+        reason: *const c_void,
+    }
+
+    impl LostDevice {
+        fn pretend(device: *mut c_void) -> Self {
+            unsafe extern "system" fn hung(_: *mut c_void) -> i32 {
+                0x887A_0006_u32 as i32 // DXGI_ERROR_DEVICE_HUNG
+            }
+            // SAFETY: A COM object starts with the address of its table of functions, which has this one.
+            unsafe {
+                let slot = (*(device as *const *mut *const c_void)).add(ID3D11_DEVICE_SLOT_GET_DEVICE_REMOVED_REASON);
+                let reason = *slot;
+                Self::set(slot, hung as *const c_void);
+                Self { slot, reason }
+            }
+        }
+
+        unsafe fn set(slot: *mut *const c_void, function: *const c_void) {
+            use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+            let (size, mut before) = (size_of::<*const c_void>(), 0);
+            unsafe {
+                assert_ne!(VirtualProtect(slot.cast(), size, PAGE_READWRITE, &mut before), 0);
+                *slot = function;
+                VirtualProtect(slot.cast(), size, before, &mut before);
+            }
+        }
+    }
+
+    impl Drop for LostDevice {
+        fn drop(&mut self) {
+            // SAFETY: The device's library stays loaded.
+            unsafe { Self::set(self.slot, self.reason) };
+        }
     }
 
     /// Green, by way of enough work that no compiler sees it at once.
@@ -1308,6 +1498,78 @@ mod tests {
             check(
                 "after every window closed",
                 drawn(&mut last, &last_window, clear(Color::GREEN)),
+                green,
+            );
+
+            // The graphics driver is started again under two windows.
+            let (mut second, second_window) = open(event_loop);
+            check(
+                "second window before the device was lost",
+                drawn(&mut second, &second_window, clear(Color::RED)),
+                red,
+            );
+            let page = imported_picture(Color::GREEN);
+            {
+                let _device = LostDevice::pretend(last.inner.d3d11_device1);
+                assert!(last.present(&last_window, |_| {}).is_err(), "nobody noticed the loss");
+            }
+            drop(last);
+            let mut last = recover(&last_window);
+            check(
+                "first window with a new device",
+                drawn(&mut last, &last_window, clear(Color::BLUE)),
+                blue,
+            );
+            // This one still has what it had before, and must not touch what the first one has by now.
+            assert!(
+                second.present(&second_window, |_| {}).is_err(),
+                "a window drew with the lost device"
+            );
+            drop(page);
+            drop(second);
+            let mut second = recover(&second_window);
+            assert!(Rc::ptr_eq(&last.inner, &second.inner), "the windows no longer share");
+            check(
+                "second window with a new device",
+                drawn(&mut second, &second_window, clear(Color::RED)),
+                red,
+            );
+            let page = imported_picture(Color::GREEN);
+            let draw_page = |surface: &mut SkiaSurface| {
+                surface.canvas().draw_image(&page, (0.0, 0.0), None);
+            };
+            for (name, driver, window) in [
+                ("page in the first window with a new device", &mut last, &last_window),
+                (
+                    "page in the second window with a new device",
+                    &mut second,
+                    &second_window,
+                ),
+            ] {
+                check(name, drawn(driver, window, draw_page), green);
+            }
+
+            // Once more, with a window in the taskbar. It has no size there, and gets back the one it had.
+            let size = second_window.inner_size();
+            second_window.set_minimized(true);
+            {
+                let _device = LostDevice::pretend(second.inner.d3d11_device1);
+                assert!(
+                    second.present(&second_window, |_| {}).is_err(),
+                    "nobody noticed the second loss"
+                );
+            }
+            drop(second);
+            let mut second = recover(&second_window);
+            assert!(
+                second.present(&second_window, |_| {}).is_ok(),
+                "it can't draw in the taskbar"
+            );
+            second_window.set_minimized(false);
+            assert_eq!(second_window.inner_size(), size);
+            check(
+                "window back from the taskbar with a new device",
+                drawn(&mut second, &second_window, clear(Color::GREEN)),
                 green,
             );
             event_loop.exit();

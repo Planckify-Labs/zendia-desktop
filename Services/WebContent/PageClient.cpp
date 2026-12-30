@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Base64.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonObjectSerializer.h>
 #include <AK/JsonValue.h>
@@ -30,6 +31,7 @@
 #include <LibJS/Runtime/Promise.h>
 #include <LibJS/Runtime/Realm.h>
 #include <LibJS/Runtime/VM.h>
+#include <LibURL/Parser.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/Bindings/Wrappable.h>
 #include <LibWeb/Internals/ExtensionBridge.h>
@@ -47,8 +49,11 @@
 #include <LibWeb/DOM/NodeList.h>
 #include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/Editing/EditingHistory.h>
+#include <LibWeb/Fetch/Fetching/Fetching.h>
+#include <LibWeb/Fetch/Infrastructure/FetchAlgorithms.h>
 #include <LibWeb/Fetch/Infrastructure/FetchController.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/Bodies.h>
+#include <LibWeb/Fetch/Infrastructure/HTTP/ResponseView.h>
 #include <LibWeb/Geolocation/GeolocationCoordinates.h>
 #include <LibWeb/HTML/BrowsingContext.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
@@ -60,6 +65,7 @@
 #include <LibWeb/HTML/LocalNavigable.h>
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
+#include <LibWeb/HTML/PotentialCORSRequest.h>
 #include <LibWeb/HTML/RemoteNavigable.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
@@ -84,6 +90,7 @@
 #include <LibWeb/WebDriver/InputState.h>
 #include <LibWeb/WebDriver/UserPrompt.h>
 #include <LibWeb/WebIDL/Promise.h>
+#include <LibWebCommon/Fetch/Infrastructure/HTTP/MIME.h>
 #include <LibWebCommon/Geolocation/GeolocationPositionErrorCode.h>
 #include <LibWebCommon/HTML/NavigationParamsDescriptor.h>
 #include <LibWebCommon/HTML/NavigationPopulationRequest.h>
@@ -273,6 +280,7 @@ void PageClient::visit_edges(GC::Cell::Visitor& visitor)
     for (auto& [_, pending] : m_pending_embedder_frame_evals) {
         visitor.visit(pending.resolve);
         visitor.visit(pending.world);
+        visitor.visit(pending.fetch);
     }
 }
 
@@ -2296,6 +2304,8 @@ void PageClient::page_did_close()
     for (auto& [_, pending] : m_pending_embedder_frame_evals) {
         if (pending.timeout)
             pending.timeout->stop();
+        if (pending.fetch)
+            pending.fetch->terminate();
     }
     m_pending_embedder_frame_evals.clear();
 
@@ -3356,6 +3366,26 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
         &realm);
     realm.global_object().define_direct_property("__zendiaDocInfo"_utf16_fly_string, doc_info_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
 
+    // The addresses of the sounds of the document, oldest first, those of audio elements that were never put in it too.
+    auto sounds_fn = JS::NativeFunction::create(
+        realm,
+        GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
+            realm.heap(),
+            GC::captures(world),
+            [](GC::Ref<Web::Internals::ExtensionWorld>& world, JS::VM&) -> JS::ThrowCompletionOr<JS::Value> {
+                auto& document = world->window().associated_document();
+                JsonArray addresses;
+                document.page().for_each_media_element([&](auto& element) {
+                    if (&element.document() == &document && is<Web::HTML::HTMLAudioElement>(element) && !element.current_src().is_empty())
+                        addresses.must_append(element.current_src().to_well_formed_utf8());
+                });
+                return Web::Internals::ExtensionWorld::make_string(Utf16String::from_utf8(addresses.serialized()));
+            }),
+        0,
+        "__zendiaSounds"_utf16_fly_string,
+        &realm);
+    realm.global_object().define_direct_property("__zendiaSounds"_utf16_fly_string, sounds_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
+
     auto frame_info_fn = JS::NativeFunction::create(
         realm,
         GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
@@ -3381,7 +3411,8 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
 
     // __zendiaEvalFrame(iframe, source) runs the source in this world of the frame's document and resolves with its
     // string result, or null. The promise is made by script of the world, which hands its resolve function to the native
-    // half, __zendiaEvalFrameWith(iframe, source, resolve).
+    // half, __zendiaEvalFrameWith(iframe, source, resolve, timeout). A frame of another process has a second to answer, or
+    // the given milliseconds.
     auto eval_frame_fn = JS::NativeFunction::create(
         realm,
         GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
@@ -3464,7 +3495,13 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
                 }
 
                 auto frame_request_id = self.m_next_embedder_frame_request_id++;
-                auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(1000), [self_root = GC::make_root(&self), frame_request_id] {
+                i64 milliseconds = 1000;
+                if (auto given = vm.argument(3); given.is_number()) {
+                    auto value = given.as_double();
+                    if (isfinite(value))
+                        milliseconds = static_cast<i64>(clamp(value, 1.0, 10'000.0));
+                }
+                auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(milliseconds), [self_root = GC::make_root(&self), frame_request_id] {
                     if (self_root && !self_root->m_is_closed)
                         self_root->did_reply_embedder_frame_eval(frame_request_id, false, {});
                 });
@@ -3473,6 +3510,7 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
                     .resolve = &resolve.as_object(),
                     .world = world.ptr(),
                     .timeout = move(timeout),
+                    .fetch = nullptr,
                 });
                 auto source_utf8 = MUST(vm.argument(1).to_utf16_string(vm)).to_well_formed_utf8();
                 self.client().async_did_request_embedder_frame_eval(self.m_id, frame_request_id, navigable->id(), world_name, move(source_utf8));
@@ -3482,7 +3520,89 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
         "__zendiaEvalFrameWith"_utf16_fly_string,
         &realm);
     realm.global_object().define_direct_property("__zendiaEvalFrameWith"_utf16_fly_string, eval_frame_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
-    (void)world->evaluate(u"globalThis.__zendiaEvalFrame = (frame, source) => new Promise(resolve => __zendiaEvalFrameWith(frame, source, resolve));"sv);
+    (void)world->evaluate(u"globalThis.__zendiaEvalFrame = (frame, source, timeout) => new Promise(resolve => __zendiaEvalFrameWith(frame, source, resolve, timeout));"sv);
+
+    // __zendiaReadSound(address) resolves with the bytes of one of the document's sounds as {type, data}, or null. It is
+    // read as the audio element does it, since a page may play a sound of another site that no script may read.
+    auto read_sound_fn = JS::NativeFunction::create(
+        realm,
+        GC::create_function<JS::ThrowCompletionOr<JS::Value>(JS::VM&)>(
+            realm.heap(),
+            GC::captures(*this, world),
+            [](PageClient& self, GC::Ref<Web::Internals::ExtensionWorld>& world, JS::VM& vm) -> JS::ThrowCompletionOr<JS::Value> {
+                if (vm.argument_count() < 2 || !Web::Internals::ExtensionWorld::is_function(vm.argument(1)))
+                    return JS::js_undefined();
+                auto resolve = vm.argument(1);
+                auto address = TRY(vm.argument(0).to_utf16_string(vm));
+                auto& document = world->window().associated_document();
+                bool is_of_document = false;
+                document.page().for_each_media_element([&](auto& element) {
+                    if (&element.document() == &document && is<Web::HTML::HTMLAudioElement>(element) && element.current_src() == address)
+                        is_of_document = true;
+                });
+                auto url = URL::Parser::basic_parse(address.to_well_formed_utf8());
+                if (self.m_is_closed || !is_of_document || !url.has_value()) {
+                    JS::Value args[1] = { JS::js_null() };
+                    (void)Web::Internals::ExtensionWorld::call(resolve, JS::js_undefined(), args);
+                    return JS::js_undefined();
+                }
+
+                auto& settings = document.relevant_settings_object();
+                auto request = Web::HTML::create_potential_CORS_request(url.release_value(), Web::Fetch::Infrastructure::Request::Destination::Audio, Web::HTML::CORSSettingAttribute::NoCORS);
+                request->set_client(settings.address());
+                request->set_initiator_type(Web::Fetch::Infrastructure::Request::InitiatorType::Audio);
+
+                auto read_id = self.m_next_embedder_frame_request_id++;
+                auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(4000), [self_root = GC::make_root(&self), read_id] {
+                    if (!self_root || self_root->m_is_closed)
+                        return;
+                    if (auto pending = self_root->m_pending_embedder_frame_evals.get(read_id); pending.has_value() && pending->fetch)
+                        pending->fetch->terminate();
+                    self_root->did_reply_embedder_frame_eval(read_id, false, {});
+                });
+                timeout->start();
+                self.m_pending_embedder_frame_evals.set(read_id, PendingEmbedderFrameEval {
+                    .resolve = &resolve.as_object(),
+                    .world = world.ptr(),
+                    .timeout = move(timeout),
+                    .fetch = nullptr,
+                });
+
+                Web::Fetch::Infrastructure::FetchAlgorithms::Input algorithms { Web::Fetch::Engine::BodyIntent::ConsumeForCallback };
+                algorithms.process_response_consume_body = GC::create_function(GC::Heap::the(), GC::captures(self, read_id), [](PageClient& self, u64 read_id, GC::Ref<Web::Fetch::Infrastructure::ResponseView> response, Web::Fetch::Infrastructure::FetchAlgorithms::BodyBytes bytes) {
+                    // The response of another site is opaque, which hides its status and headers from pages.
+                    auto internal_response = response->is_network_error() ? response : response->unsafe_response();
+                    if (response->is_network_error() || !bytes.has<Core::ImmutableBytes>() || internal_response->status() < 200 || internal_response->status() > 299) {
+                        self.did_reply_embedder_frame_eval(read_id, false, {});
+                        return;
+                    }
+                    static constexpr size_t max_sound_bytes = 16 * MiB;
+                    auto raw_bytes = bytes.get<Core::ImmutableBytes>().bytes();
+                    if (raw_bytes.size() > max_sound_bytes) {
+                        self.did_reply_embedder_frame_eval(read_id, false, {});
+                        return;
+                    }
+                    auto type = Web::Fetch::Infrastructure::extract_mime_type(internal_response->header_list());
+                    auto data = encode_base64(raw_bytes);
+                    if (data.is_error()) {
+                        self.did_reply_embedder_frame_eval(read_id, false, {});
+                        return;
+                    }
+                    JsonObject answer;
+                    answer.set("type"sv, type.has_value() ? type->essence() : String {});
+                    answer.set("data"sv, data.release_value());
+                    self.did_reply_embedder_frame_eval(read_id, true, answer.serialized());
+                });
+                auto fetch = Web::Fetch::Fetching::fetch(settings, request, Web::Fetch::Infrastructure::FetchAlgorithms::create(move(algorithms)));
+                if (auto pending = self.m_pending_embedder_frame_evals.find(read_id); pending != self.m_pending_embedder_frame_evals.end())
+                    pending->value.fetch = fetch;
+                return JS::js_undefined();
+            }),
+        2,
+        "__zendiaReadSoundWith"_utf16_fly_string,
+        &realm);
+    realm.global_object().define_direct_property("__zendiaReadSoundWith"_utf16_fly_string, read_sound_fn, JS::Attribute::Configurable | JS::Attribute::Writable);
+    (void)world->evaluate(u"globalThis.__zendiaReadSound = address => new Promise(resolve => __zendiaReadSoundWith(address, resolve));"sv);
 
     auto copy_fn = JS::NativeFunction::create(
         realm,

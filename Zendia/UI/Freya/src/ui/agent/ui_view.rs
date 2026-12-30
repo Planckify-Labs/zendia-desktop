@@ -742,8 +742,13 @@ const PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-e
 const PREVIEW_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:";
 
 /// CSP for the outer `data:text/html` shell document hosting `<iframe sandbox="allow-scripts" srcdoc="...">`.
-/// Allows `about:srcdoc` child frames while blocking scripts, forms, and external resources on the shell itself.
-const SHELL_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-src about:; child-src about:";
+/// In HTML/W3C CSP, an `about:srcdoc` iframe inherits its parent document's CSP list in addition to its own
+/// `<meta>` CSP (`ZendiaAgentUi.sys.mjs`: "The frame inherits the shell's CSP, so the shell's is the page's").
+/// Therefore the shell must grant the same directives as the inner frame (replacing `frame-src 'none'` with
+/// `frame-src about:; child-src about:`), while the inner `frame_doc` still enforces `frame-src 'none'`.
+const SHELL_PAGE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; font-src data: https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; img-src data: blob: https:; media-src data: blob: https:; connect-src https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com; worker-src blob:; frame-src about:; child-src about:; form-action 'none'; base-uri 'none'";
+
+const SHELL_PREVIEW_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; frame-src about:; child-src about:";
 
 /// Bootstrapper injected into non-draft `frame_doc` `<head>` before `page.js` runs (`ZendiaUiChild.sys.mjs` parity):
 /// freezes `window.zendia = { sendPrompt, openLink, focusTab }` with user-gesture validation, intercepts `<a href>`
@@ -1056,6 +1061,7 @@ pub fn build_agent_html_data_url(page: &AgentHtmlPage, theme: &ResolvedTheme) ->
     let _ = UI_CDNS;
     let preview = page.draft;
     let csp = if preview { PREVIEW_CSP } else { PAGE_CSP };
+    let shell_csp = if preview { SHELL_PREVIEW_CSP } else { SHELL_PAGE_CSP };
     let vars = theme_css_variables(theme);
     let importmap = if preview {
         String::new()
@@ -1081,8 +1087,9 @@ pub fn build_agent_html_data_url(page: &AgentHtmlPage, theme: &ResolvedTheme) ->
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><meta name=\"color-scheme\" content=\"light dark\">{importmap}<style>:root {{\n  {vars}\n}}{}</style>{extra_css}</head><body>{body}{script}</body></html>",
         base_css()
     );
+    let iframe_sandbox = if preview { "" } else { "allow-scripts" };
     let shell_doc = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{SHELL_CSP}\"><style>html, body {{ margin: 0; height: 100%; overflow: hidden; }} iframe {{ display: block; width: 100%; height: 100%; border: 0; }}</style></head><body><iframe sandbox=\"allow-scripts\" srcdoc=\"{}\"></iframe></body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{shell_csp}\"><style>html, body {{ margin: 0; height: 100%; overflow: hidden; }} iframe {{ display: block; width: 100%; height: 100%; border: 0; }}</style></head><body><iframe sandbox=\"{iframe_sandbox}\" srcdoc=\"{}\"></iframe></body></html>",
         escape_attr(&frame_doc)
     );
     let encoded = base64::engine::general_purpose::STANDARD.encode(shell_doc.as_bytes());
@@ -1410,7 +1417,10 @@ mod tests {
             .strip_prefix("data:text/html;charset=utf-8;base64,")
             .expect("data url prefix");
         let shell = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
-        assert!(shell.contains("frame-src about:; child-src about:"));
+        let shell_head = shell.split("<body>").next().unwrap_or("");
+        assert!(shell_head.contains("frame-src about:; child-src about:"));
+        assert!(shell_head.contains("img-src data: blob: https:"));
+        assert!(shell_head.contains("script-src 'unsafe-inline'"));
         assert!(shell.contains("sandbox=\"allow-scripts\""));
         let unescaped = shell.replace("&quot;", "\"").replace("&amp;", "&");
         assert!(unescaped.contains("frame-src 'none'"));
@@ -1427,6 +1437,11 @@ mod tests {
         let draft_b64 = draft_url.strip_prefix("data:text/html;charset=utf-8;base64,").unwrap();
         let draft_shell =
             String::from_utf8(base64::engine::general_purpose::STANDARD.decode(draft_b64).unwrap()).unwrap();
+        let draft_head = draft_shell.split("<body>").next().unwrap_or("");
+        assert!(draft_head.contains("frame-src about:; child-src about:"));
+        assert!(draft_head.contains("img-src data: blob: https:"));
+        assert!(!draft_head.contains("script-src"));
+        assert!(draft_shell.contains("sandbox=\"\""));
         let draft_unescaped = draft_shell.replace("&quot;", "\"").replace("&amp;", "&");
         assert!(!draft_unescaped.contains("window, \"zendia\""));
         assert!(!draft_unescaped.contains("nope()"));

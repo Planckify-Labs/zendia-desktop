@@ -13,7 +13,7 @@ use core::ffi::c_void;
 use ak::Utf16String;
 use libjs_rust::api::Vm;
 
-use super::blob::{AnyBlob, Blob, BlobPropertyBag, EndingType, ForeignBytesAbi};
+use super::blob::{AnyBlob, Blob, BlobPropertyBag, EndingType, ForeignBytesAbi, SharedBytes};
 use super::file::{File, FilePropertyBag};
 use super::file_list::FileList;
 use crate::bindings::interface::{Inherits, InterfaceCell, allocate, cell_into_abi};
@@ -124,6 +124,33 @@ pub extern "C" fn web_file_create(
         last_modified: has_last_modified.then_some(last_modified),
     };
     let file = File::create(bytes.as_slice().to_vec(), file_name, &options);
+    cell_into_abi(allocate(vm, |_| file))
+}
+
+/// A new File that takes over immutable shared bytes from C++ without copying.
+///
+/// # Safety
+///
+/// `owner` must be an owner of immutable bytes handed over by C++ via `hand_over_shared_blob_bytes`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_file_create_with_shared_bytes(
+    owner: *mut c_void,
+    file_name: Utf16String,
+    r#type: Utf16String,
+    has_last_modified: bool,
+    last_modified: i64,
+) -> *mut c_void {
+    let vm = Vm::of_this_thread();
+    let options = FilePropertyBag {
+        parent: BlobPropertyBag {
+            endings: EndingType::Transparent,
+            r#type,
+        },
+        last_modified: has_last_modified.then_some(last_modified),
+    };
+    // SAFETY: The caller hands over the owner of immutable bytes.
+    let shared_bytes = unsafe { SharedBytes::from_owner(owner) };
+    let file = File::create_with_shared_bytes(shared_bytes, file_name, &options);
     cell_into_abi(allocate(vm, |_| file))
 }
 

@@ -48,6 +48,9 @@ zendia-print = { workspace = true }
 zendia-service = { workspace = true }
 zendia-sync-protocol = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # When the user went idle, for extensions (`idle.rs`): from the compositor on Wayland, from the server on X11.
 wayland-client = "0.31"

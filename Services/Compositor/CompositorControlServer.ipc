@@ -51,6 +51,7 @@ endpoint CompositorControlServer
     crash() =|
 
     // Zendia: take_screenshot(), answered with a PDF or an SVG document of the area in zendia_did_take_vector_screenshot().
-    // The sheets are the parts of the area that the pages of a PDF show, measured from its corner.
+    // The sheets are the parts of the area that the pages of a PDF show, measured from its corner. A bitmap of another
+    // scale is asked for with this too, and answered in did_take_screenshot().
     zendia_take_vector_screenshot(i32 web_content_connection_id, Compositing::ScreenshotRequestId request_id, Compositing::PageCaptureFormat format, Vector<Gfx::IntRect> sheets, bool grayscale, float device_pixels_per_unit) => ()
 }

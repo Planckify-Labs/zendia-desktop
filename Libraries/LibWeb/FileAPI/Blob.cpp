@@ -48,8 +48,10 @@ FlatPtr web_blob_type(void* blob);
 // Called by Bindings/Rust/src/file_api/blob.rs.
 void web_blob_bytes_destroy(BlobBytes*);
 BlobBytes* web_blob_bytes_to_immutable(BlobBytes const*, ReadonlyBytes);
+BlobBytes* web_blob_bytes_slice(BlobBytes const*, size_t offset, size_t length);
 u8 const* web_blob_bytes_contents(BlobBytes const*, size_t* out_length);
 size_t web_blob_bytes_holder_count(BlobBytes const*);
+size_t web_blob_bytes_backing_size(BlobBytes const*);
 }
 
 // The bytes that the owner holds, or the lent bytes if there is no owner, as immutable bytes. They share the owner's
@@ -67,7 +69,7 @@ static ErrorOr<Core::ImmutableBytes> immutable_bytes_of(BlobBytes const* owner, 
 
 GC::Ref<Blob> Blob::create(ByteBuffer bytes, Utf16String type)
 {
-    return GC::Ref { *static_cast<Blob*>(web_blob_create(hand_over(move(bytes)), move(type).into_raw())) };
+    return GC::Ref { *static_cast<Blob*>(web_blob_create(hand_over(Core::ImmutableBytes::adopt(move(bytes))), move(type).into_raw())) };
 }
 
 GC::Ref<Blob> Blob::create(Core::AnonymousBuffer bytes, Utf16String type)
@@ -145,6 +147,17 @@ BlobBytes* web_blob_bytes_to_immutable(BlobBytes const* owner, ReadonlyBytes byt
     return new BlobBytes { immutable_bytes.release_value() };
 }
 
+// A new owner of a slice of the bytes when backed by immutable bytes, or null otherwise.
+BlobBytes* web_blob_bytes_slice(BlobBytes const* owner, size_t offset, size_t length)
+{
+    if (!owner)
+        return nullptr;
+    auto const* immutable_bytes = owner->bytes.get_pointer<Core::ImmutableBytes>();
+    if (!immutable_bytes || offset > immutable_bytes->bytes().size() || length > immutable_bytes->bytes().size() - offset)
+        return nullptr;
+    return new BlobBytes { immutable_bytes->slice(offset, length) };
+}
+
 u8 const* web_blob_bytes_contents(BlobBytes const* owner, size_t* out_length)
 {
     auto bytes = owner->bytes.visit([](auto const& bytes) { return bytes.bytes(); });
@@ -158,6 +171,13 @@ size_t web_blob_bytes_holder_count(BlobBytes const* owner)
     if (auto const* bytes = owner->bytes.get_pointer<Core::ImmutableBytes>())
         return bytes->holder_count();
     return 1;
+}
+
+size_t web_blob_bytes_backing_size(BlobBytes const* owner)
+{
+    if (auto const* bytes = owner->bytes.get_pointer<Core::ImmutableBytes>())
+        return bytes->backing_storage_size();
+    return owner->bytes.visit([](auto const& bytes) { return bytes.bytes().size(); });
 }
 
 }

@@ -33,6 +33,7 @@ pub use data::{
 
 use crate::ui::core_view::{CoreView, SliceMask};
 use freya::prelude::*;
+use zendia_browser_core::commands::Command;
 
 /// Freya context wrapper carrying the reactive resolved theme.
 #[derive(Clone, PartialEq)]
@@ -46,19 +47,55 @@ impl ThemeContext {
     }
 }
 
+/// Resolves the OS dark-mode preference and follows it: from winit's live `PreferredTheme`, and on Linux, where
+/// `winit::window::Window::theme()` returns `None`, from the desktop's settings portal.
+pub fn use_system_is_dark() -> bool {
+    let preferred = Platform::get().current_window().preferred_theme;
+    let initial_preferred = use_hook(|| *preferred.peek());
+    #[cfg(target_os = "linux")]
+    let portal_dark = {
+        let cached_desktop = crate::ui::liquid_glass::GlassAppearance::cached_desktop_prefers_dark();
+        let desktop_dark = use_state(|| cached_desktop.flatten());
+        use_hook(move || {
+            let mut desktop_dark = desktop_dark;
+            spawn(async move {
+                use crate::ui::liquid_glass::GlassAppearance;
+                let changes = GlassAppearance::desktop_prefers_dark_changes();
+                desktop_dark.set_if_modified(GlassAppearance::load_desktop_prefers_dark().await);
+                while changes.recv().await.is_ok() {
+                    desktop_dark.set_if_modified(GlassAppearance::cached_desktop_prefers_dark().flatten());
+                }
+            });
+        });
+        *desktop_dark.read()
+    };
+
+    let current_preferred = *preferred.read();
+    // If winit delivered a live ThemeChanged event after window creation, trust it directly.
+    if current_preferred != initial_preferred {
+        return matches!(current_preferred, PreferredTheme::Dark);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(dark) = portal_dark {
+        return dark;
+    }
+    matches!(current_preferred, PreferredTheme::Dark)
+}
+
 /// Resolves the theme from `core`'s profile settings and the platform's light/dark preference, keeps it reactive, and
 /// installs [`ThemeContext`] into Freya context.
 pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
     let model = *core.model();
-    let preferred = Platform::get().current_window().preferred_theme;
-
-    let mut theme = use_state(|| {
-        let system_is_dark = matches!(*preferred.peek(), PreferredTheme::Dark);
-        ResolvedTheme::resolve(&model.peek().theme, system_is_dark)
+    let system_is_dark = use_system_is_dark();
+    // The core toggles dark mode against what the system uses.
+    let reporter = core.clone();
+    use_side_effect_with_deps(&system_is_dark, move |&prefers_dark| {
+        reporter.invoke_or_log(Command::ThemeSetSystemDark { prefers_dark });
     });
 
+    let mut theme = use_state(|| ResolvedTheme::resolve(&model.peek().theme, system_is_dark));
+
     // Keep resolved theme synchronized whenever the core's ThemeSettings or OS dark-mode preference changes.
-    let system_is_dark = matches!(*preferred.read(), PreferredTheme::Dark);
     let next = ResolvedTheme::resolve(&core.read_slices(SliceMask::THEME).theme, system_is_dark);
     if *theme.peek() != next {
         theme.set(next);
@@ -66,7 +103,8 @@ pub fn use_provide_theme(core: &CoreView) -> State<ResolvedTheme> {
 
     use_provide_context(|| ThemeContext { theme });
     use_provide_context(|| ink::RawTheme(theme));
-    // Every piece of glass in the window takes the theme's light or dark material (LiquidGlassPort.md).
+    // Every floating menu, popover, dialog, and overlay follows the user's resolved theme scheme (Light, Dark, or OS
+    // System), never overridden by a space gradient's chrome-ink polarity.
     let scheme = theme.read().scheme;
     crate::ui::liquid_glass::use_provide_glass_tokens(glass_tokens_for(scheme));
     theme

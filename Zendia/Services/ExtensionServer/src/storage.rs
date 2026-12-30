@@ -38,6 +38,19 @@ impl ExtensionStorage {
             .join(format!("{}.json", sanitize_component(key)))
     }
 
+    pub fn file_size(&self, extension_id: &str, key: &str) -> u64 {
+        if let Some((staged, _)) = self
+            .pending_writes
+            .borrow()
+            .get(&(extension_id.to_string(), key.to_string()))
+        {
+            return staged.len() as u64;
+        }
+        fs::metadata(self.path_for(extension_id, key))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }
+
     pub fn read(&self, extension_id: &str, key: &str) -> Option<String> {
         if let Some((staged, _)) = self
             .pending_writes

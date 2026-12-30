@@ -1,0 +1,64 @@
+ui_show CSP fixed loads data-URI image: true
+ui_show CSP old shell blocked image/script: true
+GeeTest stage1 unchecked: true
+GeeTest stage2 open + parts + slider: true
+GeeTest stage3 hash-suffixed solved: true
+GeeTest icon-order parts + example pictures: true
+reCAPTCHA stage1 unchecked: true
+reCAPTCHA stage2 bframe open + parts + purposes: true
+reCAPTCHA audio purposes: true
+hCaptcha stage1 unchecked: true
+hCaptcha stage2 bg-tiles + example picture: true
+Turnstile closed-shadow lifecycle: checking/unchecked/solved/failed
+Lemin popup open + parts: true
+MTCaptcha iframe 130x32 text parts: true
+Normal CAPTCHA 120x30 parts: true
+Math CAPTCHA full-crop fallback: true
+Click-order canvas parts + areas: true
+Rotate CAPTCHA parts cover image + rotate buttons: true
+Press-and-Hold widget + drag label: true
+AWS WAF modal open + parts: true
+The frame a challenge was last in is told whole: true
+A frame that is gone is not told: true
+Parts and labels are where a bordered frame draws them: true
+A service's checkbox is clicked once a shot, and by no look: true
+The next shot clicks it again, unless it is ticked: true
+The page's own is clicked once too: true
+A tick alone is told from a pass: true
+What is the check itself is left alone: true
+A question to answer: true
+Its field gets a label, and none covers the question: true
+A picture to click in: true
+A picture to turn: true
+Each of its buttons gets a label: true
+A checkbox in a wide frame is no slider: true
+Pictures and settings of CAPTCHAs are none: true
+An unseen success mark is no pass: true
+The sound in a service's frame: true
+The sound the page draws, and no other of it: true
+The sound of another site is read by the engine: true
+The sound that no element has: true
+The picture is in a wide form's challenge: true
+Yandex SmartCaptcha is known by its frame: true
+Its buttons are told apart: reload, audio, verify
+No label covers its question: true
+The button that plays its sound: true
+The checkbox itself is ticked, not what it is in: true
+An empty canvas is waited for: true
+Each piece in a canvas gets a label, held by its middle: true
+The picture's label is on what is drawn, not on the question: true
+A piece that was moved keeps its label: true
+A picture with nothing to move has one label: true
+Its button has one too: true
+What holds the tiles has no label, each tile has one: true
+One of many frames is seen whole: true
+One below the view is scrolled to: true
+GeeTest SVG 3x3 rotating grid gets 9 direct tile labels: true
+hCaptcha 3x3 single-canvas grid gets 9 direct tile labels: true
+hCaptcha stacked +Move cards keep 3 centered drag labels: true
+Placeholder CAPTCHA tokens do not count as solved: true
+agent_observe redacts in-page CAPTCHA controls and emits handoff notice: true
+Expired reCAPTCHA is detected as expired and auto-retryable: true
+Expired Turnstile is detected as expired and retries via Refresh: true
+Expired in-page widget is detected as expired and retries via Retry: true
+Expired challenge iframe is detected as expired and retries via Refresh: true

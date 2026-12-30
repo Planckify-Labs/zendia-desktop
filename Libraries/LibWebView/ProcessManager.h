@@ -76,6 +76,7 @@ public:
 private:
     void verify_event_loop() const;
     void check_web_content_memory_use();
+    void update_memory_limit_timer_state();
 
     Core::Platform::ProcessStatistics m_statistics;
     HashMap<u64, Process> m_processes;
@@ -84,6 +85,7 @@ private:
     HashMap<u64, RefPtr<Core::Timer>> m_forced_exit_timers;
     HashMap<pid_t, Function<void()>> m_exit_callbacks;
     u64 m_web_content_memory_limit { 0 };
+    size_t m_web_content_process_count { 0 };
     RefPtr<Core::Timer> m_web_content_memory_limit_timer;
     // NB: A helper ended for its memory use stays in the table until its exit is handled.
     HashTable<u64> m_children_ended_for_memory_use;
@@ -94,6 +96,9 @@ private:
         AK::Duration interval;
     };
     HashMap<u64, MemoryLimitWarning> m_memory_limit_warnings;
+    // A helper that just crossed the memory limit gets one short reclaim window before forceful termination so
+    // transient spikes (such as file uploads) can GC and return freed pages rather than crashing the tab.
+    HashMap<u64, MonotonicTime> m_memory_limit_reclaim_deadlines;
     u64 m_next_child_id { 1 };
     ProcessMonitor m_process_monitor;
     Core::EventLoop* m_creation_event_loop { &Core::EventLoop::current() };
