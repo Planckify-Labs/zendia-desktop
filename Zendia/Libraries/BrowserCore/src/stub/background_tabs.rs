@@ -9,6 +9,7 @@
 use super::{
     StubBackend, loaded_list_tab, normalize_essential_orders, normalize_pinned_orders, resolve_navigation_url,
 };
+use crate::BrowserCore;
 use crate::background_tabs::{BackgroundTabOwner, BackgroundTabsScope, display_host, is_agent_run_finished};
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
@@ -259,6 +260,9 @@ impl StubBackend {
                 });
             (wid, resolved)
         };
+        if let Some(command) = resolved_url.as_deref().and_then(Self::internal_page_command) {
+            return self.invoke(command);
+        }
 
         let owner = BackgroundTabOwner::User;
         let created_id = if let Some(source) = tab_source {

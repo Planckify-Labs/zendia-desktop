@@ -1171,6 +1171,11 @@ These were in the old fork but are not in `FreyaUIPort.md`'s inventory.
 > `app_open_navigation_in_new_tab`/`_window` (they carry `PreparedNavigationDescriptor`, which needs LibWeb's whole
 > navigation wire format in Rust). Popup windows and their `view_resize_window` and friends are done (2026-12-11, see
 > [Page requests](#page-requests-freya-ignores)).
+>
+> **Added (2026-12-30):** `about:extensions` opens Settings → Extensions & Services from the address bars and
+> `navigation.load_url` (`address_bar::is_about_extensions`). Ladybird's page lists the engine's own registry, where
+> Zendia's extensions are not. Paths that open a tab directly (`Command::TabNew`, URLs given at launch, links inside a
+> page) still load the engine's pages.
 
 `FreyaUIPort.md` keeps Ladybird's internal pages as upstream ships them. Some of them only work when the UI answers
 them as web UI pages. Upstream's Qt registers `history`, `downloads`, `bookmarks` and `version` (`register_page` in
