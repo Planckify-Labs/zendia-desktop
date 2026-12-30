@@ -6428,6 +6428,20 @@ pub struct CommandDescriptor {
     pub arguments: Vec<ArgumentSchema>,
 }
 
+/// Whether a command belongs to the agents or the web chat, which are nowhere to be seen while AI features are off.
+pub fn is_ai_command(name: &str) -> bool {
+    let of_agents = [
+        "background_tabs.close_agent_run",
+        "background_tabs.close_finished",
+        "debug.sample_agent",
+        "debug.toggle_agent_service",
+    ];
+    of_agents.contains(&name)
+        || ["agent.", "agents.", "webchat."]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 /// Errors returned when invoking a command fails.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandError {

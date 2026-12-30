@@ -24,6 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -36,10 +37,21 @@ use super::tokens::{GlassScheme, GlassTokens};
 
 /// The least time between two reads of one probe during continuous motion or page updates.
 pub const PROBE_INTERVAL: Duration = Duration::from_millis(80);
-/// Least interval between reads of a stationary glass panel during sparse wakeups (such as a blinking
-/// text caret or typing inside a fixed-size palette), avoiding both GPU readback stalls on keystrokes
-/// and doubled idle frame rates from catch-up frames.
-const STATIONARY_IDLE_REPROBE: Duration = Duration::from_millis(1200);
+/// Monotonic generation bumped whenever the visual backdrop behind floating glass may have changed
+/// (page frame present/damage, tab/space/theme/layout/panel switch). Stationary glass skips synchronous
+/// GPU readbacks completely on sparse wakeups (caret blinks, palette typing) while this stays unchanged.
+static BACKDROP_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Marks that the visual content behind floating glass panels may have changed.
+#[inline]
+pub fn notify_backdrop_changed() {
+    BACKDROP_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+fn current_backdrop_generation() -> u64 {
+    BACKDROP_GENERATION.load(Ordering::Relaxed)
+}
 
 /// Glass whose shorter side is at most this is small: it flips light and dark. Larger glass adapts without flipping.
 pub const SMALL_GLASS: f32 = 80.0;
@@ -197,6 +209,8 @@ pub fn purge_caches() {
 struct ProbeState {
     /// When it last read, and where (device px).
     read_at: Option<Instant>,
+    /// Backdrop generation observed when this probe last read or was seeded.
+    read_backdrop_gen: u64,
     /// When this probe was last drawn (whether it read or deferred).
     last_seen_at: Option<Instant>,
     read_where: Option<SkRect>,
@@ -215,6 +229,7 @@ impl ProbeState {
     /// Whether to read in the frame drawn at `now` with the glass at `device`.
     fn reads(&mut self, now: Instant, device: SkRect, catch_ups: u64) -> bool {
         let prev_seen = self.last_seen_at.replace(now);
+        let backdrop_gen = current_backdrop_generation();
         let is_catch_up = self.caught_up != catch_ups;
         if !is_catch_up {
             // Frame 1 of newly mounted glass never stalls on a synchronous GPU readback (`paint_glass`
@@ -240,11 +255,17 @@ impl ProbeState {
             if resuming_from_idle {
                 if stationary {
                     // Sparse wakeups on stationary glass (typing into a fixed-size palette or a blinking
-                    // caret) skip readback without spawning extra catch-up frames, and only re-check
-                    // in-place occasionally in case a slow timer changed the backdrop behind the panel.
-                    if now.duration_since(read_at) < STATIONARY_IDLE_REPROBE {
+                    // caret) never trigger a synchronous GPU readback while the backdrop hasn't changed.
+                    // If a page frame or theme/tab change DID update the backdrop behind the panel, defer
+                    // the readback off the interactive frame onto the quiet catch-up frame.
+                    if backdrop_gen == self.read_backdrop_gen {
                         return false;
                     }
+                    if now.duration_since(read_at) >= PROBE_INTERVAL && self.unread_since.is_none() {
+                        self.unread_since = Some(now);
+                        self.wake();
+                    }
+                    return false;
                 } else {
                     // Glass moved or resized after a quiet pause (e.g. palette results grew on a keystroke):
                     // defer the readback off the interactive frame onto the catch-up frame.
@@ -265,6 +286,7 @@ impl ProbeState {
         // Anchor a catch-up read to the frame it caught up to so subsequent continuous animation frames
         // stay in phase and avoid spawning extra catch-up timers.
         self.read_at = Some(if is_catch_up { prev_seen.unwrap_or(now) } else { now });
+        self.read_backdrop_gen = backdrop_gen;
         self.read_where = Some(device);
         self.caught_up = catch_ups;
         self.unread_since = None;
@@ -319,6 +341,7 @@ impl Probe {
         let mut state = self.0.borrow_mut();
         if state.read_at.is_none() {
             state.read_at = Some(now);
+            state.read_backdrop_gen = current_backdrop_generation();
             state.last_seen_at = Some(now);
             state.measured = Some(found);
             state.unread_since = None;

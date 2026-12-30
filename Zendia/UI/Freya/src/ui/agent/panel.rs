@@ -262,7 +262,8 @@ impl Component for AgentPanel {
             agent_server_status,
             agent_accent,
         ) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::TABS | SliceMask::PANELS | SliceMask::PAGE | SliceMask::SETTINGS);
             let active_tab = model.active_tab();
             let active_tab_id = active_tab.map(|t| t.id);
             let active_tab_title = active_tab
@@ -288,8 +289,13 @@ impl Component for AgentPanel {
             let agent_install_cmds = model.agent_install_cmds.clone();
             // AP-03: Scope history strictly to the active tab, shown chat first, newest history next, dropping stale
             // non-active empty conversations so "New conversation" ghosts never clutter the list.
+            let show_subagent_ui = zendia_browser_core::captcha::captcha_subagent_ui_visible();
             let is_empty_idle = |c: &Conversation| -> bool {
-                c.status != ConversationStatus::Working && c.steps.iter().all(|s| s.kind == StepKind::Note)
+                c.status != ConversationStatus::Working
+                    && c.steps
+                        .iter()
+                        .filter(|s| show_subagent_ui || !s.subagent)
+                        .all(|s| s.kind == StepKind::Note)
             };
             let active_cid = conv.as_ref().map(|c| c.id);
             let mut same_tab_convs: Vec<_> = active_tab_id
@@ -369,7 +375,7 @@ impl Component for AgentPanel {
                 .filter(|cid| selected_model.context_choices.iter().any(|c| c.id == *cid));
             let instructions = model.agent_instructions.clone();
             let enabled_instruction_count = model.active_instruction_count();
-            let captcha_finding = if zendia_browser_core::captcha::captcha_subagent_allowed() {
+            let captcha_finding = if show_subagent_ui && zendia_browser_core::captcha::captcha_subagent_allowed() {
                 active_tab_id.and_then(|tid| model.tab_captcha_findings.get(&tid).cloned())
             } else {
                 None
@@ -611,7 +617,8 @@ impl Component for AgentPanel {
         let mention_rows: Vec<MentionRow> = typed_query
             .as_ref()
             .map(|q| {
-                let model = core.model().read();
+                use crate::ui::core_view::SliceMask;
+                let model = core.read_slices(SliceMask::TABS | SliceMask::SPACES | SliceMask::PANELS);
                 mention_candidates(&model, &q.query, active_tab_id, shown_tabs.peek().1)
                     .into_iter()
                     .take(50)
@@ -668,7 +675,8 @@ impl Component for AgentPanel {
             }
         }
         let mention_faces: Vec<(TabId, String, TabFace)> = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::TABS | SliceMask::PANELS);
             mentioned
                 .into_iter()
                 .map(|(id, label)| {
@@ -688,7 +696,11 @@ impl Component for AgentPanel {
         });
 
         // Compute 4-state dictation phase (`DC-01`).
-        let hold_key_spec = core.model().read().settings.dictation_hold_key.clone();
+        let hold_key_spec = core
+            .read_slices(crate::ui::core_view::SliceMask::SETTINGS)
+            .settings
+            .dictation_hold_key
+            .clone();
         let hold_key_display = hold_key_label(&hold_key_spec);
         let dock_dictation = dock_state.map(|ds| *ds.dictation.read()).unwrap_or_default();
         let dictation_phase = if let Some(d) = dictation_ui
@@ -1110,6 +1122,10 @@ impl Component for AgentPanel {
             })
             .flatten();
 
+        let show_subagent_ui = zendia_browser_core::captcha::captcha_subagent_ui_visible();
+        let has_visible_steps = active_conv.as_ref().is_some_and(|c| {
+            c.status == ConversationStatus::Working || c.steps.iter().any(|s| show_subagent_ui || !s.subagent)
+        });
         // --- Main Body (No agents `AP-04` / Empty `AP-05` / Conversation log `AP-06..08`, `AP-15`) ---
         let body: Element = if available_agents.is_empty() {
             let core_rescan = core.clone();
@@ -1190,13 +1206,13 @@ impl Component for AgentPanel {
                     .into_element(),
             }
             .into_element()
-        } else if active_conv.as_ref().is_none_or(|c| c.steps.is_empty()) {
+        } else if !has_visible_steps {
             let core_pick = core.clone();
             let core_ask = core.clone();
             let conversation_id = active_conv.as_ref().map(|c| c.id);
             let agent_id = active_agent_id.clone();
             let page_open = {
-                let model = core.model().read();
+                let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
                 model.active_tab().is_some_and(|tab| {
                     ["http://", "https://", "file://"]
                         .iter()
@@ -1204,7 +1220,7 @@ impl Component for AgentPanel {
                 })
             };
             let language = {
-                let model = core.model().read();
+                let model = core.read_slices(crate::ui::core_view::SliceMask::PANELS);
                 zendia_browser_core::webchat::language_name(
                     model.webchat_recent_languages.first().map_or("en", String::as_str),
                 )
@@ -1267,6 +1283,7 @@ impl Component for AgentPanel {
                 follow,
                 static_snapshot,
                 max_bubble_files_w,
+                show_subagent_ui,
             );
             let room = *follow.room.read();
 
@@ -2678,9 +2695,14 @@ fn render_conversation_steps(
     mut follow: ConversationFollow,
     static_snapshot: bool,
     max_bubble_files_w: f32,
+    show_subagent_ui: bool,
 ) -> Vec<Element> {
     let mut elements = Vec::new();
-    let steps = &conv.steps;
+    let steps: Vec<&ConversationStep> = conv
+        .steps
+        .iter()
+        .filter(|step| show_subagent_ui || !step.subagent)
+        .collect();
     let latest_prompt = steps
         .iter()
         .rev()
@@ -2695,7 +2717,7 @@ fn render_conversation_steps(
     let mut i = 0;
 
     while i < steps.len() {
-        let step = &steps[i];
+        let step = steps[i];
         match &step.kind {
             // AP-07: Only ToolCall and Thinking fold into step groups; Note renders centered outside groups.
             StepKind::ToolCall { .. } | StepKind::Thinking => {
@@ -2704,7 +2726,7 @@ fn render_conversation_steps(
                 while i < steps.len() && matches!(steps[i].kind, StepKind::ToolCall { .. } | StepKind::Thinking) {
                     i += 1;
                 }
-                let group_steps: Vec<ConversationStep> = steps[group_start..i].to_vec();
+                let group_steps: Vec<ConversationStep> = steps[group_start..i].iter().map(|s| (*s).clone()).collect();
                 let is_trailing_live = i == steps.len() && conv.status == ConversationStatus::Working;
                 let has_running = is_trailing_live || group_steps.iter().any(|s| s.status == StepStatus::Running);
                 elements.push(
@@ -3653,7 +3675,7 @@ impl Component for UserMessageBubble {
             let mut spans: Vec<Span<'static>> = Vec::new();
             let mut chips: Vec<MentionChip> = Vec::new();
             let mut seen: Vec<TabId> = Vec::new();
-            let model = core.model().read();
+            let model = core.read_slices(crate::ui::core_view::SliceMask::TABS);
             for piece in pieces {
                 match piece {
                     Segment::Text(text) => spans.push(Span::new(text.to_string()).font_size(13.0).color(text_col)),

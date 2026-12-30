@@ -2493,6 +2493,13 @@ impl AgentToolbox {
                     _ => named.clone(),
                 };
                 self.run_step(name, &initial, || {
+                    const MAX_PAGE_ACT_BATCH: usize = 32;
+                    if steps.len() > MAX_PAGE_ACT_BATCH {
+                        return Ok((
+                            None,
+                            McpToolResult::err(format!("Too many actions in one batch (max {MAX_PAGE_ACT_BATCH}).")),
+                        ));
+                    }
                     if steps.is_empty()
                         || steps
                             .iter()

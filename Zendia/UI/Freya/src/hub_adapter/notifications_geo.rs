@@ -345,6 +345,17 @@ impl HubTabAdapter {
     /// shortly afterward open immediately instead of folding to the quiet waiting icon.
     pub fn on_view_user_interaction(&self, view_id: u64) {
         if self.is_auxiliary_view(view_id) {
+            if self
+                .agent_ui_views
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains_key(&view_id)
+            {
+                self.agent_ui_last_interaction
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(view_id, std::time::Instant::now());
+            }
             return;
         }
         let tab_id = self.tab_id_for_view(view_id);

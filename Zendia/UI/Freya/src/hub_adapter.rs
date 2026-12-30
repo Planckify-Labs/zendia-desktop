@@ -270,6 +270,9 @@ pub struct HubTabAdapter {
     sync_automation_waiters: Mutex<HashMap<u64, (u64, std::sync::mpsc::Sender<AutomationResponse>)>>,
     /// Auxiliary views hosting sandboxed agent `ui_show` HTML pages, mapped to `(conversation_id, page_id)`.
     agent_ui_views: Mutex<HashMap<u64, (u64, String)>>,
+    /// Timestamp of the last real native Freya pointer/key interaction on each auxiliary `agent_ui_views` view.
+    /// Verified in Rust before executing privileged `AgentUiBridge` actions so untrusted JS cannot spoof clicks.
+    agent_ui_last_interaction: Mutex<HashMap<u64, std::time::Instant>>,
     /// Active permission prompts requested by Hub views (`ViewRequestPermission`).
     pending_permission_prompts: Mutex<Vec<PendingPermissionPrompt>>,
     /// Screenshot tool captures: request id -> RGBA, or `None` when the Hub could not take it.
@@ -357,6 +360,7 @@ impl HubTabAdapter {
             automation_requests: Mutex::new(HashMap::new()),
             sync_automation_waiters: Mutex::new(HashMap::new()),
             agent_ui_views: Mutex::new(HashMap::new()),
+            agent_ui_last_interaction: Mutex::new(HashMap::new()),
             pending_permission_prompts: Mutex::new(Vec::new()),
             screenshot_results: Mutex::new(HashMap::new()),
             page_captures: Mutex::new(HashMap::new()),
@@ -649,6 +653,44 @@ impl HubTabAdapter {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .insert(view_id);
+        }
+        let mut response = response;
+        if let AutomationResponse::AgentUiBridge {
+            ref mut conversation_id,
+            ref mut page_id,
+            ref action,
+            ..
+        } = response
+        {
+            let Some((trusted_cid, trusted_pid)) = self
+                .agent_ui_views
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&view_id)
+                .cloned()
+            else {
+                // Only registered sandboxed `ui_show` auxiliary views may invoke `AgentUiBridge`.
+                return None;
+            };
+            // Bind to the trusted conversation/page metadata recorded when the view was created.
+            *conversation_id = trusted_cid;
+            *page_id = Some(trusted_pid);
+            if action != "height" {
+                const BRIDGE_GESTURE_WINDOW: std::time::Duration = std::time::Duration::from_millis(2500);
+                let has_recent_gesture = {
+                    let mut guard = self
+                        .agent_ui_last_interaction
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    match guard.remove(&view_id) {
+                        Some(at) => at.elapsed() <= BRIDGE_GESTURE_WINDOW,
+                        None => false,
+                    }
+                };
+                if !has_recent_gesture {
+                    return None;
+                }
+            }
         }
         let is_captcha_gone = matches!(response, AutomationResponse::CaptchaWatchGone { .. });
         let tab_id = self.tab_id_for_view(view_id);
@@ -2375,6 +2417,10 @@ impl HubTabAdapter {
             .feed_http_auth_view_gone(view_id, self.tab_id_for_view(view_id));
         self.page_requests_view_gone(view_id);
         self.agent_ui_views
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&view_id);
+        self.agent_ui_last_interaction
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&view_id);

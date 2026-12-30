@@ -7,11 +7,14 @@ folder/unloaded-tab, post-bugfix/slice-reactivity, and keymap/root-reactivity op
 Round 4 (`2026-12-25-round4.json`), Round 5 (`2026-12-25-round5.json`), Round 6 (`2026-12-25-round6.json`), and Round 7
 (`2026-12-25-round7.json`). On 2026-12-26 Round 8 made the engine itself faster, on 2026-12-27 Rounds 9–12
 overhauled startup, idle memory, GPU shader caches, LiquidGlass morphs, cross-platform reliability, and deep Speedometer
-3.1 engine hot paths, and on 2026-12-28 Round 13 fixed the 500 MB+ empty / 1 GB+ 2-tab extension & GC/IndexedDB RAM
-regression across Linux and Windows without sacrificing features, UI/UX, or Round 12 throughput. Compare later changes
-with `Tests/Performance/Results/2026-12-28-round13-ram.json` (or `2026-12-27-round12.json` for Speedometer 3.1 / disk
-cold-start baselines, and `2026-12-27-round10.json` for PGO+LTO engine builds); the baseline of the first seven rounds
-is in `2026-12-25-baseline.json`, and the earlier 2026-12-22 pair stays beside them.
+3.1 engine hot paths, on 2026-12-28 Round 13 fixed the 500 MB+ empty / 1 GB+ 2-tab extension & GC/IndexedDB RAM
+regression across Linux and Windows without sacrificing features, UI/UX, or Round 12 throughput, and on 2026-12-30
+Round 14 fixed the intermittent first-launch freeze/force-close, hardened sandboxing and security across all services,
+and cut idle wakeups, Compositor GPU/VRAM usage, and palette keystroke work. Compare later changes with
+`Tests/Performance/Results/2026-12-30-round14.json` (or `2026-12-28-round13-ram.json` for extension-profile RAM,
+`2026-12-27-round12.json` for Speedometer 3.1 / disk cold-start baselines, and `2026-12-27-round10.json` for PGO+LTO
+engine builds); the baseline of the first seven rounds is in `2026-12-25-baseline.json`, and the earlier 2026-12-22
+pair stays beside them.
 
 ## Measuring
 
@@ -37,6 +40,67 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
+
+## 2026-12-30: First-launch freeze fix, security hardening, and idle/VRAM/UI pass (Round 14)
+
+Full-stack stability, security, and efficiency pass across Linux and Windows (`Results/2026-12-30-round14.json`)
+preserving all prior Round 1–13 optimizations, visual effects, and LiquidGlass adaptation with zero UI/UX sacrifice.
+
+### `perf.py` verification (`2026-12-30-round14.json` vs `2026-12-28-round13-ram.json` and `2026-12-27-round12.json`)
+
+Same machine (`power-saver`, on mains, virtual 1600×1000 at 60 Hz, scratch install on `/tmp` `tmpfs`). Against Round
+12: **21 `BETTER` metrics** and **0 performance/memory/idle `WORSE` metrics**. Against Round 13:
+
+| Metric | Round 12 | Round 13 | Round 14 | Delta (vs R13 / vs R12) |
+| --- | ---: | ---: | ---: | ---: |
+| Warm start: window / first frame | 71.3 / 85.6 ms | 51.1 / 60.4 ms | **51.9 / 65.4 ms** | +1.5% / +8.3% (**−27.3% / −23.6%**) |
+| Warm start with page: first frame / page shown | 159.0 / 277.1 ms | 110.0 / 200.2 ms | **111.3 / 202.2 ms** | +1.1% / +1.0% (**−30.0% / −27.0%**) |
+| Quit: process ended | 34.5 ms | 32.0 ms | **30.3 ms** | **−5.4% / −12.3%** |
+| UI: `palette_type` frame work median | — | 4.95 ms | **3.99 ms** | **−19.5%** |
+| UI: `app_menu_open` / `compact_toggle` / `library_open` answer | — | 8.99 / 7.44 / 8.29 ms | **7.97 / 6.53 / 7.72 ms** | **−11.4% / −12.1% / −6.8%** |
+| UI: `new_window.created` / `hover_sidebar.late_frames` | 19.1 ms / — | 14.9 ms / 0.83% | **14.2 ms / 0.0%** | **−4.8% (−25.6%) / −100%** |
+| Page: scroll FPS (late frames) | 68.7 fps (0.49%) | 71.0 fps (0.00%) | **71.3 fps (0.00%)** | **+0.5% / +3.8%** |
+| Memory: 10 tabs total / Compositor GPU / VRAM (`on_gpu`) | 662.8 / 70.3 / 167.1 MB | 667.7 / 70.6 / 167.1 MB | **655.4 / 52.2 / 156.6 MB** | **−1.8% / −26.0% / −6.3%** |
+| Memory: 9 closed total / render / Zendia UI | 263.9 / 117.4 / — MB | 252.2 / 96.9 / 62.0 MB | **248.1 / 94.5 / 57.9 MB** | **−1.6% / −2.5% (−19.5%) / −6.5%** |
+| Idle: empty wakeups / page CPU & wakeups | — | 12.7/s / 0.3% & 10.0/s | **7.6/s / 0.2% & 9.7/s** | **−40.2% / −33.3% & −3.0%** |
+| Idle: palette open CPU / wakeups / FPS | — / 34.0/s / 1.9 fps | 1.1% / 33.9/s / 1.9 fps | **1.1% / 33.5/s / 1.9 fps** | steady / **−1.2%** / steady |
+
+### What changed in Round 14
+
+1. **First-launch freeze & force-close root-cause fixes**
+   (`Zendia/Vendor/freya-winit/src/{drivers/vulkan.rs,drivers/wayland_gpu.rs,wayland_dnd.rs,renderer.rs}`,
+   `Zendia/Libraries/BrowserCore/src/{bounded.rs,geolocation.rs}`, `Zendia/Libraries/HubProtocol/src/lib.rs`,
+   `Zendia/UI/Freya/src/{lib.rs,main.rs,runtime.rs}`, `Libraries/LibWebView/Application.cpp`).
+   Fixed Vulkan/Skia swapchain synchronization and `TRANSFER_SRC_OPTIMAL` vs `COLOR_ATTACHMENT_OPTIMAL` layout UB via
+   `surface.wait(&[image_available])` + `flush_surface_with_texture_state(..., PRESENT_SRC_KHR)` with direct
+   `render_finished_semaphore` signaling; seeded cached Wayland DRM device info on `gpu-probe-v1.txt` hit; deferred
+   `freya-wayland-data-device` thread startup past first window creation and cleared stale `pointer_press_surface`
+   handles on window close/leave; bounded GeoClue2 D-Bus (3 s) and startup `os_probes` (250 ms + async late fallback);
+   moved `attach_history`/`attach_autofill`/`attach_sync_ids`/`attach_logins` (D-Bus secret store) and
+   `session_store::load()` off the UI thread before Frame 1; offloaded blocking service `.start()` calls in global
+   tasks; fixed `HubProtocol` timed-out reply desync; raised SQLite `browsing_database_busy_timeout_ms` to 3000 ms;
+   and added crash/panic logging.
+2. **UI snappiness, zero-copy DnD/Blob, and idle/VRAM efficiency**
+   (`Zendia/Libraries/BrowserCore/src/address_bar.rs`, `Zendia/UI/Freya/src/ui/{core_view.rs,chrome/address_bar/floating_bar.rs,chrome/sidebar/tab_row.rs,kit/popup_presence.rs,liquid_glass/{adapt.rs,spring.rs}}`,
+   `Zendia/UI/Freya/src/{frames.rs,hub_adapter/gamepads.rs,idle_memory.rs,runtime.rs}`,
+   `Zendia/Vendor/freya-winit/src/{lib.rs,renderer.rs,window.rs}`,
+   `Zendia/Libraries/Automation/src/automation_world.js`,
+   `Libraries/LibCore/ImmutableBytes.{h,cpp}`, `Libraries/LibWeb/{FileAPI/Blob.cpp,Fetch/Infrastructure/HTTP/Bodies.cpp,HTML/DragDataStore.cpp,Page/EventHandler.cpp,Bindings/Rust/src/{file_api/blob.rs,html/{drag_and_drop.rs,drag_data_store.rs}}}`,
+   `Libraries/LibWebCommon/{IndexedDB/Backend.{h,cpp},Rust/src/indexed_db/{ffi.rs,backend/mod.rs}}`,
+   `Libraries/LibWebView/{Application.{h,cpp},IndexedDBRegistry.{h,cpp},ProcessManager.{h,cpp}}`,
+   `Services/Compositor/Rust/src/presenting/mod.rs`).
+   Gated `wl_dnd.wake()` in `about_to_wait()` on non-redraw OS window/device events (cutting `idle.empty.wakeups`
+   −40.2% to 7.6/s and eliminating ~13.5 spurious wakeups/s during idle palette blinks); parked `zendia-gamepads` on
+   `receiver.recv()` when no page polls gamepads (0 wakeups/s); gated stationary LiquidGlass `ProbeState` reads on a
+   global `BACKDROP_GENERATION` counter; memoized `FloatingAddressBarCard` queries via `SliceRevs` and added zero-alloc
+   ASCII pre-filters + `ShortcutIndex` in `address_bar.rs` (`palette_type.frame_work_median` −19.5%); removed live
+   `MutationObserver`/rAF/`setInterval` overlay polling in `automation_world.js`; switched DnD file transfer to zero-copy
+   `SharedBytes` and fixed chained `Blob::slice_blob` / `Body` sniff-header pinning; lowered Compositor
+   `TIME_HIDDEN_BEFORE_RETIRING_LAST_STORE` from 20 s to 5 s (`memory.ten_tabs.gpu` −26.0%, VRAM −10.5 MB); split
+   IndexedDB closed-unload (2.5 s) from open-connection parking (15 s); added 60 s idle retirement for spare WebContent
+   processes and debounced post-tab-close UI heap trimming; skipped `session.json` writes for ephemeral unpinned
+   background tabs; unmounted inactive tab glass plates after dissolve; and narrowed `core.model().read()` to
+   `read_slices(...)` across chrome/settings/agent panels.
 
 ## 2026-12-28: Extension, GC, and IndexedDB RAM regression fix (Round 13)
 

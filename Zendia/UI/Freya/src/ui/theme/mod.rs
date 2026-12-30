@@ -52,40 +52,34 @@ impl ThemeContext {
 pub fn use_system_is_dark() -> bool {
     let preferred = Platform::get().current_window().preferred_theme;
     let initial_preferred = use_hook(|| *preferred.peek());
-    let cached_desktop = crate::ui::liquid_glass::GlassAppearance::cached_desktop_prefers_dark();
-    let desktop_dark = use_state(|| cached_desktop.flatten());
-    use_hook(move || {
-        let mut desktop_dark = desktop_dark;
-        spawn(async move {
-            use crate::ui::liquid_glass::GlassAppearance;
-            #[cfg(target_os = "linux")]
-            let changes = GlassAppearance::desktop_prefers_dark_changes();
-            desktop_dark.set_if_modified(GlassAppearance::load_desktop_prefers_dark().await);
-            #[cfg(target_os = "linux")]
-            while changes.recv().await.is_ok() {
-                desktop_dark.set_if_modified(GlassAppearance::cached_desktop_prefers_dark().flatten());
-            }
+    #[cfg(target_os = "linux")]
+    let portal_dark = {
+        let cached_desktop = crate::ui::liquid_glass::GlassAppearance::cached_desktop_prefers_dark();
+        let desktop_dark = use_state(|| cached_desktop.flatten());
+        use_hook(move || {
+            let mut desktop_dark = desktop_dark;
+            spawn(async move {
+                use crate::ui::liquid_glass::GlassAppearance;
+                let changes = GlassAppearance::desktop_prefers_dark_changes();
+                desktop_dark.set_if_modified(GlassAppearance::load_desktop_prefers_dark().await);
+                while changes.recv().await.is_ok() {
+                    desktop_dark.set_if_modified(GlassAppearance::cached_desktop_prefers_dark().flatten());
+                }
+            });
         });
-    });
+        *desktop_dark.read()
+    };
 
     let current_preferred = *preferred.read();
-    let portal_dark = *desktop_dark.read();
     // If winit delivered a live ThemeChanged event after window creation, trust it directly.
     if current_preferred != initial_preferred {
         return matches!(current_preferred, PreferredTheme::Dark);
     }
-    if matches!(current_preferred, PreferredTheme::Dark) {
-        return true;
-    }
     #[cfg(target_os = "linux")]
-    {
-        portal_dark.unwrap_or(false)
+    if let Some(dark) = portal_dark {
+        return dark;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = portal_dark;
-        false
-    }
+    matches!(current_preferred, PreferredTheme::Dark)
 }
 
 /// Resolves the theme from `core`'s profile settings and the platform's light/dark preference, keeps it reactive, and

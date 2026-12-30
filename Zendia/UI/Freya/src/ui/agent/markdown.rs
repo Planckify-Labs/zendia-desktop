@@ -830,6 +830,11 @@ impl Component for SelectableMarkdownParagraph {
         };
 
         let on_global_pointer_down = move |e: Event<PointerEventData>| {
+            // While the floating context menu is open, its own backdrop handles outside clicks; clearing selection
+            // here would wipe the selection before the menu's "Copy" row receives `on_press`.
+            if ctx_menu_pos.peek().is_some() {
+                return;
+            }
             let bounds = *text_area.peek();
             let pt = e.global_location().to_f32();
             if bounds.width() > 0.0 && bounds.height() > 0.0 && !bounds.contains(pt) {
@@ -1048,15 +1053,24 @@ impl Component for SelectableMarkdownParagraph {
                 )
         });
 
+        let dragging_now = *is_dragging.read();
+        let has_selection = selection.is_some();
         let mut wrap = rect()
             .a11y_id(a11y_id)
             .a11y_focusable(true)
-            .on_global_pointer_move(on_global_pointer_move)
-            .on_global_pointer_down(on_global_pointer_down)
-            .on_global_pointer_up(on_global_pointer_up)
             .on_key_down(on_key_down)
-            .on_key_up(on_key_up)
-            .on_global_key_down(on_global_copy_key);
+            .on_key_up(on_key_up);
+        if dragging_now {
+            wrap = wrap
+                .on_global_pointer_move(on_global_pointer_move)
+                .on_global_pointer_up(on_global_pointer_up);
+        }
+        if is_focused || has_selection || dragging_now {
+            wrap = wrap.on_global_pointer_down(on_global_pointer_down);
+        }
+        if has_selection {
+            wrap = wrap.on_global_key_down(on_global_copy_key);
+        }
         if self.fill_width {
             wrap = wrap.width(Size::fill());
         }

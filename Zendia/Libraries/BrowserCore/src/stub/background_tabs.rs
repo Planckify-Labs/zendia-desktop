@@ -9,7 +9,6 @@
 use super::{
     StubBackend, loaded_list_tab, normalize_essential_orders, normalize_pinned_orders, resolve_navigation_url,
 };
-use crate::BrowserCore;
 use crate::background_tabs::{BackgroundTabOwner, BackgroundTabsScope, display_host, is_agent_run_finished};
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
@@ -313,7 +312,24 @@ impl StubBackend {
     fn handle_background_tab_promote(&self, tab_id: TabId, tab_source: Option<Arc<dyn TabSource>>) -> CommandResult {
         let (updated_tab, owners_snapshot, pinned_snapshot, windows_event) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let wid = Self::resolve_window_locked(&state.model);
+            let tab_private = state.model.private_tabs.contains(&tab_id);
+            let resolved_wid = Self::resolve_window_locked(&state.model);
+            let wid = if state.model.windows.is_empty()
+                || state
+                    .model
+                    .window(resolved_wid)
+                    .is_some_and(|w| w.is_private == tab_private)
+            {
+                resolved_wid
+            } else if let Some(compatible) = state.model.windows.iter().find(|w| w.is_private == tab_private) {
+                compatible.id
+            } else {
+                return Err(CommandError::Failed(if tab_private {
+                    "No private window is open for this private background tab".to_string()
+                } else {
+                    "Cannot promote a normal background tab into a private window".to_string()
+                }));
+            };
             let target_space = state
                 .model
                 .window(wid)
@@ -418,12 +434,21 @@ impl StubBackend {
             }
             let prev_space = orig.space_id;
 
-            // Detach from essentials, pinned tabs, folders, and split groups.
+            // Detach from essentials, pinned tabs, folders, glances, and split groups.
             state.model.essentials.retain(|e| e.tab_id != target_id);
             normalize_essential_orders(&mut state.model.essentials);
             state.model.pinned_tabs.retain(|p| p.tab_id != target_id);
             normalize_pinned_orders(&mut state.model.pinned_tabs);
             state.model.pinned_urls.remove(&target_id);
+            state.model.glances.retain(|g| g.parent_tab_id != Some(target_id));
+            if state
+                .model
+                .glance
+                .as_ref()
+                .is_some_and(|g| g.parent_tab_id == Some(target_id))
+            {
+                state.model.glance = None;
+            }
             for folder in &mut state.model.folders {
                 folder.tab_ids.retain(|id| *id != target_id);
             }
@@ -563,7 +588,13 @@ impl StubBackend {
     }
 
     fn handle_background_tab_sleep(&self, tab_id: TabId) -> CommandResult {
-        if !self.model().is_background_tab(tab_id) {
+        let is_bg = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .is_background_tab(tab_id);
+        if !is_bg {
             return Err(CommandError::TargetNotFound {
                 command: "background_tabs.sleep".to_string(),
                 target: format!("background tab {}", tab_id.0),
@@ -573,7 +604,13 @@ impl StubBackend {
     }
 
     fn handle_background_tab_wake(&self, tab_id: TabId, tab_source: Option<Arc<dyn TabSource>>) -> CommandResult {
-        if !self.model().is_background_tab(tab_id) {
+        let is_bg = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .is_background_tab(tab_id);
+        if !is_bg {
             return Err(CommandError::TargetNotFound {
                 command: "background_tabs.wake".to_string(),
                 target: format!("background tab {}", tab_id.0),
@@ -596,7 +633,13 @@ impl StubBackend {
     }
 
     fn handle_background_tab_close(&self, tab_id: TabId, tab_source: Option<Arc<dyn TabSource>>) -> CommandResult {
-        if !self.model().is_background_tab(tab_id) {
+        let is_bg = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .is_background_tab(tab_id);
+        if !is_bg {
             return Err(CommandError::TargetNotFound {
                 command: "background_tabs.close_tab".to_string(),
                 target: format!("background tab {}", tab_id.0),
@@ -651,6 +694,7 @@ impl StubBackend {
                 .iter()
                 .filter(|t| {
                     t.kind == TabKind::Background
+                        && !model.is_background_tab_pinned(t.id)
                         && model
                             .background_tabs
                             .get(&t.id)
@@ -678,7 +722,13 @@ impl StubBackend {
     /// Helper used by `TabActivate` / address bar when a caller targets a Background Tab: never activates it into the
     /// main sidebar tab strip; instead wakes it if sleeping and opens the floating Background Tabs view on it.
     pub(super) fn reveal_background_tab(&self, tab_id: TabId, tab_source: Option<Arc<dyn TabSource>>) -> CommandResult {
-        if self.model().is_tab_unloaded(tab_id) {
+        let is_unloaded = self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .model
+            .is_tab_unloaded(tab_id);
+        if is_unloaded {
             let _ = self.handle_background_tab_wake(tab_id, tab_source);
         }
         self.request_view(ViewRequest::BackgroundTabsOpen {

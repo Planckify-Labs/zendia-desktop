@@ -24,6 +24,22 @@ pub(crate) fn session_bus() -> zbus::Result<zbus::blocking::Connection> {
         .build()
 }
 
+/// A connection to the system bus whose calls give up on a service that does not answer.
+#[cfg(target_os = "linux")]
+pub(crate) fn system_bus() -> zbus::Result<zbus::blocking::Connection> {
+    zbus::blocking::connection::Builder::system()?
+        .method_timeout(BUS_ANSWER_TIMEOUT)
+        .build()
+}
+
+/// A connection to an explicit D-Bus address whose calls give up on a service that does not answer.
+#[cfg(target_os = "linux")]
+pub(crate) fn bus_at(address: &str) -> zbus::Result<zbus::blocking::Connection> {
+    zbus::blocking::connection::Builder::address(address)?
+        .method_timeout(BUS_ANSWER_TIMEOUT)
+        .build()
+}
+
 /// Whether a call on the session bus failed because the service did not answer.
 #[cfg(target_os = "linux")]
 pub(crate) fn bus_timed_out(error: &zbus::Error) -> bool {

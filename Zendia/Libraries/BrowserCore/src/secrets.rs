@@ -104,20 +104,42 @@ impl FileSecretStore {
     fn write_all(&self, map: &BTreeMap<String, String>) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
-        let tmp = self.path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec(map).map_err(|e| e.to_string())?;
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = self
+            .path
+            .with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
+        let mut bytes = serde_json::to_vec(map).map_err(|e| e.to_string())?;
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
+            options.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+        let write_result = (|| -> Result<(), String> {
+            let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+            file.write_all(&bytes).map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+            fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+        })();
+        // Zeroize plaintext secret buffer regardless of write outcome.
+        for b in &mut bytes {
+            // SAFETY: volatile write to a valid mutable byte prevents the compiler from eliding secret scrubbing.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        if write_result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        write_result
     }
 }
 
@@ -233,6 +255,10 @@ mod windows_cred {
             cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
             // SAFETY: All pointers in `cred` remain valid for the duration of `CredWriteW`.
             let ok = unsafe { CredWriteW(&cred, 0) };
+            for b in &mut blob {
+                unsafe { std::ptr::write_volatile(b, 0) };
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
             if ok == 0 {
                 Err(format!(
                     "Windows Credential Manager write failed: {}",

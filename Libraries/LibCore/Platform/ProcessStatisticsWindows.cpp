@@ -91,6 +91,14 @@ Optional<ProcessResourceUsage> process_resource_usage(ProcessInfo const& process
     return resource_usage_of(process.pid);
 }
 
+Optional<u64> process_memory_usage_bytes(ProcessInfo const& process)
+{
+    auto usage = resource_usage_of(process.pid);
+    if (!usage.has_value())
+        return {};
+    return usage->attributed_memory_bytes;
+}
+
 Optional<u64> process_non_reclaimable_memory_bytes(ProcessInfo const& process)
 {
     auto usage = resource_usage_of(process.pid);

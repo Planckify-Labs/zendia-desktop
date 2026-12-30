@@ -307,6 +307,16 @@ impl Component for AgentsSettingsGroup {
             )
         };
 
+        let core_auto_start = core.clone();
+        use_side_effect_with_deps(&browser_settings.ai_enabled, move |&enabled| {
+            if enabled {
+                let status = service_status_in(&core_auto_start.model().peek().services, ServiceId::AgentServer);
+                if matches!(status, ServiceStatus::Stopped { .. }) {
+                    core_auto_start.invoke_in_background(Command::AgentRefresh);
+                }
+            }
+        });
+
         let core_restart = core.clone();
         let core_agent_layout = core.clone();
         let core_agent_side = core.clone();

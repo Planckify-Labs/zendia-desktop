@@ -1038,6 +1038,7 @@ private:
     CompositorRecoveryState m_compositor_recovery_state { CompositorRecoveryState::Idle };
 
     RefPtr<WebContentClient> m_spare_web_content_process;
+    RefPtr<Core::Timer> m_spare_web_content_retire_timer;
     // Every WebContent client, from its launch until its process exits. A page keeps no hold on its client.
     HashTable<NonnullRefPtr<WebContentClient>> m_web_content_clients;
     bool m_has_queued_task_to_launch_spare_web_content_process { false };

@@ -342,7 +342,9 @@ impl StubState {
     }
 
     pub(super) fn effective_form_history(&self) -> bool {
-        self.model.settings.form_history && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
+        self.model.settings.history_mode != crate::privacy::HistoryMode::NeverRemember
+            && self.model.settings.form_history
+            && self.extension_privacy_overrides.autofill_enabled.unwrap_or(true)
     }
 }
 
@@ -6385,12 +6387,12 @@ impl StubBackend {
     }
 
     fn handle_theme_set_websites(&self, scheme: ThemeScheme) -> CommandResult {
-        self.feed_engine_website_scheme(scheme);
         if let Some(source) = self.current_tab_source() {
             source.change_engine_settings(serde_json::json!({
                 "appearance": { "websiteColorScheme": scheme.as_str() }
             }))?;
         }
+        self.feed_engine_website_scheme(scheme);
         Ok(())
     }
 
@@ -7784,6 +7786,19 @@ impl BrowserCore for StubBackend {
             Command::NotificationDismiss { notification_id } => self.handle_notification_dismiss(notification_id),
             Command::SplitAdd { tab_id, direction } => self.handle_split_add(tab_id, direction),
             Command::PanelToggle { panel_id } => self.handle_panel_toggle(panel_id),
+            // They'd open the chat, or show something in it, which isn't there while AI features are off.
+            Command::AgentSend { .. }
+            | Command::WebChatAsk { .. }
+            | Command::WebChatAskRun { .. }
+            | Command::WebChatAskPrepared { .. }
+            | Command::WebChatPickImageChosen { .. }
+            | Command::WebChatAttach { .. }
+            | Command::WebChatDropData { .. }
+            | Command::WebChatNewChat { .. }
+                if !self.ai_features_enabled() =>
+            {
+                Ok(())
+            }
             Command::AgentSend {
                 conversation_id,
                 agent_id,

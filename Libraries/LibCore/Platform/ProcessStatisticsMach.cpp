@@ -144,6 +144,17 @@ Optional<ProcessResourceUsage> process_resource_usage(ProcessInfo const& process
     };
 }
 
+Optional<u64> process_memory_usage_bytes(ProcessInfo const& process)
+{
+    if (!MACH_PORT_VALID(process.task_name_port.port()))
+        return {};
+    task_vm_info_data_t memory {};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(process.task_name_port.port(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&memory), &count) != KERN_SUCCESS)
+        return {};
+    return memory.phys_footprint;
+}
+
 Optional<u64> process_non_reclaimable_memory_bytes(ProcessInfo const& process)
 {
     auto usage = process_resource_usage(process);

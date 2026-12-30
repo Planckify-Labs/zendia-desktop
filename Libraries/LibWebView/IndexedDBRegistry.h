@@ -70,6 +70,7 @@ private:
     HashMap<u64, NonnullOwnPtr<Web::IndexedDB::Backend>> m_backends;
     HashMap<u64, Client> m_clients;
     RefPtr<Core::Timer> m_idle_release_timer;
+    RefPtr<Core::Timer> m_open_park_timer;
     u64 m_next_client_id { 0 };
 };
 

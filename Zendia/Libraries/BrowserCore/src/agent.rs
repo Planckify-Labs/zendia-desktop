@@ -1584,6 +1584,9 @@ impl RosterCounts {
 }
 
 fn conv_has_captcha(model: &crate::model::BrowserModel, conv: &crate::model::Conversation) -> bool {
+    if !crate::captcha::captcha_subagent_ui_visible() {
+        return false;
+    }
     if conv
         .tab_id
         .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid))

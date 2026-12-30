@@ -258,6 +258,11 @@ impl StubBackend {
         self.bus.publish(Event::HistoryChanged { history });
     }
 
+    /// Returns whether an incomplete Clear-on-Exit sanitization file is waiting to run on startup.
+    pub fn has_pending_clear_on_startup(&self) -> bool {
+        pending_clear_on_exit_path().is_some_and(|path| path.exists())
+    }
+
     /// Re-runs any clear-on-exit sanitization that did not finish before the previous process exited.
     pub fn run_pending_clear_on_startup(&self) {
         let Some(path) = pending_clear_on_exit_path() else {

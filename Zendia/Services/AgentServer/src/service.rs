@@ -221,6 +221,7 @@ struct ConvStep {
     files: Vec<String>,
     steer: Option<&'static str>,
     streaming: bool,
+    subagent: bool,
 }
 
 impl ConvStep {
@@ -234,7 +235,13 @@ impl ConvStep {
             files: Vec::new(),
             steer: None,
             streaming: false,
+            subagent: false,
         }
+    }
+
+    fn with_subagent(mut self, subagent: bool) -> Self {
+        self.subagent = subagent;
+        self
     }
 
     fn to_wire_json(&self) -> Value {
@@ -275,6 +282,7 @@ impl ConvStep {
             "files": self.files,
             "steer": self.steer,
             "streaming": self.streaming,
+            "subagent": self.subagent,
         })
     }
 }
@@ -666,6 +674,8 @@ struct ServiceData {
     /// Whether the browser subagent (tab focus, capture/crop, jump labels, guide side turns, Summarize challenge)
     /// is allowed for this build (`true` in dev/source builds, `false` in packaged release builds).
     captcha_subagent_allowed: bool,
+    /// Whether subagent-specific UI elements (preview cards, audio cards, background toasts) should be shown.
+    captcha_subagent_ui_visible: bool,
     next_conv_id: u64,
     next_step_id: u64,
     next_run_id: u64,
@@ -862,6 +872,7 @@ pub struct InitOptions {
     pub captcha_agent: Option<String>,
     pub captcha_model: Option<String>,
     pub captcha_subagent_allowed: bool,
+    pub captcha_subagent_ui_visible: bool,
 }
 
 pub struct AgentService {
@@ -946,6 +957,7 @@ impl AgentService {
                 agy_connected: false,
                 captcha: CaptchaAgentState::default(),
                 captcha_subagent_allowed: opts.captcha_subagent_allowed,
+                captcha_subagent_ui_visible: opts.captcha_subagent_ui_visible,
                 next_conv_id: opts.min_next_conv_id.max(1),
                 next_step_id: 1,
                 next_run_id: 1,
@@ -958,16 +970,40 @@ impl AgentService {
         service.emit_catalog();
 
         // Prune stale temporary MCP config files off the startup critical path.
+        // Skip files tagged with a currently-live PID (`claude-mcp-<pid>-<run>.json`) so concurrent
+        // profiles / AgentServer instances never delete each other's active MCP configs.
         let _ = thread::Builder::new()
             .name("zendia-agent-prune".to_string())
             .spawn(move || {
                 if let Ok(entries) = fs::read_dir(&prune_dir) {
                     for entry in entries.flatten() {
                         if let Some(name) = entry.file_name().to_str()
-                            && name.starts_with("claude-mcp-")
-                            && name.ends_with(".json")
+                            && let Some(rest) = name.strip_prefix("claude-mcp-")
+                            && let Some(stem) = rest.strip_suffix(".json")
                         {
-                            let _ = fs::remove_file(entry.path());
+                            let is_live_other_pid = stem
+                                .split_once('-')
+                                .and_then(|(pid_str, _)| pid_str.parse::<u32>().ok())
+                                .is_some_and(|pid| {
+                                    pid != std::process::id() && {
+                                        #[cfg(target_os = "linux")]
+                                        {
+                                            Path::new(&format!("/proc/{pid}")).exists()
+                                        }
+                                        #[cfg(not(target_os = "linux"))]
+                                        {
+                                            entry
+                                                .metadata()
+                                                .and_then(|m| m.modified())
+                                                .ok()
+                                                .and_then(|t| t.elapsed().ok())
+                                                .is_some_and(|age| age < Duration::from_secs(3600))
+                                        }
+                                    }
+                                });
+                            if !is_live_other_pid {
+                                let _ = fs::remove_file(entry.path());
+                            }
                         }
                     }
                 }
@@ -981,21 +1017,41 @@ impl AgentService {
             service.refresh_models_bg(None, false);
         }
 
-        // Pre-warm `agy mcp list` off the Turn 1 critical path whenever Antigravity is installed.
-        service.spawn_agy_prewarm();
+        // Pre-warm `agy mcp list` off the Turn 1 critical path only when Antigravity is the active default agent
+        // (switching to Antigravity later still runs `ensure_agy_ready` on demand).
+        if service
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .default_agent_id()
+            .as_deref()
+            == Some("antigravity")
+        {
+            service.spawn_agy_prewarm();
+        }
 
-        // 1-second live elapsed ticker for active runs so working clocks and rolling phrases update smoothly.
+        // 1-second live elapsed ticker for active runs: parks on `idle_cv` with zero wakeups while idle.
         let svc_ticker = Arc::downgrade(&service);
         let _ = thread::Builder::new()
             .name("zendia-conv-ticker".to_string())
             .spawn(move || {
                 loop {
-                    thread::sleep(Duration::from_secs(1));
                     let Some(svc) = svc_ticker.upgrade() else {
                         break;
                     };
                     let payloads: Vec<Value> = {
-                        let st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut st = svc.data.lock().unwrap_or_else(|e| e.into_inner());
+                        while !st.conversations.values().any(|c| c.running || c.starting) {
+                            let (guard, timeout) = svc
+                                .idle_cv
+                                .wait_timeout(st, Duration::from_secs(30))
+                                .unwrap_or_else(|e| e.into_inner());
+                            st = guard;
+                            // Re-check weak upgrade on periodic wakeup so the thread exits promptly if dropped.
+                            if timeout.timed_out() && Arc::strong_count(&svc) <= 1 {
+                                return;
+                            }
+                        }
                         st.conversations
                             .values()
                             .filter(|c| c.running || c.starting)
@@ -1010,6 +1066,8 @@ impl AgentService {
                     for payload in payloads {
                         svc.send_ui_event(payload);
                     }
+                    drop(svc);
+                    thread::sleep(Duration::from_secs(1));
                 }
             });
 
@@ -1586,11 +1644,15 @@ impl AgentService {
         }
         let mut copies = Vec::new();
         let copy_res: Result<(), String> = (|| {
+            use std::io::Read as _;
             for (idx, src) in paths.iter().take(ATTACH_MAX_FILES).enumerate() {
                 let p = Path::new(src);
                 let meta = fs::metadata(p).map_err(|_| format!("could not read `{src}`"))?;
                 if meta.is_dir() {
                     return Err(format!("`{src}` is a folder"));
+                }
+                if !meta.is_file() {
+                    return Err(format!("`{src}` is not a regular file"));
                 }
                 if meta.len() > ATTACH_MAX_BYTES {
                     return Err(format!("`{src}` is over 25 MB"));
@@ -1621,7 +1683,16 @@ impl AgentService {
                     safe_trimmed
                 };
                 let dest = dir.join(format!("{}-{safe}", idx + 1));
-                fs::copy(p, &dest).map_err(|e| e.to_string())?;
+                let src_file = fs::File::open(p).map_err(|e| e.to_string())?;
+                if !src_file.metadata().map_err(|e| e.to_string())?.is_file() {
+                    return Err(format!("`{src}` is not a regular file"));
+                }
+                let mut dest_file = fs::File::create(&dest).map_err(|e| e.to_string())?;
+                let copied = std::io::copy(&mut src_file.take(ATTACH_MAX_BYTES + 1), &mut dest_file)
+                    .map_err(|e| e.to_string())?;
+                if copied > ATTACH_MAX_BYTES {
+                    return Err(format!("`{src}` is over 25 MB"));
+                }
                 copies.push((safe, dest.to_string_lossy().into_owned()));
             }
             Ok(())
@@ -1780,7 +1851,7 @@ impl AgentService {
         steered: bool,
         side_turn: bool,
     ) -> Option<mpsc::Receiver<()>> {
-        self.start_turn_with_override(conv_id, text, files, echo, steered, side_turn, None)
+        self.start_turn_with_override(conv_id, text, files, echo, steered, side_turn, false, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1792,6 +1863,7 @@ impl AgentService {
         echo: Option<Option<String>>,
         steered: bool,
         side_turn: bool,
+        subagent_echo: bool,
         target_override: Option<TurnTargetOverride>,
     ) -> Option<mpsc::Receiver<()>> {
         let by_user = !side_turn && (echo.is_none() || steered);
@@ -1812,6 +1884,7 @@ impl AgentService {
             conv.unsent = None;
             conv.unseen = false;
             conv.starting = true;
+            self.idle_cv.notify_all();
             conv.started_at = Some(Instant::now());
             conv.updated_at_ms = now_ms();
             conv.status = "working";
@@ -1848,8 +1921,10 @@ impl AgentService {
                     conv.steps.push(step);
                 }
                 Some(Some(note_text)) => {
-                    conv.steps
-                        .push(ConvStep::simple(sid, ConvStepKind::Note, note_text, "completed"));
+                    conv.steps.push(
+                        ConvStep::simple(sid, ConvStepKind::Note, note_text, "completed")
+                            .with_subagent(side_turn || subagent_echo),
+                    );
                 }
                 Some(None) => {}
             }
@@ -1912,15 +1987,16 @@ impl AgentService {
         }
         let _done_signal = TurnDoneSignal(Some(turn_done_tx));
         if files.len() > ATTACH_MAX_FILES {
-            self.push_note(
+            self.push_note_with_subagent(
                 conv_id,
                 format!("Only the first {ATTACH_MAX_FILES} files were attached."),
+                side_turn,
             );
         }
         let attached = match self.attach_files(&files) {
             Ok(a) => a,
             Err(e) => {
-                self.push_note(conv_id, format!("Could not attach the files: {e}"));
+                self.push_note_with_subagent(conv_id, format!("Could not attach the files: {e}"), side_turn);
                 if text.trim().is_empty() {
                     self.abort_unstarted(conv_id, format!("Could not attach the files: {e}"));
                     return;
@@ -2061,7 +2137,7 @@ impl AgentService {
                 conv.status = "stopped";
                 drop(st);
                 self.idle_cv.notify_all();
-                self.push_note(conv_id, "Stopped before it started".to_string());
+                self.push_note_with_subagent(conv_id, "Stopped before it started".to_string(), side_turn);
                 self.after_turn(conv_id, false, by_user, Some("Stopped".to_string()), side_turn);
                 return;
             }
@@ -2247,6 +2323,7 @@ impl AgentService {
             if let Some(conv) = st.conversations.get_mut(&conv_id) {
                 conv.starting = false;
                 conv.running = true;
+                self.idle_cv.notify_all();
                 conv.run = Some(Arc::clone(&run));
                 conv.active_token = Some(token.clone());
                 stop_now = conv.user_stopped || conv.discarded;
@@ -2278,6 +2355,7 @@ impl AgentService {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let mut ms = 0u64;
             let mut lp = None;
+            let subagent_ui_visible = st.captcha_subagent_ui_visible;
             if let Some(conv) = st.conversations.get_mut(&conv_id) {
                 if let Some(s) = conv.started_at {
                     ms = s.elapsed().as_millis() as u64;
@@ -2315,7 +2393,9 @@ impl AgentService {
                 conv.starting = false;
                 conv.side_turn = false;
                 conv.preserve_session = false;
-                conv.unseen = true;
+                if !side_turn || subagent_ui_visible {
+                    conv.unseen = true;
+                }
                 conv.updated_at_ms = now_ms();
                 conv.last_turn_error = error.clone();
                 if !side_turn
@@ -2336,7 +2416,7 @@ impl AgentService {
                         .map_or(0, |idx| idx + 1);
                     let turn_response_text: String = conv.steps[last_boundary..]
                         .iter()
-                        .filter(|s| matches!(s.kind, ConvStepKind::Response))
+                        .filter(|s| !s.subagent && matches!(s.kind, ConvStepKind::Response))
                         .map(|s| s.summary.as_str())
                         .collect::<Vec<_>>()
                         .join("\n");
@@ -2364,7 +2444,7 @@ impl AgentService {
         if error.is_some()
             && let Some(path) = log_path
         {
-            self.push_note(conv_id, format!("Details: {path}"));
+            self.push_note_with_subagent(conv_id, format!("Details: {path}"), side_turn);
         }
 
         self.emit_conversation(conv_id);
@@ -2377,6 +2457,7 @@ impl AgentService {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let sid = st.alloc_step_id();
             if let Some(conv) = st.conversations.get_mut(&conv_id) {
+                let was_side = conv.side_turn;
                 conv.starting = false;
                 conv.running = false;
                 conv.side_turn = false;
@@ -2393,7 +2474,7 @@ impl AgentService {
                     conv.unsent = Some(restored.join("\n\n"));
                 }
                 conv.steps
-                    .push(ConvStep::simple(sid, ConvStepKind::Error, msg, "failed"));
+                    .push(ConvStep::simple(sid, ConvStepKind::Error, msg, "failed").with_subagent(was_side));
                 conv.status = "stopped";
             }
         }
@@ -2449,7 +2530,8 @@ impl AgentService {
                         };
                         (None, false, schedule)
                     } else {
-                        let mut step = ConvStep::simple(new_sid, ConvStepKind::Response, text, "completed");
+                        let mut step = ConvStep::simple(new_sid, ConvStepKind::Response, text, "completed")
+                            .with_subagent(conv.side_turn);
                         step.streaming = delta;
                         conv.steps.push(step);
                         conv.current_response_step = if delta { Some(new_sid) } else { None };
@@ -2499,12 +2581,10 @@ impl AgentService {
                         {
                             step.streaming = false;
                         }
-                        conv.steps.push(ConvStep::simple(
-                            sid,
-                            ConvStepKind::ToolCall { tool: name.clone() },
-                            name,
-                            "completed",
-                        ));
+                        conv.steps.push(
+                            ConvStep::simple(sid, ConvStepKind::ToolCall { tool: name.clone() }, name, "completed")
+                                .with_subagent(conv.side_turn),
+                        );
                         None
                     }
                 };
@@ -2536,8 +2616,10 @@ impl AgentService {
                     let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
                     let sid = st.alloc_step_id();
                     if let Some(conv) = st.conversations.get_mut(&conv_id) {
-                        conv.steps
-                            .push(ConvStep::simple(sid, ConvStepKind::Error, err.clone(), "failed"));
+                        conv.steps.push(
+                            ConvStep::simple(sid, ConvStepKind::Error, err.clone(), "failed")
+                                .with_subagent(conv.side_turn),
+                        );
                     }
                     error
                 } else {
@@ -2567,16 +2649,19 @@ impl AgentService {
                     js: String::new(),
                     draft: true,
                 };
-                conv.steps.push(ConvStep::simple(
-                    new_sid,
-                    ConvStepKind::HtmlPage {
-                        id: format!("draft-{key}"),
-                        page,
-                        revision: 0,
-                    },
-                    "",
-                    "running",
-                ));
+                conv.steps.push(
+                    ConvStep::simple(
+                        new_sid,
+                        ConvStepKind::HtmlPage {
+                            id: format!("draft-{key}"),
+                            page,
+                            revision: 0,
+                        },
+                        "",
+                        "running",
+                    )
+                    .with_subagent(conv.side_turn),
+                );
                 DraftEntry {
                     step_id: new_sid,
                     json_buf: String::new(),
@@ -2835,12 +2920,16 @@ impl AgentService {
     }
 
     fn push_note(&self, conv_id: u64, text: String) {
+        self.push_note_with_subagent(conv_id, text, false);
+    }
+
+    fn push_note_with_subagent(&self, conv_id: u64, text: String, subagent: bool) {
         {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let sid = st.alloc_step_id();
             if let Some(conv) = st.conversations.get_mut(&conv_id) {
                 conv.steps
-                    .push(ConvStep::simple(sid, ConvStepKind::Note, text, "completed"));
+                    .push(ConvStep::simple(sid, ConvStepKind::Note, text, "completed").with_subagent(subagent));
                 conv.updated_at_ms = now_ms();
             }
         }
@@ -3547,7 +3636,7 @@ impl AgentService {
     fn follow_captcha_sound(self: &Arc<Self>, tab_id: u64) {
         let card = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            if !st.captcha_subagent_allowed || !st.prefs.captcha_enabled {
+            if !st.captcha_subagent_allowed || !st.captcha_subagent_ui_visible || !st.prefs.captcha_enabled {
                 return;
             }
             st.captcha.begin_sound(tab_id)
@@ -3616,7 +3705,7 @@ impl AgentService {
             self.replace_page(card.conv_id, &card.page_id, page);
             return ShownCard { has_player, ..looked };
         }
-        match self.show_page(card.conv_id, page) {
+        match self.show_page_with_subagent(card.conv_id, page, true) {
             Some(page_id) => ShownCard {
                 page_id,
                 has_player,
@@ -3979,7 +4068,7 @@ impl AgentService {
                     // Do not steal focus from the tab the user is actively working in; notify quietly and deliver as
                     // soon as they switch to the tab (or click Summarize challenge).
                     let first_defer = st.captcha.deferred_bg.insert(tab_id);
-                    let toast = first_defer.then(|| {
+                    let toast = (first_defer && st.captcha_subagent_ui_visible).then(|| {
                         let title = tab_info
                             .as_ref()
                             .map(|t| t.title.as_str())
@@ -4025,7 +4114,7 @@ impl AgentService {
                     "message": message,
                 }));
             } else if let Some(note) = forced_solved_note {
-                self.push_note(conv_id, note);
+                self.push_note_with_subagent(conv_id, note, true);
             } else if should_deliver {
                 auto_passed = self.deliver_captcha(tab_id, conv_id, record, live);
             }
@@ -4098,9 +4187,10 @@ impl AgentService {
                     r.clearing_gen = None;
                 }
             }
-            self.push_note(
+            self.push_note_with_subagent(
                 conv_id,
                 "The challenge on this tab passed once its checkbox was ticked: nothing for you to do.".to_string(),
+                true,
             );
             return true;
         }
@@ -4118,7 +4208,7 @@ impl AgentService {
     }
 
     /// Shows a page at the end of the conversation, and tells its id.
-    fn show_page(&self, conv_id: u64, mut page: UiPageData) -> Option<String> {
+    fn show_page_with_subagent(&self, conv_id: u64, mut page: UiPageData, subagent: bool) -> Option<String> {
         let id = {
             let mut st = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let new_sid = st.alloc_step_id();
@@ -4129,16 +4219,19 @@ impl AgentService {
             page.id = Some(id.clone());
             page.draft = false;
             let title = page.title.clone();
-            conv.steps.push(ConvStep::simple(
-                new_sid,
-                ConvStepKind::HtmlPage {
-                    id: id.clone(),
-                    page,
-                    revision: 1,
-                },
-                title,
-                "completed",
-            ));
+            conv.steps.push(
+                ConvStep::simple(
+                    new_sid,
+                    ConvStepKind::HtmlPage {
+                        id: id.clone(),
+                        page,
+                        revision: 1,
+                    },
+                    title,
+                    "completed",
+                )
+                .with_subagent(subagent),
+            );
             id
         };
         self.emit_conversation(conv_id);
@@ -4175,10 +4268,17 @@ impl AgentService {
         record: &CaptchaRecord,
         shot: Option<&CapturedShot>,
     ) -> Option<CapturedShot> {
+        let ui_visible = self
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .captcha_subagent_ui_visible;
         if let Some(s) = shot
             && let Some(page) = build_shot_page(record, s)
         {
-            self.show_challenge(tab_id, conv_id, page, s);
+            if ui_visible {
+                self.show_challenge(tab_id, conv_id, page, s);
+            }
             return Some(s.clone());
         }
         let already_labeled = shot.is_some_and(|s| s.labeled.is_some());
@@ -4188,22 +4288,26 @@ impl AgentService {
             && let Some(fallback) = parse_captured_shot(&val)
             && let Some(page) = build_shot_page(record, &fallback)
         {
-            self.show_challenge(tab_id, conv_id, page, &fallback);
+            if ui_visible {
+                self.show_challenge(tab_id, conv_id, page, &fallback);
+            }
             return Some(fallback);
         }
         if let Some(s) = shot
             && let Some(ref sound) = s.sound
             && let Ok(mut page) = build_sound_page(record)
         {
-            add_sound(&mut page, sound);
-            self.show_challenge(tab_id, conv_id, page, s);
+            if ui_visible {
+                add_sound(&mut page, sound);
+                self.show_challenge(tab_id, conv_id, page, s);
+            }
             return Some(s.clone());
         }
         None
     }
 
     fn show_challenge(&self, tab_id: u64, conv_id: u64, page: UiPageData, shot: &CapturedShot) {
-        let Some(page_id) = self.show_page(conv_id, page) else {
+        let Some(page_id) = self.show_page_with_subagent(conv_id, page, true) else {
             return;
         };
         let card = ShownCard {
@@ -4226,9 +4330,19 @@ impl AgentService {
             st.next_run_id += 1;
             (st.work_dir.clone(), seq)
         };
-        let dir = work_dir
-            .join("attachments")
-            .join(format!("{}-challenge-{seq}", now_ms()));
+        let attach_root = work_dir.join("attachments");
+        let now = now_ms();
+        if let Ok(entries) = fs::read_dir(&attach_root) {
+            for child in entries.flatten() {
+                if let Some(name) = child.file_name().to_str()
+                    && let Some(ts) = name.split('-').next().and_then(|s| s.parse::<u128>().ok())
+                    && u128::from(now).saturating_sub(ts) > ATTACH_KEEP_MS
+                {
+                    let _ = fs::remove_dir_all(child.path());
+                }
+            }
+        }
+        let dir = attach_root.join(format!("{now}-challenge-{seq}"));
         if fs::create_dir_all(&dir).is_err() {
             return Vec::new();
         }
@@ -4393,6 +4507,7 @@ impl AgentService {
                 Some(Some(echo.clone())),
                 false,
                 true,
+                true,
                 target_override.clone(),
             ) {
                 let _ = done_rx.recv();
@@ -4450,7 +4565,7 @@ impl AgentService {
             carry_on_prompt(&title, &url, &request, &how)
         };
         let echo = format!("Challenge cleared ({how}). The agent carries on with your request.");
-        let _ = self.start_turn(conv_id, prompt, Vec::new(), Some(Some(echo)), false, false);
+        let _ = self.start_turn_with_override(conv_id, prompt, Vec::new(), Some(Some(echo)), false, false, true, None);
     }
 }
 
@@ -4551,12 +4666,10 @@ impl ToolboxHooks for ConversationHooks {
                 {
                     step.streaming = false;
                 }
-                conv.steps.push(ConvStep::simple(
-                    sid,
-                    ConvStepKind::ToolCall { tool: tool.to_string() },
-                    title,
-                    "running",
-                ));
+                conv.steps.push(
+                    ConvStep::simple(sid, ConvStepKind::ToolCall { tool: tool.to_string() }, title, "running")
+                        .with_subagent(conv.side_turn),
+                );
             }
             sid
         };
@@ -4627,12 +4740,15 @@ impl ToolboxHooks for ConversationHooks {
                         existing.summary = title;
                         existing.status = "completed";
                     } else {
-                        conv.steps.push(ConvStep::simple(
-                            new_sid,
-                            ConvStepKind::Table { id: id.clone(), table },
-                            title,
-                            "completed",
-                        ));
+                        conv.steps.push(
+                            ConvStep::simple(
+                                new_sid,
+                                ConvStepKind::Table { id: id.clone(), table },
+                                title,
+                                "completed",
+                            )
+                            .with_subagent(conv.side_turn),
+                        );
                     }
                     id
                 }
@@ -4698,16 +4814,19 @@ impl ToolboxHooks for ConversationHooks {
                         step.summary = title;
                         step.status = "completed";
                     } else {
-                        conv.steps.push(ConvStep::simple(
-                            new_sid,
-                            ConvStepKind::HtmlPage {
-                                id: id.clone(),
-                                page,
-                                revision: 1,
-                            },
-                            title,
-                            "completed",
-                        ));
+                        conv.steps.push(
+                            ConvStep::simple(
+                                new_sid,
+                                ConvStepKind::HtmlPage {
+                                    id: id.clone(),
+                                    page,
+                                    revision: 1,
+                                },
+                                title,
+                                "completed",
+                            )
+                            .with_subagent(conv.side_turn),
+                        );
                     }
                     id
                 }
@@ -4989,6 +5108,11 @@ pub fn run(ui_stream: zendia_service::IpcStream) -> Result<(), String> {
                                 .get("captchaSubagentAllowed")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false),
+                            captcha_subagent_ui_visible: frame
+                                .json
+                                .get("captchaSubagentUiVisible")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true),
                         };
                         match AgentService::new_with_options(Arc::clone(&conn), data_dir, opts) {
                             Ok(svc) => {
@@ -5107,6 +5231,7 @@ mod tests {
             agy_connected: false,
             captcha: CaptchaAgentState::default(),
             captcha_subagent_allowed: true,
+            captcha_subagent_ui_visible: true,
             next_conv_id: 1,
             next_step_id: 1,
             next_run_id: 1,

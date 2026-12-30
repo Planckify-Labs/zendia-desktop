@@ -155,6 +155,9 @@ impl StubBackend {
                 Ok(())
             }
             YankWebChatAction::WebChatOpen { site_id } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
                 if let Some(raw_id) = site_id {
                     self.handle_webchat_select_site(ChatSiteId::new(raw_id))?;
                 }
@@ -165,9 +168,15 @@ impl StubBackend {
             }
             // The panel is on the site used last (ChatGPT at first), so there is nothing to ask.
             YankWebChatAction::WebChatSelect => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
                 self.handle_yank_webchat_actions(YankWebChatAction::WebChatOpen { site_id: None })
             }
             YankWebChatAction::WebChatAccounts => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
                 self.invoke(Command::PanelOpen {
                     panel_id: SidePanelId::new(WEBCHAT_PANEL_ID),
                     focus: true,
@@ -175,17 +184,40 @@ impl StubBackend {
                 self.request_view(ViewRequest::WebChatAccountsToggle);
                 Ok(())
             }
-            YankWebChatAction::WebChatSync => self.invoke(Command::WebChatReload { site_id: None }),
-            YankWebChatAction::WebChatNewChatAll => self.handle_webchat_new_chat_all(),
+            YankWebChatAction::WebChatSync => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.invoke(Command::WebChatReload { site_id: None })
+            }
+            YankWebChatAction::WebChatNewChatAll => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_webchat_new_chat_all()
+            }
             YankWebChatAction::WebChatAskRegion { site_id, all, tab_id } => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
                 let target = crate::region::RegionCaptureTarget::WebChat {
                     site_id: site_id.filter(|s| s != "*").map(ChatSiteId::new),
                     all,
                 };
                 self.start_region_pick(tab_id.map(TabId), target)
             }
-            YankWebChatAction::WebChatPutReply => self.handle_webchat_put_reply(),
-            other => self.handle_webchat_prompt_action(other),
+            YankWebChatAction::WebChatPutReply => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_webchat_put_reply()
+            }
+            other => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_webchat_prompt_action(other)
+            }
         }
     }
 

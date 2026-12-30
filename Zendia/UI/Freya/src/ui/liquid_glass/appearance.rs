@@ -105,6 +105,7 @@ impl GlassAppearance {
     }
 
     /// Reads the OS dark-mode preference asynchronously off the UI thread (reusing the same cached desktop probe).
+    #[cfg(target_os = "linux")]
     pub async fn load_desktop_prefers_dark() -> Option<bool> {
         if let Some(cached) = Self::cached_desktop_prefers_dark() {
             return cached;
@@ -132,7 +133,9 @@ impl GlassAppearance {
     pub fn desktop_prefers_dark_changes() -> async_channel::Receiver<()> {
         // NB: One waiting message is enough, since the receiver reads the newest value.
         let (sender, receiver) = async_channel::bounded(1);
-        desktop_scheme().listeners.push(sender);
+        let mut scheme = desktop_scheme();
+        scheme.listeners.retain(|listener| !listener.is_closed());
+        scheme.listeners.push(sender);
         receiver
     }
 
@@ -266,20 +269,18 @@ pub fn use_glass_appearance() -> GlassAppearance {
 
 /// Asks the desktop, through its own tools, with a deadline: none of this may hang the caller.
 mod desktop {
+    #[cfg(not(target_os = "windows"))]
     use std::process::{Command, Stdio};
+    #[cfg(not(target_os = "windows"))]
     use std::time::{Duration, Instant};
 
+    #[cfg(not(target_os = "windows"))]
     fn run(program: &str, args: &[&str]) -> Option<String> {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
         let mut child = cmd.spawn().ok()?;
         let deadline = Instant::now() + Duration::from_millis(400);
         loop {
@@ -300,6 +301,7 @@ mod desktop {
     }
 
     /// A setting from the freedesktop settings portal, as `gdbus` prints it: `(<uint32 1>,)`.
+    #[cfg(not(target_os = "windows"))]
     fn portal(namespace: &str, key: &str) -> Option<u32> {
         let has_session_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
             || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
@@ -324,6 +326,7 @@ mod desktop {
         parse_portal_uint(&out)
     }
 
+    #[cfg(any(test, not(target_os = "windows")))]
     pub(super) fn parse_portal_uint(out: &str) -> Option<u32> {
         let at = out.find("uint32")?;
         out[at + "uint32".len()..]
@@ -334,6 +337,7 @@ mod desktop {
             .ok()
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn gsettings(schema: &str, key: &str) -> Option<bool> {
         match run("gsettings", &["get", schema, key])?.as_str() {
             "true" => Some(true),
@@ -444,6 +448,7 @@ mod desktop {
     }
 
     /// A number from hyprctl's JSON answer: `{"option": "decoration:rounding", "int": 15, "set": true }`.
+    #[cfg(any(test, not(target_os = "windows")))]
     pub(super) fn json_number(out: &str, key: &str) -> Option<f32> {
         let quoted = format!("\"{key}\"");
         let at = out.find(&quoted)? + quoted.len();

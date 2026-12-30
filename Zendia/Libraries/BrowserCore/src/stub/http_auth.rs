@@ -87,7 +87,7 @@ impl StubBackend {
                 return None;
             }
             let offer_save = !private && state.effective_passwords_remember() && state.logins_runtime.key.is_some();
-            let logins = if private || request.retry {
+            let logins = if private || request.retry || !state.effective_passwords_autofill() {
                 Vec::new()
             } else {
                 state.logins_runtime.logins.logins.clone()

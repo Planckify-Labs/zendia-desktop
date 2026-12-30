@@ -340,7 +340,15 @@ pub fn payload_from_page_drag(
             .find(|(t, _)| t.eq_ignore_ascii_case(wanted))
             .map(|(_, v)| v.as_str())
     };
-    let source = get("application/x-zendia-drag-source").unwrap_or("element");
+    // Internal Zendia hints are appended last by EventHandler; read from the end as defense-in-depth.
+    let get_hint = |wanted: &str| {
+        types
+            .iter()
+            .zip(values)
+            .rfind(|(t, _)| t.eq_ignore_ascii_case(wanted))
+            .map(|(_, v)| v.as_str())
+    };
+    let source = get_hint("application/x-zendia-drag-source").unwrap_or("element");
     let url = get("text/uri-list")
         .and_then(|list| {
             list.lines()
@@ -367,7 +375,9 @@ pub fn payload_from_page_drag(
                 mime: Some(mime),
             });
         }
-        if is_disallowed_drop_scheme(&url) {
+        // Page-initiated drags must never carry `file://` or privileged internal schemes (prevents local file
+        // exfiltration when dragged onto another window or after leaving a window).
+        if !is_allowed_page_drag_scheme(&url) {
             return None;
         }
         if source == "image" {
@@ -380,13 +390,27 @@ pub fn payload_from_page_drag(
                 mime: None,
             });
         }
-        let title = get("application/x-zendia-link-title")
+        let title = get_hint("application/x-zendia-link-title")
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_string);
         return Some(DragPayload::Link { url, title });
     }
     text.map(|text| DragPayload::Text { text: text.to_string() })
+}
+
+/// Whether `url` has an explicit web scheme safe to originate from an untrusted web page's `dragstart` event.
+/// Blocks `file:`, `about:`, `javascript:`, `data:`, `chrome-extension:`, `moz-extension:`, `zendia:`, etc.
+pub fn is_allowed_page_drag_scheme(url: &str) -> bool {
+    let trimmed = url.trim();
+    let Some((scheme, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    !rest.is_empty()
+        && matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "mailto" | "ftp" | "magnet"
+        )
 }
 
 pub fn path_to_file_uri(path: &Path) -> String {
@@ -889,21 +913,36 @@ fn encode_files_wire(paths: &[PathBuf], label: String, preview_path: Option<Path
 }
 
 fn encode_link_wire(url: &str, title: &str) -> WireDragData {
-    let moz_url = format!("{url}\n{title}");
-    let uri_list = format!("{url}\r\n");
-    let html = format!("<a href=\"{}\">{}</a>", escape_html(url), escape_html(title));
+    // Strip control characters and never advertise `file://` or dangerous schemes on outgoing link drags.
+    let safe_url = if is_disallowed_drop_scheme(url)
+        || url.trim().to_ascii_lowercase().starts_with("file:")
+        || url.contains('\r')
+        || url.contains('\n')
+    {
+        ""
+    } else {
+        url
+    };
+    let safe_title = title.replace(['\r', '\n'], " ");
+    let moz_url = format!("{safe_url}\n{safe_title}");
+    let uri_list = format!("{safe_url}\r\n");
+    let html = format!("<a href=\"{}\">{}</a>", escape_html(safe_url), escape_html(&safe_title));
+
+    let mut entries = vec![
+        ("text/plain;charset=utf-8".to_string(), safe_url.as_bytes().to_vec()),
+        ("UTF8_STRING".to_string(), safe_url.as_bytes().to_vec()),
+        ("text/plain".to_string(), safe_url.as_bytes().to_vec()),
+        ("text/html".to_string(), html.into_bytes()),
+    ];
+    if !safe_url.is_empty() {
+        entries.insert(0, ("text/uri-list".to_string(), uri_list.into_bytes()));
+        entries.insert(0, ("text/x-moz-url".to_string(), moz_url.into_bytes()));
+    }
 
     WireDragData {
-        entries: vec![
-            ("text/x-moz-url".to_string(), moz_url.into_bytes()),
-            ("text/uri-list".to_string(), uri_list.into_bytes()),
-            ("text/plain;charset=utf-8".to_string(), url.as_bytes().to_vec()),
-            ("UTF8_STRING".to_string(), url.as_bytes().to_vec()),
-            ("text/plain".to_string(), url.as_bytes().to_vec()),
-            ("text/html".to_string(), html.into_bytes()),
-        ],
+        entries,
         actions: DragActions::COPY_LINK,
-        label: title.to_string(),
+        label: safe_title,
         preview_path: None,
     }
 }

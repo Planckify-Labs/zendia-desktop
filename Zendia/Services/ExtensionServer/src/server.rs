@@ -530,10 +530,12 @@ struct ServerState {
     shared: Rc<RefCell<SharedState>>,
     store: Option<StoreState>,
     initialized: bool,
+    sandbox_entered: bool,
     next_context_id: u64,
     contexts: HashMap<u64, ContextEntry>,
     loaded_cli_ids: HashSet<String>,
     disabled_ids: HashSet<String>,
+    private_tab_ids: HashSet<i64>,
     pending_start_reasons: HashMap<String, StartReason>,
     /// True while Zendia opened on viewless `about:newtab` and kept background pages / heavy DNR & storage deferred.
     runtime_deferred: bool,
@@ -588,10 +590,12 @@ impl ServerState {
             shared,
             store: None,
             initialized: false,
+            sandbox_entered: false,
             next_context_id: 1,
             contexts: HashMap::new(),
             loaded_cli_ids: HashSet::new(),
             disabled_ids: HashSet::new(),
+            private_tab_ids: HashSet::new(),
             pending_start_reasons: HashMap::new(),
             runtime_deferred: false,
             deferred_background_ids: Vec::new(),
@@ -726,6 +730,7 @@ impl ServerState {
             "browser_state" => {
                 if let Some(state) = frame.json.get("state") {
                     self.active_tab_id = find_active_tab_id(state);
+                    self.private_tab_ids = collect_private_tab_ids(state);
                     let _ = self.dispatcher.host_event("browserState", state);
                     self.shared.borrow_mut().ui_dirty = true;
                 }
@@ -965,18 +970,24 @@ impl ServerState {
         let _ = std::fs::create_dir_all(&packages_dir);
 
         // Lock down the OS sandbox before parsing any untrusted extension files or packages.
-        let profile = SandboxProfile::ExtensionServer {
-            data_dir: data_dir.clone(),
-            read_only_paths: load_paths.clone(),
-        };
-        match enter_sandbox(&profile) {
-            Ok(SandboxOutcome::Enforced) => {}
-            Ok(SandboxOutcome::Degraded { reason }) => {
-                eprintln!("zendia-extension-server: sandbox degraded: {reason}");
-            }
-            Ok(SandboxOutcome::Disabled) => {}
-            Err(error) => {
-                eprintln!("zendia-extension-server: sandbox error: {error}");
+        // Normal startup enters the sandbox in `run()` while single-threaded before spawning reader threads.
+        if !self.sandbox_entered {
+            let profile = SandboxProfile::ExtensionServer {
+                data_dir: data_dir.clone(),
+                read_only_paths: load_paths.clone(),
+            };
+            match enter_sandbox(&profile) {
+                Ok(SandboxOutcome::Enforced | SandboxOutcome::Disabled) => {
+                    self.sandbox_entered = true;
+                }
+                Ok(SandboxOutcome::Degraded { reason }) => {
+                    self.sandbox_entered = true;
+                    eprintln!("zendia-extension-server: sandbox degraded: {reason}");
+                }
+                Err(error) => {
+                    eprintln!("zendia-extension-server: sandbox error (failing closed): {error}");
+                    return;
+                }
             }
         }
 
@@ -1615,15 +1626,22 @@ impl ServerState {
         }
 
         if bridge_key == EXTERNAL_BRIDGE_KEY {
+            // Opaque origins (`"null"` / empty, e.g. sandboxed iframes or data: documents) must never receive
+            // `externally_connectable` access even if their serialized URL matches a manifest pattern.
+            if origin.is_empty() || origin == "null" {
+                return Frame::response_ok(frame_id, json!({ "ok": false }));
+            }
             let url_origin = webext::browser::origin_of(url);
-            if !origin.is_empty() && origin != "null" && url_origin != origin {
+            if url_origin != origin {
                 return Frame::response_ok(frame_id, json!({ "ok": false, "misbehaved": true }));
             }
+            let incognito = req.get("incognito").and_then(Value::as_bool).unwrap_or(false)
+                || tab_id.is_some_and(|id| self.private_tab_ids.contains(&id));
             let allowed = self
                 .dispatcher
                 .external_connectable_ids_for(url)
                 .into_iter()
-                .any(|id| !self.disabled_ids.contains(&id));
+                .any(|id| !self.disabled_ids.contains(&id) && (!incognito || self.dispatcher.private_allowed(&id)));
             if !allowed {
                 return Frame::response_ok(frame_id, json!({ "ok": false }));
             }
@@ -1649,6 +1667,8 @@ impl ServerState {
                 },
             );
             let Some(init) = self.dispatcher.init_data_for_external_context(context_id) else {
+                self.contexts.remove(&context_id);
+                self.dispatcher.context_destroyed(context_id);
                 return Frame::response_ok(frame_id, json!({ "ok": false }));
             };
             return Frame::response_ok(
@@ -1739,6 +1759,8 @@ impl ServerState {
         );
 
         let Some(mut init) = self.dispatcher.init_data_for_context(context_id) else {
+            self.contexts.remove(&context_id);
+            self.dispatcher.context_destroyed(context_id);
             return Frame::response_ok(frame_id, json!({ "ok": false }));
         };
         if is_popup && kind == ContextKind::ExtensionPage {
@@ -1818,6 +1840,13 @@ impl ServerState {
 
         if self.disabled_ids.contains(&entry.extension_id) {
             self.send_api_reply(context_id, request_id, false, "Extension is disabled.");
+            return;
+        }
+
+        // Bound untrusted web-page externally_connectable payloads so a hostile page cannot OOM ExtensionServer.
+        const MAX_EXTERNAL_BRIDGE_ARGS_BYTES: usize = 4 * 1024 * 1024;
+        if entry.extension_id == EXTERNAL_BRIDGE_KEY && args_json.len() > MAX_EXTERNAL_BRIDGE_ARGS_BYTES {
+            self.send_api_reply(context_id, request_id, false, "Message exceeds maximum allowed size.");
             return;
         }
 
@@ -2601,9 +2630,21 @@ impl ServerState {
         } else if self.disabled_ids.insert(id.to_string()) {
             self.pending_wake_network_ids.remove(id);
             self.stop_background_page(id);
+            // Tear down any live contexts/ports belonging to the disabled extension so open `runtime.connect`
+            // channels cannot keep delivering messages while disabled.
+            let stale_contexts: Vec<u64> = self
+                .contexts
+                .iter()
+                .filter_map(|(&cid, entry)| (!entry.is_store && entry.extension_id == id).then_some(cid))
+                .collect();
+            for cid in stale_contexts {
+                self.contexts.remove(&cid);
+                self.dispatcher.context_destroyed(cid);
+            }
         }
         self.push_network_interest();
         self.push_watch_interest();
+        self.push_privacy_overrides();
         self.push_ui_state();
     }
 
@@ -2644,6 +2685,15 @@ impl ServerState {
             return false;
         }
         self.stop_background_page(id);
+        let stale_contexts: Vec<u64> = self
+            .contexts
+            .iter()
+            .filter_map(|(&cid, entry)| (!entry.is_store && entry.extension_id == id).then_some(cid))
+            .collect();
+        for cid in stale_contexts {
+            self.contexts.remove(&cid);
+            self.dispatcher.context_destroyed(cid);
+        }
         self.dispatcher.uninstall(id);
         self.disabled_ids.remove(id);
         self.loaded_cli_ids.remove(id);
@@ -2677,6 +2727,7 @@ impl ServerState {
         }
         self.push_network_interest();
         self.push_watch_interest();
+        self.push_privacy_overrides();
         self.push_ui_state();
         release_unused_heap();
         true
@@ -2951,6 +3002,26 @@ fn find_active_tab_id(browser_state: &Value) -> Option<i64> {
         return Some(tab);
     }
     windows.iter().find_map(pick_in)
+}
+
+fn collect_private_tab_ids(browser_state: &Value) -> HashSet<i64> {
+    let mut out = HashSet::new();
+    let Some(windows) = browser_state.get("windows").and_then(Value::as_array) else {
+        return out;
+    };
+    for win in windows {
+        let win_private = win.get("incognito").and_then(Value::as_bool).unwrap_or(false);
+        let Some(tabs) = win.get("tabs").and_then(Value::as_array) else {
+            continue;
+        };
+        for tab in tabs {
+            let tab_private = tab.get("incognito").and_then(Value::as_bool).unwrap_or(win_private);
+            if tab_private && let Some(id) = tab.get("id").and_then(Value::as_i64) {
+                out.insert(id);
+            }
+        }
+    }
+    out
 }
 
 // ---- Store installs -------------------------------------------------------------------------------------------------
@@ -3601,7 +3672,75 @@ fn now_ms() -> i64 {
 }
 
 /// Runs the `ExtensionServer` main loop until the UI connection closes.
-pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()> {
+pub fn run(mut ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()> {
+    // Bootstrap `hello` + `init` while single-threaded so Landlock and seccomp lock down the entire process
+    // BEFORE `ext-ui-reader` or `ext-hub-reader` threads are spawned.
+    let mut early_ui_frames: Vec<Frame> = Vec::new();
+    let init_frame = loop {
+        let Some(frame) = read_frame(&mut ui_stream)? else {
+            return Ok(());
+        };
+        let op = frame.op().unwrap_or("");
+        match op {
+            "hello" => {
+                let reply = Frame::response_ok(
+                    frame.id,
+                    json!({
+                        "service": SERVICE_NAME,
+                        "protocolVersion": PROTOCOL_VERSION,
+                    }),
+                );
+                let _ = write_frame(&mut ui_stream, &reply);
+            }
+            "init" => {
+                let data_dir = frame
+                    .json
+                    .get("dataDir")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| std::env::temp_dir().join("zendia-extensions"));
+                let load_paths: Vec<PathBuf> = frame
+                    .json
+                    .get("loadExtensions")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let _ = std::fs::create_dir_all(&data_dir);
+                let _ = std::fs::create_dir_all(data_dir.join("Extensions"));
+                let _ = std::fs::create_dir_all(data_dir.join("ExtensionPackages"));
+
+                let profile = SandboxProfile::ExtensionServer {
+                    data_dir,
+                    read_only_paths: load_paths,
+                };
+                match enter_sandbox(&profile) {
+                    Ok(SandboxOutcome::Enforced | SandboxOutcome::Disabled) => {}
+                    Ok(SandboxOutcome::Degraded { reason }) => {
+                        eprintln!("zendia-extension-server: sandbox degraded: {reason}");
+                    }
+                    Err(error) => {
+                        let msg = format!("sandbox error: {error}");
+                        eprintln!("zendia-extension-server: {msg}");
+                        if frame.kind == FrameKind::Request {
+                            let _ = write_frame(&mut ui_stream, &Frame::response_err(frame.id, &msg));
+                        }
+                        return Err(io::Error::other(msg));
+                    }
+                }
+                break frame;
+            }
+            _ => {
+                early_ui_frames.push(frame);
+            }
+        }
+    };
+
     let mut ui_reader = ui_stream.try_clone()?;
     let (tx, rx) = mpsc::channel::<Inbox>();
 
@@ -3636,6 +3775,13 @@ pub fn run(ui_stream: IpcStream, hub_stream: Option<IpcStream>) -> io::Result<()
     };
 
     let mut state = ServerState::new(ui_stream, hub_writer);
+    state.sandbox_entered = true;
+    state.handle_ui_frame(init_frame);
+    state.flush_side_effects();
+    for frame in early_ui_frames {
+        state.handle_ui_frame(frame);
+        state.flush_side_effects();
+    }
 
     loop {
         let alarm_wait = state

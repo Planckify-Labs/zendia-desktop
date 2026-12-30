@@ -74,7 +74,8 @@ impl Component for LookAndFeelGroup {
         let theme = use_theme();
         let width = use_page_width();
         let (layout, settings, theme_settings) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::LAYOUT | SliceMask::SETTINGS | SliceMask::THEME);
             (model.layout.clone(), model.settings.clone(), model.theme.clone())
         };
         // Either of these fixes the glass at a near-opaque coat.

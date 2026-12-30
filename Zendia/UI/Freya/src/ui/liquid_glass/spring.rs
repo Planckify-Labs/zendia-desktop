@@ -69,6 +69,9 @@ pub struct SpringState {
     pub sent: Option<Instant>,
     /// Its stretch with speed, if it has one.
     pub jelly: Option<Jelly>,
+    /// Peak coordinate magnitude seen during the current motion so pixel-scale springs settle cleanly
+    /// at sub-pixel precision without burning ~150 ms of invisible sub-0.01 px tail frames.
+    peak_scale: f32,
 }
 
 impl SpringState {
@@ -81,6 +84,7 @@ impl SpringState {
             damping,
             sent: None,
             jelly: None,
+            peak_scale: 1.0,
         }
     }
 
@@ -113,6 +117,7 @@ impl SpringState {
             return;
         }
         if self.value != self.target || self.velocity != 0.0 {
+            self.peak_scale = self.peak_scale.max(self.value.abs()).max(self.target.abs());
             let (value, velocity) = solve(
                 self.value - self.target,
                 self.velocity,
@@ -122,9 +127,12 @@ impl SpringState {
             );
             self.value = self.target + value;
             self.velocity = velocity;
-            if (self.value - self.target).abs() < 1e-4 && self.velocity.abs() < 1e-3 {
+            let pos_tol = (self.peak_scale * 2e-4).clamp(1e-4, 0.05);
+            let vel_tol = (self.peak_scale * 2e-3).clamp(1e-3, 0.5);
+            if (self.value - self.target).abs() < pos_tol && self.velocity.abs() < vel_tol {
                 self.value = self.target;
                 self.velocity = 0.0;
+                self.peak_scale = 1.0;
             }
         }
         if let Some(jelly) = &mut self.jelly {
@@ -227,6 +235,7 @@ impl Spring {
             if instant {
                 state.value = target;
                 state.velocity = 0.0;
+                state.peak_scale = 1.0;
                 if let Some(jelly) = &mut state.jelly {
                     jelly.value = 0.0;
                     jelly.velocity = 0.0;

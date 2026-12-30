@@ -429,8 +429,28 @@ impl Component for FloatingAddressBarCard {
             }
         }
 
-        let (address_results, inline_autofill, palette_results, filter_chip_label) = {
-            let model = core.read_slices(
+        #[derive(Clone, PartialEq, Eq)]
+        struct QueryCacheKey {
+            query_text: String,
+            filter: AddressBarFilter,
+            is_actions: bool,
+            is_download_url: bool,
+            allow_autofill: bool,
+            revs: crate::ui::core_view::SliceRevs,
+        }
+        type QueryCacheValue = (
+            Vec<AddressBarResult>,
+            Option<zendia_browser_core::address_bar::InlineAutofill>,
+            Vec<ResolvedPaletteItem>,
+            Option<String>,
+            bool,
+        );
+        let query_cache = use_hook(|| std::cell::RefCell::new(None::<(QueryCacheKey, QueryCacheValue)>));
+
+        let (address_results, inline_autofill, palette_results, filter_chip_label, ai_enabled) = {
+            let mask = if is_download_url {
+                SliceMask::SETTINGS
+            } else if is_actions {
                 SliceMask::TABS
                     | SliceMask::SPACES
                     | SliceMask::LAYOUT
@@ -442,35 +462,63 @@ impl Component for FloatingAddressBarCard {
                     | SliceMask::PANELS
                     | SliceMask::PROFILES
                     | SliceMask::PAGE
-                    | SliceMask::EXTENSIONS,
-            );
-            let chip_label = (!is_actions && !is_download_url)
-                .then(|| current_filter.chip_label(&model.search_engine))
-                .flatten();
-            if is_download_url {
-                (Vec::new(), None, Vec::new(), None)
-            } else if is_actions {
-                (
-                    Vec::new(),
-                    None,
-                    query_palette(&model, static_commands, &query_text, Some(key_table)),
-                    None,
-                )
+                    | SliceMask::EXTENSIONS
             } else {
-                let cap = if query_text.trim().is_empty() && current_filter == AddressBarFilter::All {
-                    MAX_EMPTY_SUGGESTIONS
+                SliceMask::TABS
+                    | SliceMask::SPACES
+                    | SliceMask::SETTINGS
+                    | SliceMask::SUGGESTIONS
+                    | SliceMask::LIBRARY
+                    | SliceMask::PAGE
+            };
+            let (revs, model) = core.read_slices_with_rev(mask);
+            let cache_key = QueryCacheKey {
+                query_text: query_text.clone(),
+                filter: current_filter,
+                is_actions,
+                is_download_url,
+                allow_autofill,
+                revs,
+            };
+            let cached = {
+                let borrow = query_cache.borrow();
+                borrow.as_ref().filter(|(k, _)| *k == cache_key).map(|(_, v)| v.clone())
+            };
+            if let Some(hit) = cached {
+                hit
+            } else {
+                let ai_enabled = model.settings.ai_enabled;
+                let chip_label = (!is_actions && !is_download_url)
+                    .then(|| current_filter.chip_label(&model.search_engine))
+                    .flatten();
+                let computed = if is_download_url {
+                    (Vec::new(), None, Vec::new(), None, ai_enabled)
+                } else if is_actions {
+                    (
+                        Vec::new(),
+                        None,
+                        query_palette(&model, static_commands, &query_text, Some(key_table)),
+                        None,
+                        ai_enabled,
+                    )
                 } else {
-                    MAX_ADDRESS_BAR_RESULTS
+                    let cap = if query_text.trim().is_empty() && current_filter == AddressBarFilter::All {
+                        MAX_EMPTY_SUGGESTIONS
+                    } else {
+                        MAX_ADDRESS_BAR_RESULTS
+                    };
+                    let out = query_address_bar_with_autofill(
+                        &model,
+                        &query_text,
+                        current_filter,
+                        Some(key_table),
+                        cap,
+                        allow_autofill,
+                    );
+                    (out.results, out.autofill, Vec::new(), chip_label, ai_enabled)
                 };
-                let out = query_address_bar_with_autofill(
-                    &model,
-                    &query_text,
-                    current_filter,
-                    Some(key_table),
-                    cap,
-                    allow_autofill,
-                );
-                (out.results, out.autofill, Vec::new(), chip_label)
+                *query_cache.borrow_mut() = Some((cache_key, computed.clone()));
+                computed
             }
         };
 
@@ -890,7 +938,7 @@ impl Component for FloatingAddressBarCard {
             .content(Content::Flex)
             .cross_align(Alignment::center())
             // Zendia's agent: the bar answers questions as well as searching.
-            .child(Icon::new("agent").size(IconSize::Regular).role(ThemeRole::Accent))
+            .maybe_child(ai_enabled.then(|| Icon::new("agent").size(IconSize::Regular).role(ThemeRole::Accent)))
             .child(
                 Icon::new(leading_mode_icon)
                     .size(IconSize::Regular)

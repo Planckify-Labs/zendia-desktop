@@ -28,6 +28,73 @@ pub fn release_memory_of_the_start() {
     });
 }
 
+/// Schedules a debounced, rate-limited heap trim (10 s after the last tab/window close, at most once per 30 s)
+/// on a single parked worker thread so freed arenas return promptly to the OS without extra idle wakeups or
+/// active-browsing page-fault stalls.
+pub fn schedule_post_close_trim() {
+    use std::sync::{Condvar, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const DEBOUNCE: Duration = Duration::from_secs(10);
+    const MIN_INTERVAL: Duration = Duration::from_secs(30);
+
+    struct State {
+        deadline: Option<Instant>,
+        last_trim: Option<Instant>,
+        worker_started: bool,
+    }
+
+    static TRIM: OnceLock<(Mutex<State>, Condvar)> = OnceLock::new();
+    let (lock, cvar) = TRIM.get_or_init(|| {
+        (
+            Mutex::new(State {
+                deadline: None,
+                last_trim: None,
+                worker_started: false,
+            }),
+            Condvar::new(),
+        )
+    });
+
+    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let earliest = state.last_trim.map(|t| t + MIN_INTERVAL).unwrap_or(now);
+    state.deadline = Some((now + DEBOUNCE).max(earliest));
+    let spawn_worker = !state.worker_started;
+    if spawn_worker {
+        state.worker_started = true;
+    }
+    cvar.notify_all();
+    drop(state);
+
+    if spawn_worker {
+        let _ = std::thread::Builder::new()
+            .name("zendia-heap-trim".to_owned())
+            .spawn(move || {
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let Some(deadline) = state.deadline else {
+                        state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if now < deadline {
+                        let (next, _) = cvar
+                            .wait_timeout(state, deadline - now)
+                            .unwrap_or_else(|e| e.into_inner());
+                        state = next;
+                        continue;
+                    }
+                    state.deadline = None;
+                    state.last_trim = Some(now);
+                    drop(state);
+                    crate::runtime::trim_process_memory();
+                    state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                }
+            });
+    }
+}
+
 /// Unmaps the read-only, file-backed code and constants of the program and its libraries. The kernel maps what is
 /// used again.
 #[cfg(target_os = "linux")]

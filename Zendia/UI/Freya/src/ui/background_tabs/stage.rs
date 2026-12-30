@@ -72,7 +72,8 @@ pub struct SelectedOwnerDisplay {
 impl SelectedOwnerDisplay {
     pub fn from_model(model: &zendia_browser_core::model::BrowserModel, tab_id: TabId) -> Self {
         let is_driving = model.driving_tabs.contains_key(&tab_id);
-        let needs_attention = model.tab_captcha_findings.contains_key(&tab_id);
+        let needs_attention = zendia_browser_core::captcha::captcha_subagent_ui_visible()
+            && model.tab_captcha_findings.contains_key(&tab_id);
         match model.background_tab_owner(tab_id) {
             Some(BackgroundTabOwner::Agent {
                 agent_id,
@@ -319,6 +320,9 @@ impl Component for BackgroundTabsTopBar {
 
         // Clean minimal floating top islands in the empty launch hub (mirrors Control Center's top `+` and dismiss).
         if self.is_empty_hub {
+            if let Some(ref dnd) = drag_ctx {
+                dnd.register_background_tabs_url_bar(None);
+            }
             let title_pill = floating_card_glass(Corners::Capsule)
                 .height(Size::px(TOP_ISLAND_HEIGHT))
                 .child(
@@ -518,9 +522,16 @@ impl Component for BackgroundTabsTopBar {
         }
 
         let url_autocomplete = if url_user_typing {
-            // Subscribe to full model only while actively typing so async `SearchSuggestionsChanged` updates render
-            // immediately.
-            let model = core.model().read();
+            // Subscribe only to autocomplete-relevant slices while actively typing so async `SearchSuggestionsChanged`
+            // updates render immediately without re-rendering on unrelated downloads/media/notifications events.
+            let model = core.read_slices(
+                SliceMask::TABS
+                    | SliceMask::SPACES
+                    | SliceMask::SETTINGS
+                    | SliceMask::SUGGESTIONS
+                    | SliceMask::LIBRARY
+                    | SliceMask::PAGE,
+            );
             query_background_autocomplete(
                 &model,
                 &url_query,
@@ -1725,9 +1736,16 @@ impl Component for BackgroundTabsPageCard {
             }
 
             let empty_autocomplete = if empty_typing {
-                // Subscribe to full model only while actively typing so async `SearchSuggestionsChanged` updates
-                // render immediately.
-                let model = core.model().read();
+                // Subscribe only to autocomplete-relevant slices while actively typing so async
+                // `SearchSuggestionsChanged` updates render immediately without unrelated churn.
+                let model = core.read_slices(
+                    SliceMask::TABS
+                        | SliceMask::SPACES
+                        | SliceMask::SETTINGS
+                        | SliceMask::SUGGESTIONS
+                        | SliceMask::LIBRARY
+                        | SliceMask::PAGE,
+                );
                 query_background_autocomplete(
                     &model,
                     &empty_query,

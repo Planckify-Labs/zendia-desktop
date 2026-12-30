@@ -607,10 +607,77 @@ pub async fn fetch_profile(
     Ok(Some((profile, new_etag)))
 }
 
+fn is_disallowed_avatar_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+        }
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+fn is_valid_raster_image(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/avif" => {
+            bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+        }
+        _ => false,
+    }
+}
+
 /// Downloads the profile avatar bytes and encodes them as a `data:<mime>;base64,...` URI (capped at 512 KiB).
-pub async fn fetch_avatar_data_url(http: &reqwest::Client, avatar_url: &str) -> Option<String> {
-    let resp = http.get(avatar_url).send().await.ok()?;
+pub async fn fetch_avatar_data_url(
+    http: &reqwest::Client,
+    endpoints: &SyncEndpoints,
+    avatar_url: &str,
+) -> Option<String> {
+    const MAX_AVATAR_BYTES: usize = 512 * 1024;
+    let parsed = reqwest::Url::parse(avatar_url).ok()?;
+    let same_configured_origin = reqwest::Url::parse(&endpoints.profile_url)
+        .ok()
+        .is_some_and(|base| base.origin() == parsed.origin());
+    if !same_configured_origin {
+        if parsed.scheme() != "https" {
+            return None;
+        }
+        match parsed.host()? {
+            url::Host::Ipv4(ip) if is_disallowed_avatar_ip(std::net::IpAddr::V4(ip)) => return None,
+            url::Host::Ipv6(ip) if is_disallowed_avatar_ip(std::net::IpAddr::V6(ip)) => return None,
+            url::Host::Domain(domain) => {
+                let lower = domain.to_ascii_lowercase();
+                if lower == "localhost"
+                    || lower.ends_with(".localhost")
+                    || lower.ends_with(".local")
+                    || lower.ends_with(".internal")
+                {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut resp = http.get(parsed).send().await.ok()?;
     if !resp.status().is_success() {
+        return None;
+    }
+    if resp.content_length().is_some_and(|len| len > MAX_AVATAR_BYTES as u64) {
         return None;
     }
     let mime = resp
@@ -618,10 +685,22 @@ pub async fn fetch_avatar_data_url(http: &reqwest::Client, avatar_url: &str) -> 
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(';').next())
-        .unwrap_or("image/png")
-        .to_string();
-    let bytes = resp.bytes().await.ok()?;
-    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "image/png".to_string());
+    if !matches!(
+        mime.as_str(),
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/avif"
+    ) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_AVATAR_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() || !is_valid_raster_image(&mime, &bytes) {
         return None;
     }
     Some(format!("data:{mime};base64,{}", STANDARD.encode(&bytes)))

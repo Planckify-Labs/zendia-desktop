@@ -733,11 +733,16 @@ impl Component for StaggeredRow {
         let factor = delayed_ease_out(anim.get().value(), delay, motion::FLOAT_CONTENT_IN);
         let y_offset = motion::CONTENT_IN_Y * (1.0 - factor);
 
-        rect()
+        let mut row = rect()
             .width(if self.shrink { Size::auto() } else { Size::fill() })
-            .opacity(factor)
-            .offset_y(y_offset)
-            .children(self.children.clone())
+            .children(self.children.clone());
+        if factor < 0.999 {
+            row = row.opacity(factor);
+        }
+        if y_offset.abs() > 0.01 {
+            row = row.offset_y(y_offset);
+        }
+        row
     }
 
     fn render_key(&self) -> DiffKey {

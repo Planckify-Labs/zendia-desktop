@@ -920,14 +920,29 @@ impl StubBackend {
                     self.refresh_active_vim_profile();
                 }
                 if matches!(key.as_str(), "ai.enabled" | "zendia.ai.enabled") && !settings.ai_enabled {
+                    let window_ids: Vec<crate::model::WindowId> = {
+                        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                        state.model.windows.iter().map(|w| w.id).collect()
+                    };
                     for id in [
                         crate::agent::AGENT_PANEL_ID,
                         crate::agent::AGENTS_PANEL_ID,
                         crate::webchat::WEBCHAT_PANEL_ID,
                     ] {
-                        self.request_view(ViewRequest::PanelClose {
+                        let request = ViewRequest::PanelClose {
                             panel_id: crate::contributions::SidePanelId::new(id),
-                        });
+                        };
+                        self.track_panel_view_request(&request);
+                        if window_ids.is_empty() {
+                            self.bus.publish(Event::ViewRequested { window: None, request });
+                        } else {
+                            for wid in &window_ids {
+                                self.bus.publish(Event::ViewRequested {
+                                    window: Some(*wid),
+                                    request: request.clone(),
+                                });
+                            }
+                        }
                     }
                 }
                 if matches!(
@@ -1530,13 +1545,17 @@ impl StubBackend {
                     self.show_toast("Restarting ExtensionServer…".to_string(), None, Some(2200));
                     return Ok(());
                 }
-                if service == ServiceId::AgentServer
-                    && let Some(source) = self.current_agent_source()
-                {
-                    self.apply_service_status(service, ServiceStatus::Restarting);
-                    source.restart_service()?;
-                    self.show_toast("Restarting AgentServer…".to_string(), None, Some(2200));
-                    return Ok(());
+                if service == ServiceId::AgentServer {
+                    if !self.ai_features_enabled() {
+                        self.show_toast("AI features are turned off.".to_string(), None, Some(2200));
+                        return Ok(());
+                    }
+                    if let Some(source) = self.current_agent_source() {
+                        self.apply_service_status(service, ServiceStatus::Restarting);
+                        source.restart_service()?;
+                        self.show_toast("Restarting AgentServer…".to_string(), None, Some(2200));
+                        return Ok(());
+                    }
                 }
                 self.apply_service_status(service, ServiceStatus::Running);
                 self.show_toast(format!("{} restarted", service_label(service)), None, Some(2200));

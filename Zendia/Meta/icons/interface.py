@@ -1627,7 +1627,7 @@ def now_playing(g):
     ]
 
 
-@icon("captcha", "A CAPTCHA: a check that you're a person")
+@icon("captcha", "A challenge: a check that you're a person")
 def captcha(g):
     return [P(g.rect(3, 3, 18, 18, 4.5)), L(g.line((7.6, 12.2), (10.6, 15.2), (16.6, 8.8)), "hole")]
 

@@ -43,6 +43,9 @@ const UNSEEN_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 const GPU_DEFERRED_CLEANUP_INTERVAL: Duration = Duration::from_secs(2);
 /// Idle duration after the last present before purging unlocked Skia GPU resources.
 const GPU_IDLE_PURGE_DELAY: Duration = Duration::from_secs(5);
+/// Upper bound on continuous sparse presents (e.g. a blinking text caret) before purging unlocked
+/// scratch GPU resources so idle cache reclamation is never starved indefinitely.
+const GPU_MAX_UNPURGED_SPAN: Duration = Duration::from_secs(30);
 
 pub struct WinitRenderer {
     pub windows_configs: Vec<WindowConfig>,
@@ -71,6 +74,13 @@ pub struct WinitRenderer {
     pub(crate) x11_dnd: Option<crate::x11_dnd::X11DndManager>,
     pub(crate) active_outgoing_drag_window: Option<WindowId>,
     pub(crate) pointer_locked_window: Option<WindowId>,
+    /// Adaptive backoff (4 -> 8 ms) when polling in-flight GPU fences in `about_to_wait`.
+    pub(crate) fence_poll_backoff_ms: u64,
+    /// Set when `winit` delivered a non-redraw OS window/device event on this turn, so `about_to_wait`
+    /// only wakes `freya-wayland-data-device` when `winit` may have drained the shared Wayland socket
+    /// (avoiding ~13.5 spurious wakeups/sec during idle caret blinks).
+    #[cfg(target_os = "linux")]
+    pub(crate) saw_os_window_event: bool,
 }
 
 impl WinitRenderer {
@@ -535,6 +545,13 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             }
             self.resumed = true;
 
+            // Start the Wayland clipboard/DnD worker only after initial window creation so it never contends on the
+            // shared wl_display socket with winit/Vulkan during Frame 1 startup.
+            #[cfg(target_os = "linux")]
+            if let Some(wl_dnd) = &self.wayland_dnd {
+                wl_dnd.ensure_started();
+            }
+
             subscribe_preferences(self.proxy.clone());
 
             let _ = self
@@ -704,6 +721,12 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                             }
                             Platform::get().unregister_window(window_id);
                             if let Some(app) = self.windows.remove(&window_id) {
+                                #[cfg(target_os = "linux")]
+                                if let Some(wl_dnd) = &self.wayland_dnd
+                                    && let Some(surface_ptr) = wayland_surface_ptr(&app.window)
+                                {
+                                    wl_dnd.surface_closed(surface_ptr);
+                                }
                                 if self.pointer_locked_window == Some(window_id) {
                                     self.pointer_locked_window = None;
                                 }
@@ -1364,7 +1387,9 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_os = "linux")]
-        if let Some(wl_dnd) = &self.wayland_dnd {
+        if std::mem::take(&mut self.saw_os_window_event)
+            && let Some(wl_dnd) = &self.wayland_dnd
+        {
             wl_dnd.wake();
         }
         if let Some(locked_wid) = self.pointer_locked_window
@@ -1418,18 +1443,32 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
             if !app.gpu_cache_purged_idle
                 && let Some(last) = app.last_present
             {
-                let due = last + GPU_IDLE_PURGE_DELAY;
-                if now >= due {
+                let idle_due = last + GPU_IDLE_PURGE_DELAY;
+                let span_due = app.first_unpurged_present.map(|first| first + GPU_MAX_UNPURGED_SPAN);
+                if now >= idle_due {
                     app.driver.purge_unlocked_resources(false);
                     trim_allocator();
                     app.gpu_cache_purged_idle = true;
+                    app.first_unpurged_present = None;
+                } else if span_due.is_some_and(|due| now >= due) {
+                    app.driver.purge_unlocked_resources(true);
+                    app.first_unpurged_present = Some(now);
+                    next_idle_purge = Some(next_idle_purge.map_or(idle_due, |prev| prev.min(idle_due)));
                 } else {
-                    next_idle_purge = Some(next_idle_purge.map_or(due, |prev| prev.min(due)));
+                    let earliest = span_due.map_or(idle_due, |due| idle_due.min(due));
+                    next_idle_purge = Some(next_idle_purge.map_or(earliest, |prev| prev.min(earliest)));
                 }
             }
         }
         if !matches!(event_loop.control_flow(), ControlFlow::Poll) {
-            let fence_poll_deadline = any_in_flight_gpu.then(|| now + Duration::from_millis(1));
+            let fence_poll_deadline = if any_in_flight_gpu {
+                let wait_ms = self.fence_poll_backoff_ms;
+                self.fence_poll_backoff_ms = (wait_ms * 2).min(8);
+                Some(now + Duration::from_millis(wait_ms))
+            } else {
+                self.fence_poll_backoff_ms = 4;
+                None
+            };
             let deadline = self
                 .windows
                 .values()
@@ -1450,6 +1489,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
         _device_id: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
+        #[cfg(target_os = "linux")]
+        {
+            self.saw_os_window_event = true;
+        }
         if let winit::event::DeviceEvent::MouseMotion { delta } = event {
             let Some(window_id) = self.pointer_locked_window else {
                 return;
@@ -1474,6 +1517,10 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
         window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) {
+        #[cfg(target_os = "linux")]
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            self.saw_os_window_event = true;
+        }
         let mut needs_recovery = false;
         if let Some(app) = &mut self.windows.get_mut(&window_id) {
             #[cfg(feature = "accessibility")]
@@ -1529,6 +1576,12 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         }
                         Platform::get().unregister_window(window_id);
                         if let Some(app) = self.windows.remove(&window_id) {
+                            #[cfg(target_os = "linux")]
+                            if let Some(wl_dnd) = &self.wayland_dnd
+                                && let Some(surface_ptr) = wayland_surface_ptr(&app.window)
+                            {
+                                wl_dnd.surface_closed(surface_ptr);
+                            }
                             #[cfg(target_os = "windows")]
                             {
                                 app.window.set_visible(false);
@@ -1643,7 +1696,11 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                         app.last_unseen_frame = Some(now);
                     } else {
                         app.last_present = Some(now);
+                        if app.first_unpurged_present.is_none() {
+                            app.first_unpurged_present = Some(now);
+                        }
                         app.gpu_cache_purged_idle = false;
+                        self.fence_poll_backoff_ms = 4;
                     }
                     let scale_factor = app.effective_scale_factor();
                     hotpath::measure_block!("RedrawRequested", {
@@ -2158,8 +2215,11 @@ impl ApplicationHandler<NativeEvent> for WinitRenderer {
                 },
                 PluginHandle::new(&self.proxy),
             );
-            app.window.request_redraw();
             self.windows.insert(window_id, app);
+            // The other windows drew with the same device, and each finds out only when it draws.
+            for app in self.windows.values() {
+                app.window.request_redraw();
+            }
         }
     }
 }

@@ -1668,6 +1668,8 @@ and makes OS-to-website file drag-and-drop work natively across Wayland, X11, an
   Wayland before drop paths arrive), return `EventResult::Accepted` when a `Drop` is unhandled so the browser can fall
   back to opening the dropped file, and handle native file drops directly onto `<input type=file>` elements.
 
+- `Libraries/LibCore/ImmutableBytes.cpp`
+- `Libraries/LibCore/ImmutableBytes.h`
 - `Libraries/LibCore/Platform/ProcessResourceUsage.h`
 - `Libraries/LibCore/Platform/ProcessStatisticsLinux.cpp`
 - `Libraries/LibCore/Platform/ProcessStatisticsMach.cpp`
@@ -1684,6 +1686,7 @@ and makes OS-to-website file drag-and-drop work natively across Wayland, X11, an
 - `Libraries/LibWeb/FileAPI/Blob.cpp`
 - `Libraries/LibWeb/FileAPI/File.cpp`
 - `Libraries/LibWeb/FileAPI/File.h`
+- `Libraries/LibWeb/HTML/DragDataStore.cpp`
 - `Libraries/LibWeb/HTML/HTMLInputElement.cpp`
 - `Libraries/LibWeb/HTML/HTMLInputElement.h`
 - `Libraries/LibWeb/Page/EventHandler.cpp`

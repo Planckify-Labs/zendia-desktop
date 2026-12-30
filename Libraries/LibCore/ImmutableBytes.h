@@ -42,6 +42,7 @@ public:
     [[nodiscard]] size_t holder_count() const;
 
     [[nodiscard]] size_t size() const { return m_length; }
+    [[nodiscard]] size_t backing_storage_size() const;
     [[nodiscard]] ReadonlyBytes bytes() const LIFETIME_BOUND;
     [[nodiscard]] ErrorOr<ByteBuffer> copy_to_byte_buffer() const;
 

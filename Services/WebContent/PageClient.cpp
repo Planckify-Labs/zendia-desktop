@@ -2304,6 +2304,8 @@ void PageClient::page_did_close()
     for (auto& [_, pending] : m_pending_embedder_frame_evals) {
         if (pending.timeout)
             pending.timeout->stop();
+        if (pending.fetch)
+            pending.fetch->terminate();
     }
     m_pending_embedder_frame_evals.clear();
 
@@ -3494,8 +3496,11 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
 
                 auto frame_request_id = self.m_next_embedder_frame_request_id++;
                 i64 milliseconds = 1000;
-                if (auto given = vm.argument(3); given.is_number())
-                    milliseconds = clamp(static_cast<i64>(given.as_double()), 1, 10'000);
+                if (auto given = vm.argument(3); given.is_number()) {
+                    auto value = given.as_double();
+                    if (isfinite(value))
+                        milliseconds = static_cast<i64>(clamp(value, 1.0, 10'000.0));
+                }
                 auto timeout = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(milliseconds), [self_root = GC::make_root(&self), frame_request_id] {
                     if (self_root && !self_root->m_is_closed)
                         self_root->did_reply_embedder_frame_eval(frame_request_id, false, {});
@@ -3571,8 +3576,14 @@ GC::Ref<Web::Internals::ExtensionWorld> PageClient::ensure_embedder_world(Web::H
                         self.did_reply_embedder_frame_eval(read_id, false, {});
                         return;
                     }
+                    static constexpr size_t max_sound_bytes = 16 * MiB;
+                    auto raw_bytes = bytes.get<Core::ImmutableBytes>().bytes();
+                    if (raw_bytes.size() > max_sound_bytes) {
+                        self.did_reply_embedder_frame_eval(read_id, false, {});
+                        return;
+                    }
                     auto type = Web::Fetch::Infrastructure::extract_mime_type(internal_response->header_list());
-                    auto data = encode_base64(bytes.get<Core::ImmutableBytes>().bytes());
+                    auto data = encode_base64(raw_bytes);
                     if (data.is_error()) {
                         self.did_reply_embedder_frame_eval(read_id, false, {});
                         return;

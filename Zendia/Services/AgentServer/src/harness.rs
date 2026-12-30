@@ -996,10 +996,33 @@ fn toml_string(val: &str) -> String {
     serde_json::to_string(val).unwrap_or_else(|_| format!("\"{val}\""))
 }
 
+fn validate_cli_value(name: &str, value: &str) -> Result<(), String> {
+    if value.starts_with('-') || value.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(format!("invalid `{name}` parameter"));
+    }
+    Ok(())
+}
+
 fn build_launch_spec(agent_id: &str, turn: &AgentTurn) -> Result<LaunchSpec, String> {
+    if let Some(ref model) = turn.model {
+        validate_cli_value("model", model)?;
+    }
+    if let Some(ref effort) = turn.effort {
+        validate_cli_value("effort", effort)?;
+    }
+    if let Some(ref ctx) = turn.context
+        && !ctx.is_empty()
+    {
+        validate_cli_value("context", ctx)?;
+    }
+    if let Some(ref resume) = turn.resume {
+        validate_cli_value("resume", resume)?;
+    }
     match agent_id {
         "claude" => {
-            let config = turn.dir.join(format!("claude-mcp-{}.json", turn.run_id));
+            let config = turn
+                .dir
+                .join(format!("claude-mcp-{}-{}.json", std::process::id(), turn.run_id));
             let mut args = vec![
                 "--print".to_string(),
                 "--input-format".to_string(),

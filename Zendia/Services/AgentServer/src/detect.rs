@@ -678,11 +678,23 @@ pub fn prepare_command(
                 actual_args.extend(unwrapped.args);
                 shim_env = unwrapped.env;
             } else {
-                actual_exe = env_var_lookup("ComSpec").unwrap_or_else(|| "cmd.exe".to_string());
-                actual_args.push("/d".to_string());
-                actual_args.push("/s".to_string());
-                actual_args.push("/c".to_string());
-                actual_args.push(executable.to_string());
+                // Never pass untrusted prompt or shell-metacharacter arguments through `cmd.exe /c`, where
+                // `&`, `|`, `%`, `^`, `!`, `<`, `>`, or newlines can execute arbitrary commands.
+                let args_safe_for_cmd = args.iter().all(|a| {
+                    !a.bytes().any(|b| {
+                        matches!(
+                            b,
+                            b'\r' | b'\n' | b'\0' | b'&' | b'|' | b'<' | b'>' | b'%' | b'^' | b'!' | b'"'
+                        )
+                    })
+                });
+                if args_safe_for_cmd {
+                    actual_exe = env_var_lookup("ComSpec").unwrap_or_else(|| "cmd.exe".to_string());
+                    actual_args.push("/d".to_string());
+                    actual_args.push("/s".to_string());
+                    actual_args.push("/c".to_string());
+                    actual_args.push(executable.to_string());
+                }
             }
         }
     }
@@ -774,9 +786,10 @@ pub fn run_capture(
     let mut stdout_pipe = child.stdout.take();
     let (out_tx, out_rx) = std::sync::mpsc::channel();
     let _reader = std::thread::spawn(move || {
+        const MAX_CAPTURE_BYTES: u64 = 1024 * 1024;
         let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe.take() {
-            let _ = pipe.read_to_end(&mut buf);
+        if let Some(pipe) = stdout_pipe.take() {
+            let _ = pipe.take(MAX_CAPTURE_BYTES).read_to_end(&mut buf);
         }
         let _ = out_tx.send(String::from_utf8_lossy(&buf).into_owned());
     });
@@ -1311,7 +1324,7 @@ fn save_cache(cache_path: &Path, cache: &DetectCache) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(cache) {
-        let tmp = cache_path.with_extension("json.tmp");
+        let tmp = cache_path.with_extension(format!("json.{}.tmp", std::process::id()));
         if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, cache_path).is_err() {
             let _ = fs::write(cache_path, &json);
             let _ = fs::remove_file(&tmp);

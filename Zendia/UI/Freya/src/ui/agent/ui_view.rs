@@ -1087,8 +1087,9 @@ pub fn build_agent_html_data_url(page: &AgentHtmlPage, theme: &ResolvedTheme) ->
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><meta name=\"color-scheme\" content=\"light dark\">{importmap}<style>:root {{\n  {vars}\n}}{}</style>{extra_css}</head><body>{body}{script}</body></html>",
         base_css()
     );
+    let iframe_sandbox = if preview { "" } else { "allow-scripts" };
     let shell_doc = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{shell_csp}\"><style>html, body {{ margin: 0; height: 100%; overflow: hidden; }} iframe {{ display: block; width: 100%; height: 100%; border: 0; }}</style></head><body><iframe sandbox=\"allow-scripts\" srcdoc=\"{}\"></iframe></body></html>",
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{shell_csp}\"><style>html, body {{ margin: 0; height: 100%; overflow: hidden; }} iframe {{ display: block; width: 100%; height: 100%; border: 0; }}</style></head><body><iframe sandbox=\"{iframe_sandbox}\" srcdoc=\"{}\"></iframe></body></html>",
         escape_attr(&frame_doc)
     );
     let encoded = base64::engine::general_purpose::STANDARD.encode(shell_doc.as_bytes());
@@ -1440,6 +1441,7 @@ mod tests {
         assert!(draft_head.contains("frame-src about:; child-src about:"));
         assert!(draft_head.contains("img-src data: blob: https:"));
         assert!(!draft_head.contains("script-src"));
+        assert!(draft_shell.contains("sandbox=\"\""));
         let draft_unescaped = draft_shell.replace("&quot;", "\"").replace("&amp;", "&");
         assert!(!draft_unescaped.contains("window, \"zendia\""));
         assert!(!draft_unescaped.contains("nope()"));

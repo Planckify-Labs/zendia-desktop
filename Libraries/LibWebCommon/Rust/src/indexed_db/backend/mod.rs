@@ -657,15 +657,24 @@ impl Backend {
         }
         self.abort_transactions_of_storage_key(storage_key);
         self.fail_started_opens_of_storage_key(storage_key);
-        if !self.loaded.contains(storage_key) {
-            self.load_storage_key_names_for_clear(storage_key);
-        }
-
-        let names: Vec<Name> = self
-            .databases
-            .get(storage_key)
-            .map(|databases| databases.iter().map(|database| database.name.clone()).collect())
-            .unwrap_or_default();
+        let names: Vec<Name> = if self.loaded.contains(storage_key) {
+            self.databases
+                .get(storage_key)
+                .map(|databases| databases.iter().map(|database| database.name.clone()).collect())
+                .unwrap_or_default()
+        } else {
+            let Some(persisted) = self.persisted_database_names(storage_key) else {
+                for (connection, _) in connections {
+                    self.close_connection(connection);
+                }
+                self.clearing = None;
+                for key in self.queue_keys_of(storage_key) {
+                    self.advance_queue(&key);
+                }
+                return false;
+            };
+            persisted
+        };
         let mut deleted_all = true;
         for name in names {
             if self.persist_deletion(storage_key, &name) {
@@ -788,6 +797,12 @@ impl Backend {
     /// handles keep their lightweight connection/schema metadata while parking their `ObjectStore` and `Index` trees
     /// back on disk until the next transaction. Returns `true` if any resident memory was freed.
     pub fn release_idle_memory(&mut self) -> bool {
+        self.release_idle_memory_with_options(true)
+    }
+
+    /// Variant of [`Self::release_idle_memory`] allowing callers to unload closed storage keys promptly without
+    /// parking still-open idle connections until a longer idle window has elapsed.
+    pub fn release_idle_memory_with_options(&mut self, park_open_connections: bool) -> bool {
         if self.persistence.is_none() {
             return false;
         }
@@ -830,7 +845,7 @@ impl Backend {
                 }
                 continue;
             }
-            if self.parked.contains_key(&key) {
+            if !park_open_connections || self.parked.contains_key(&key) {
                 continue;
             }
             if let Some(databases) = self.databases.get_mut(&key) {
@@ -1075,11 +1090,7 @@ impl Backend {
         }
         self.written.insert(storage_key.to_owned(), now());
         self.forget_database(storage_key, name);
-        if self
-            .databases
-            .get(storage_key)
-            .is_none_or(std::vec::Vec::is_empty)
-        {
+        if self.databases.get(storage_key).is_none_or(std::vec::Vec::is_empty) {
             self.parked.remove(storage_key);
         }
         true
@@ -1486,8 +1497,7 @@ impl Backend {
                 let version = version.expect("the version is known");
                 // https://w3c.github.io/IndexedDB/#open-a-database-connection
                 // 10.6. Run upgrade a database using connection, version and request.
-                self.run_upgrade(key, client, request, connection, version);
-                false
+                !self.run_upgrade(key, client, request, connection, version)
             }
             Pending::Delete { .. } => {
                 // https://w3c.github.io/IndexedDB/#delete-a-database
@@ -1517,10 +1527,20 @@ impl Backend {
         request: RequestId,
         connection: ConnectionId,
         version: u64,
-    ) {
+    ) -> bool {
+        if !self.unpark_storage_key(&key.0) {
+            self.events.push((
+                client,
+                Event::OpenFailed {
+                    request,
+                    error: Error::new(ErrorKind::Unknown, "The database couldn't be restored from the profile"),
+                },
+            ));
+            self.close_connection(connection);
+            return false;
+        }
         self.next_upgrade_transaction_id += 1;
         let transaction = self.next_upgrade_transaction_id;
-        self.unpark_storage_key(&key.0);
         // 1. Let db be connection’s database.
         let database = self.database_mut(&key.0, &key.1).expect("the database exists");
 
@@ -1574,6 +1594,7 @@ impl Backend {
                 metadata,
             },
         ));
+        true
     }
 
     fn finish_upgrade(&mut self, key: &(String, Name), committed: bool) {
@@ -1726,7 +1747,16 @@ impl Backend {
             return;
         }
         let (storage_key, database) = (entry.storage_key.clone(), entry.database.clone());
-        self.unpark_storage_key(&storage_key);
+        if !self.unpark_storage_key(&storage_key) {
+            self.events.push((
+                client,
+                Event::TransactionAborted {
+                    transaction,
+                    error: Error::new(ErrorKind::Unknown, "The database couldn't be restored from the profile"),
+                },
+            ));
+            return;
+        }
         let stores = scope.clone();
         self.transactions.insert(
             (client, transaction),

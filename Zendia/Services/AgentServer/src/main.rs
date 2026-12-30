@@ -52,16 +52,33 @@ fn run_mcp_stdio_proxy() -> ExitCode {
     let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
         return ExitCode::FAILURE;
     };
-    let host = parsed.host_str().unwrap_or("127.0.0.1");
-    let port = parsed.port_or_known_default().unwrap_or(80);
+    if parsed.scheme() != "http" {
+        return ExitCode::FAILURE;
+    }
+    let Some(host) = parsed.host_str() else {
+        return ExitCode::FAILURE;
+    };
+    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
+    if !is_loopback {
+        return ExitCode::FAILURE;
+    }
+    let Some(port) = parsed.port() else {
+        return ExitCode::FAILURE;
+    };
     let path = if let Some(q) = parsed.query() {
         format!("{}?{q}", parsed.path())
     } else {
         parsed.path().to_string()
     };
+    if token.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        || path.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+    {
+        return ExitCode::FAILURE;
+    }
     let addr = format!("{host}:{port}");
     let host_header = format!("{host}:{port}");
 
+    const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -107,6 +124,9 @@ fn run_mcp_stdio_proxy() -> ExitCode {
         }
         let mut body = Vec::new();
         if let Some(len) = content_length {
+            if len > MAX_RESPONSE_BYTES {
+                continue;
+            }
             if len > 0 {
                 body.resize(len, 0);
                 if reader.read_exact(&mut body).is_err() {
@@ -114,7 +134,7 @@ fn run_mcp_stdio_proxy() -> ExitCode {
                 }
             }
         } else {
-            let _ = reader.read_to_end(&mut body);
+            let _ = (&mut reader).take(MAX_RESPONSE_BYTES as u64).read_to_end(&mut body);
         }
         if !body.is_empty() {
             let text = String::from_utf8_lossy(&body);

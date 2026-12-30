@@ -36,7 +36,9 @@ impl SliceMask {
     pub const PROFILES: Self = Self(1 << 11);
     pub const PAGE: Self = Self(1 << 12);
     pub const EXTENSIONS: Self = Self(1 << 13);
-    pub const ALL: Self = Self((1 << 14) - 1);
+    pub const SUGGESTIONS: Self = Self(1 << 14);
+    pub const LIBRARY: Self = Self(1 << 15);
+    pub const ALL: Self = Self(u16::MAX);
 
     #[inline]
     pub const fn contains(self, other: Self) -> bool {
@@ -65,6 +67,10 @@ impl BitOrAssign for SliceMask {
     }
 }
 
+/// Snapshot of the revision counters for the domains subscribed via [`CoreView::read_slices_with_rev`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct SliceRevs([u64; 16]);
+
 /// Per-domain revision counters updated alongside `BrowserModel` so components can subscribe narrowly.
 #[derive(Clone, Copy, PartialEq)]
 struct CoreSlices {
@@ -82,6 +88,8 @@ struct CoreSlices {
     profiles: State<u64>,
     page: State<u64>,
     extensions: State<u64>,
+    suggestions: State<u64>,
+    library: State<u64>,
 }
 
 impl CoreSlices {
@@ -101,58 +109,83 @@ impl CoreSlices {
             profiles: use_state(|| 0u64),
             page: use_state(|| 0u64),
             extensions: use_state(|| 0u64),
+            suggestions: use_state(|| 0u64),
+            library: use_state(|| 0u64),
         }
     }
 
     #[inline]
     fn subscribe(&self, mask: SliceMask) {
+        let _ = self.subscribe_revs(mask);
+    }
+
+    #[inline]
+    fn subscribe_revs(&self, mask: SliceMask) -> SliceRevs {
+        let mut revs = [0u64; 16];
         if mask.contains(SliceMask::TABS) {
-            let _ = self.tabs.read();
+            revs[0] = *self.tabs.read();
         }
         if mask.contains(SliceMask::SPACES) {
-            let _ = self.spaces.read();
+            revs[1] = *self.spaces.read();
         }
         if mask.contains(SliceMask::LAYOUT) {
-            let _ = self.layout.read();
+            revs[2] = *self.layout.read();
         }
         if mask.contains(SliceMask::THEME) {
-            let _ = self.theme.read();
+            revs[3] = *self.theme.read();
         }
         if mask.contains(SliceMask::SETTINGS) {
-            let _ = self.settings.read();
+            revs[4] = *self.settings.read();
         }
         if mask.contains(SliceMask::VIM) {
-            let _ = self.vim.read();
+            revs[5] = *self.vim.read();
         }
         if mask.contains(SliceMask::MEDIA) {
-            let _ = self.media.read();
+            revs[6] = *self.media.read();
         }
         if mask.contains(SliceMask::DOWNLOADS) {
-            let _ = self.downloads.read();
+            revs[7] = *self.downloads.read();
         }
         if mask.contains(SliceMask::OVERLAYS) {
-            let _ = self.overlays.read();
+            revs[8] = *self.overlays.read();
         }
         if mask.contains(SliceMask::DEVTOOLS) {
-            let _ = self.devtools.read();
+            revs[9] = *self.devtools.read();
         }
         if mask.contains(SliceMask::PANELS) {
-            let _ = self.panels.read();
+            revs[10] = *self.panels.read();
         }
         if mask.contains(SliceMask::PROFILES) {
-            let _ = self.profiles.read();
+            revs[11] = *self.profiles.read();
         }
         if mask.contains(SliceMask::PAGE) {
-            let _ = self.page.read();
+            revs[12] = *self.page.read();
         }
         if mask.contains(SliceMask::EXTENSIONS) {
-            let _ = self.extensions.read();
+            revs[13] = *self.extensions.read();
         }
+        if mask.contains(SliceMask::SUGGESTIONS) {
+            revs[14] = *self.suggestions.read();
+        }
+        if mask.contains(SliceMask::LIBRARY) {
+            revs[15] = *self.library.read();
+        }
+        SliceRevs(revs)
     }
 
     fn bump(&mut self, mask: SliceMask) {
         if mask.is_empty() {
             return;
+        }
+        const BACKDROP_MASK: u16 = SliceMask::TABS.0
+            | SliceMask::SPACES.0
+            | SliceMask::LAYOUT.0
+            | SliceMask::THEME.0
+            | SliceMask::PAGE.0
+            | SliceMask::OVERLAYS.0
+            | SliceMask::PANELS.0;
+        if (mask.0 & BACKDROP_MASK) != 0 {
+            crate::ui::liquid_glass::adapt::notify_backdrop_changed();
         }
         let inc = |state: &mut State<u64>| {
             let next = state.peek().wrapping_add(1);
@@ -199,6 +232,12 @@ impl CoreSlices {
         }
         if mask.contains(SliceMask::EXTENSIONS) {
             inc(&mut self.extensions);
+        }
+        if mask.contains(SliceMask::SUGGESTIONS) {
+            inc(&mut self.suggestions);
+        }
+        if mask.contains(SliceMask::LIBRARY) {
+            inc(&mut self.library);
         }
     }
 }
@@ -363,15 +402,16 @@ fn event_slices(event: &Event) -> SliceMask {
         | Event::ScrollFocusChanged { .. }
         | Event::PageFindChanged { .. }
         | Event::PageFlashed { .. }
-        | Event::TabCaptchaFindingChanged { .. }
         | Event::TabPerformanceStatsChanged { .. }
-        | Event::TabCrashOverlayChanged { .. }
         | Event::TabLinkToHighlightChanged { .. }
         | Event::TabContentBlockingChanged { .. }
         | Event::TabSharingChanged { .. }
         | Event::TabTranslationChanged { .. }
         | Event::ImeCompositionChanged { .. }
         | Event::PopupTargetsUpdated { .. } => SliceMask::PAGE,
+
+        Event::TabCrashOverlayChanged { .. } => SliceMask::PAGE | SliceMask::TABS,
+        Event::TabCaptchaFindingChanged { .. } => SliceMask::PAGE | SliceMask::PANELS,
 
         Event::ExtensionsChanged { .. }
         | Event::ExtensionCommandsChanged { .. }
@@ -384,13 +424,14 @@ fn event_slices(event: &Event) -> SliceMask {
             SliceMask::TABS | SliceMask::SPACES | SliceMask::LAYOUT | SliceMask::OVERLAYS | SliceMask::PAGE
         }
 
+        Event::SearchSuggestionsChanged { .. } => SliceMask::SUGGESTIONS,
+
         Event::BookmarksChanged { .. }
         | Event::BookmarkFoldersChanged { .. }
         | Event::HistoryChanged { .. }
         | Event::ClosedTabsChanged { .. }
-        | Event::SearchSuggestionsChanged { .. }
         | Event::ResultsLearnerChanged { .. }
-        | Event::SiteDataCleared { .. } => SliceMask::NONE,
+        | Event::SiteDataCleared { .. } => SliceMask::LIBRARY,
 
         Event::ModelReplaced => SliceMask::ALL,
 
@@ -438,6 +479,7 @@ fn event_requires_window_reproject(event: &Event) -> bool {
             | Event::FolderHierarchyChanged { .. }
             | Event::ClosedWindowsChanged { .. }
             | Event::CloseWarningChanged { .. }
+            | Event::BackgroundTabsChanged { .. }
     )
 }
 
@@ -470,6 +512,18 @@ impl CoreView {
     pub fn read_slices(&self, mask: SliceMask) -> impl std::ops::Deref<Target = BrowserModel> + '_ {
         self.slices.subscribe(mask);
         self.model.peek()
+    }
+
+    /// Reads the browser model while subscribing ONLY to `mask` and returning the exact per-slice revisions,
+    /// allowing heavy derived computations (such as address bar / palette queries) to memoize cleanly across
+    /// unrelated local UI state changes (caret blink, hover, highlight navigation).
+    #[inline]
+    pub fn read_slices_with_rev(
+        &self,
+        mask: SliceMask,
+    ) -> (SliceRevs, impl std::ops::Deref<Target = BrowserModel> + '_) {
+        let revs = self.slices.subscribe_revs(mask);
+        (revs, self.model.peek())
     }
 
     /// The core window id this view is bound to, if any.

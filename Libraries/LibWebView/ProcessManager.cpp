@@ -135,11 +135,16 @@ ChildIdentity ProcessManager::add_process(WebView::Process&& process)
         VERIFY(m_next_child_id < NumericLimits<u64>::max());
         child_id = m_next_child_id++;
     }
+    auto is_web_content = process.type() == ProcessType::WebContent;
     process.did_register({}, child_id);
     on_process_added(process);
     VERIFY(m_processes.set(child_id, move(process)) == AK::HashSetResult::InsertedNewEntry);
     VERIFY(m_child_ids_by_pid.set(pid, child_id) == AK::HashSetResult::InsertedNewEntry);
     m_statistics.processes.append(make<Core::Platform::ProcessInfo>(pid));
+    if (is_web_content) {
+        ++m_web_content_process_count;
+        update_memory_limit_timer_state();
+    }
     if (auto core_process = m_processes.get(child_id)->core_process(); core_process.has_value()) {
         if (auto result = m_process_monitor.add_process(*core_process); result.is_error())
             warnln("Could not watch process {} for its exit: {}", pid, result.error());
@@ -219,6 +224,10 @@ Optional<Process> ProcessManager::remove_process(u64 child_id)
     auto process = m_processes.take(child_id);
     if (!process.has_value())
         return {};
+    if (process->type() == ProcessType::WebContent && m_web_content_process_count > 0) {
+        --m_web_content_process_count;
+        update_memory_limit_timer_state();
+    }
     auto pid = process->pid();
     m_child_ids_by_pid.remove(pid);
     m_statistics.processes.remove_first_matching([&](auto const& info) {
@@ -250,6 +259,8 @@ void ProcessManager::remove_all_processes()
     m_child_ids_by_pid.clear();
     m_memory_limit_warnings.clear();
     m_memory_limit_reclaim_deadlines.clear();
+    m_web_content_process_count = 0;
+    update_memory_limit_timer_state();
     auto processes = move(m_processes);
     processes.clear();
 }
@@ -302,16 +313,16 @@ u64 ProcessManager::default_web_content_memory_limit()
     // helper uses all of it. Keep enough headroom for media-heavy web apps and file uploads while warning earlier.
     auto physical_memory = Core::System::physical_memory_bytes();
     auto limit = physical_memory > 16 * GiB ? 8 * GiB : 4 * GiB;
-    return min(limit, max<u64>(2 * GiB, physical_memory / 2));
+    auto low_ram_floor = min<u64>(2 * GiB, max<u64>(512 * MiB, physical_memory / 4 * 3));
+    return min(limit, max<u64>(low_ram_floor, physical_memory / 2));
 #endif
 }
 
-void ProcessManager::set_web_content_memory_limit(u64 limit_in_bytes)
+void ProcessManager::update_memory_limit_timer_state()
 {
     verify_event_loop();
-    m_web_content_memory_limit = limit_in_bytes;
-    if (limit_in_bytes == 0) {
-        if (m_web_content_memory_limit_timer)
+    if (m_web_content_memory_limit == 0 || m_web_content_process_count == 0) {
+        if (m_web_content_memory_limit_timer && m_web_content_memory_limit_timer->is_active())
             m_web_content_memory_limit_timer->stop();
         return;
     }
@@ -323,7 +334,15 @@ void ProcessManager::set_web_content_memory_limit(u64 limit_in_bytes)
             check_web_content_memory_use();
         });
     }
-    m_web_content_memory_limit_timer->start();
+    if (!m_web_content_memory_limit_timer->is_active())
+        m_web_content_memory_limit_timer->start();
+}
+
+void ProcessManager::set_web_content_memory_limit(u64 limit_in_bytes)
+{
+    verify_event_loop();
+    m_web_content_memory_limit = limit_in_bytes;
+    update_memory_limit_timer_state();
 }
 
 void ProcessManager::check_web_content_memory_use()
@@ -359,14 +378,16 @@ void ProcessManager::check_web_content_memory_use()
         //     disturb all tabs, and none of them can tell the user why it was ended.
         if (auto process = find_child(*child_id); !process.has_value() || process->type() != ProcessType::WebContent)
             continue;
-        auto usage = Core::Platform::process_resource_usage(*info);
-        if (!usage.has_value())
+        auto raw_memory = Core::Platform::process_memory_usage_bytes(*info);
+        if (!raw_memory.has_value())
             continue;
-        auto memory_bytes = usage->attributed_memory_bytes;
+        auto memory_bytes = *raw_memory;
+        bool checked_non_reclaimable = false;
         if (memory_bytes > m_web_content_memory_limit) {
             // Re-check excluding LazyFree (MADV_FREE) pages on Linux so memory already freed by mimalloc/LibGC does
             // not falsely kill the tab.
             memory_bytes = Core::Platform::process_non_reclaimable_memory_bytes(*info).value_or(memory_bytes);
+            checked_non_reclaimable = true;
         }
         if (memory_bytes > m_web_content_memory_limit) {
             if (memory_bytes > immediate_termination_limit) {
@@ -389,7 +410,7 @@ void ProcessManager::check_web_content_memory_use()
         }
         m_memory_limit_reclaim_deadlines.remove(*child_id);
         auto warning = m_memory_limit_warnings.get(*child_id);
-        if (usage->attributed_memory_bytes <= warning_threshold) {
+        if (memory_bytes <= warning_threshold) {
             // NB: A helper that only dipped below the threshold keeps its wait, so that one that goes back and forth
             //     across the threshold is not asked each time it crosses.
             if (warning.has_value() && now >= warning->next_time + warning->interval)
@@ -398,9 +419,17 @@ void ProcessManager::check_web_content_memory_use()
         }
         if (warning.has_value() && now < warning->next_time)
             continue;
+        if (!checked_non_reclaimable) {
+            memory_bytes = Core::Platform::process_non_reclaimable_memory_bytes(*info).value_or(memory_bytes);
+            if (memory_bytes <= warning_threshold) {
+                // Defer the next smaps_rollup walk so a tab with LazyFree pages does not stall Hub every 2 seconds.
+                m_memory_limit_warnings.set(*child_id, { now + first_warning_interval, first_warning_interval });
+                continue;
+            }
+        }
         auto interval = warning.has_value() ? min(warning->interval + warning->interval, longest_warning_interval) : first_warning_interval;
         m_memory_limit_warnings.set(*child_id, { now + interval, interval });
-        helpers_near_limit.append({ *child_id, usage->attributed_memory_bytes });
+        helpers_near_limit.append({ *child_id, memory_bytes });
     }
 
     for (auto const& helper : helpers_near_limit) {

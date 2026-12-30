@@ -184,17 +184,38 @@ impl McpServer {
         let port = listener.local_addr()?.port();
         let sessions: Arc<Mutex<HashMap<String, Arc<dyn McpSession>>>> = Arc::new(Mutex::new(HashMap::new()));
         let sessions_bg = Arc::clone(&sessions);
+        let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         thread::Builder::new()
             .name("zendia-mcp-http".to_string())
             .spawn(move || {
+                const MAX_CONCURRENT_CONNS: usize = 32;
                 for incoming in listener.incoming() {
-                    let Ok(stream) = incoming else {
+                    let Ok(mut stream) = incoming else {
                         continue;
                     };
+                    let prev = active_conns.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    if prev >= MAX_CONCURRENT_CONNS {
+                        active_conns.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        write_http_response(&mut stream, 503, "Service Unavailable", &[], None);
+                        continue;
+                    }
                     let sessions_req = Arc::clone(&sessions_bg);
-                    let _ = thread::Builder::new()
+                    let active_req = Arc::clone(&active_conns);
+                    let spawned = thread::Builder::new()
                         .name("zendia-mcp-conn".to_string())
-                        .spawn(move || handle_connection(stream, &sessions_req));
+                        .spawn(move || {
+                            struct ConnGuard(Arc<std::sync::atomic::AtomicUsize>);
+                            impl Drop for ConnGuard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                }
+                            }
+                            let _guard = ConnGuard(active_req);
+                            handle_connection(stream, &sessions_req);
+                        });
+                    if spawned.is_err() {
+                        active_conns.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    }
                 }
             })?;
         Ok(Self { port, sessions })
@@ -244,23 +265,58 @@ fn write_http_response(
     let _ = stream.flush();
 }
 
+const MAX_HEADER_LINE_BYTES: usize = 8192;
+const MAX_JSONRPC_BATCH: usize = 64;
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, ()> {
+    let mut buf = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let avail = reader.fill_buf().map_err(|_| ())?;
+        if avail.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return String::from_utf8(buf).map(Some).map_err(|_| ());
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if total.saturating_add(take) > max_bytes {
+                return Err(());
+            }
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            return String::from_utf8(buf).map(Some).map_err(|_| ());
+        }
+        let len = avail.len();
+        if total.saturating_add(len) > max_bytes {
+            return Err(());
+        }
+        buf.extend_from_slice(avail);
+        total += len;
+        reader.consume(len);
+    }
+}
+
 fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, ()> {
     let mut out = Vec::new();
     loop {
-        let mut size_line = String::new();
-        if reader.read_line(&mut size_line).map_err(|_| ())? == 0 {
+        let Some(size_line) = read_bounded_line(reader, MAX_HEADER_LINE_BYTES)? else {
             return Err(());
-        }
+        };
         let hex = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(hex, 16).map_err(|_| ())?;
         if size == 0 {
             // Drain trailer lines until blank line.
-            let mut trailer = String::new();
-            while reader.read_line(&mut trailer).unwrap_or(0) > 0 {
+            let mut trailer_count = 0usize;
+            while let Some(trailer) = read_bounded_line(reader, MAX_HEADER_LINE_BYTES)? {
                 if trailer == "\r\n" || trailer == "\n" {
                     break;
                 }
-                trailer.clear();
+                trailer_count += 1;
+                if trailer_count > 64 {
+                    return Err(());
+                }
             }
             return Ok(out);
         }
@@ -293,10 +349,14 @@ fn handle_connection(mut stream: TcpStream, sessions: &Mutex<HashMap<String, Arc
         Err(_) => return,
     };
 
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-        return;
-    }
+    let request_line = match read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES) {
+        Ok(Some(line)) => line,
+        Ok(None) => return,
+        Err(()) => {
+            write_http_response(&mut stream, 400, "Bad Request", &[], None);
+            return;
+        }
+    };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
         write_http_response(&mut stream, 400, "Bad Request", &[], None);
@@ -308,10 +368,14 @@ fn handle_connection(mut stream: TcpStream, sessions: &Mutex<HashMap<String, Arc
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
+        let line = match read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(()) => {
+                write_http_response(&mut stream, 400, "Bad Request", &[], None);
+                return;
+            }
+        };
         if line == "\r\n" || line == "\n" {
             break;
         }
@@ -325,11 +389,12 @@ fn handle_connection(mut stream: TcpStream, sessions: &Mutex<HashMap<String, Arc
         }
     }
 
-    if let Some(host) = headers.get("host")
-        && !is_valid_loopback_host(host)
-    {
-        write_http_response(&mut stream, 400, "Bad Request", &[], None);
-        return;
+    match headers.get("host") {
+        Some(host) if is_valid_loopback_host(host) => {}
+        _ => {
+            write_http_response(&mut stream, 400, "Bad Request", &[], None);
+            return;
+        }
     }
 
     if path != MCP_PATH {
@@ -415,6 +480,16 @@ fn handle_connection(mut stream: TcpStream, sessions: &Mutex<HashMap<String, Arc
 
     let is_batch = parsed.is_array();
     let messages: Vec<Value> = if let Some(arr) = parsed.as_array() {
+        if arr.len() > MAX_JSONRPC_BATCH {
+            let err = json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32600, "message": "Batch size exceeds limit" }
+            });
+            let bytes = serde_json::to_vec(&err).unwrap_or_default();
+            write_http_response(&mut stream, 400, "Bad Request", &[], Some(&bytes));
+            return;
+        }
         arr.clone()
     } else {
         vec![parsed]

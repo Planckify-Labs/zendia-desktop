@@ -109,6 +109,7 @@ unsafe extern "C" {
     fn web_blob_bytes_slice(owner: *const c_void, offset: usize, length: usize) -> *mut c_void;
     fn web_blob_bytes_contents(owner: *const c_void, out_length: &mut usize) -> *const u8;
     fn web_blob_bytes_holder_count(owner: *const c_void) -> usize;
+    fn web_blob_bytes_backing_size(owner: *const c_void) -> usize;
 }
 
 /// The enumeration EndingType of FileAPI/Blob.idl.
@@ -237,6 +238,12 @@ impl ForeignBytes {
         unsafe { web_blob_bytes_holder_count(self.owner.as_ptr()) }.max(1)
     }
 
+    /// Total size of the underlying backing storage kept alive by this owner (which may exceed `length` for slices).
+    fn backing_size(&self) -> usize {
+        // SAFETY: The owner is live, and nothing changes what it holds.
+        unsafe { web_blob_bytes_backing_size(self.owner.as_ptr()) }
+    }
+
     /// A new owner of the bytes as immutable bytes, which may be the same storage, or None if they cannot be allocated.
     fn to_immutable(owner: *const c_void, bytes: &[u8]) -> Option<Self> {
         // SAFETY: The owner, if there is one, is live, and the call borrows the bytes and hands over a new owner.
@@ -294,6 +301,11 @@ impl SharedBytes {
         self.0.as_slice()
     }
 
+    /// Increments the underlying immutable buffer refcount without copying its bytes.
+    pub(crate) fn try_clone(&self) -> Option<Self> {
+        ForeignBytes::to_immutable(self.0.owner.as_ptr(), self.0.as_slice()).map(Self)
+    }
+
     /// The owner of the bytes, which the caller hands over to C++.
     pub(crate) fn into_owner(self) -> *mut c_void {
         let owner = self.0.owner.as_ptr();
@@ -326,11 +338,12 @@ pub(crate) struct Blob {
 impl Wrappable for Blob {
     const OWNS_EXTERNAL_MEMORY: bool = true;
 
-    // Each holder of bytes that several share reports its share, so that together they report the bytes once.
+    // Each holder of bytes that several share reports its share of the full backing storage, so that together they
+    // account for the actual pinned buffer size rather than just a small slice length.
     fn external_memory_size(&self) -> usize {
         match &*self.byte_sequence.borrow() {
             ByteSequence::Owned(bytes) => bytes.capacity(),
-            ByteSequence::Foreign(bytes) => bytes.as_slice().len() / bytes.holder_count(),
+            ByteSequence::Foreign(bytes) => bytes.backing_size() / bytes.holder_count(),
         }
     }
 
@@ -653,11 +666,12 @@ impl Blob {
         // c. S.type = relativeContentType.
         let relative_start = usize::try_from(relative_start).expect("relativeStart is not negative");
         let span = usize::try_from(span).expect("span is not negative");
-        // Share immutable backing storage without copying for large slices, while copying tiny slices so they never
-        // pin a much larger parent buffer in memory.
-        if span > 0 && span >= bytes.len() / 4 {
+        // Share immutable backing storage without copying for large slices relative to the FULL backing buffer, while
+        // copying small slices so chained slicing can never pin a much larger parent buffer in memory.
+        if span > 0 {
             drop(bytes);
             if let ByteSequence::Foreign(foreign) = &*self.byte_sequence.borrow()
+                && span >= foreign.backing_size() / 4
                 && let Some(sliced) = foreign.slice(relative_start, span)
             {
                 return Blob {
@@ -671,10 +685,7 @@ impl Blob {
                 relative_content_type,
             );
         }
-        Blob::new(
-            bytes[relative_start..relative_start + span].to_vec(),
-            relative_content_type,
-        )
+        Blob::new(Vec::new(), relative_content_type)
     }
 
     /// The result of get stream on the blob, in the realm, https://w3c.github.io/FileAPI/#blob-get-stream
@@ -807,9 +818,9 @@ impl Blob {
         Ok(Self::new(serialized.read_bytes()?, r#type))
     }
 
-    /// Immutable bytes with the contents of the Blob, which it refers to from then on, for a message to share. None if
-    /// they cannot be allocated.
-    fn share_bytes(&self) -> Option<SharedBytes> {
+    /// Immutable bytes with the contents of the Blob, which it refers to from then on, for a message or drag store to
+    /// share. None if they cannot be allocated.
+    pub(crate) fn share_bytes(&self) -> Option<SharedBytes> {
         let mut byte_sequence = self.byte_sequence.borrow_mut();
         let owner = match &*byte_sequence {
             ByteSequence::Owned(_) => core::ptr::null(),

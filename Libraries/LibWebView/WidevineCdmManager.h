@@ -48,17 +48,17 @@ public:
         String const& key_system,
         bool allow_distinctive_identifier,
         bool allow_persistent_state);
-    void destroy_instance(u64 instance_id);
+    void destroy_instance(WebContentPage const& page, u64 instance_id);
     void destroy_instances_for_page(WebContentPage const& page);
 
-    void set_server_certificate(u64 instance_id, u32 promise_id, ByteBuffer certificate);
-    void create_session(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data);
-    void load_session(u64 instance_id, u32 promise_id, u8 session_type, String session_id);
-    void update_session(u64 instance_id, u32 promise_id, String session_id, ByteBuffer response);
-    void close_session(u64 instance_id, u32 promise_id, String session_id);
-    void remove_session(u64 instance_id, u32 promise_id, String session_id);
+    void set_server_certificate(WebContentPage const& page, u64 instance_id, u32 promise_id, ByteBuffer certificate);
+    void create_session(WebContentPage const& page, u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data);
+    void load_session(WebContentPage const& page, u64 instance_id, u32 promise_id, u8 session_type, String session_id);
+    void update_session(WebContentPage const& page, u64 instance_id, u32 promise_id, String session_id, ByteBuffer response);
+    void close_session(WebContentPage const& page, u64 instance_id, u32 promise_id, String session_id);
+    void remove_session(WebContentPage const& page, u64 instance_id, u32 promise_id, String session_id);
 
-    ErrorOr<IPC::TransportHandle> connect_decrypt_client(u64 instance_id);
+    ErrorOr<IPC::TransportHandle> connect_decrypt_client(u64 owner_child_id, u64 instance_id);
 
     struct ClearResult {
         bool had_data { false };
@@ -83,7 +83,10 @@ private:
         u64 instance_id { 0 };
         NonnullRefPtr<HostProcess> host_process;
         WebContentPage* page { nullptr };
+        u64 owner_child_id { 0 };
     };
+
+    void destroy_instance_by_id(u64 instance_id);
 
     ByteString cdm_storage_root() const;
     ByteString storage_directory_for_origin(StringView origin_key) const;

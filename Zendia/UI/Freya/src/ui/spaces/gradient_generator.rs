@@ -351,7 +351,12 @@ impl Component for PickerTiles {
 
         // The scheme in use, where the space follows the window's.
         let scheme = match now.scheme {
-            SpaceColorScheme::Auto => match target.core.model().read().theme.scheme {
+            SpaceColorScheme::Auto => match target
+                .core
+                .read_slices(crate::ui::core_view::SliceMask::THEME)
+                .theme
+                .scheme
+            {
                 ThemeScheme::System => SpaceColorScheme::Auto,
                 ThemeScheme::Light => SpaceColorScheme::Light,
                 ThemeScheme::Dark => SpaceColorScheme::Dark,

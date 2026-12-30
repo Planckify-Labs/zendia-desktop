@@ -628,40 +628,40 @@ impl StubBackend {
                 height,
             } => match action.as_str() {
                 "prompt" | "sendPrompt" => {
-                    if let Some(msg) = text
-                        && !msg.trim().is_empty()
-                    {
-                        let cid = crate::model::ConversationId(conversation_id);
-                        if let Some(source) = self.current_agent_source() {
-                            let _ = source.ui_bridge_prompt(cid, msg);
-                        } else {
-                            let _ = self.handle_agent_send_with_files(Some(cid), None, msg, Vec::new());
+                    if let Some(msg) = text {
+                        let trimmed = msg.trim();
+                        if !trimmed.is_empty() {
+                            let bounded: String = trimmed.chars().take(8000).collect();
+                            let cid = crate::model::ConversationId(conversation_id);
+                            if let Some(source) = self.current_agent_source() {
+                                let _ = source.ui_bridge_prompt(cid, bounded);
+                            } else {
+                                let _ = self.handle_agent_send_with_files(Some(cid), None, bounded, Vec::new());
+                            }
                         }
                     }
                 }
                 "open" | "openLink" => {
-                    if let Some(u) = url
-                        && (u.len() >= 7
-                            && (u[..7].eq_ignore_ascii_case("http://")
-                                || u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))))
-                    {
-                        let _ = self.invoke(Command::TabNew {
-                            url: Some(u),
-                            after: None,
-                            activate: true,
-                        });
+                    if let Some(u) = url {
+                        let trimmed = u.trim();
+                        if trimmed.len() >= 7
+                            && trimmed.len() <= 8192
+                            && (trimmed[..7].eq_ignore_ascii_case("http://")
+                                || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")))
+                        {
+                            let _ = self.invoke(Command::TabNew {
+                                url: Some(trimmed.to_string()),
+                                after: None,
+                                activate: true,
+                            });
+                        }
                     }
                 }
                 "focus" | "focusTab" => {
                     if let Some(t) = tab
-                        && let Ok(id) = t.trim_start_matches('t').parse::<u64>()
+                        && let Ok(id) = t.trim().trim_start_matches('t').parse::<u64>()
                     {
                         let _ = self.invoke(Command::TabActivate { tab_id: TabId(id) });
-                    }
-                }
-                "copy" => {
-                    if let Some(clip) = text {
-                        self.bus.publish(Event::ClipboardCopyRequested { text: clip });
                     }
                 }
                 "height" => {

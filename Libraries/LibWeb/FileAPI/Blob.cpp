@@ -51,6 +51,7 @@ BlobBytes* web_blob_bytes_to_immutable(BlobBytes const*, ReadonlyBytes);
 BlobBytes* web_blob_bytes_slice(BlobBytes const*, size_t offset, size_t length);
 u8 const* web_blob_bytes_contents(BlobBytes const*, size_t* out_length);
 size_t web_blob_bytes_holder_count(BlobBytes const*);
+size_t web_blob_bytes_backing_size(BlobBytes const*);
 }
 
 // The bytes that the owner holds, or the lent bytes if there is no owner, as immutable bytes. They share the owner's
@@ -170,6 +171,13 @@ size_t web_blob_bytes_holder_count(BlobBytes const* owner)
     if (auto const* bytes = owner->bytes.get_pointer<Core::ImmutableBytes>())
         return bytes->holder_count();
     return 1;
+}
+
+size_t web_blob_bytes_backing_size(BlobBytes const* owner)
+{
+    if (auto const* bytes = owner->bytes.get_pointer<Core::ImmutableBytes>())
+        return bytes->backing_storage_size();
+    return owner->bytes.visit([](auto const& bytes) { return bytes.bytes().size(); });
 }
 
 }

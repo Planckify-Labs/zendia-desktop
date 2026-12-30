@@ -402,11 +402,21 @@ impl ContentDecryptionKeys {
         }
     }
 
-    pub fn set_key(&self, key_id: Vec<u8>, key: Vec<u8>) {
+    pub fn set_key(&self, key_id: Vec<u8>, key: Vec<u8>) -> bool {
+        const MAX_CENC_KEYS: usize = 256;
+        const MAX_KEY_ID_BYTES: usize = 64;
+        const AES128_KEY_BYTES: usize = 16;
+        if key_id.is_empty() || key_id.len() > MAX_KEY_ID_BYTES || key.len() != AES128_KEY_BYTES {
+            return false;
+        }
         let mut state = self.state.lock().unwrap();
+        if state.keys.len() >= MAX_CENC_KEYS && !state.keys.contains_key(&key_id) {
+            return false;
+        }
         state.keys.insert(key_id, key);
         state.key_generation += 1;
         self.condvar.notify_all();
+        true
     }
 
     pub fn remove_key(&self, key_id: &[u8]) {
@@ -520,7 +530,11 @@ impl DemuxerTrackReader for DecryptingTrackReader {
             let seen_generation = self.keys.key_generation();
 
             if let Some(decryptor) = self.keys.external_decryptor() {
-                let result = decryptor.decrypt(&encryption, frame.data(), frame.presentation_timestamp().to_microseconds());
+                let result = decryptor.decrypt(
+                    &encryption,
+                    frame.data(),
+                    frame.presentation_timestamp().to_microseconds(),
+                );
                 match result.status {
                     DecryptorStatus::Success => {
                         let config = frame.new_codec_configuration().map(|c| c.to_vec().into_boxed_slice());
@@ -554,7 +568,9 @@ impl DemuxerTrackReader for DecryptingTrackReader {
                 reported_waiting = true;
                 self.keys.report_waiting_for_key();
             }
-            let _ = self.keys.wait_for_change(seen_generation, StdDuration::from_millis(250));
+            let _ = self
+                .keys
+                .wait_for_change(seen_generation, StdDuration::from_millis(250));
         }
     }
 

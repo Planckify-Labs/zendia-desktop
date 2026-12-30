@@ -148,18 +148,70 @@ enum Command {
         surface_ptr: usize,
         token: Option<String>,
     },
+    SurfaceClosed {
+        surface_ptr: usize,
+    },
     Wake,
     Exit,
+}
+
+struct PendingWaylandWorker {
+    display_ptr: usize,
+    rx_chan: Channel<Command>,
+    reply_tx: MpscSender<(LoadId, Result<String>)>,
+    event_proxy: EventLoopProxy<NativeEvent>,
+    wake_pending: Arc<AtomicBool>,
+}
+
+struct WaylandWorkerControl {
+    started: AtomicBool,
+    pending: std::sync::Mutex<Option<PendingWaylandWorker>>,
+    thread: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl WaylandWorkerControl {
+    fn ensure_started(&self) {
+        if self.started.load(Ordering::Acquire) {
+            return;
+        }
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(init) = pending.take() else {
+            return;
+        };
+        let handle = std::thread::Builder::new()
+            .name(String::from("freya-wayland-data-device"))
+            .spawn(move || {
+                // SAFETY: `WaylandClipboard` holds `OwnedDisplayHandle` for the lifetime of the app.
+                let backend = unsafe { Backend::from_foreign_display((init.display_ptr as *mut c_void).cast()) };
+                let connection = Connection::from_backend(backend);
+                worker_impl(
+                    connection,
+                    init.rx_chan,
+                    init.reply_tx,
+                    init.event_proxy,
+                    init.wake_pending,
+                );
+            })
+            .ok();
+        *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = handle;
+        self.started.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct WaylandDndHandle {
     request_sender: CalloopSender<Command>,
     wake_pending: Arc<AtomicBool>,
+    worker: Arc<WaylandWorkerControl>,
 }
 
 impl WaylandDndHandle {
+    pub(crate) fn ensure_started(&self) {
+        self.worker.ensure_started();
+    }
+
     pub(crate) fn start_drag(&self, window_id: WindowId, surface_ptr: usize, payload: OutgoingDragPayload) {
+        self.worker.ensure_started();
         let _ = self.request_sender.send(Command::StartDrag {
             window_id,
             surface_ptr,
@@ -168,12 +220,23 @@ impl WaylandDndHandle {
     }
 
     pub(crate) fn cancel_drag(&self, window_id: WindowId) {
-        let _ = self.request_sender.send(Command::CancelDrag { window_id });
+        if self.worker.started.load(Ordering::Acquire) {
+            let _ = self.request_sender.send(Command::CancelDrag { window_id });
+        }
+    }
+
+    pub(crate) fn surface_closed(&self, surface_ptr: usize) {
+        if self.worker.started.load(Ordering::Acquire) {
+            let _ = self.request_sender.send(Command::SurfaceClosed { surface_ptr });
+        }
     }
 
     /// Wakes the Wayland DnD worker when the main thread (`winit`) drained the shared Wayland socket so any
     /// `wl_data_device` events queued into this thread's `EventQueue` are dispatched immediately.
     pub(crate) fn wake(&self) {
+        if !self.worker.started.load(Ordering::Acquire) {
+            return;
+        }
         if !self.wake_pending.swap(true, Ordering::AcqRel) {
             let _ = self.request_sender.send(Command::Wake);
         }
@@ -185,34 +248,34 @@ pub(crate) struct WaylandClipboardAndDnd {
     wake_pending: Arc<AtomicBool>,
     request_receiver: Receiver<(LoadId, Result<String>)>,
     last_load: Cell<LoadId>,
-    worker_thread: Option<JoinHandle<()>>,
+    worker: Arc<WaylandWorkerControl>,
 }
 
 impl WaylandClipboardAndDnd {
     /// # Safety
     /// `display` must be a valid `*mut wl_display` that outlives `Self`.
     pub(crate) unsafe fn new(display: *mut c_void, event_proxy: EventLoopProxy<NativeEvent>) -> Self {
-        let backend = unsafe { Backend::from_foreign_display(display.cast()) };
-        let connection = Connection::from_backend(backend);
-
         let (request_sender, rx_chan) = channel::channel();
         let (reply_tx, request_receiver) = mpsc::channel();
         let wake_pending = Arc::new(AtomicBool::new(false));
-        let worker_wake_pending = Arc::clone(&wake_pending);
-
-        let worker_thread = std::thread::Builder::new()
-            .name(String::from("freya-wayland-data-device"))
-            .spawn(move || {
-                worker_impl(connection, rx_chan, reply_tx, event_proxy, worker_wake_pending);
-            })
-            .ok();
+        let worker = Arc::new(WaylandWorkerControl {
+            started: AtomicBool::new(false),
+            pending: std::sync::Mutex::new(Some(PendingWaylandWorker {
+                display_ptr: display as usize,
+                rx_chan,
+                reply_tx,
+                event_proxy,
+                wake_pending: Arc::clone(&wake_pending),
+            })),
+            thread: std::sync::Mutex::new(None),
+        });
 
         Self {
             request_sender,
             wake_pending,
             request_receiver,
             last_load: Cell::new(0),
-            worker_thread,
+            worker,
         }
     }
 
@@ -220,10 +283,12 @@ impl WaylandClipboardAndDnd {
         WaylandDndHandle {
             request_sender: self.request_sender.clone(),
             wake_pending: Arc::clone(&self.wake_pending),
+            worker: Arc::clone(&self.worker),
         }
     }
 
     pub(crate) fn load(&self) -> Result<String> {
+        self.worker.ensure_started();
         let load = self.last_load.get().wrapping_add(1);
         self.last_load.set(load);
         let _ = self.request_sender.send(Command::Load(load));
@@ -231,6 +296,7 @@ impl WaylandClipboardAndDnd {
     }
 
     pub(crate) fn store(&self, text: String) {
+        self.worker.ensure_started();
         let _ = self.request_sender.send(Command::Store(text));
     }
 }
@@ -258,7 +324,7 @@ fn receive_answer(answers: &Receiver<(LoadId, Result<String>)>, load: LoadId, ti
 impl Drop for WaylandClipboardAndDnd {
     fn drop(&mut self) {
         let _ = self.request_sender.send(Command::Exit);
-        if let Some(handle) = self.worker_thread.take() {
+        if let Some(handle) = self.worker.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = handle.join();
         }
     }
@@ -387,6 +453,7 @@ fn worker_impl(
                     }
                     Command::RequestToken { surface_ptr, answer } => state.hand_over_token(surface_ptr, answer),
                     Command::Activate { surface_ptr, token } => state.raise(surface_ptr, token),
+                    Command::SurfaceClosed { surface_ptr } => state.clear_surface_references(surface_ptr),
                     Command::Wake => {
                         wake_pending.store(false, Ordering::Release);
                     }
@@ -757,6 +824,10 @@ impl State {
         let Some(origin) = seat.pointer_press_surface.as_ref() else {
             return;
         };
+        // Guard against stale foreign WlSurface handles after a window closed between press and drag start.
+        if WlSurface::from_id(&self.connection, origin.id()).is_err() {
+            return;
+        }
         let serial = seat.pointer_press_serial;
 
         let actions = map_outgoing_wayland_actions(payload.actions);
@@ -771,6 +842,19 @@ impl State {
             mime_data: payload.mime_data,
             dropped: false,
         });
+    }
+
+    fn clear_surface_references(&mut self, surface_ptr: usize) {
+        for seat in self.seats.values_mut() {
+            if seat
+                .pointer_press_surface
+                .as_ref()
+                .is_some_and(|surf| surf.id().as_ptr() as usize == surface_ptr)
+            {
+                seat.pointer_press_surface = None;
+                seat.pointer_press_serial = 0;
+            }
+        }
     }
 
     fn cancel_outgoing_drag(&mut self, window_id: WindowId) {
@@ -879,6 +963,16 @@ impl PointerHandler for State {
                 PointerEventKind::Release { serial, .. } => {
                     updated_serial = true;
                     seat_state.latest_serial = serial;
+                }
+                PointerEventKind::Leave { .. } => {
+                    if seat_state
+                        .pointer_press_surface
+                        .as_ref()
+                        .is_some_and(|surf| surf.id() == event.surface.id())
+                    {
+                        seat_state.pointer_press_surface = None;
+                        seat_state.pointer_press_serial = 0;
+                    }
                 }
                 _ => {}
             }

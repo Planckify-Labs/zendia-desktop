@@ -82,7 +82,7 @@ public:
     bool clear_storage_key(StringView storage_key);
 
     // Parks or unloads idle persisted database records from RAM. Returns true if resident memory was released.
-    bool release_idle_memory();
+    bool release_idle_memory(bool park_open_connections = true);
 
 private:
     FFI::IndexedDbBackend* m_backend { nullptr };

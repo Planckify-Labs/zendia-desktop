@@ -32,6 +32,7 @@
 #include <LibWeb/DOM/StaticRange.h>
 #include <LibWeb/DOM/Text.h>
 #include <LibWeb/Editing/EditingHistory.h>
+#include <LibWeb/FileAPI/Blob.h>
 #include <LibWeb/Gamepad/NavigatorGamepad.h>
 #include <LibWeb/HTML/DragDataStore.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
@@ -99,9 +100,7 @@ struct DragAndDropInput {
 };
 
 struct DraggedFile {
-    ByteBuffer* contents_owner;
-    u8 const* contents;
-    size_t contents_length;
+    void* shared_bytes_owner;
     FlatPtr name;
     bool has_last_modified;
     i64 last_modified;
@@ -148,7 +147,11 @@ void web_html_zendia_page_did_start_drag(
     types.ensure_capacity(count + 2);
     values.ensure_capacity(count + 2);
     for (size_t i = 0; i < count; ++i) {
-        types.unchecked_append(String::from_utf8_with_replacement_character(StringView { reinterpret_cast<char const*>(types_data[i]), types_len[i] }));
+        StringView raw_type { reinterpret_cast<char const*>(types_data[i]), types_len[i] };
+        // Never allow untrusted page JS (`dragstart` setData) to spoof internal Zendia drag hints.
+        if (raw_type.starts_with("application/x-zendia-"sv, CaseSensitivity::CaseInsensitive))
+            continue;
+        types.unchecked_append(String::from_utf8_with_replacement_character(raw_type));
         values.unchecked_append(String::from_utf8_with_replacement_character(StringView { reinterpret_cast<char const*>(values_data[i]), values_len[i] }));
     }
     auto source_kind = "element"_string;
@@ -2109,12 +2112,10 @@ EventResult EventHandler::handle_drag_and_drop_event(DragEvent::Type type, CSSPi
                 warnln("Unable to read dragged file {}: {}", file.name(), contents.error());
                 continue;
             }
-            auto* owner = new ByteBuffer(contents.release_value());
+            auto* owner = FileAPI::hand_over_shared_blob_bytes(Core::ImmutableBytes::adopt(contents.release_value()));
             auto last_modified = file.last_modified();
             dragged_files.unchecked_append({
                 owner,
-                owner->data(),
-                owner->size(),
                 file.name().raw_identity(),
                 last_modified.has_value(),
                 last_modified.value_or(0),

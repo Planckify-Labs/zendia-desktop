@@ -156,6 +156,7 @@ static bool are_all_pages_hidden_and_silent(PageHost& page_host)
 
 static u64 s_allocated_bytes_at_last_full_release = 0;
 static bool s_deferred_release_memory = false;
+static Optional<MonotonicTime> s_deferred_release_since;
 
 ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transport, bool enable_test_mode)
     : IPC::ConnectionFromClient<WebContentClientEndpoint, WebContentServerEndpoint>(*this, move(transport), 1)
@@ -173,8 +174,9 @@ ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transpo
         if (!self || !are_all_pages_hidden_and_silent(*self->m_page_host))
             return;
         if (s_deferred_release_memory
-            || GC::Heap::the().total_allocated_bytes() > s_allocated_bytes_at_last_full_release + 512 * KiB) {
+            || GC::Heap::the().total_allocated_bytes() > s_allocated_bytes_at_last_full_release + 4 * MiB) {
             s_deferred_release_memory = false;
+            s_deferred_release_since = {};
             self->release_memory();
         }
     });
@@ -260,13 +262,22 @@ void ConnectionFromClient::release_memory()
     if (is_pending)
         return;
     // If a hidden process (e.g. a booting extension background page compiling filter lists) is actively allocating
-    // right now, defer the full stop-the-world release + program-page eviction until the heap's 2.5 s quiet window
-    // fires so active startup/background work runs at full speed and still reclaims everything once settled.
-    if (are_all_pages_hidden_and_silent(*m_page_host) && GC::Heap::the().has_pending_allocator_memory_release()) {
-        s_deferred_release_memory = true;
-        return;
+    // right now, defer the full stop-the-world release + program-page eviction briefly until the heap's quiet window
+    // fires — bounded to 5 s and bypassed above 256 MiB so an allocating hidden tab can never defer reclamation
+    // indefinitely until ProcessManager kills it.
+    if (are_all_pages_hidden_and_silent(*m_page_host)
+        && GC::Heap::the().has_pending_allocator_memory_release()
+        && GC::Heap::the().total_allocated_bytes() < 256 * MiB) {
+        auto now = MonotonicTime::now_coarse();
+        if (!s_deferred_release_since.has_value())
+            s_deferred_release_since = now;
+        if (now - *s_deferred_release_since < AK::Duration::from_seconds(5)) {
+            s_deferred_release_memory = true;
+            return;
+        }
     }
     s_deferred_release_memory = false;
+    s_deferred_release_since = {};
     is_pending = true;
 
     Web::CSS::StyleScope::release_kept_data();

@@ -12,6 +12,7 @@
 namespace WebView {
 
 static constexpr auto indexed_db_idle_release_delay = AK::Duration::from_milliseconds(2500);
+static constexpr auto indexed_db_open_park_delay = AK::Duration::from_milliseconds(15000);
 
 IndexedDBRegistry& IndexedDBRegistry::the()
 {
@@ -92,7 +93,7 @@ void IndexedDBRegistry::schedule_idle_memory_release()
         m_idle_release_timer = Core::Timer::create_single_shot(indexed_db_idle_release_delay, [this] {
             bool released_any = false;
             for (auto& [_, backend] : m_backends)
-                released_any |= backend->release_idle_memory();
+                released_any |= backend->release_idle_memory(false);
             if (released_any) {
                 ak_release_idle_thread_memory();
                 ak_kmalloc_collect();
@@ -100,6 +101,19 @@ void IndexedDBRegistry::schedule_idle_memory_release()
         });
     }
     m_idle_release_timer->restart();
+
+    if (!m_open_park_timer) {
+        m_open_park_timer = Core::Timer::create_single_shot(indexed_db_open_park_delay, [this] {
+            bool released_any = false;
+            for (auto& [_, backend] : m_backends)
+                released_any |= backend->release_idle_memory(true);
+            if (released_any) {
+                ak_release_idle_thread_memory();
+                ak_kmalloc_collect();
+            }
+        });
+    }
+    m_open_park_timer->restart();
 }
 
 void IndexedDBRegistry::remove_owner(IndexedDBClientOwner& owner)

@@ -34,7 +34,7 @@ impl StubBackend {
         )
     }
 
-    fn ai_features_enabled(&self) -> bool {
+    pub(super) fn ai_features_enabled(&self) -> bool {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -146,7 +146,12 @@ impl StubBackend {
                 }
                 self.handle_panel_toggle(SidePanelId::new(AGENTS_PANEL_ID))
             }
-            Command::AgentRefresh => self.handle_agent_refresh(),
+            Command::AgentRefresh => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_agent_refresh()
+            }
             Command::AgentDismiss { conversation_id } => self.handle_agent_dismiss(conversation_id),
             Command::AgentMention { tab_ids } => {
                 if !self.ai_features_enabled() {
@@ -165,8 +170,18 @@ impl StubBackend {
             | Command::AgentExtract { .. }
             | Command::AgentFetch { .. }
             | Command::AgentVersion => Ok(()),
-            Command::DebugSampleAgent => self.handle_debug_sample_agent(),
-            Command::DebugToggleAgentService => self.handle_debug_toggle_agent_service(),
+            Command::DebugSampleAgent => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_debug_sample_agent()
+            }
+            Command::DebugToggleAgentService => {
+                if !self.ai_features_enabled() {
+                    return Ok(());
+                }
+                self.handle_debug_toggle_agent_service()
+            }
             other => Err(CommandError::UnknownCommand(other.name().to_string())),
         }
     }
@@ -1453,6 +1468,68 @@ pub fn sample_declared_agent_page() -> AgentDeclaredPage {
 mod tests {
     use super::*;
     use crate::BrowserCore;
+
+    #[test]
+    fn nothing_opens_a_chat_while_ai_is_off() {
+        let core = StubBackend::new();
+        core.invoke(Command::VimSetEnabled { enabled: true }).unwrap();
+        let site_id = core.model().chat_sites[0].id.clone();
+        let asks = || {
+            [
+                Command::AgentToggle,
+                Command::AgentSend {
+                    conversation_id: None,
+                    agent_id: None,
+                    prompt: "Hello".to_string(),
+                },
+                Command::WebChatToggle,
+                Command::WebChatAsk {
+                    site_id: site_id.clone(),
+                    prompt: "Hello".to_string(),
+                },
+                Command::WebChatAskRun {
+                    request: Box::default(),
+                },
+                Command::WebChatNewChat { site_id: None },
+            ]
+        };
+        let agents = || Command::PickerOpen {
+            name: Some("agents".to_string()),
+            request_id: None,
+        };
+        core.invoke(agents()).unwrap();
+        core.invoke(Command::PickerClose { request_id: None }).unwrap();
+
+        core.invoke(Command::SettingsSet {
+            key: "ai.enabled".to_string(),
+            value: "false".to_string(),
+        })
+        .unwrap();
+        let conversations = core.model().conversations.len();
+        let sub = core.subscribe();
+        for command in asks() {
+            core.invoke(command).unwrap();
+        }
+        assert!(core.invoke(agents()).is_err());
+        let requested = std::iter::from_fn(|| sub.try_recv().ok())
+            .filter(|event| matches!(event, Event::ViewRequested { .. }))
+            .count();
+        assert_eq!(requested, 0);
+        assert_eq!(core.model().conversations.len(), conversations);
+
+        core.invoke(Command::SettingsSet {
+            key: "ai.enabled".to_string(),
+            value: "true".to_string(),
+        })
+        .unwrap();
+        let sub = core.subscribe();
+        core.invoke(Command::WebChatAsk {
+            site_id: site_id.clone(),
+            prompt: "Hello".to_string(),
+        })
+        .unwrap();
+        assert!(std::iter::from_fn(|| sub.try_recv().ok()).any(|event| matches!(event, Event::ViewRequested { .. })));
+    }
 
     #[test]
     fn panel_prefs_agent_settings_confirmations_and_instructions_round_trip() {

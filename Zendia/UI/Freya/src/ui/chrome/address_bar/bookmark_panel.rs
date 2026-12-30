@@ -231,7 +231,8 @@ impl Component for BookmarkPanelCard {
             crate::ui::liquid_glass::tokens::rgba(accent.r() as f32, accent.g() as f32, accent.b() as f32, 0.3);
 
         let (folders, all_spaces, favicon) = {
-            let model = core.model().read();
+            use crate::ui::core_view::SliceMask;
+            let model = core.read_slices(SliceMask::LIBRARY | SliceMask::SPACES);
             // The bookmark's own icon when the set has it, otherwise one for its address (as the library does).
             let favicon = model
                 .bookmarks

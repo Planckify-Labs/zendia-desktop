@@ -81,19 +81,29 @@ const DESKTOP_SETTINGS_WAIT: Duration = Duration::ZERO;
 
 /// The desktop's settings, when they didn't come in time for the Hub's start.
 type LateDesktopSettings = mpsc::Receiver<GlassAppearance>;
+type OsProbesResult = (
+    bool,
+    Option<Core_GeolocationAuthorization>,
+    Option<WebView_CaptureAuthorization>,
+    Option<WebView_CaptureAuthorization>,
+);
+type LateOsProbes = mpsc::Receiver<OsProbesResult>;
 
-fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
+/// Maximum time startup waits for system D-Bus / OS permission probes after GPU probing completes before continuing
+/// with defaults and delivering the probe answers asynchronously to the Hub.
+const OS_PROBES_WAIT: Duration = Duration::from_millis(250);
+
+fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>, Option<LateOsProbes>) {
     let asked_at = Instant::now();
     let (answer, desktop_settings) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = answer.send(GlassAppearance::from_desktop());
-        // The first read is done by now, so watching costs the startup nothing.
-        #[cfg(target_os = "linux")]
-        GlassAppearance::watch_desktop_prefers_dark();
     });
     // Run geolocation and OS capture permission checks concurrently with GPU probing so D-Bus / registry queries
-    // overlap with Wayland/Vulkan/DXGI probing instead of adding serial boot latency.
-    let os_probes = std::thread::spawn(|| {
+    // overlap with Wayland/Vulkan/DXGI probing instead of adding serial boot latency, and bound our wait so a stalled
+    // system bus can never hang startup.
+    let (os_tx, os_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let has_location_source = zendia_browser_core::geolocation::is_platform_geolocation_available();
         let location_authorization = has_location_source.then(|| {
             match zendia_browser_core::permissions::check_os_capture_permission(
@@ -127,17 +137,21 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         );
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         let (microphone_authorization, camera_authorization) = (None, None);
-        (
+        let _ = os_tx.send((
             has_location_source,
             location_authorization,
             microphone_authorization,
             camera_authorization,
-        )
+        ));
     });
 
     let gpu_info = freya_winit::probe_presentation_gpu();
-    let (has_location_source, location_authorization, microphone_authorization, camera_authorization) =
-        os_probes.join().unwrap_or((false, None, None, None));
+    let ((has_location_source, location_authorization, microphone_authorization, camera_authorization), late_os_probes) =
+        match os_rx.recv_timeout(OS_PROBES_WAIT) {
+            Ok(res) => (res, None),
+            Err(mpsc::RecvTimeoutError::Timeout) => ((false, None, None, None), Some(os_rx)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => ((false, None, None, None), None),
+        };
     let presentation_gpu_device = gpu_info.as_ref().map(|info| Gfx_GpuDeviceIdentity {
         bytes: info.device_identity.to_vec(),
     });
@@ -188,7 +202,7 @@ fn ui_info(locale: &str) -> (Hub_UIInfo, Option<LateDesktopSettings>) {
         presentation_render_node,
         presentation_drm_format_modifiers,
     };
-    (info, late_settings)
+    (info, late_settings, late_os_probes)
 }
 
 /// Tells the Hub the desktop's settings once they come, if they aren't what it was started with.
@@ -216,6 +230,36 @@ fn send_late_settings(late_settings: LateDesktopSettings) {
                 } else {
                     Web_CSS_PreferredColorScheme::Light
                 };
+                changed = true;
+            }
+            changed
+        });
+    });
+}
+
+fn send_late_os_probes(late_os_probes: LateOsProbes) {
+    std::thread::spawn(move || {
+        let Ok((has_location_source, location_authorization, microphone_authorization, camera_authorization)) =
+            late_os_probes.recv()
+        else {
+            return;
+        };
+        hub::update_ui_info(|info| {
+            let mut changed = false;
+            if info.has_location_source != has_location_source {
+                info.has_location_source = has_location_source;
+                changed = true;
+            }
+            if info.location_authorization != location_authorization {
+                info.location_authorization = location_authorization;
+                changed = true;
+            }
+            if info.microphone_authorization != microphone_authorization {
+                info.microphone_authorization = microphone_authorization;
+                changed = true;
+            }
+            if info.camera_authorization != camera_authorization {
+                info.camera_authorization = camera_authorization;
                 changed = true;
             }
             changed
@@ -619,7 +663,7 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     }
     let locale = system_locale();
     // NB: The Hub takes the same arguments as the Qt UI does, such as the URLs to open and the profile to use.
-    let (info, late_settings) = ui_info(&locale);
+    let (info, late_settings, late_os_probes) = ui_info(&locale);
     let running_ui = instance_directory
         .as_deref()
         .filter(|_| !may_end_without_handover(&hub_arguments))
@@ -737,6 +781,9 @@ fn connect_to_hub(cli: &ParsedCliArgs) -> Result<Launch, Box<dyn std::error::Err
     if let Some(late_settings) = late_settings {
         send_late_settings(late_settings);
     }
+    if let Some(late_os_probes) = late_os_probes {
+        send_late_os_probes(late_os_probes);
+    }
     Ok(Launch::Browser(child))
 }
 
@@ -788,6 +835,7 @@ fn offer_to_replace(running_ui: Option<RunningUi>, launch_time: std::time::Syste
 /// for as long as it lives, the Hub hands every launch to a UI that is no more.
 fn report_crash(error: String) {
     eprintln!("zendia: stopped because of an error: {error}");
+    zendia::log_crash_event("Crash", &error);
     if startup_notice::can_show()
         && let Ok(exe) = std::env::current_exe()
         && let Err(error) = std::process::Command::new(exe)
@@ -865,6 +913,15 @@ fn main() {
         }));
     }
 
+    #[cfg(not(windows))]
+    {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            zendia::log_crash_event("Panic", &info.to_string());
+            prev(info);
+        }));
+    }
+
     // NB: A program that shares our process group may use the terminal while another job has it, which stops the whole
     //     group. We never read from the terminal, and what we print to it may be lost.
     #[cfg(unix)]
@@ -901,6 +958,7 @@ fn main() {
         Ok(Launch::Unresponsive(running_ui)) => offer_to_replace(running_ui, launch_time),
         Err(error) => {
             eprintln!("zendia: {error}");
+            zendia::log_crash_event("Startup failed", &error.to_string());
             #[cfg(not(windows))]
             if startup_notice::can_show() {
                 startup_notice::show(StartupNotice::failed_to_start(&error.to_string()), || false);
@@ -916,6 +974,13 @@ fn main() {
         }
     };
 
+    // Start watching live desktop dark-mode changes on a dedicated thread only once this process is the browser owner
+    // (not a handover launch).
+    #[cfg(target_os = "linux")]
+    let _ = std::thread::Builder::new()
+        .name("zendia-dark-mode".to_owned())
+        .spawn(GlassAppearance::watch_desktop_prefers_dark);
+
     // Pre-initialize BrowserRuntime (profile loads + async ExtensionServer boot) on a background thread right after
     // Hub is ready so it overlaps completely with winit / Vulkan / ANGLE window creation instead of blocking Frame 1.
     zendia::runtime::prewarm();
@@ -926,7 +991,9 @@ fn main() {
 
     // Cap Skia's per-window GPU resource cache to 64 MiB (down from Freya's 256 MiB default)
     // so UI windows do not hoard hundreds of megabytes of stale glyph/texture caches.
-    let mut launch_config = LaunchConfig::new().with_gpu_resource_cache_limit(64 * 1024 * 1024);
+    let mut launch_config = LaunchConfig::new()
+        .with_gpu_resource_cache_limit(64 * 1024 * 1024)
+        .with_plugin(zendia::frames::DriverChangePlugin);
     if zendia::perf::enabled() {
         launch_config = launch_config.with_plugin(zendia::perf::PerfPlugin::default());
     }

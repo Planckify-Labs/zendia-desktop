@@ -1554,20 +1554,27 @@
       const own = cleanText(matched.innerText || text.data);
       found.push({ box, kind, prompt: line.includes(own) ? line : own });
     }
-    for (const element of document.querySelectorAll(
-      "input[placeholder], input[aria-label], textarea[placeholder], img[alt], canvas[aria-label]"
-    )) {
-      const label = element.getAttribute("placeholder") || element.getAttribute("aria-label") || element.getAttribute("alt");
-      const kind = promptKind(label);
-      if (!kind || kind === "checkbox" || element.closest(WIDGETS)) continue;
-      if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
-      if (!checkVisibleStrict(element)) continue;
-      const box = boxAround(element, WATCH_PROMPT_LEVELS);
-      if (watchIsShown(box) && (kind !== "text" || box.querySelector("img, canvas, svg"))) {
-        found.push({ box, kind, prompt: cleanText(label) });
+    const hasInputs = document.getElementsByTagName("input").length > 0;
+    const hasTextareas = document.getElementsByTagName("textarea").length > 0;
+    const hasImgs = document.getElementsByTagName("img").length > 0;
+    const hasCanvases = document.getElementsByTagName("canvas").length > 0;
+    if (hasInputs || hasTextareas || hasImgs || hasCanvases) {
+      for (const element of document.querySelectorAll(
+        "input[placeholder], input[aria-label], textarea[placeholder], img[alt], canvas[aria-label]"
+      )) {
+        const label = element.getAttribute("placeholder") || element.getAttribute("aria-label") || element.getAttribute("alt");
+        const kind = promptKind(label);
+        if (!kind || kind === "checkbox" || element.closest(WIDGETS)) continue;
+        if (activeWatchScanMemo) activeWatchScanMemo.hasDormantOwn = true;
+        if (!checkVisibleStrict(element)) continue;
+        const box = boxAround(element, WATCH_PROMPT_LEVELS);
+        if (watchIsShown(box) && (kind !== "text" || box.querySelector("img, canvas, svg"))) {
+          found.push({ box, kind, prompt: cleanText(label) });
+        }
       }
     }
-    for (const picture of document.querySelectorAll("img, canvas")) {
+    if (hasImgs || hasCanvases) {
+      for (const picture of document.querySelectorAll("img, canvas")) {
       // An address that holds the picture itself says nothing, and is too long to read past.
       const names =
         (picture.getAttribute("src") || "").replace(/^data:.*/is, "") +
@@ -1604,7 +1611,9 @@
         const label = field ? cleanText([...(field.labels || [])].map(each => each.innerText).join(" ")) : "";
         found.push({ box, kind: "text", prompt: label || "picture and answer field" });
       }
+      }
     }
+    if (hasInputs || hasTextareas) {
     for (const field of document.querySelectorAll(WATCH_ANSWER_FIELDS)) {
       const names = ["name", "id", "placeholder", "aria-label"].map(name => field.getAttribute(name) || "").join(" ");
       if (!namesOwnCaptcha(names) || CAPTCHA_SETTING.test(names) || isSearchField(field)) continue;
@@ -1616,6 +1625,7 @@
       if (!watchIsShown(box)) continue;
       const prompt = label || cleanText(box.innerText) || cleanText(field.getAttribute("placeholder")) || "a question";
       found.push({ box, kind: promptKind(prompt) || "word", prompt });
+    }
     }
     const rank = item => (item.kind === "checkbox" ? 1 : 0);
     const kept = [];
@@ -12365,12 +12375,6 @@
     };
     if (!window.__zendiaUiBridgeInstalled) {
       window.__zendiaUiBridgeInstalled = true;
-      window.addEventListener("__zendia_ui_bridge", ev => {
-        try {
-          const msg = typeof ev.detail === "string" ? JSON.parse(ev.detail) : ev.detail;
-          forward(msg);
-        } catch (_) {}
-      });
       window.addEventListener("message", ev => {
         try {
           const frame = document.querySelector("iframe");
@@ -12946,20 +12950,38 @@
 
   const EXTENSION_OVERLAY_Z_MIN = 2147480000;
   const EXTENSION_AFFORDANCE_DEFER_MS = 220;
-  const EXTENSION_OVERLAY_POLL_MS = 250;
 
   let trackedDropdownEl = null;
   let trackedDropdownKey = "";
   let trackedDropdownRaf = 0;
-  let trackedDropdownSettleUntil = 0;
   let trackedDropdownWindowBound = false;
   let trackedDropdownObscured = false;
-  let trackedDropdownObservers = [];
-  let trackedDropdownOverlayTimer = 0;
   let deferredFocusTimer = 0;
   let deferredFocusEl = null;
   let overlayCheckTimers = [];
   const trackedDropdownDocs = new WeakSet();
+
+  // Returns true when `ancestor` contains `descendant` across open Shadow DOM boundaries as well as light DOM.
+  function composedContains(ancestor, descendant) {
+    if (!ancestor || !descendant) return false;
+    try {
+      if (ancestor.contains(descendant)) return true;
+    } catch (_) {}
+    let node = descendant;
+    while (node) {
+      if (node === ancestor) return true;
+      const root = node.getRootNode ? node.getRootNode() : null;
+      if (root && root !== node && root.host) {
+        node = root.host;
+        try {
+          if (ancestor.contains(node)) return true;
+        } catch (_) {}
+      } else {
+        break;
+      }
+    }
+    return false;
+  }
 
   function isExtensionIframe(node) {
     if (!node || node.nodeType !== 1) return false;
@@ -12983,13 +13005,27 @@
   function isExternalOverlayElement(candidate, field, doc, px, py) {
     if (!candidate || candidate.nodeType !== 1 || candidate === field) return false;
     if (candidate === doc.body || candidate === doc.documentElement) return false;
-    try {
-      if (candidate.contains(field) || field.contains(candidate)) return false;
-    } catch (_) {}
+    if (composedContains(candidate, field) || composedContains(field, candidate)) return false;
     if (isExtensionIframe(candidate)) return true;
     try {
       if (candidate.matches && candidate.matches(":popover-open")) return true;
     } catch (_) {}
+    // Fast O(1) pre-filter before forcing style/layout queries: ordinary static text/form/table tags not mounted at
+    // root and without custom tag / popover / inline style are not extension floating overlays.
+    const tag = candidate.localName;
+    const isCustomEl = tag.includes("-");
+    const atRoot = candidate.parentNode === doc.body || candidate.parentNode === doc.documentElement;
+    if (
+      !isCustomEl &&
+      !atRoot &&
+      !candidate.hasAttribute("popover") &&
+      !candidate.hasAttribute("style") &&
+      /^(p|li|ul|ol|dl|dt|dd|h[1-6]|label|input|textarea|select|option|td|th|tr|tbody|thead|table|br|hr|a|strong|em|b|i|small|code|pre|svg|path)$/.test(
+        tag
+      )
+    ) {
+      return false;
+    }
     const win = doc.defaultView || window;
     let cs;
     let cr;
@@ -13002,8 +13038,6 @@
     if (!cs || cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
     const z = parseInt(cs.zIndex, 10) || 0;
     const positioned = cs.position === "fixed" || cs.position === "absolute";
-    const isCustomEl = candidate.localName.includes("-");
-    const atRoot = candidate.parentNode === doc.body || candidate.parentNode === doc.documentElement;
     // Closed-shadow-root hosts (e.g. Proton Pass, Bitwarden) often have a 0x0 or off-rect light-DOM box while
     // elementsFromPoint(px, py) hits their fixed-position shadow dropdown and retargets to the host.
     const outsideOwnRect =
@@ -13025,22 +13059,24 @@
     const vw = win.innerWidth || 0;
     const vh = win.innerHeight || 0;
     if (vw <= 0 || vh <= 0) return false;
-    try {
-      const extIframes = doc.querySelectorAll(
-        "iframe[src^='chrome-extension://'], iframe[src^='moz-extension://']"
-      );
-      for (let i = 0; i < extIframes.length; i++) {
-        const ifr = extIframes[i];
-        if (ifr.contains(field)) continue;
-        const ir = ifr.getBoundingClientRect();
-        if (ir.width < 60 || ir.height < 24) continue;
-        const cs = win.getComputedStyle(ifr);
-        if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) continue;
-        const overlapX = ir.left < rect.right + 80 && ir.right > rect.left - 32;
-        const overlapY = ir.top < rect.bottom + 140 && ir.bottom > rect.top - 80;
-        if (overlapX && overlapY) return true;
-      }
-    } catch (_) {}
+    if (doc.getElementsByTagName("iframe").length > 0) {
+      try {
+        const extIframes = doc.querySelectorAll(
+          "iframe[src^='chrome-extension://'], iframe[src^='moz-extension://']"
+        );
+        for (let i = 0; i < extIframes.length; i++) {
+          const ifr = extIframes[i];
+          if (composedContains(ifr, field)) continue;
+          const ir = ifr.getBoundingClientRect();
+          if (ir.width < 60 || ir.height < 24) continue;
+          const cs = win.getComputedStyle(ifr);
+          if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) continue;
+          const overlapX = ir.left < rect.right + 80 && ir.right > rect.left - 32;
+          const overlapY = ir.top < rect.bottom + 140 && ir.bottom > rect.top - 80;
+          if (overlapX && overlapY) return true;
+        }
+      } catch (_) {}
+    }
 
     const x1 = rect.left + Math.min(24, rect.width * 0.25);
     const x2 = rect.left + Math.min(96, rect.width * 0.6);
@@ -13054,6 +13090,7 @@
     if (rect.top > 48) {
       points.push([x1, rect.top - 16], [x2, rect.top - 28]);
     }
+    const checked = new Set();
     for (let p = 0; p < points.length; p++) {
       const px = points[p][0];
       const py = points[p][1];
@@ -13067,10 +13104,9 @@
       for (let i = 0; i < hits.length && i < 3; i++) {
         const hit = hits[i];
         if (!hit || hit === doc.body || hit === doc.documentElement) break;
-        if (hit === field) break;
-        try {
-          if (hit.contains(field)) break;
-        } catch (_) {}
+        if (hit === field || composedContains(hit, field)) break;
+        if (checked.has(hit)) continue;
+        checked.add(hit);
         if (isExternalOverlayElement(hit, field, doc, px, py)) return true;
       }
     }
@@ -13112,6 +13148,7 @@
       [r.right - 60, cy],
       [r.left + 16, cy],
     ];
+    const checked = new Set();
     for (let p = 0; p < pts.length; p++) {
       const px = pts[p][0];
       const py = pts[p][1];
@@ -13125,9 +13162,9 @@
       for (let i = 0; i < hits.length && i < 4; i++) {
         const hit = hits[i];
         if (!hit || hit === element || hit === doc.body || hit === doc.documentElement) break;
-        try {
-          if (hit.contains(element)) break;
-        } catch (_) {}
+        if (composedContains(hit, element)) break;
+        if (checked.has(hit)) continue;
+        checked.add(hit);
         if (isExternalOverlayElement(hit, element, doc, px, py)) return true;
       }
     }
@@ -13208,7 +13245,6 @@
       stopTrackingDropdownField(trackedDropdownEl);
       return;
     }
-    checkTrackedDropdownOverlay();
     const box = loginBox(trackedDropdownEl);
     const key = boxKey(box);
     if (key !== trackedDropdownKey) {
@@ -13226,9 +13262,6 @@
     trackedDropdownRaf = requestAnimationFrame(() => {
       trackedDropdownRaf = 0;
       emitTrackedDropdownAnchor();
-      if (trackedDropdownEl && performance.now() < trackedDropdownSettleUntil) {
-        scheduleDropdownAnchorUpdate();
-      }
     });
   }
 
@@ -13254,86 +13287,24 @@
     }
   }
 
-  function disconnectOverlayObservers() {
-    for (let i = 0; i < trackedDropdownObservers.length; i++) {
-      try {
-        trackedDropdownObservers[i].disconnect();
-      } catch (_) {}
-    }
-    trackedDropdownObservers.length = 0;
-  }
-
-  function attachOverlayObservers(element) {
-    disconnectOverlayObservers();
-    if (typeof MutationObserver !== "function") return;
-    const docs = [element.ownerDocument];
-    if (element.ownerDocument !== document) docs.push(document);
-    for (let i = 0; i < docs.length; i++) {
-      const doc = docs[i];
-      if (!doc || !doc.documentElement) continue;
-      const attrOpts = {
-        attributes: true,
-        attributeFilter: ["style", "class", "hidden", "popover", "aria-hidden"],
-      };
-      const obs = new MutationObserver((records) => {
-        for (let r = 0; r < records.length; r++) {
-          const added = records[r].addedNodes;
-          for (let a = 0; a < added.length; a++) {
-            const node = added[a];
-            if (node && node.nodeType === 1 && (node.localName.includes("-") || node.hasAttribute("popover"))) {
-              try {
-                obs.observe(node, attrOpts);
-              } catch (_) {}
-            }
-          }
-        }
-        if (trackedDropdownEl) scheduleDropdownAnchorUpdate();
-      });
-      try {
-        obs.observe(doc.documentElement, Object.assign({ childList: true }, attrOpts));
-        if (doc.body) {
-          obs.observe(doc.body, Object.assign({ childList: true }, attrOpts));
-        }
-        // Watch already-mounted extension roots (e.g. <protonpass-root-*>, <com-1password-menu>) toggling popover/style.
-        const roots = [doc.documentElement, doc.body].filter(Boolean);
-        for (const root of roots) {
-          for (let c = 0; c < root.children.length; c++) {
-            const child = root.children[c];
-            if (child.localName.includes("-") || child.hasAttribute("popover")) {
-              obs.observe(child, attrOpts);
-            }
-          }
-        }
-        trackedDropdownObservers.push(obs);
-      } catch (_) {}
-    }
-  }
-
-  function trackDropdownField(element, initialBox) {
+  function trackDropdownField(element, initialBox, initialObscured) {
     trackedDropdownEl = element;
     trackedDropdownKey = boxKey(initialBox);
-    trackedDropdownObscured = hasExtensionDropdownOverlay(element);
-    // Cover CSS slide/reflow transitions right after focus (e.g. Google sign-in step transitions).
-    trackedDropdownSettleUntil = performance.now() + 800;
+    trackedDropdownObscured =
+      typeof initialObscured === "boolean" ? initialObscured : hasExtensionDropdownOverlay(element);
     bindDropdownAnchorWatchers(element);
-    attachOverlayObservers(element);
-    if (trackedDropdownOverlayTimer) {
-      clearInterval(trackedDropdownOverlayTimer);
-      trackedDropdownOverlayTimer = 0;
-    }
-    // Catch async overlays mutated strictly inside closed shadow roots (no light-DOM mutation) while focused.
-    trackedDropdownOverlayTimer = setInterval(() => {
-      if (!trackedDropdownEl || !trackedDropdownEl.isConnected) {
-        stopTrackingDropdownField();
-        return;
-      }
-      checkTrackedDropdownOverlay();
-    }, EXTENSION_OVERLAY_POLL_MS);
     if (trackedDropdownRaf) {
       cancelAnimationFrame(trackedDropdownRaf);
       trackedDropdownRaf = 0;
     }
-    scheduleDropdownAnchorUpdate();
+    // Event-driven bounded rechecks (50 / 180 / 400 ms) catch async extension popovers and short post-focus layout
+    // shifts without running a live MutationObserver, a 60 Hz rAF loop, or an indefinite 250 ms polling interval.
+    scheduleOverlayRechecks();
+    overlayCheckTimers.push(
+      setTimeout(() => {
+        if (trackedDropdownEl === element) emitTrackedDropdownAnchor();
+      }, 260)
+    );
   }
 
   function stopTrackingDropdownField(element) {
@@ -13344,13 +13315,7 @@
     trackedDropdownEl = null;
     trackedDropdownKey = "";
     trackedDropdownObscured = false;
-    trackedDropdownSettleUntil = 0;
-    disconnectOverlayObservers();
     clearOverlayCheckTimers();
-    if (trackedDropdownOverlayTimer) {
-      clearInterval(trackedDropdownOverlayTimer);
-      trackedDropdownOverlayTimer = 0;
-    }
     if (trackedDropdownRaf) {
       cancelAnimationFrame(trackedDropdownRaf);
       trackedDropdownRaf = 0;
@@ -13394,7 +13359,7 @@
       !!contextMenu || (element === roles.confirm && roles.fresh && Boolean(roles.fresh.value));
     const overlayNow = !silentFocus && hasExtensionDropdownOverlay(element);
     const deferForAffordance = !silentFocus && !overlayNow && hasExtensionFieldAffordance(element);
-    if (!silentFocus) trackDropdownField(element, box);
+    if (!silentFocus) trackDropdownField(element, box, overlayNow);
     if (overlayNow || deferForAffordance) {
       postLoginFocusEvent(element, described, roles, role, box, true);
       if (deferForAffordance) {
@@ -13425,8 +13390,9 @@
 
   function loginOnBlur(event) {
     const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (loginFieldRole(element)) {
-      stopTrackingDropdownField(element);
+    const wasTracked = element && (element === trackedDropdownEl || element === deferredFocusEl);
+    if (wasTracked) stopTrackingDropdownField(element);
+    if (loginFieldRole(element) || wasTracked) {
       postEvent({ kind: "login_field_blur" });
     }
   }
@@ -13676,7 +13642,7 @@
     const box = loginBox(element);
     const overlayNow = hasExtensionDropdownOverlay(element);
     const deferForAffordance = !overlayNow && hasExtensionFieldAffordance(element);
-    trackDropdownField(element, box);
+    trackDropdownField(element, box, overlayNow);
     if (overlayNow || deferForAffordance) {
       postAutofillFocusEvent(element, box, true);
       if (deferForAffordance) {
@@ -13712,8 +13678,9 @@
 
   function autofillOnBlur(event) {
     const element = event.composedPath ? event.composedPath()[0] : event.target;
-    if (autofillIsField(element) && !loginFieldRole(element)) {
-      stopTrackingDropdownField(element);
+    const wasTracked = element && (element === trackedDropdownEl || element === deferredFocusEl);
+    if (wasTracked) stopTrackingDropdownField(element);
+    if ((autofillIsField(element) && !loginFieldRole(element)) || wasTracked) {
       postEvent({ kind: "field_blur" });
     }
   }
@@ -13783,6 +13750,11 @@
     window.addEventListener(
       "pagehide",
       () => {
+        stopTrackingDropdownField();
+        if (autofillInputTimer !== null) {
+          clearTimeout(autofillInputTimer);
+          autofillInputTimer = null;
+        }
         unfollowPage(loginLook);
         loginInputs = new Set();
         for (const [owner, group] of loginGroups()) {

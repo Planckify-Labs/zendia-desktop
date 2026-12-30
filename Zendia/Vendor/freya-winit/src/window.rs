@@ -93,6 +93,9 @@ pub struct AppWindow {
     pub(crate) last_size: winit::dpi::PhysicalSize<u32>,
     /// Last time Skia deferred GPU resource cleanup ran for this window.
     pub(crate) last_gpu_cleanup: Option<Instant>,
+    /// Earliest present timestamp since the last GPU cache purge, so sparse caret-blink presents cannot
+    /// starve scratch GPU cache reclamation indefinitely.
+    pub(crate) first_unpurged_present: Option<Instant>,
     /// Whether unlocked GPU resources have already been purged while this window is idle/unfocused.
     pub(crate) gpu_cache_purged_idle: bool,
 
@@ -264,6 +267,7 @@ impl AppWindow {
         if let Some(window_attributes_hook) = window_config.window_attributes_hook.take() {
             window_attributes = window_attributes_hook(window_attributes, active_event_loop);
         }
+
         let (driver, mut window) = GraphicsDriver::new(
             active_event_loop,
             window_attributes.clone(),
@@ -513,6 +517,7 @@ impl AppWindow {
             last_unseen_frame: None,
             last_size: initial_size,
             last_gpu_cleanup: None,
+            first_unpurged_present: None,
             gpu_cache_purged_idle: false,
 
             render_callbacks: Vec::new(),

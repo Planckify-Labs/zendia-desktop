@@ -466,6 +466,9 @@ pub fn connect_authenticated_tcp(addr: &str, token: &str) -> io::Result<std::net
 }
 
 /// Takes ownership of an IPC stream passed from the parent UI process in `env_var`.
+///
+/// Restores `FD_CLOEXEC` (Unix) and removes the inherited IPC environment variables so child processes spawned by a
+/// service (e.g. `yt-dlp`, `ffmpeg`, `claude`) cannot inherit live authenticated UI/Hub IPC descriptors or tokens.
 pub fn take_inherited_stream(env_var: &str) -> io::Result<IpcStream> {
     #[cfg(unix)]
     {
@@ -475,6 +478,8 @@ pub fn take_inherited_stream(env_var: &str) -> io::Result<IpcStream> {
                 format!("missing inherited socket environment variable `{env_var}`"),
             )
         })?;
+        // SAFETY: Called during single-threaded service bootstrap before spawning worker or child processes.
+        unsafe { std::env::remove_var(env_var) };
         let fd: i32 = raw.parse().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -483,6 +488,14 @@ pub fn take_inherited_stream(env_var: &str) -> io::Result<IpcStream> {
         })?;
         if fd < 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "negative file descriptor"));
+        }
+        // Restore FD_CLOEXEC immediately so child processes spawned by this service cannot inherit the IPC socket.
+        // SAFETY: Valid inherited fd; F_GETFD/F_SETFD only toggle the close-on-exec flag.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 {
+                let _ = libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
         }
         // SAFETY: the parent UI process cleared FD_CLOEXEC and passed exclusive ownership of `fd` to this child.
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -504,6 +517,11 @@ pub fn take_inherited_stream(env_var: &str) -> io::Result<IpcStream> {
                 format!("missing inherited IPC token environment variable `{token_var}`"),
             )
         })?;
+        // SAFETY: Called during single-threaded service bootstrap before spawning worker or child processes.
+        unsafe {
+            std::env::remove_var(&addr_var);
+            std::env::remove_var(&token_var);
+        }
         connect_authenticated_tcp(&addr, &token)
     }
 }

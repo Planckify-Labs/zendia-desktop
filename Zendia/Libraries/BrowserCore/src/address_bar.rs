@@ -930,18 +930,94 @@ fn url_host_and_is_root(url: &str) -> (Option<String>, bool) {
     (None, false)
 }
 
+/// Zero-allocation ASCII case-insensitive prefix check (`prefix_lower` must already be ASCII lowercase).
+#[inline]
+fn starts_with_ascii_ci(haystack: &str, prefix_lower: &str) -> bool {
+    let h = haystack.as_bytes();
+    let p = prefix_lower.as_bytes();
+    h.len() >= p.len() && h[..p.len()].eq_ignore_ascii_case(p)
+}
+
+/// Zero-allocation ASCII case-insensitive substring check (`needle_lower` must already be ASCII lowercase).
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let first_upper = first.to_ascii_uppercase();
+    let last_start = h.len() - n.len();
+    let mut i = 0;
+    while i <= last_start {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Extracts the bare ASCII host slice (without `http(s)://`, `www.`, port, or path) in O(1) without allocating.
+#[inline]
+fn fast_ascii_bare_host(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    if !trimmed.is_ascii() {
+        return None;
+    }
+    let rest = if starts_with_ascii_ci(trimmed, "https://") {
+        &trimmed[8..]
+    } else if starts_with_ascii_ci(trimmed, "http://") {
+        &trimmed[7..]
+    } else {
+        return None;
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = if authority.starts_with('[') {
+        authority
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(if starts_with_ascii_ci(host, "www.") {
+        &host[4..]
+    } else {
+        host
+    })
+}
+
 fn token_match_score(tokens: &[String], title: &str, url: &str) -> i32 {
     if tokens.is_empty() {
         return 0;
     }
-    let clean_title = strip_unread_count_prefix(title);
-    let title_lower = title.to_lowercase();
-    let clean_title_lower = clean_title.to_lowercase();
-    let url_lower = url.to_lowercase();
-    let combined = format!("{title_lower} {url_lower}");
-    if !tokens.iter().all(|tok| combined.contains(tok.as_str())) {
+    // Fast zero-allocation pre-filter for ASCII tokens (eliminates 99%+ of non-matching history rows
+    // without allocating `to_lowercase()` strings).
+    if tokens.iter().all(|tok| tok.is_ascii())
+        && !tokens
+            .iter()
+            .all(|tok| contains_ascii_ci(title, tok) || contains_ascii_ci(url, tok))
+    {
         return 0;
     }
+    let title_lower = title.to_lowercase();
+    let url_lower = url.to_lowercase();
+    if !tokens
+        .iter()
+        .all(|tok| title_lower.contains(tok.as_str()) || url_lower.contains(tok.as_str()))
+    {
+        return 0;
+    }
+    let clean_title_lower = strip_unread_count_prefix(&title_lower);
     let mut score = 200;
     let joined = tokens.join(" ");
 
@@ -950,7 +1026,7 @@ fn token_match_score(tokens: &[String], title: &str, url: &str) -> i32 {
         score += 450;
     } else if clean_title_lower.starts_with(&joined) || title_lower.starts_with(&joined) {
         score += 320;
-    } else if contains_word_prefix(&clean_title_lower, &joined) {
+    } else if contains_word_prefix(clean_title_lower, &joined) {
         score += 180;
     } else if title_lower.contains(&joined) {
         score += 110;
@@ -1066,6 +1142,8 @@ pub fn compute_inline_autofill(model: &BrowserModel, raw_query: &str) -> Option<
         return None;
     }
     let typed_www = after_scheme.starts_with("www.");
+    let after_www = after_scheme.strip_prefix("www.").unwrap_or(after_scheme);
+    let host_prefix_check = after_www.split('/').next().unwrap_or("");
     let is_path_query = after_scheme.contains('/');
     let single_char_query = typed_scheme.is_none() && raw_query.chars().count() < 2;
 
@@ -1092,6 +1170,31 @@ pub fn compute_inline_autofill(model: &BrowserModel, raw_query: &str) -> Option<
                            strong_source: bool|
      -> Option<RawCandidate> {
         let trimmed = url.trim();
+        // Zero-allocation scheme + ASCII host-prefix pre-filter so non-matching history entries never pay for
+        // `url::Url::parse` or temporary `String` allocations.
+        let rest_after_scheme = if starts_with_ascii_ci(trimmed, "https://") {
+            if typed_scheme == Some("http") {
+                return None;
+            }
+            &trimmed[8..]
+        } else if starts_with_ascii_ci(trimmed, "http://") {
+            if typed_scheme == Some("https") {
+                return None;
+            }
+            &trimmed[7..]
+        } else {
+            return None;
+        };
+        if !host_prefix_check.is_empty() && host_prefix_check.is_ascii() && trimmed.is_ascii() {
+            let bare_rest = if starts_with_ascii_ci(rest_after_scheme, "www.") {
+                &rest_after_scheme[4..]
+            } else {
+                rest_after_scheme
+            };
+            if !starts_with_ascii_ci(bare_rest, host_prefix_check) {
+                return None;
+            }
+        }
         let parsed = url::Url::parse(trimmed).ok()?;
         let scheme = parsed.scheme();
         if scheme != "http" && scheme != "https" {
@@ -1387,6 +1490,43 @@ fn shortcut_display_rank(sequence: &zendia_keymap::KeySequence) -> u8 {
     }
 }
 
+/// Indexed view of `KeyTable` bindings by command name for O(1) shortcut resolution across palette queries.
+struct ShortcutIndex<'a> {
+    by_command: std::collections::HashMap<&'a str, Vec<&'a zendia_keymap::Binding>>,
+}
+
+impl<'a> ShortcutIndex<'a> {
+    fn new(key_table: &'a KeyTable) -> Self {
+        let mut by_command: std::collections::HashMap<&'a str, Vec<&'a zendia_keymap::Binding>> =
+            std::collections::HashMap::with_capacity(key_table.bindings().len());
+        for binding in key_table.bindings() {
+            by_command
+                .entry(binding.invocation.command.as_str())
+                .or_default()
+                .push(binding);
+        }
+        Self { by_command }
+    }
+
+    fn lookup(&self, command: &str, args: &[(String, String)]) -> Option<String> {
+        let bindings = self.by_command.get(command)?;
+        let mut best_exact: Option<(u8, String)> = None;
+        let mut best_fallback: Option<(u8, String)> = None;
+        for binding in bindings {
+            let binding_args = binding.invocation.args_as_pairs();
+            let rank = shortcut_display_rank(&binding.keys);
+            if binding_args == args || (args.is_empty() && binding_args.is_empty()) {
+                if best_exact.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+                    best_exact = Some((rank, binding.keys.display_human()));
+                }
+            } else if args.is_empty() && best_fallback.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+                best_fallback = Some((rank, binding.keys.display_human()));
+            }
+        }
+        best_exact.or(best_fallback).map(|(_, display)| display)
+    }
+}
+
 /// Resolves a human-readable shortcut for `(command, args)` from `key_table`, preferring bindings whose arguments
 /// match `args` when a command has multiple bindings (such as `navigation.reload` with and without `bypass_cache`).
 pub fn shortcut_for_command_with_args(
@@ -1614,25 +1754,31 @@ pub fn query_address_bar_with_autofill(
             };
         }
         AddressBarFilter::History => {
-            let mut history: Vec<_> = model.history.iter().collect();
-            history.sort_by(|a, b| {
+            let latest_unix = model.history.iter().map(|h| h.visited_at_unix).max().unwrap_or(0);
+            let mut matched: Vec<(&crate::model::HistoryEntry, i32)> = model
+                .history
+                .iter()
+                .filter_map(|entry| {
+                    let match_score = if tokens.is_empty() {
+                        200
+                    } else {
+                        let s = token_match_score(&tokens, &entry.title, &entry.url);
+                        if s == 0 {
+                            return None;
+                        }
+                        s
+                    };
+                    Some((entry, match_score))
+                })
+                .collect();
+            matched.sort_by(|(a, _), (b, _)| {
                 b.visited_at_unix
                     .cmp(&a.visited_at_unix)
                     .then_with(|| b.visit_count.cmp(&a.visit_count))
             });
-            let latest_unix = model.history.iter().map(|h| h.visited_at_unix).max().unwrap_or(0);
             let mut seen_urls = HashSet::new();
             let mut out = Vec::new();
-            for entry in history {
-                let match_score = if tokens.is_empty() {
-                    200
-                } else {
-                    let s = token_match_score(&tokens, &entry.title, &entry.url);
-                    if s == 0 {
-                        continue;
-                    }
-                    s
-                };
+            for (entry, match_score) in matched {
                 if !seen_urls.insert(canonical_url_dedup_key(&entry.url)) {
                     continue;
                 }
@@ -1653,6 +1799,9 @@ pub fn query_address_bar_with_autofill(
                     badge_text: None,
                     badge_accent: None,
                 });
+                if tokens.is_empty() && out.len() >= max_results {
+                    break;
+                }
             }
             if !tokens.is_empty() {
                 out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
@@ -1880,19 +2029,12 @@ pub fn query_address_bar_with_autofill(
     let essential_tabs: HashSet<TabId> = model.essentials.iter().map(|e| e.tab_id).collect();
     let pinned_tabs: HashSet<TabId> = model.pinned_tabs.iter().map(|p| p.tab_id).collect();
 
-    // Index history frecency by canonical URL so bookmarks & open tabs inherit visit/recency boost too.
-    let mut history_frecency: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
-    for entry in &model.history {
-        let boost =
-            frecency_visit_score(entry.visit_count) + frecency_recency_score(entry.visited_at_unix, latest_unix);
-        let key = canonical_url_dedup_key(&entry.url);
-        let slot = history_frecency.entry(key).or_insert(0);
-        if boost > *slot {
-            *slot = boost;
-        }
-    }
-
     let mut secondary = Vec::new();
+    // Track matched tab/bookmark indices so we only compute history frecency boosts for their URLs
+    // instead of parsing every history entry with `url::Url::parse` on every keystroke.
+    let mut frecency_targets: Vec<(usize, String, i32)> = Vec::new();
+    let mut needed_hosts: HashSet<String> = HashSet::new();
+    let mut need_unfiltered_history_scan = false;
 
     // 2. Open tabs across ALL spaces ("Switch to Tab").
     let active_tab_id = model.active_tab;
@@ -1907,7 +2049,7 @@ pub fn query_address_bar_with_autofill(
     });
 
     for tab in candidate_tabs {
-        if Some(tab.id) == active_tab_id {
+        if Some(tab.id) == active_tab_id || model.is_glance_tab(tab.id) {
             continue;
         }
         if tab.url.is_empty() || tab.url == "about:blank" || tab.url == "about:newtab" {
@@ -1939,7 +2081,13 @@ pub fn query_address_bar_with_autofill(
         } else {
             0
         };
-        let hist_bonus = history_frecency.get(&url_key).copied().unwrap_or(0) / 3;
+        if let Some(host) = fast_ascii_bare_host(&tab.url) {
+            needed_hosts.insert(host.to_ascii_lowercase());
+        } else {
+            need_unfiltered_history_scan = true;
+        }
+        let idx = secondary.len();
+        frecency_targets.push((idx, url_key, 3));
         secondary.push(AddressBarResult {
             id: format!("tab:{}", tab.id.0),
             kind: AddressBarResultKind::SwitchToTab {
@@ -1951,10 +2099,17 @@ pub fn query_address_bar_with_autofill(
             title,
             subtitle: space_name,
             icon: tab.favicon.clone().or_else(|| Some("globe".to_string())),
-            score: 520 + match_score + space_bonus + pin_bonus + hist_bonus,
+            score: 520 + match_score + space_bonus + pin_bonus,
             heuristic: false,
             shortcut_hint: None,
-            badge_text: Some("Switch to Tab".to_string()),
+            badge_text: Some(
+                if tab.kind == crate::model::TabKind::Background {
+                    "Background Tab"
+                } else {
+                    "Switch to Tab"
+                }
+                .to_string(),
+            ),
             badge_accent: None,
         });
     }
@@ -2059,7 +2214,13 @@ pub fn query_address_bar_with_autofill(
             } else {
                 0
             };
-        let hist_bonus = history_frecency.get(&url_key).copied().unwrap_or(0) / 2;
+        if let Some(host) = fast_ascii_bare_host(&bookmark.url) {
+            needed_hosts.insert(host.to_ascii_lowercase());
+        } else {
+            need_unfiltered_history_scan = true;
+        }
+        let idx = secondary.len();
+        frecency_targets.push((idx, url_key, 2));
         secondary.push(AddressBarResult {
             id: format!("bookmark:{}", bookmark.id.0),
             kind: AddressBarResultKind::Bookmark {
@@ -2069,7 +2230,7 @@ pub fn query_address_bar_with_autofill(
             title: bookmark.title.clone(),
             subtitle: Some(display_url_for_result(&bookmark.url)),
             icon: bookmark.favicon.clone().or_else(|| Some("bookmark".to_string())),
-            score: 500 + match_score + space_bonus + hist_bonus,
+            score: 500 + match_score + space_bonus,
             heuristic: false,
             shortcut_hint: None,
             badge_text: None,
@@ -2077,18 +2238,53 @@ pub fn query_address_bar_with_autofill(
         });
     }
 
-    // 4. Browsing history (sorted by visit count & recency first so higher-frecency URLs win deduplication).
-    let mut history_sorted: Vec<_> = model.history.iter().collect();
-    history_sorted.sort_by(|a, b| {
+    // Apply history frecency boosts only to the handful of matched tabs and bookmarks.
+    if !frecency_targets.is_empty() && !model.history.is_empty() {
+        let mut history_frecency: std::collections::HashMap<String, i32> =
+            std::collections::HashMap::with_capacity(frecency_targets.len());
+        for (_, key, _) in &frecency_targets {
+            history_frecency.entry(key.clone()).or_insert(0);
+        }
+        for entry in &model.history {
+            if !need_unfiltered_history_scan {
+                let Some(host) = fast_ascii_bare_host(&entry.url) else {
+                    continue;
+                };
+                if !needed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+                    continue;
+                }
+            }
+            let key = canonical_url_dedup_key(&entry.url);
+            if let Some(slot) = history_frecency.get_mut(&key) {
+                let boost = frecency_visit_score(entry.visit_count)
+                    + frecency_recency_score(entry.visited_at_unix, latest_unix);
+                if boost > *slot {
+                    *slot = boost;
+                }
+            }
+        }
+        for (idx, key, divisor) in frecency_targets {
+            if let Some(&boost) = history_frecency.get(&key) {
+                secondary[idx].score += boost / divisor;
+            }
+        }
+    }
+
+    // 4. Browsing history (filter first so we only sort matching entries, preserving visit count & recency order).
+    let mut history_matched: Vec<(&crate::model::HistoryEntry, i32)> = model
+        .history
+        .iter()
+        .filter_map(|entry| {
+            let match_score = token_match_score(&tokens, &entry.title, &entry.url);
+            (match_score > 0).then_some((entry, match_score))
+        })
+        .collect();
+    history_matched.sort_by(|(a, _), (b, _)| {
         b.visit_count
             .cmp(&a.visit_count)
             .then_with(|| b.visited_at_unix.cmp(&a.visited_at_unix))
     });
-    for entry in history_sorted {
-        let match_score = token_match_score(&tokens, &entry.title, &entry.url);
-        if match_score == 0 {
-            continue;
-        }
+    for (entry, match_score) in history_matched {
         let url_key = canonical_url_dedup_key(&entry.url);
         if !seen_urls.insert(url_key) {
             continue;
@@ -2769,6 +2965,9 @@ fn default_icon_for_command(name: &str) -> &'static str {
 
 /// Evaluates Zen's context-aware `isAvailable` rules against the current browser model.
 pub fn is_palette_entry_available(model: &BrowserModel, entry: &PaletteEntry) -> bool {
+    if !model.settings.ai_enabled && crate::commands::is_ai_command(&entry.command) {
+        return false;
+    }
     let active_tab = model.active_tab();
     let has_active_tab = active_tab.is_some();
     let active_folders = model
@@ -2929,6 +3128,9 @@ pub fn query_palette(
         title_score.max(cmd_score).max(detail_score)
     };
 
+    let is_hidden = |command: &str| !model.settings.ai_enabled && crate::commands::is_ai_command(command);
+    let shortcut_index = key_table.map(ShortcutIndex::new);
+
     let mut covered_commands: HashSet<&str> = HashSet::with_capacity(model.contributions.palette_entries.len() + 2);
     covered_commands.insert("tab.toggle_pin");
     covered_commands.insert("tab.toggle_essential");
@@ -2944,8 +3146,9 @@ pub fn query_palette(
             if !is_palette_entry_available(model, entry) {
                 continue;
             }
-            let shortcut_hint = key_table
-                .and_then(|table| shortcut_for_command_with_args(table, &entry.command, &entry.command_args))
+            let shortcut_hint = shortcut_index
+                .as_ref()
+                .and_then(|idx| idx.lookup(&entry.command, &entry.command_args))
                 .or_else(|| entry.shortcut_hint.clone());
             items.push(ResolvedPaletteItem {
                 id: entry.id.as_str().to_string(),
@@ -2967,14 +3170,14 @@ pub fn query_palette(
 
         // 2. Remaining registered commands from the registry so every zero-arg/defaultable command is reachable.
         for desc in commands {
-            if covered_commands.contains(desc.name.as_str()) {
+            if covered_commands.contains(desc.name.as_str()) || is_hidden(&desc.name) {
                 continue;
             }
             let has_required_arg = desc.arguments.iter().any(|arg| arg.required);
             if has_required_arg {
                 continue;
             }
-            let shortcut_hint = key_table.and_then(|table| shortcut_for_command_with_args(table, &desc.name, &[]));
+            let shortcut_hint = shortcut_index.as_ref().and_then(|idx| idx.lookup(&desc.name, &[]));
             let category = desc
                 .name
                 .split('.')
@@ -3033,8 +3236,9 @@ pub fn query_palette(
         if best <= PALETTE_MIN_SCORE {
             continue;
         }
-        let shortcut_hint = key_table
-            .and_then(|table| shortcut_for_command_with_args(table, &entry.command, &entry.command_args))
+        let shortcut_hint = shortcut_index
+            .as_ref()
+            .and_then(|idx| idx.lookup(&entry.command, &entry.command_args))
             .or_else(|| entry.shortcut_hint.clone());
         filtered.push((
             best,
@@ -3071,7 +3275,7 @@ pub fn query_palette(
 
     // 2. Score remaining registered commands before resolving shortcuts or allocating strings.
     for desc in commands {
-        if covered_commands.contains(desc.name.as_str()) {
+        if covered_commands.contains(desc.name.as_str()) || is_hidden(&desc.name) {
             continue;
         }
         let has_required_arg = desc.arguments.iter().any(|arg| arg.required);
@@ -3089,7 +3293,7 @@ pub fn query_palette(
         if best <= PALETTE_MIN_SCORE {
             continue;
         }
-        let shortcut_hint = key_table.and_then(|table| shortcut_for_command_with_args(table, &desc.name, &[]));
+        let shortcut_hint = shortcut_index.as_ref().and_then(|idx| idx.lookup(&desc.name, &[]));
         let category = desc
             .name
             .split('.')
@@ -3410,6 +3614,32 @@ mod tests {
             )),
             "expected extension.invoke_action inline action: {ext_hits:?}"
         );
+    }
+
+    #[test]
+    fn palette_has_no_ai_when_it_is_off() {
+        let mut model = sample_model(true);
+        let commands = builtin_command_descriptors();
+        let count = |model: &BrowserModel, query: &str| {
+            query_palette(model, &commands, query, None)
+                .iter()
+                .filter(|item| crate::commands::is_ai_command(&item.command))
+                .count()
+        };
+        for query in ["", "agent", "chat"] {
+            assert_ne!(count(&model, query), 0, "{query:?} finds nothing while AI is on");
+        }
+        model.settings.ai_enabled = false;
+        for query in ["", "agent", "chat"] {
+            assert_eq!(count(&model, query), 0, "{query:?} finds AI while it is off");
+        }
+        let titles: Vec<String> = query_palette(&model, &commands, "agent", None)
+            .into_iter()
+            .map(|item| item.title)
+            .filter(|title| title.contains("Agent"))
+            .collect();
+        assert_eq!(titles, ["Spoof User Agent"]);
+        assert!(!query_palette(&model, &commands, "download", None).is_empty());
     }
 
     #[test]

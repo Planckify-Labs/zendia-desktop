@@ -49,11 +49,13 @@ impl WaylandDndHandle {
     /// Asks for a token that lets its holder raise a window, on behalf of what was last pressed in the window with
     /// this surface. No answer comes from a compositor without the protocol.
     pub(crate) fn request_activation_token(&self, surface_ptr: usize, answer: Sender<String>) {
+        self.worker.ensure_started();
         let _ = self.request_sender.send(Command::RequestToken { surface_ptr, answer });
     }
 
     /// Raises the window with this surface, with the token of whoever asked for it if there is one.
     pub(crate) fn activate(&self, surface_ptr: usize, token: Option<String>) {
+        self.worker.ensure_started();
         let _ = self.request_sender.send(Command::Activate { surface_ptr, token });
     }
 }

@@ -18,14 +18,12 @@ use ash::{
     Device, Entry, Instance,
     khr::{surface::Instance as InstanceSurfaceFns, swapchain::Device as DeviceSwapchainFns},
     vk::{
-        API_VERSION_1_0, API_VERSION_1_1, AccessFlags, ApplicationInfo, ColorSpaceKHR, CommandBuffer,
-        CommandBufferAllocateInfo, CommandBufferBeginInfo, CommandBufferLevel, CommandPool, CommandPoolCreateFlags,
-        CommandPoolCreateInfo, CompositeAlphaFlagsKHR, DependencyFlags, DeviceCreateInfo, DeviceQueueCreateInfo,
-        Extent2D, Fence, FenceCreateFlags, FenceCreateInfo, Format, Handle, Image, ImageAspectFlags, ImageLayout,
-        ImageMemoryBarrier, ImageSubresourceRange, ImageUsageFlags, InstanceCreateInfo, KHR_SWAPCHAIN_NAME,
-        PhysicalDevice, PhysicalDeviceFeatures, PhysicalDeviceType, PipelineStageFlags, PresentInfoKHR, PresentModeKHR,
-        Queue, QueueFlags, Semaphore, SemaphoreCreateInfo, SharingMode, SubmitInfo, SurfaceKHR, SwapchainCreateInfoKHR,
-        SwapchainKHR, api_version_major, api_version_minor, api_version_patch, make_api_version,
+        API_VERSION_1_0, API_VERSION_1_1, ApplicationInfo, ColorSpaceKHR, CompositeAlphaFlagsKHR, DeviceCreateInfo,
+        DeviceQueueCreateInfo, Extent2D, Fence, FenceCreateFlags, FenceCreateInfo, Format, Handle, Image,
+        ImageUsageFlags, InstanceCreateInfo, KHR_SWAPCHAIN_NAME, PhysicalDevice, PhysicalDeviceFeatures,
+        PhysicalDeviceType, PipelineStageFlags, PresentInfoKHR, PresentModeKHR, Queue, QueueFlags, Semaphore,
+        SemaphoreCreateInfo, SharingMode, SubmitInfo, SurfaceKHR, SwapchainCreateInfoKHR, SwapchainKHR,
+        api_version_major, api_version_minor, api_version_patch, make_api_version,
     },
 };
 use ash_window::enumerate_required_extensions;
@@ -397,6 +395,14 @@ pub fn probe_presentation_gpu() -> Option<PresentationGpuInfo> {
             }
             let fingerprint = gpu_probe_cache_fingerprint(&env_renderer);
             if let Some(cached) = load_cached_gpu_probe(&fingerprint) {
+                if let Some(ref info) = cached
+                    && let Some((major, minor)) = info.render_node
+                {
+                    crate::drivers::wayland_gpu::seed_cached_device(
+                        DrmDevice(major, minor),
+                        info.drm_format_modifiers.clone(),
+                    );
+                }
                 return cached;
             }
             let probed = probe_presentation_gpu_uncached();
@@ -848,7 +854,7 @@ pub fn import_dmabuf(params: &DmaBufImportParams) -> Result<Rc<ImportedDmaBuf>, 
         .tiling(ash::vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
         .usage(usage)
         .sharing_mode(SharingMode::EXCLUSIVE)
-        .initial_layout(ImageLayout::UNDEFINED)
+        .initial_layout(ash::vk::ImageLayout::UNDEFINED)
         .push_next(&mut external_image_info)
         .push_next(&mut explicit_modifier_info);
 
@@ -1233,8 +1239,8 @@ const IMAGE_WAIT_TIMEOUT: Duration = Duration::from_millis(200);
 
 struct FrameInFlight {
     image_available_semaphore: Semaphore,
+    skia_finished_semaphore: Semaphore,
     in_flight_fence: Fence,
-    cmd_buf: CommandBuffer,
     in_flight_resources: Vec<Rc<dyn Any>>,
 }
 
@@ -1251,7 +1257,6 @@ pub struct VulkanDriver {
     frames: [FrameInFlight; FRAMES_IN_FLIGHT],
     render_finished_semaphores: Vec<Semaphore>,
     current_frame: usize,
-    cmd_pool: CommandPool,
     gpu_cache_purged: bool,
     skipped_frame: bool,
 }
@@ -1269,6 +1274,9 @@ impl Drop for VulkanDriver {
                 if frame.image_available_semaphore != Semaphore::null() {
                     device.destroy_semaphore(frame.image_available_semaphore, None);
                 }
+                if frame.skia_finished_semaphore != Semaphore::null() {
+                    device.destroy_semaphore(frame.skia_finished_semaphore, None);
+                }
                 if frame.in_flight_fence != Fence::null() {
                     device.destroy_fence(frame.in_flight_fence, None);
                 }
@@ -1277,9 +1285,6 @@ impl Drop for VulkanDriver {
                 if sem != Semaphore::null() {
                     device.destroy_semaphore(sem, None);
                 }
-            }
-            if self.cmd_pool != CommandPool::null() {
-                device.destroy_command_pool(self.cmd_pool, None);
             }
             if self.swapchain != SwapchainKHR::null() {
                 self.shared.swapchain_fns.destroy_swapchain(self.swapchain, None);
@@ -1315,8 +1320,8 @@ impl VulkanDriver {
         // Initialize handles for partial cleanup.
         let empty_frame = || FrameInFlight {
             image_available_semaphore: Semaphore::null(),
+            skia_finished_semaphore: Semaphore::null(),
             in_flight_fence: Fence::null(),
-            cmd_buf: CommandBuffer::null(),
             in_flight_resources: Vec::new(),
         };
         let mut driver = Self {
@@ -1331,7 +1336,6 @@ impl VulkanDriver {
             frames: std::array::from_fn(|_| empty_frame()),
             render_finished_semaphores: Vec::new(),
             current_frame: 0,
-            cmd_pool: CommandPool::null(),
             gpu_cache_purged: false,
             skipped_frame: false,
         };
@@ -1342,28 +1346,12 @@ impl VulkanDriver {
         driver.swapchain_images = swapchain_images;
         driver.swapchain_extent = swapchain_extent;
 
-        driver.cmd_pool = unsafe {
-            driver.shared.device.create_command_pool(
-                &CommandPoolCreateInfo::default()
-                    .flags(CommandPoolCreateFlags::TRANSIENT | CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-                None,
-            )?
-        };
-
-        let cmd_bufs = unsafe {
-            driver.shared.device.allocate_command_buffers(
-                &CommandBufferAllocateInfo::default()
-                    .command_pool(driver.cmd_pool)
-                    .level(CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(FRAMES_IN_FLIGHT as u32),
-            )?
-        };
-
-        for (i, frame) in driver.frames.iter_mut().enumerate() {
-            let (image_available_semaphore, in_flight_fence) = create_frame_sync_objects(&driver.shared.device)?;
+        for frame in &mut driver.frames {
+            let (image_available_semaphore, skia_finished_semaphore, in_flight_fence) =
+                create_frame_sync_objects(&driver.shared.device)?;
             frame.image_available_semaphore = image_available_semaphore;
+            frame.skia_finished_semaphore = skia_finished_semaphore;
             frame.in_flight_fence = in_flight_fence;
-            frame.cmd_buf = cmd_bufs[i];
         }
         driver.render_finished_semaphores = create_semaphores(&driver.shared.device, driver.swapchain_images.len())?;
 
@@ -1485,7 +1473,7 @@ impl VulkanDriver {
         let frame_idx = self.current_frame;
         let in_flight_fence = self.frames[frame_idx].in_flight_fence;
         let image_available_semaphore = self.frames[frame_idx].image_available_semaphore;
-        let cmd_buf = self.frames[frame_idx].cmd_buf;
+        let skia_finished_semaphore = self.frames[frame_idx].skia_finished_semaphore;
 
         let waited = unsafe {
             self.shared
@@ -1569,6 +1557,12 @@ impl VulkanDriver {
         )
         .ok_or(DriverError::DeviceLost)?;
 
+        // Ensure Skia's Vulkan submission waits for swapchain image acquisition before writing to the swapchain image.
+        let wait_sem = unsafe { gpu::ganesh::vk::backend_semaphores::make_vk(image_available_semaphore.as_raw() as _) };
+        if !surface.wait(&[wait_sem], false) {
+            return Err(DriverError::DeviceLost);
+        }
+
         #[cfg(target_os = "linux")]
         ACTIVE_PRESENT_DMABUFS.with(|slot| *slot.borrow_mut() = Some(Vec::new()));
 
@@ -1580,6 +1574,8 @@ impl VulkanDriver {
             .unwrap_or_default();
 
         window.pre_present_notify();
+
+        let render_finished_semaphore = self.render_finished_semaphores[image_index as usize];
 
         {
             let mut gr_context = self.shared.gr_context.borrow_mut();
@@ -1599,7 +1595,28 @@ impl VulkanDriver {
                     }
                 }
             }
-            gr_context.flush_and_submit();
+            // Let Skia transition the swapchain image from whatever internal layout it left it in (e.g.
+            // COLOR_ATTACHMENT_OPTIMAL or TRANSFER_SRC_OPTIMAL after read_pixels) straight to PRESENT_SRC_KHR and
+            // directly signal `render_finished_semaphore` (so `vkQueuePresentKHR` runs with zero extra submit hop)
+            // plus `skia_finished_semaphore` for `in_flight_fence` tracking.
+            let present_state = vk::mutable_texture_states::new_vulkan(
+                vk::ImageLayout::PRESENT_SRC_KHR,
+                self.shared.queue_family_index,
+            );
+            let mut signal_sems = [
+                unsafe { gpu::ganesh::vk::backend_semaphores::make_vk(render_finished_semaphore.as_raw() as _) },
+                unsafe { gpu::ganesh::vk::backend_semaphores::make_vk(skia_finished_semaphore.as_raw() as _) },
+            ];
+            let mut flush_info = gpu::FlushInfo::default();
+            unsafe {
+                flush_info.set_signal_semaphores(&mut signal_sems);
+            }
+            let sems_submitted =
+                gr_context.flush_surface_with_texture_state(&mut surface, &flush_info, Some(&present_state));
+            let submitted = gr_context.submit(gpu::SyncCpu::No);
+            if sems_submitted != gpu::SemaphoresSubmitted::Yes || !submitted {
+                return Err(DriverError::DeviceLost);
+            }
         }
 
         #[cfg(target_os = "linux")]
@@ -1609,54 +1626,11 @@ impl VulkanDriver {
                 .extend(drawn_dmabufs.into_iter().map(|drawn| drawn.keep_alive));
         }
 
-        let render_finished_semaphore = self.render_finished_semaphores[image_index as usize];
-
-        unsafe {
-            self.shared
-                .device
-                .begin_command_buffer(cmd_buf, &CommandBufferBeginInfo::default())
-                .map_err(Self::vulkan_to_driver_error)?;
-
-            let image_barrier = ImageMemoryBarrier::default()
-                .src_access_mask(AccessFlags::COLOR_ATTACHMENT_WRITE)
-                .dst_access_mask(AccessFlags::MEMORY_READ)
-                .old_layout(ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .new_layout(ImageLayout::PRESENT_SRC_KHR)
-                .image(image)
-                .subresource_range(ImageSubresourceRange {
-                    aspect_mask: ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                });
-
-            self.shared.device.cmd_pipeline_barrier(
-                cmd_buf,
-                PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                PipelineStageFlags::BOTTOM_OF_PIPE,
-                DependencyFlags::empty(),
-                &[],
-                &[],
-                &[image_barrier],
-            );
-
-            self.shared
-                .device
-                .end_command_buffer(cmd_buf)
-                .map_err(Self::vulkan_to_driver_error)?;
-        };
-
-        let wait_semaphores = [image_available_semaphore];
-        let wait_stages = [PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
-
-        let signal_semaphores = [render_finished_semaphore];
-
+        let wait_semaphores = [skia_finished_semaphore];
+        let wait_stages = [PipelineStageFlags::BOTTOM_OF_PIPE];
         let submit_infos = [SubmitInfo::default()
             .wait_semaphores(&wait_semaphores)
-            .wait_dst_stage_mask(&wait_stages)
-            .command_buffers(std::slice::from_ref(&cmd_buf))
-            .signal_semaphores(&signal_semaphores)];
+            .wait_dst_stage_mask(&wait_stages)];
 
         unsafe {
             // Reset the fence before submission.
@@ -1669,7 +1643,9 @@ impl VulkanDriver {
                 .device
                 .queue_submit(self.shared.queue, &submit_infos, in_flight_fence)
                 .map_err(Self::vulkan_to_driver_error)?;
-        };
+        }
+
+        let signal_semaphores = [render_finished_semaphore];
 
         self.current_frame = (frame_idx + 1) % FRAMES_IN_FLIGHT;
 
@@ -2130,14 +2106,30 @@ fn create_gr_context(
     Ok(gr_context)
 }
 
-fn create_frame_sync_objects(device: &Device) -> Result<(Semaphore, Fence), Box<dyn std::error::Error>> {
+fn create_frame_sync_objects(device: &Device) -> Result<(Semaphore, Semaphore, Fence), Box<dyn std::error::Error>> {
     let semaphore_info = SemaphoreCreateInfo::default();
     let fence_info = FenceCreateInfo::default().flags(FenceCreateFlags::SIGNALED);
 
     let image_available_semaphore = unsafe { device.create_semaphore(&semaphore_info, None)? };
-    let in_flight_fence = unsafe { device.create_fence(&fence_info, None)? };
+    let skia_finished_semaphore = match unsafe { device.create_semaphore(&semaphore_info, None) } {
+        Ok(sem) => sem,
+        Err(err) => {
+            unsafe { device.destroy_semaphore(image_available_semaphore, None) };
+            return Err(err.into());
+        }
+    };
+    let in_flight_fence = match unsafe { device.create_fence(&fence_info, None) } {
+        Ok(fence) => fence,
+        Err(err) => {
+            unsafe {
+                device.destroy_semaphore(skia_finished_semaphore, None);
+                device.destroy_semaphore(image_available_semaphore, None);
+            }
+            return Err(err.into());
+        }
+    };
 
-    Ok((image_available_semaphore, in_flight_fence))
+    Ok((image_available_semaphore, skia_finished_semaphore, in_flight_fence))
 }
 
 fn create_semaphores(device: &Device, count: usize) -> Result<Vec<Semaphore>, Box<dyn std::error::Error>> {

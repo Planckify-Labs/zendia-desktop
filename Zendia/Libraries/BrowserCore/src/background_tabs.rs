@@ -252,7 +252,8 @@ pub fn build_background_tabs_view(
             .unwrap_or(BackgroundTabOwner::User);
         let is_unloaded = model.is_tab_unloaded(tab.id);
         let is_driving = model.driving_tabs.contains_key(&tab.id);
-        let needs_attention = model.tab_captcha_findings.contains_key(&tab.id);
+        let show_subagent_ui = crate::captcha::captcha_subagent_ui_visible();
+        let needs_attention = show_subagent_ui && model.tab_captcha_findings.contains_key(&tab.id);
         let is_pinned = model.is_background_tab_pinned(tab.id);
         if needs_attention {
             needs_attention_count += 1;
@@ -300,12 +301,13 @@ pub fn build_background_tabs_view(
                     let conv = model.conversations.iter().find(|c| c.id == conversation_id);
                     let (resolved_title, conversation_exists, status, elapsed_secs) = match conv {
                         Some(c) => {
-                            let captcha_holds = c
-                                .tab_id
-                                .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid))
-                                || model.conversation_tabs.get(&c.id).is_some_and(|tabs| {
-                                    tabs.iter().any(|tid| model.tab_captcha_findings.contains_key(tid))
-                                });
+                            let captcha_holds = show_subagent_ui
+                                && (c
+                                    .tab_id
+                                    .is_some_and(|tid| model.tab_captcha_findings.contains_key(&tid))
+                                    || model.conversation_tabs.get(&c.id).is_some_and(|tabs| {
+                                        tabs.iter().any(|tid| model.tab_captcha_findings.contains_key(tid))
+                                    }));
                             let roster =
                                 derive_roster_state_with_work(c, captcha_holds, model.conversation_work.get(&c.id));
                             let group_status = match roster.group {
@@ -446,7 +448,7 @@ pub fn background_tabs_summary(model: &BrowserModel) -> BackgroundTabsSummary {
             continue;
         }
         summary.total += 1;
-        if model.tab_captcha_findings.contains_key(&tab.id) {
+        if crate::captcha::captcha_subagent_ui_visible() && model.tab_captcha_findings.contains_key(&tab.id) {
             summary.needs_attention += 1;
         }
         match model.background_tabs.get(&tab.id) {

@@ -209,9 +209,30 @@ impl Component for VerticalTabRow {
         let multi_select_bg = selected_tab_background(&theme);
         // The active tab stands on a piece of liquid glass that materializes when it becomes active and dissolves when
         // it stops (LiquidGlassEverywhere.md); the row itself draws no fill under it.
+        // Unmount the hidden Glass node shortly after the dissolve settles so previously active tabs do not keep
+        // permanent Glass subtrees mounted across large tab strips.
         let mut plate_mounted = use_state(|| visually_active);
-        if visually_active && !*plate_mounted.peek() {
-            plate_mounted.set(true);
+        let plate_gen = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
+        let plate_unmount_scheduled = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+        if visually_active {
+            plate_gen.set(plate_gen.get().wrapping_add(1));
+            plate_unmount_scheduled.set(false);
+            if !*plate_mounted.peek() {
+                plate_mounted.set(true);
+            }
+        } else if *plate_mounted.peek() && !plate_unmount_scheduled.get() {
+            plate_unmount_scheduled.set(true);
+            let target_gen = plate_gen.get().wrapping_add(1);
+            plate_gen.set(target_gen);
+            let gen_ref = std::rc::Rc::clone(&plate_gen);
+            let sched_ref = std::rc::Rc::clone(&plate_unmount_scheduled);
+            spawn(async move {
+                timer(std::time::Duration::from_millis(350)).await;
+                if gen_ref.get() == target_gen {
+                    sched_ref.set(false);
+                    plate_mounted.set(false);
+                }
+            });
         }
         let inside_glass = crate::ui::liquid_glass::use_inside_glass();
         let plate_tint = {

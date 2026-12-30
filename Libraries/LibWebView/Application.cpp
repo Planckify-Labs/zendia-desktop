@@ -156,7 +156,7 @@ static constexpr size_t maximum_combined_content_blocker_list_size = 256 * MiB;
 Application* Application::s_the = nullptr;
 
 static constexpr double default_display_refresh_rate = 60.0;
-static constexpr i32 browsing_database_busy_timeout_ms = 250;
+static constexpr i32 browsing_database_busy_timeout_ms = 3000;
 
 static double sanitized_display_refresh_rate(double refresh_rate)
 {
@@ -384,6 +384,9 @@ Application::~Application()
     m_extension_registry = nullptr;
     ExtensionNativeApplication::end_all_for_exit();
 
+    if (m_spare_web_content_retire_timer)
+        m_spare_web_content_retire_timer->stop();
+    m_spare_web_content_retire_timer = nullptr;
     m_spare_web_content_process = nullptr;
 
     PictureInPictureManager::the().destroy_all_windows();
@@ -2930,13 +2933,18 @@ bool Application::tabs_may_share_processes() const
 
 ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPrivate is_private, Web::HTML::VisibilityState system_visibility_state)
 {
-    if (m_spare_web_content_process && !m_spare_web_content_process->is_open())
+    if (m_spare_web_content_process && !m_spare_web_content_process->is_open()) {
+        if (m_spare_web_content_retire_timer)
+            m_spare_web_content_retire_timer->stop();
         m_spare_web_content_process = nullptr;
+    }
 
     RefPtr<WebContentClient> web_content_client;
     if (is_private == IsPrivate::Yes) {
         web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id(), {}, {}, {}, {}, system_visibility_state));
     } else if (m_spare_web_content_process) {
+        if (m_spare_web_content_retire_timer)
+            m_spare_web_content_retire_timer->stop();
         if (system_visibility_state == Web::HTML::VisibilityState::Visible)
             ensure_compositor_launched();
         web_content_client = m_spare_web_content_process.release_nonnull();
@@ -3019,6 +3027,14 @@ void Application::launch_spare_web_content_process()
         m_spare_web_content_process = web_content_client.release_value();
         if (auto process = m_process_manager->find_child(m_spare_web_content_process->child_id()); process.has_value())
             process->set_title("(spare)"_utf16);
+        if (!m_spare_web_content_retire_timer) {
+            m_spare_web_content_retire_timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(60), [this] {
+                if (auto spare = move(m_spare_web_content_process); spare && spare->is_open())
+                    spare->close_server_if_unused();
+                ak_kmalloc_collect();
+            });
+        }
+        m_spare_web_content_retire_timer->restart();
     });
 }
 
@@ -3299,7 +3315,15 @@ ErrorOr<void> Application::launch_services()
     } else {
         // Pages opened in the meantime are attached to the Compositor once it is up, as after a crash.
         when_platform_features_are_current([this] {
-            if (defers_helper_launches_until_ui_ready() && m_browser_options.raw_urls.is_empty() && m_web_content_clients.is_empty()) {
+            bool has_visible_web_content = false;
+            WebContentClient::for_each_client([&](WebContentClient& client) {
+                if (client.is_open() && !client.all_tabs_are_hidden()) {
+                    has_visible_web_content = true;
+                    return IterationDecision::Break;
+                }
+                return IterationDecision::Continue;
+            });
+            if (defers_helper_launches_until_ui_ready() && m_browser_options.raw_urls.is_empty() && !has_visible_web_content) {
                 m_compositor_launch_deferred = true;
                 return;
             }
@@ -4312,8 +4336,11 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
         break;
     case ProcessType::WebContent:
         if (auto client = process.client<WebContentClient>()) {
-            if (m_spare_web_content_process == client)
+            if (m_spare_web_content_process == client) {
+                if (m_spare_web_content_retire_timer)
+                    m_spare_web_content_retire_timer->stop();
                 m_spare_web_content_process = nullptr;
+            }
             client->did_lose_process();
             if (!report_name.is_empty())
                 client->did_save_crash_report(report_name);
@@ -5051,6 +5078,8 @@ void Application::tab_settings_changed(Badge<ApplicationSettingsObserver>)
     }
 
     // A spare hosts no page, so it closes as the process of a tab does once its last page is closed.
+    if (m_spare_web_content_retire_timer)
+        m_spare_web_content_retire_timer->stop();
     if (auto spare = move(m_spare_web_content_process); spare && spare->is_open())
         spare->close_server_if_unused();
 }

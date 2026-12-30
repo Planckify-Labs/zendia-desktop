@@ -111,9 +111,9 @@ bool Backend::clear_storage_key(StringView storage_key)
     return FFI::rust_indexed_db_backend_clear_storage_key(m_backend, reinterpret_cast<u8 const*>(storage_key.characters_without_null_termination()), storage_key.length());
 }
 
-bool Backend::release_idle_memory()
+bool Backend::release_idle_memory(bool park_open_connections)
 {
-    return FFI::rust_indexed_db_backend_release_idle_memory(m_backend);
+    return FFI::rust_indexed_db_backend_release_idle_memory_with_options(m_backend, park_open_connections);
 }
 
 }

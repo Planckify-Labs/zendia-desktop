@@ -1063,6 +1063,8 @@ pub struct ConversationStep {
     pub steer: Option<SteerStatus>,
     /// True while a response step is actively streaming in (enables partial Markdown and veil fade).
     pub streaming: bool,
+    /// True for steps produced by the internal browser subagent (hidden from the Agent panel in release builds).
+    pub subagent: bool,
 }
 
 impl ConversationStep {
@@ -1076,6 +1078,7 @@ impl ConversationStep {
             files: Vec::new(),
             steer: None,
             streaming: false,
+            subagent: false,
         }
     }
 }

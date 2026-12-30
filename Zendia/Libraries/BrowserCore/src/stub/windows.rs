@@ -585,6 +585,7 @@ impl StubBackend {
             let Some(window) = state.model.window(window_id) else {
                 return Ok(());
             };
+            let is_last_window = state.model.windows.len() <= 1;
             let is_last_synced =
                 window.kind.is_synced() && state.model.windows.iter().filter(|w| w.kind.is_synced()).count() <= 1;
             let tabs: Vec<TabId> = state
@@ -593,6 +594,13 @@ impl StubBackend {
                 .iter()
                 .filter(|tab| {
                     if tab.kind == TabKind::Background && !state.model.is_background_tab_pinned(tab.id) {
+                        return false;
+                    }
+                    let is_pinned_shared_bg = tab.kind == TabKind::Background
+                        && state.model.is_background_tab_pinned(tab.id)
+                        && !state.model.private_tabs.contains(&tab.id)
+                        && !state.model.tab_windows.contains_key(&tab.id);
+                    if is_pinned_shared_bg && !is_last_window {
                         return false;
                     }
                     tab.view_id.is_some()
@@ -845,7 +853,7 @@ impl StubBackend {
                         && state.model.is_background_tab_pinned(tab.id)
                         && !state.model.private_tabs.contains(&tab.id)
                         && !state.model.tab_windows.contains_key(&tab.id);
-                    if is_pinned_shared_bg && (!is_last_synced || is_last_window) {
+                    if is_pinned_shared_bg {
                         return false;
                     }
                     state.model.tab_windows.get(&tab.id).copied() == Some(window_id)
@@ -899,14 +907,36 @@ impl StubBackend {
                 }
                 state.model.essentials.retain(|e| e.tab_id != tid);
                 state.model.pinned_tabs.retain(|p| p.tab_id != tid);
+                state.model.pinned_urls.remove(&tid);
+                for tab_ids in state.model.conversation_tabs.values_mut() {
+                    tab_ids.retain(|id| *id != tid);
+                }
+                state.model.conversation_tabs.retain(|_, tab_ids| !tab_ids.is_empty());
                 for folder in &mut state.model.folders {
                     folder.tab_ids.retain(|id| *id != tid);
                 }
             }
-            state
+            let removed_split_groups: Vec<crate::model::SplitGroupId> = state
                 .model
                 .split_groups
-                .retain(|g| !g.tab_ids.iter().any(|id| destroy_ids.contains(id)));
+                .iter()
+                .filter(|g| g.tab_ids.iter().any(|id| destroy_ids.contains(id)))
+                .map(|g| g.id)
+                .collect();
+            if !removed_split_groups.is_empty() {
+                state
+                    .model
+                    .split_groups
+                    .retain(|g| !removed_split_groups.contains(&g.id));
+                for tab in &mut state.model.tabs {
+                    if tab
+                        .split_group_id
+                        .is_some_and(|gid| removed_split_groups.contains(&gid))
+                    {
+                        tab.split_group_id = None;
+                    }
+                }
+            }
 
             // Remove isolated local spaces owned by this window.
             let owned_spaces: Vec<SpaceId> = state

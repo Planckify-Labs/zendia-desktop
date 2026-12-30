@@ -309,6 +309,7 @@ impl SyncRuntime {
         endpoints: SyncEndpoints,
         secret_storage_location: String,
         enforce_sandbox: bool,
+        pre_entered_sandbox_label: Option<String>,
     ) -> Result<String> {
         let dir = PathBuf::from(state_dir);
         fs::create_dir_all(&dir)?;
@@ -316,11 +317,12 @@ impl SyncRuntime {
         self.endpoints = endpoints;
         self.secret_storage_location = secret_storage_location;
 
-        let sandbox_label = if enforce_sandbox {
-            match enter_sandbox(&SandboxProfile::SyncServer { state_dir: dir.clone() }) {
-                Ok(outcome) => format!("{outcome:?}"),
-                Err(err) => format!("Error({err})"),
-            }
+        let sandbox_label = if let Some(label) = pre_entered_sandbox_label {
+            label
+        } else if enforce_sandbox {
+            let outcome = enter_sandbox(&SandboxProfile::SyncServer { state_dir: dir.clone() })
+                .map_err(|err| anyhow!("failed to enter SyncServer sandbox: {err}"))?;
+            format!("{outcome:?}")
         } else {
             "DisabledForTest".to_string()
         };
@@ -456,7 +458,7 @@ impl SyncRuntime {
                     if let Some(url) = profile.avatar.as_deref().filter(|u| !u.is_empty())
                         && !self.meta.avatar_default
                     {
-                        self.meta.avatar_data_url = fetch_avatar_data_url(&self.http, url).await;
+                        self.meta.avatar_data_url = fetch_avatar_data_url(&self.http, &self.endpoints, url).await;
                     } else {
                         self.meta.avatar_data_url = None;
                     }
@@ -1863,12 +1865,121 @@ enum QueuedCommand {
         endpoints: SyncEndpoints,
         secret_storage_location: String,
         enforce_sandbox: bool,
+        pre_entered_sandbox_label: Option<String>,
     },
     Cmd(CoreToSync),
 }
 
 /// Runs the `zendia-sync-server` IPC loop and scheduler until the UI disconnects or sends `Shutdown`.
-pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
+pub fn run(mut ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
+    // Bootstrap `hello` + `Init` while single-threaded so Landlock and seccomp lock down the entire process
+    // BEFORE Tokio worker threads or the IPC reader thread are spawned.
+    let mut early_frames: Vec<Frame> = Vec::new();
+    let initial_init = loop {
+        let frame = match zendia_service::read_frame(&mut ui_stream) {
+            Ok(Some(f)) => f,
+            Ok(None) => return Ok(()),
+            Err(err) => return Err(format!("failed reading sync bootstrap frame: {err}")),
+        };
+        if frame.kind != FrameKind::Request && frame.kind != FrameKind::Event {
+            continue;
+        }
+        let op = frame.op().unwrap_or_default();
+        match op {
+            "hello" => {
+                let _ = zendia_service::write_frame(
+                    &mut ui_stream,
+                    &Frame::response_ok(
+                        frame.id,
+                        json!({
+                            "service": SYNC_SERVICE_NAME,
+                            "protocolVersion": SYNC_PROTOCOL_VERSION,
+                        }),
+                    ),
+                );
+            }
+            "cmd" => {
+                let Some(cmd_val) = frame.json.get("cmd").cloned() else {
+                    if frame.kind == FrameKind::Request {
+                        let _ = zendia_service::write_frame(
+                            &mut ui_stream,
+                            &Frame::response_err(frame.id, "missing `cmd` field"),
+                        );
+                    }
+                    continue;
+                };
+                let cmd: CoreToSync = match serde_json::from_value(cmd_val) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        if frame.kind == FrameKind::Request {
+                            let _ = zendia_service::write_frame(
+                                &mut ui_stream,
+                                &Frame::response_err(frame.id, format!("invalid cmd: {err}")),
+                            );
+                        }
+                        continue;
+                    }
+                };
+                if matches!(cmd, CoreToSync::Shutdown) {
+                    if frame.kind == FrameKind::Request {
+                        let _ = zendia_service::write_frame(&mut ui_stream, &Frame::response_ok(frame.id, json!({})));
+                    }
+                    return Ok(());
+                }
+                if let CoreToSync::Init {
+                    state_dir,
+                    endpoints,
+                    secret_storage_location,
+                } = cmd
+                {
+                    let dir = PathBuf::from(&state_dir);
+                    if let Err(err) = fs::create_dir_all(&dir) {
+                        let msg = format!("failed to create sync state_dir: {err}");
+                        if frame.kind == FrameKind::Request {
+                            let _ = zendia_service::write_frame(&mut ui_stream, &Frame::response_err(frame.id, &msg));
+                        }
+                        return Err(msg);
+                    }
+                    let sandbox_label = if enforce_sandbox {
+                        match enter_sandbox(&SandboxProfile::SyncServer { state_dir: dir }) {
+                            Ok(outcome) => format!("{outcome:?}"),
+                            Err(err) => {
+                                let msg = format!("failed to enter SyncServer sandbox: {err}");
+                                if frame.kind == FrameKind::Request {
+                                    let _ = zendia_service::write_frame(
+                                        &mut ui_stream,
+                                        &Frame::response_err(frame.id, &msg),
+                                    );
+                                }
+                                return Err(msg);
+                            }
+                        }
+                    } else {
+                        "DisabledForTest".to_string()
+                    };
+                    break QueuedCommand::Init {
+                        req_id: frame.id,
+                        is_req: frame.kind == FrameKind::Request,
+                        state_dir,
+                        endpoints,
+                        secret_storage_location,
+                        enforce_sandbox,
+                        pre_entered_sandbox_label: Some(sandbox_label),
+                    };
+                }
+                early_frames.push(frame);
+            }
+            _ => {
+                if frame.kind == FrameKind::Request {
+                    let _ = zendia_service::write_frame(
+                        &mut ui_stream,
+                        &Frame::response_err(frame.id, format!("unknown op: {op}")),
+                    );
+                }
+            }
+        }
+    };
+
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1888,6 +1999,7 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
 
     let ready_for_cb = Arc::clone(&ready);
     let done_for_cb = done_tx.clone();
+    let done_for_early = done_tx.clone();
 
     let conn = ServiceConnection::start(
         ui_stream,
@@ -1914,6 +2026,18 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     ));
     let waiters = runtime.block_on(async { Arc::clone(&sync_rt.lock().await.secret_waiters) });
 
+    let _ = cmd_tx.send(initial_init);
+    for frame in early_frames {
+        handle_frame(
+            &conn,
+            &cmd_tx,
+            Some(Arc::clone(&waiters)),
+            &done_for_early,
+            enforce_sandbox,
+            frame,
+        );
+    }
+
     // Single FIFO command worker so WebChannel messages (`fxaccounts:login` -> `fxaccounts:oauth_login`) and
     // `CoreToSync` commands never execute out of order (matching Firefox `FxAccountsWebChannel._lastPromise`).
     let worker_conn = Arc::clone(&conn);
@@ -1929,8 +2053,15 @@ pub fn run(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
                     endpoints,
                     secret_storage_location,
                     enforce_sandbox,
+                    pre_entered_sandbox_label,
                 } => match guard
-                    .init(state_dir, endpoints, secret_storage_location, enforce_sandbox)
+                    .init(
+                        state_dir,
+                        endpoints,
+                        secret_storage_location,
+                        enforce_sandbox,
+                        pre_entered_sandbox_label,
+                    )
                     .await
                 {
                     Ok(sandbox) => {
@@ -2092,6 +2223,7 @@ fn handle_frame(
                     endpoints,
                     secret_storage_location,
                     enforce_sandbox,
+                    pre_entered_sandbox_label: None,
                 });
                 return;
             }

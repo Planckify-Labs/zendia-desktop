@@ -184,6 +184,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                         files: Vec::new(),
                         steer: None,
                         streaming: false,
+                        subagent: false,
                     },
                 ],
                 unseen: false,
@@ -216,6 +217,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                         files: Vec::new(),
                         steer: Some(SteerStatus::Queued),
                         streaming: false,
+                        subagent: false,
                     },
                 ],
                 unseen: state_id == "slide-handle",
@@ -308,6 +310,7 @@ fn build_fixture_model(state_id: &str) -> BrowserModel {
                         files: vec!["viewport.png".to_string()],
                         steer: None,
                         streaming: false,
+                        subagent: false,
                     },
                     ConversationStep::simple(
                         StepId(302),

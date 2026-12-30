@@ -56,8 +56,9 @@ impl Backend {
         if matches!(
             inspection,
             Inspection::Records { .. } | Inspection::ClearObjectStore { .. } | Inspection::DeleteRecord { .. }
-        ) {
-            self.unpark_storage_key(&storage_key);
+        ) && !self.unpark_storage_key(&storage_key)
+        {
+            return InspectionResult::Status(InspectionStatus::Failed);
         }
         match inspection {
             Inspection::Databases => {

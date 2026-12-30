@@ -277,10 +277,11 @@ pub fn open_hub_context_menu(
         supports_private_browsing_windows: true,
         search_engine_name,
         can_put_back: Some(tab_id.is_some_and(|tid| {
-            model
-                .webchat_put_back
-                .as_ref()
-                .is_some_and(|pb| pb.ready && pb.tab_id == tid)
+            model.settings.ai_enabled
+                && model
+                    .webchat_put_back
+                    .as_ref()
+                    .is_some_and(|pb| pb.ready && pb.tab_id == tid)
         })),
         webchat_ask_menu_hidden: !model.settings.ai_enabled || !model.settings.webchat_ask_menu,
         webchat_active_language: model.webchat_recent_languages.first().cloned(),

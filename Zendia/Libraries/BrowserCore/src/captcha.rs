@@ -17,9 +17,9 @@ use zendia_automation::{CaptchaWatchDetection, CaptchaWatchStateReading, Viewpor
 
 /// Single central switch controlling whether the browser subagent is restricted to development builds.
 ///
-/// Flip this constant to `false` to ship the browser subagent in packaged production release builds.
+/// Set to `false` to ship the browser subagent in packaged production release builds.
 /// At runtime, `ZENDIA_CAPTCHA_SUBAGENT=1` (or `0`) overrides this decision for testing release builds.
-pub const CAPTCHA_SUBAGENT_DEV_ONLY: bool = true;
+pub const CAPTCHA_SUBAGENT_DEV_ONLY: bool = false;
 
 /// Returns whether the browser subagent (UI controls, settings, preview capture, keyboard labeling, and side
 /// turns) is active for this build.
@@ -34,6 +34,24 @@ pub fn captcha_subagent_allowed() -> bool {
         }
     }
     !CAPTCHA_SUBAGENT_DEV_ONLY || crate::updater::is_development_build()
+}
+
+/// Returns whether subagent-specific UI elements (toolbar button, active challenge banner, captured challenge
+/// preview card, subagent status notes, and subagent side-turn steps/chat messages) should be shown in the UI.
+///
+/// Shown in local development builds (`is_development_build()`) and hidden in packaged release builds so the
+/// Agent panel presents a clean main-agent workflow. Override at runtime with `ZENDIA_CAPTCHA_SUBAGENT_UI=1` (or `0`).
+pub fn captcha_subagent_ui_visible() -> bool {
+    if let Ok(val) = std::env::var("ZENDIA_CAPTCHA_SUBAGENT_UI") {
+        let trimmed = val.trim();
+        if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("on") {
+            return true;
+        }
+        if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") || trimmed.eq_ignore_ascii_case("off") {
+            return false;
+        }
+    }
+    crate::updater::is_development_build()
 }
 
 /// All check kinds recognized by the challenge watcher.

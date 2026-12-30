@@ -81,16 +81,7 @@ pub fn run(ui_stream: IpcStream) -> Result<(), String> {
     run_with_sandbox(ui_stream, true)
 }
 
-pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
-    let runtime = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .map_err(|e| format!("failed to start tokio runtime: {e}"))?,
-    );
-
-    let (done_tx, done_rx) = mpsc::channel::<()>();
+pub fn run_with_sandbox(mut ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(), String> {
     let state = Arc::new(Mutex::new(ServerState {
         jobs: HashMap::new(),
         global_limiter: Arc::new(RateLimiter::new(None)),
@@ -100,11 +91,69 @@ pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(
         held_by_kill_switch: HashSet::new(),
     }));
 
+    // Handle `hello` and `init` synchronously while single-threaded so Landlock and seccomp apply BEFORE Tokio worker
+    // threads or the IPC reader thread are spawned (Landlock only restricts the calling thread and future children).
+    let mut deferred_frames = Vec::new();
+    let mut sandbox_entered = false;
+    while !sandbox_entered {
+        let Some(frame) =
+            zendia_service::read_frame(&mut ui_stream).map_err(|e| format!("failed to read bootstrap frame: {e}"))?
+        else {
+            return Ok(());
+        };
+        if frame.kind == FrameKind::Request {
+            match frame.op().unwrap_or_default() {
+                "hello" => {
+                    let _ = zendia_service::write_frame(
+                        &mut ui_stream,
+                        &Frame::response_ok(
+                            frame.id,
+                            json!({
+                                "service": SERVICE_NAME,
+                                "protocolVersion": PROTOCOL_VERSION,
+                            }),
+                        ),
+                    );
+                }
+                "init" => match handle_init(&frame.json, &state, enforce_sandbox) {
+                    Ok(sandbox_status) => {
+                        sandbox_entered = true;
+                        let _ = zendia_service::write_frame(
+                            &mut ui_stream,
+                            &Frame::response_ok(frame.id, json!({ "sandbox": sandbox_status })),
+                        );
+                    }
+                    Err(err) => {
+                        let _ = zendia_service::write_frame(&mut ui_stream, &Frame::response_err(frame.id, &err));
+                        return Err(err);
+                    }
+                },
+                _ => {
+                    deferred_frames.push(frame);
+                    break;
+                }
+            }
+        } else {
+            deferred_frames.push(frame);
+            break;
+        }
+    }
+
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("failed to start tokio runtime: {e}"))?,
+    );
+
+    let (done_tx, done_rx) = mpsc::channel::<()>();
     let conn_slot: Arc<Mutex<Option<Arc<ServiceConnection>>>> = Arc::new(Mutex::new(None));
     let slot_for_cb = Arc::clone(&conn_slot);
     let rt_for_cb = Arc::clone(&runtime);
     let state_for_cb = Arc::clone(&state);
     let done_for_shutdown = done_tx.clone();
+    let done_for_deferred = done_tx.clone();
 
     let conn = ServiceConnection::start(
         ui_stream,
@@ -118,7 +167,7 @@ pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(
                 &rt_for_cb,
                 &state_for_cb,
                 &done_for_shutdown,
-                enforce_sandbox,
+                enforce_sandbox && !sandbox_entered,
                 frame,
             );
         },
@@ -129,6 +178,16 @@ pub fn run_with_sandbox(ui_stream: IpcStream, enforce_sandbox: bool) -> Result<(
     .map_err(|e| format!("failed to start IPC reader: {e}"))?;
 
     *conn_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&conn));
+    for frame in deferred_frames {
+        handle_frame(
+            &conn,
+            &runtime,
+            &state,
+            &done_for_deferred,
+            enforce_sandbox && !sandbox_entered,
+            frame,
+        );
+    }
     spawn_adapter_watch(&conn, &runtime, &state);
 
     let _ = done_rx.recv();
@@ -235,6 +294,15 @@ fn handle_init(payload: &Value, state: &Mutex<ServerState>, enforce_sandbox: boo
     }
 
     let _ = fs::create_dir_all(&state_dir);
+    let private_tmp = state_dir.join("tmp");
+    let _ = fs::create_dir_all(&private_tmp);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&private_tmp, fs::Permissions::from_mode(0o700));
+        // SAFETY: Called during single-threaded bootstrap before Tokio / IPC threads spawn.
+        unsafe { std::env::set_var("TMPDIR", &private_tmp) };
+    }
     let _ = fs::create_dir_all(&downloads_meta_dir);
     let _ = fs::create_dir_all(&helper_dir);
     crate::video::set_root(helper_dir.clone());

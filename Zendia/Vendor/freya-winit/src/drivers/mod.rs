@@ -537,13 +537,22 @@ impl GraphicsDriver {
     ) -> Self {
         #[cfg(all(target_os = "windows", feature = "gpu"))]
         if was_angle {
-            match angle::AngleDriver::from_window(window, gpu_resource_cache_limit, transparent) {
-                Ok(driver) => {
-                    tracing::info!("Recovered onto a fresh ANGLE-D3D11 context");
-                    return Self::Angle(driver);
+            // A graphics driver that was just started again can refuse a device briefly, and nothing else can draw to
+            // a WS_EX_NOREDIRECTIONBITMAP window; use short exponential backoff instead of blocking the UI thread for ~1s.
+            const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 120];
+            let total_attempts = BACKOFF_MS.len() + 1;
+            for attempt in 1..=total_attempts {
+                match angle::AngleDriver::from_window(window, gpu_resource_cache_limit, transparent) {
+                    Ok(driver) => {
+                        tracing::info!("Recovered onto a fresh ANGLE-D3D11 context");
+                        return Self::Angle(driver);
+                    }
+                    Err(error) => {
+                        tracing::warn!("ANGLE recovery failed ({attempt} of {total_attempts}): {error}");
+                    }
                 }
-                Err(error) => {
-                    tracing::warn!("ANGLE recovery failed, falling back: {error}");
+                if let Some(&delay_ms) = BACKOFF_MS.get(attempt - 1) {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 }
             }
         }

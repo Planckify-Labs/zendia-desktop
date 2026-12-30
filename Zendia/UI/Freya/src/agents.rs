@@ -175,6 +175,9 @@ impl AgentAdapter {
 
     /// Lazily starts `zendia-agent-server` on demand if it is not already running.
     pub fn ensure_started(&self) -> Result<(), String> {
+        if !self.core.model().settings.ai_enabled {
+            return Err("AI features are turned off.".to_string());
+        }
         {
             let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             if live.conn.is_some() {
@@ -185,6 +188,9 @@ impl AgentAdapter {
             }
         }
         let _guard = self.start_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.core.model().settings.ai_enabled {
+            return Err("AI features are turned off.".to_string());
+        }
         {
             let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             if live.conn.is_some() {
@@ -213,6 +219,9 @@ impl AgentAdapter {
 
     /// Spawns (or respawns) `zendia-agent-server`, verifies the protocol handshake, and sends `init`.
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        if !self.core.model().settings.ai_enabled {
+            return Err("AI features are turned off.".to_string());
+        }
         self.stop_child(false);
         self.core.feed_agent_service_status(ServiceStatus::Starting);
 
@@ -311,6 +320,7 @@ impl AgentAdapter {
         };
 
         let captcha_subagent_allowed = zendia_browser_core::captcha::captcha_subagent_allowed();
+        let captcha_subagent_ui_visible = zendia_browser_core::captcha::captcha_subagent_ui_visible();
         let init_payload = json!({
             "op": "init",
             "dataDir": startup().data_directory.to_string_lossy(),
@@ -322,6 +332,7 @@ impl AgentAdapter {
             "captchaAgent": captcha_agent,
             "captchaModel": captcha_model,
             "captchaSubagentAllowed": captcha_subagent_allowed,
+            "captchaSubagentUiVisible": captcha_subagent_ui_visible,
         });
         if let Err(err) = conn.request_sync(init_payload, Vec::new(), Duration::from_secs(10)) {
             let reason = format!("AgentServer init failed: {err}");
@@ -330,6 +341,14 @@ impl AgentAdapter {
                 reason: Some(reason.clone()),
             });
             return Err(reason);
+        }
+
+        if !self.core.model().settings.ai_enabled {
+            self.stop_child(false);
+            self.core.feed_agent_service_status(ServiceStatus::Stopped {
+                reason: Some("AI features are turned off.".to_string()),
+            });
+            return Err("AI features are turned off.".to_string());
         }
 
         self.core.feed_agent_service_status(ServiceStatus::Running);
@@ -358,11 +377,32 @@ impl AgentAdapter {
 
     /// Stops `zendia-agent-server` when the user disables AI features without preventing a future restart if
     /// AI features are re-enabled later in the same session.
+    ///
+    /// Never blocks the UI thread waiting for child exit: disconnects immediately and reaps the child off-thread.
     pub fn stop_if_running(&self) {
-        if !self.is_started() {
-            return;
+        let (conn, child) = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.conn.is_none() && live.child.is_none() {
+                return;
+            }
+            live.generation = live.generation.wrapping_add(1);
+            (live.conn.take(), live.child.take())
+        };
+        if let Some(conn) = conn {
+            conn.shutdown();
         }
-        self.stop_child(false);
+        if let Some(mut child) = child {
+            let _ = thread::Builder::new()
+                .name("zendia-agent-stop".to_string())
+                .spawn(move || {
+                    let deadline = Instant::now() + STOP_TIMEOUT;
+                    while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                });
+        }
         self.core.mark_agent_conversations_stopped();
         self.core.feed_agent_driving_tabs(BTreeMap::new());
         self.core.feed_agent_service_status(ServiceStatus::Stopped {
@@ -2154,6 +2194,30 @@ impl AgentAdapter {
     }
 }
 
+/// Notes that this profile sent something to an agent. Written once, and empty: only that it exists matters.
+fn remember_use() {
+    let path = use_marker();
+    if path.exists() {
+        return;
+    }
+    let written = std::fs::create_dir_all(path.parent().expect("a file in a folder")).and_then(|()| {
+        std::fs::File::create(&path)?;
+        Ok(())
+    });
+    if let Err(error) = written {
+        eprintln!("zendia: failed to write {}: {error}", path.display());
+    }
+}
+
+fn use_marker() -> PathBuf {
+    startup().data_directory.join("agent").join("used")
+}
+
+/// Whether this profile ever sent something to an agent. AgentServer starts with the browser only for those who did.
+pub fn was_used() -> bool {
+    use_marker().exists()
+}
+
 impl AgentSource for AgentAdapter {
     fn send(
         &self,
@@ -2163,6 +2227,7 @@ impl AgentSource for AgentAdapter {
         prompt: String,
         files: Vec<String>,
     ) -> CommandResult {
+        remember_use();
         // A mentioned tab is one the agent is asked to work on: an unloaded one loads now, behind the page on screen.
         for tab in zendia_browser_core::mention::mentioned_tabs(&prompt) {
             if let Err(err) = self.hub_adapter.wake_tab_view(tab, true) {
@@ -2918,6 +2983,7 @@ fn parse_step(val: &Value) -> Option<ConversationStep> {
         _ => None,
     };
     let streaming = val.get("streaming").and_then(Value::as_bool).unwrap_or(false);
+    let subagent = val.get("subagent").and_then(Value::as_bool).unwrap_or(false);
 
     Some(ConversationStep {
         id,
@@ -2928,5 +2994,6 @@ fn parse_step(val: &Value) -> Option<ConversationStep> {
         files,
         steer,
         streaming,
+        subagent,
     })
 }

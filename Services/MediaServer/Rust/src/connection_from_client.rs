@@ -1303,8 +1303,11 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
     }
 
     fn zendia_set_decryption_key(&mut self, message: messages::ZendiaSetDecryptionKey) -> Result<(), Misbehavior> {
+        if message.key_id.is_empty() || message.key_id.len() > 64 || message.key.len() != 16 {
+            return Ok(());
+        }
         if let Some(session) = self.find_playback_session(message.session_id) {
-            session
+            let _ = session
                 .manager()
                 .content_decryption_keys()
                 .set_key(message.key_id, message.key);
@@ -1317,10 +1320,7 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
         message: messages::ZendiaRemoveDecryptionKey,
     ) -> Result<(), Misbehavior> {
         if let Some(session) = self.find_playback_session(message.session_id) {
-            session
-                .manager()
-                .content_decryption_keys()
-                .remove_key(&message.key_id);
+            session.manager().content_decryption_keys().remove_key(&message.key_id);
         }
         Ok(())
     }
@@ -1330,10 +1330,7 @@ impl media_server::Handler for Rc<ConnectionFromClient> {
             return Ok(());
         };
         if message.cdm_instance_id == 0 {
-            session
-                .manager()
-                .content_decryption_keys()
-                .set_external_decryptor(None);
+            session.manager().content_decryption_keys().set_external_decryptor(None);
             return Ok(());
         }
         let Some(controller) = crate::connection_from_controller::find_controller() else {

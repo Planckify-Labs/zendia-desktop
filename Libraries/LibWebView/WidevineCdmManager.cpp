@@ -16,6 +16,7 @@
 #include <LibWebView/Options.h>
 #include <LibWebView/HelperProcess.h>
 #include <LibWebView/ViewImplementation.h>
+#include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebUI/SupportUI.h>
 #include <LibWebView/WidevineCdmManager.h>
@@ -239,17 +240,26 @@ void WidevineCdmManager::create_instance(
         .instance_id = instance_id,
         .host_process = move(host_process),
         .page = &page,
+        .owner_child_id = page.client().child_id(),
     });
     page.async_zendia_cdm_created(request_id, instance_id, true);
 }
 
-void WidevineCdmManager::destroy_instance(u64 instance_id)
+void WidevineCdmManager::destroy_instance_by_id(u64 instance_id)
 {
     auto entry = m_instances.take(instance_id);
     if (!entry.has_value())
         return;
     if (entry->host_process->client && entry->host_process->client->is_open())
         entry->host_process->client->async_destroy_instance(instance_id);
+}
+
+void WidevineCdmManager::destroy_instance(WebContentPage const& page, u64 instance_id)
+{
+    auto entry = m_instances.get(instance_id);
+    if (!entry.has_value() || entry->page != &page)
+        return;
+    destroy_instance_by_id(instance_id);
 }
 
 void WidevineCdmManager::destroy_instances_for_page(WebContentPage const& page)
@@ -260,62 +270,62 @@ void WidevineCdmManager::destroy_instances_for_page(WebContentPage const& page)
             ids.append(id);
     }
     for (auto id : ids)
-        destroy_instance(id);
+        destroy_instance_by_id(id);
 }
 
-void WidevineCdmManager::set_server_certificate(u64 instance_id, u32 promise_id, ByteBuffer certificate)
+void WidevineCdmManager::set_server_certificate(WebContentPage const& page, u64 instance_id, u32 promise_id, ByteBuffer certificate)
 {
     auto entry = m_instances.get(instance_id);
-    if (!entry.has_value() || !entry->host_process->client || !entry->host_process->client->is_open())
+    if (!entry.has_value() || entry->page != &page || !entry->host_process->client || !entry->host_process->client->is_open())
         return;
     entry->host_process->client->async_set_server_certificate(instance_id, promise_id, certificate.bytes());
 }
 
-void WidevineCdmManager::create_session(u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data)
+void WidevineCdmManager::create_session(WebContentPage const& page, u64 instance_id, u32 promise_id, u8 session_type, u8 init_data_type, ByteBuffer init_data)
 {
     auto entry = m_instances.get(instance_id);
-    if (!entry.has_value() || !entry->host_process->client || !entry->host_process->client->is_open())
+    if (!entry.has_value() || entry->page != &page || !entry->host_process->client || !entry->host_process->client->is_open())
         return;
     entry->host_process->client->async_create_session_and_generate_request(instance_id, promise_id, session_type, init_data_type, init_data.bytes());
 }
 
-void WidevineCdmManager::load_session(u64 instance_id, u32 promise_id, u8 session_type, String session_id)
+void WidevineCdmManager::load_session(WebContentPage const& page, u64 instance_id, u32 promise_id, u8 session_type, String session_id)
 {
     auto entry = m_instances.get(instance_id);
-    if (!entry.has_value() || !entry->host_process->client || !entry->host_process->client->is_open())
+    if (!entry.has_value() || entry->page != &page || !entry->host_process->client || !entry->host_process->client->is_open())
         return;
     entry->host_process->client->async_load_session(instance_id, promise_id, session_type, move(session_id));
 }
 
-void WidevineCdmManager::update_session(u64 instance_id, u32 promise_id, String session_id, ByteBuffer response)
+void WidevineCdmManager::update_session(WebContentPage const& page, u64 instance_id, u32 promise_id, String session_id, ByteBuffer response)
 {
     auto entry = m_instances.get(instance_id);
-    if (!entry.has_value() || !entry->host_process->client || !entry->host_process->client->is_open())
+    if (!entry.has_value() || entry->page != &page || !entry->host_process->client || !entry->host_process->client->is_open())
         return;
     entry->host_process->client->async_update_session(instance_id, promise_id, move(session_id), response.bytes());
 }
 
-void WidevineCdmManager::close_session(u64 instance_id, u32 promise_id, String session_id)
+void WidevineCdmManager::close_session(WebContentPage const& page, u64 instance_id, u32 promise_id, String session_id)
 {
     auto entry = m_instances.get(instance_id);
-    if (!entry.has_value() || !entry->host_process->client || !entry->host_process->client->is_open())
+    if (!entry.has_value() || entry->page != &page || !entry->host_process->client || !entry->host_process->client->is_open())
         return;
     entry->host_process->client->async_close_session(instance_id, promise_id, move(session_id));
 }
 
-void WidevineCdmManager::remove_session(u64 instance_id, u32 promise_id, String session_id)
+void WidevineCdmManager::remove_session(WebContentPage const& page, u64 instance_id, u32 promise_id, String session_id)
 {
     auto entry = m_instances.get(instance_id);
-    if (!entry.has_value() || !entry->host_process->client || !entry->host_process->client->is_open())
+    if (!entry.has_value() || entry->page != &page || !entry->host_process->client || !entry->host_process->client->is_open())
         return;
     entry->host_process->client->async_remove_session(instance_id, promise_id, move(session_id));
 }
 
-ErrorOr<IPC::TransportHandle> WidevineCdmManager::connect_decrypt_client(u64 instance_id)
+ErrorOr<IPC::TransportHandle> WidevineCdmManager::connect_decrypt_client(u64 owner_child_id, u64 instance_id)
 {
     auto entry = m_instances.get(instance_id);
-    if (!entry.has_value() || !entry->host_process->client || !entry->host_process->client->is_open())
-        return Error::from_string_literal("CDM instance not found or disconnected");
+    if (!entry.has_value() || entry->owner_child_id != owner_child_id || !entry->host_process->client || !entry->host_process->client->is_open())
+        return Error::from_string_literal("CDM instance not found, unauthorized, or disconnected");
 
     auto response = entry->host_process->client->send_sync_but_allow_failure<Messages::CdmServer::ConnectNewClient>();
     if (!response || !response->handle().has_value())
