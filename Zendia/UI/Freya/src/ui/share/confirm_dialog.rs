@@ -110,6 +110,7 @@ impl Component for ShareConfirmDialog {
         let share_focus = use_focus(share_a11y_id);
         let mut cancel_hovered = use_state(|| false);
         let share_feedback = use_interactive_feedback(true);
+        let share_press = use_liquid_press(true);
         let mut check_hovered = use_state(|| false);
 
         let focus_ring = [input_a11y_id, checkbox_a11y_id, cancel_a11y_id, share_a11y_id];
@@ -482,8 +483,9 @@ impl Component for ShareConfirmDialog {
                                         .max_lines(1),
                                 ),
                         )
-                        .child(
+                        .child(share_press.attach(
                             rect()
+                                .child(share_press.lift_in(Corners::Fixed(9.0), Gaps::new(0.0, 22.0, 0.0, 22.0)))
                                 .a11y_id(share_a11y_id)
                                 .a11y_focusable(true)
                                 .a11y_role(AccessibilityRole::Button)
@@ -497,8 +499,6 @@ impl Component for ShareConfirmDialog {
                                 .cursor(CursorIcon::Pointer)
                                 .on_pointer_over(share_feedback.on_pointer_over())
                                 .on_pointer_out(share_feedback.on_pointer_out())
-                                .on_pointer_down(share_feedback.on_pointer_down())
-                                .on_global_pointer_up(share_feedback.on_pointer_up())
                                 .on_key_down(move |e: Event<KeyboardEventData>| {
                                     if matches!(&e.key, Key::Named(NamedKey::Enter))
                                         || matches!(&e.key, Key::Character(c) if c == " ")
@@ -520,7 +520,8 @@ impl Component for ShareConfirmDialog {
                                         .color(share_fg)
                                         .max_lines(1),
                                 ),
-                        ),
+                            Some(share_feedback),
+                        )),
                 ),
             )
     }

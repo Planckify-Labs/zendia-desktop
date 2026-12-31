@@ -13,7 +13,8 @@ use crate::ui::chrome::sidebar::favicon::tab_glyph;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
-    Icon, IconSize, favicon_glyph, focus_ring_border, icon_exists, use_interactive_feedback, use_surface_theme,
+    Icon, IconSize, favicon_glyph, focus_ring_border, icon_exists, use_interactive_feedback, use_liquid_press,
+    use_surface_theme,
 };
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
@@ -81,6 +82,7 @@ impl Component for ShareReceiveCard {
         let theme = use_surface_theme();
         let mut importing = use_state(|| false);
         let add_feedback = use_interactive_feedback(true);
+        let add_press = use_liquid_press(true);
         let add_a11y = use_a11y();
         let add_focus = use_focus(add_a11y);
 
@@ -314,41 +316,44 @@ impl Component for ShareReceiveCard {
                 ),
             )
             .child(
-                rect()
-                    .a11y_id(add_a11y)
-                    .a11y_focusable(true)
-                    .a11y_role(AccessibilityRole::Button)
-                    .a11y_alt(add_label)
-                    .min_width(Size::px(260.0))
-                    .padding(Gaps::new(14.0, 36.0, 14.0, 36.0))
-                    .corner_radius(CornerRadius::new_all(18.0))
-                    .background(accent_bg)
-                    .border(focus_ring_border(add_focus() == Focus::Keyboard, &theme, Border::new()))
-                    .opacity(if *importing.read() { 0.5 } else { 1.0 })
-                    .center()
-                    .cursor(CursorIcon::Pointer)
-                    .on_pointer_over(add_feedback.on_pointer_over())
-                    .on_pointer_out(add_feedback.on_pointer_out())
-                    .on_pointer_down(add_feedback.on_pointer_down())
-                    .on_global_pointer_up(add_feedback.on_pointer_up())
-                    .on_press(move |e: Event<PressEventData>| {
-                        e.stop_propagation();
-                        click_import();
-                    })
-                    .on_key_down(move |e: Event<KeyboardEventData>| {
-                        if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
+                add_press.attach(
+                    // No glass of its own while pressed: this button lies on no panel, so that would cover its fill and
+                    // leave the lettering unreadable.
+                    rect()
+                        .a11y_id(add_a11y)
+                        .a11y_focusable(true)
+                        .a11y_role(AccessibilityRole::Button)
+                        .a11y_alt(add_label)
+                        .min_width(Size::px(260.0))
+                        .padding(Gaps::new(14.0, 36.0, 14.0, 36.0))
+                        .corner_radius(CornerRadius::new_all(18.0))
+                        .background(accent_bg)
+                        .border(focus_ring_border(add_focus() == Focus::Keyboard, &theme, Border::new()))
+                        .opacity(if *importing.read() { 0.5 } else { 1.0 })
+                        .center()
+                        .cursor(CursorIcon::Pointer)
+                        .on_pointer_over(add_feedback.on_pointer_over())
+                        .on_pointer_out(add_feedback.on_pointer_out())
+                        .on_press(move |e: Event<PressEventData>| {
                             e.stop_propagation();
-                            e.prevent_default();
-                            key_import();
-                        }
-                    })
-                    .child(
-                        label()
-                            .text(add_label)
-                            .font_size(14.5)
-                            .font_weight(FontWeight::SEMI_BOLD)
-                            .color(theme.color(ThemeRole::TextOnAccent)),
-                    ),
+                            click_import();
+                        })
+                        .on_key_down(move |e: Event<KeyboardEventData>| {
+                            if matches!(e.key, Key::Named(NamedKey::Enter)) || e.key == Key::Character(" ".into()) {
+                                e.stop_propagation();
+                                e.prevent_default();
+                                key_import();
+                            }
+                        })
+                        .child(
+                            label()
+                                .text(add_label)
+                                .font_size(14.5)
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .color(theme.color(ThemeRole::TextOnAccent)),
+                        ),
+                    Some(add_feedback),
+                ),
             )
     }
 }

@@ -12,8 +12,10 @@ use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::{
-    Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField, use_interactive_feedback, use_surface_theme,
+    Icon, IconSize, KitTooltip, SpaceIcon, StaggeredRow, TextField, use_interactive_feedback, use_liquid_press,
+    use_surface_theme,
 };
+use crate::ui::liquid_glass::Corners;
 use crate::ui::spaces::icon_catalog::{filter_emojis, filter_svg_icons};
 use crate::ui::spaces::state::SpaceEditingState;
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, use_theme};
@@ -39,17 +41,17 @@ impl Component for SpaceCreationForm {
         let palette = ChromePalette::for_theme(&theme);
         let name_a11y_id = use_a11y();
         let mut theme_btn_hovered = use_state(|| false);
-        let create_feedback = use_interactive_feedback(true);
+        let can_create = !self.state.draft_name.read().trim().is_empty();
+        let create_feedback = use_interactive_feedback(can_create);
+        let create_press = use_liquid_press(can_create);
         let mut cancel_btn_hovered = use_state(|| false);
         let mut icon_btn_area = use_state(|| (194.0f32, 224.0f32));
         let mut profile_btn_area = use_state(|| (24.0f32, 290.0f32, 168.0f32));
         let mut theme_btn_area = use_state(|| (194.0f32, 300.0f32));
 
         let editing = self.state;
-        let current_name = editing.draft_name.read().clone();
         let current_icon = editing.draft_icon.read().clone();
         let current_profile = editing.draft_profile.read().clone();
-        let can_create = !current_name.trim().is_empty();
         let icon_picker_open = *editing.icon_picker_open.read();
         let profile_menu_open = *editing.profile_menu_open.read();
         let draft_dots = editing.draft_appearance.read().dots.clone();
@@ -410,6 +412,7 @@ impl Component for SpaceCreationForm {
 
         let btn_submit = submit_action.clone();
         let create_button = rect()
+            .child(create_press.lift(Corners::Fixed(8.0)))
             .a11y_focusable(can_create)
             .a11y_role(AccessibilityRole::Button)
             .a11y_alt("Create Space")
@@ -425,8 +428,6 @@ impl Component for SpaceCreationForm {
             })
             .on_pointer_over(create_feedback.on_pointer_over())
             .on_pointer_out(create_feedback.on_pointer_out())
-            .on_pointer_down(create_feedback.on_pointer_down())
-            .on_global_pointer_up(create_feedback.on_pointer_up())
             .on_press(move |e: Event<PressEventData>| {
                 e.stop_propagation();
                 if can_create {
@@ -441,6 +442,7 @@ impl Component for SpaceCreationForm {
                     .color(create_fg)
                     .max_lines(1),
             );
+        let create_button = create_press.attach(create_button, Some(create_feedback));
 
         let btn_cancel = cancel_action.clone();
         let cancel_button = rect()
