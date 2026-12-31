@@ -17,7 +17,8 @@ import argparse, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "../../../.."))
-FRESH = ["tabs.create", "tabs.duplicate", "windows.create", "tabs.update by id from a query"]
+FRESH = ["tabs.create", "browser.tabs.create with a callback", "tabs.duplicate", "windows.create",
+         "tabs.update by id from a query"]
 RESTORED = FRESH + ["tabs.update on an unloaded tab", "tabs.reload on an unloaded tab"]
 
 
@@ -54,7 +55,8 @@ def launch(args, home, seconds, expected):
     log_path = os.path.join(home, "browser.log")
     with open(log_path, "w") as log:
         app = subprocess.Popen([args.zendia, "--temporary-profile", "--load-extension",
-                                os.path.join(HERE, "extension"), "about:blank"],
+                                os.path.join(HERE, "extension"), "--load-extension",
+                                os.path.join(HERE, "firefox-extension"), "about:blank"],
                                env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         end = time.time() + seconds
         while time.time() < end and app.poll() is None:

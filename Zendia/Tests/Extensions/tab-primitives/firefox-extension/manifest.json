@@ -1,0 +1,18 @@
+{
+  "manifest_version": 2,
+  "name": "Zendia Firefox-style tabs check",
+  "version": "1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tab-callbacks@zendia.test"
+    }
+  },
+  "permissions": [
+    "tabs"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  }
+}
