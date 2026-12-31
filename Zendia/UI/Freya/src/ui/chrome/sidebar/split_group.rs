@@ -8,7 +8,7 @@
 
 use crate::ui::chrome::layout::ChromePalette;
 use crate::ui::chrome::menus::{open_tab_context_menu, open_tab_context_menu_for_tabs, try_use_menu_state};
-use crate::ui::chrome::sidebar::favicon::TabFavicon;
+use crate::ui::chrome::sidebar::favicon::{TabFavicon, tab_glyph};
 use crate::ui::chrome::sidebar::row_places::try_use_row_places;
 use crate::ui::chrome::sidebar::state::{SidebarDragState, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::{selected_tab_background, selected_tab_border};
@@ -396,10 +396,7 @@ impl Component for SplitGroupChip {
                 Some(image) => TabFavicon::new(Some(image.clone()), None)
                     .tile(16.0, 14.0, 4.0)
                     .into_element(),
-                None => Icon::new(self.tab.favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                    .size(IconSize::Regular)
-                    .role(ThemeRole::Text)
-                    .into_element(),
+                None => tab_glyph(self.tab.favicon.as_deref(), theme.color(ThemeRole::Text)),
             });
         if self.collapsed {
             chip.width(Size::px(32.0))

@@ -308,11 +308,7 @@ pub fn open_hub_context_menu(
                 "ext.page.ctx.sep",
             ));
         }
-        items.extend(convert_extension_menu_items(
-            &extension_items,
-            extension_target_json,
-            true,
-        ));
+        items.extend(convert_extension_menu_items(&extension_items, extension_target_json));
     }
     if !items.is_empty() {
         menu_state.open_context_menu(OpenContextMenu {
@@ -327,7 +323,6 @@ pub fn open_hub_context_menu(
 fn convert_extension_menu_items(
     items: &[zendia_browser_core::modules::ExtensionContextMenuItem],
     target_json: &str,
-    include_extension_icon: bool,
 ) -> Vec<zendia_browser_core::menus::ResolvedMenuItem> {
     use zendia_browser_core::contributions::MenuEntryKind;
     use zendia_browser_core::menus::ResolvedMenuItem;
@@ -351,13 +346,14 @@ fn convert_extension_menu_items(
             if item.is_separator {
                 return ResolvedMenuItem::separator(id);
             }
-            let ext_icon = include_extension_icon.then(|| format!("ext-icon:{}", item.extension_id.as_str()));
+            // Every row of every menu starts with an icon, in the submenu too: the extension's own.
+            let ext_icon = Some(format!("ext-icon:{}", item.extension_id.as_str()));
             if !item.children.is_empty() {
                 let mut sub = ResolvedMenuItem::action(id, item.title.clone(), "");
                 sub.kind = MenuEntryKind::Submenu;
                 sub.enabled = item.enabled;
                 sub.icon = ext_icon;
-                sub.children = convert_extension_menu_items(&item.children, target_json, false);
+                sub.children = convert_extension_menu_items(&item.children, target_json);
                 return sub;
             }
             let mut action = ResolvedMenuItem::action(id, item.title.clone(), "extension.context_menu_click");
@@ -554,7 +550,7 @@ mod tests {
     use zendia_browser_core::modules::{ExtensionContextMenuItem, ExtensionId};
 
     #[test]
-    fn extension_context_menu_items_include_top_level_icons_and_checkable_state() {
+    fn extension_context_menu_items_include_icons_and_checkable_state() {
         let single_group = ExtensionContextMenuItem {
             extension_id: ExtensionId::new("uBlock0@raymondhill.net"),
             item_id: String::new(),
@@ -606,7 +602,7 @@ mod tests {
             ],
         };
 
-        let resolved = convert_extension_menu_items(&[single_group, multi_group], r#"{"tabId":1}"#, true);
+        let resolved = convert_extension_menu_items(&[single_group, multi_group], r#"{"tabId":1}"#);
         assert_eq!(resolved.len(), 2);
 
         // Single-item group flattens and keeps the extension icon.
@@ -614,13 +610,19 @@ mod tests {
         assert_eq!(resolved[0].icon.as_deref(), Some("ext-icon:uBlock0@raymondhill.net"));
         assert_eq!(resolved[0].command, "extension.context_menu_click");
 
-        // Multi-item group becomes a submenu with the extension icon on the parent only.
+        // Multi-item group becomes a submenu, whose rows have the extension icon as well.
         assert_eq!(resolved[1].label, "AdGuard AdBlocker");
         assert_eq!(resolved[1].icon.as_deref(), Some("ext-icon:adguard@example.test"));
         assert!(resolved[1].is_submenu());
         assert_eq!(resolved[1].children.len(), 2);
-        assert_eq!(resolved[1].children[0].icon, None);
+        assert_eq!(
+            resolved[1].children[0].icon.as_deref(),
+            Some("ext-icon:adguard@example.test")
+        );
         assert_eq!(resolved[1].children[0].kind, MenuEntryKind::Checkable { checked: true });
-        assert_eq!(resolved[1].children[1].icon, None);
+        assert_eq!(
+            resolved[1].children[1].icon.as_deref(),
+            Some("ext-icon:adguard@example.test")
+        );
     }
 }

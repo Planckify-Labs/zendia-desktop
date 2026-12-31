@@ -50,7 +50,9 @@ pub use flags::Flag;
 pub use focus_trap::{focus_ring_border, handle_modal_tab_key, next_focus_trap_index};
 pub use height_glide::HeightGlide;
 pub use icon_set::{IconSize, SPACE_ICON_TABLE};
-pub use icons::{ICON_TABLE, Icon, SpaceIcon, canonical_icon_name, favicon_glyph, icon_entry, space_icon_entry};
+pub use icons::{
+    ICON_TABLE, Icon, SpaceIcon, canonical_icon_name, favicon_glyph, icon_entry, icon_exists, space_icon_entry,
+};
 pub use interactive::{InteractiveFeedback, mix_color, press_scale_for, use_interactive_feedback};
 pub use key_label::{KeyCap, KeyLabel, parse_key_notation};
 pub use liquid::{

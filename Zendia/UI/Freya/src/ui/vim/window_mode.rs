@@ -272,7 +272,6 @@ impl Component for PaneChip {
             .hint_parts
             .as_ref()
             .map(|(prefix, suffix)| inline_hint_badge(prefix, suffix, &theme));
-        let icon_name = self.favicon.clone().unwrap_or_else(|| "globe".to_string());
 
         let action_btn =
             |icon: &'static str, alt: &'static str, is_hov: bool, mut hov_state: State<bool>, cb: EventHandler<()>| {
@@ -355,12 +354,12 @@ impl Component for PaneChip {
                                 .opacity(0.65)
                                 .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
                         )
-                        .child(
-                            rect()
-                                .margin(Gaps::new(0.0, 4.0, 0.0, 2.0))
-                                .center()
-                                .child(Icon::new(icon_name).size(IconSize::Regular).role(ThemeRole::Text)),
-                        )
+                        .child(rect().margin(Gaps::new(0.0, 4.0, 0.0, 2.0)).center().child(
+                            crate::ui::chrome::sidebar::favicon::tab_glyph(
+                                self.favicon.as_deref(),
+                                theme.color(ThemeRole::Text),
+                            ),
+                        ))
                         .child(
                             label()
                                 .text(self.title.clone())

@@ -228,10 +228,34 @@ impl Component for Icon {
     }
 }
 
+/// Whether either set draws `name`. A name from data (a synced folder, a tab's favicon) may be in neither.
+pub fn icon_exists(name: &str) -> bool {
+    icon_entry(name).is_some() || space_icon_entry(name).is_some()
+}
+
+/// An emoji somebody picked as an icon, in the square an icon of `size` takes.
+fn emoji_glyph(emoji: &str, size: IconSize, color: Color) -> Element {
+    let px = size.px();
+    rect()
+        .width(Size::px(px))
+        .height(Size::px(px))
+        .center()
+        .child(
+            label()
+                .text(emoji.trim().to_string())
+                .font_size(px * 0.78)
+                .max_lines(1)
+                .color(color),
+        )
+        .into_element()
+}
+
 /// The glyph for a tab or site without a favicon of its own: an interface meaning (a website, a file), or a space's
-/// own icon when the tab stands for one, or the website meaning.
+/// own icon when the tab stands for one (which may be an emoji), or the website meaning.
 pub fn favicon_glyph(name: &str, size: IconSize, color: Color) -> Element {
-    if icon_entry(name).is_some() {
+    if !name.is_ascii() {
+        emoji_glyph(name, size, color)
+    } else if icon_entry(name).is_some() {
         Icon::new(name).size(size).color(color).into_element()
     } else if space_icon_entry(name).is_some() {
         SpaceIcon::new(name).size(size).color(color).into_element()
@@ -240,8 +264,8 @@ pub fn favicon_glyph(name: &str, size: IconSize, color: Color) -> Element {
     }
 }
 
-/// An icon from the space set (`IconGuide.md`, section 9): what a person picked to name a space. Never an interface
-/// meaning.
+/// An icon from the space set (`IconGuide.md`, section 9): what a person picked to name a space, which may also be an
+/// emoji. A name nobody drew (synced from elsewhere) shows the icon for spaces.
 #[derive(Clone, PartialEq)]
 pub struct SpaceIcon {
     inner: Icon,
@@ -283,7 +307,19 @@ impl KeyExt for SpaceIcon {
 
 impl Component for SpaceIcon {
     fn render(&self) -> impl IntoElement {
-        icon_element(self.inner.resolve(), None)
+        let theme = use_theme();
+        let mut painted = self.inner.resolve();
+        if !painted.name.is_ascii() {
+            let color = self.inner.color.unwrap_or_else(|| theme.color(self.inner.role));
+            return emoji_glyph(&painted.name, painted.size, color);
+        }
+        if space_icon_entry(&painted.name).is_none() {
+            painted.set = IconSet::Interface;
+            if icon_entry(&painted.name).is_none() {
+                painted.name = "spaces".to_string();
+            }
+        }
+        icon_element(painted, None)
     }
 
     fn render_key(&self) -> DiffKey {

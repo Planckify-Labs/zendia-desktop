@@ -51,11 +51,7 @@ pub(crate) fn menu_row_icon(theme: &ResolvedTheme, extensions: &[ExtensionInfo],
         )
         .into_element()
     } else if let Some(name) = icon.strip_prefix(SPACE_ICON) {
-        if SpaceIcon::exists(name) {
-            SpaceIcon::new(name).size(IconSize::Regular).color(color).into_element()
-        } else {
-            Icon::new("spaces").size(IconSize::Regular).color(color).into_element()
-        }
+        SpaceIcon::new(name).size(IconSize::Regular).color(color).into_element()
     } else if let Some(text) = icon.strip_prefix(TEXT_ICON) {
         label()
             .text(text.to_string())
@@ -304,7 +300,7 @@ pub(crate) fn menu_item_icon(item: &ResolvedMenuItem) -> Option<String> {
         | "download.add_dialog.open"
         | "download.grabber.collect" => "downloads",
         "page.save_link_as" | "page.save_image" => "save",
-        "download.video.open" => "video",
+        "download.video.open" | "download.video.open_media" => "video",
         "split.open_url" | "split.new_empty" => "split",
         "glance.open" => "glance",
         "page.take_screenshot" => "screenshot",

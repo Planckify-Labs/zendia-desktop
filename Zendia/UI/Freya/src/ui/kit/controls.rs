@@ -8,7 +8,7 @@
 
 use crate::ui::kit::IconSize;
 use crate::ui::kit::focus_trap::focus_ring_border;
-use crate::ui::kit::icons::Icon;
+use crate::ui::kit::icons::{Icon, favicon_glyph};
 use crate::ui::kit::interactive::{mix_color, use_interactive_feedback};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::tile::use_vivid;
@@ -400,7 +400,7 @@ impl Component for KitChip {
                 .maybe_child(
                     self.icon
                         .as_ref()
-                        .map(|name| Icon::new(name.clone()).size(IconSize::Regular).role(text_role)),
+                        .map(|name| favicon_glyph(name, IconSize::Regular, theme.color(text_role))),
                 )
                 .child(
                     label()
