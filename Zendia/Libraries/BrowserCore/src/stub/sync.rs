@@ -9,7 +9,7 @@
 
 use super::StubBackend;
 use crate::BrowserCore;
-use crate::autofill::{Address, CreditCard, FormHistoryEntry};
+use crate::autofill::{Address, AutofillStore, CreditCard, FormHistoryEntry};
 use crate::bookmark_store;
 use crate::commands::{Command, CommandError, CommandResult};
 use crate::events::{Event, ViewRequest};
@@ -587,10 +587,10 @@ impl StubBackend {
                     }
                 }
                 for guid in &delta.delete_card_guids {
-                    state.autofill_runtime.store.cards.retain(|c| &c.guid != guid);
+                    state.autofill_runtime.store.remove_card(guid);
                 }
                 for c in &delta.upsert_credit_cards {
-                    let mapped = CreditCard {
+                    state.autofill_runtime.store.put_card(CreditCard {
                         guid: c.guid.clone(),
                         name: c.name.clone(),
                         number: c.number.clone(),
@@ -599,18 +599,7 @@ impl StubBackend {
                         time_created: c.time_created_ms as i64,
                         time_last_used: c.time_last_used_ms as i64,
                         times_used: c.times_used as u32,
-                    };
-                    if let Some(existing) = state
-                        .autofill_runtime
-                        .store
-                        .cards
-                        .iter_mut()
-                        .find(|e| e.guid == mapped.guid)
-                    {
-                        *existing = mapped;
-                    } else {
-                        state.autofill_runtime.store.cards.push(mapped);
-                    }
+                    });
                 }
                 autofill_changed = true;
             }
@@ -746,8 +735,7 @@ impl StubBackend {
             }
             state.model.history.clear();
             state.logins_runtime.logins.logins.clear();
-            state.autofill_runtime.store.addresses.clear();
-            state.autofill_runtime.store.cards.clear();
+            state.autofill_runtime.store = AutofillStore::default();
             state.autofill_runtime.history.entries.clear();
             if let Some(path) = &state.autofill_runtime.history_path {
                 let _ = state.autofill_runtime.history.save(path);

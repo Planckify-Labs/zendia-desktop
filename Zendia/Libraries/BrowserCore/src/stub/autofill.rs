@@ -52,19 +52,18 @@ impl std::fmt::Debug for AutofillRuntime {
 }
 
 impl StubBackend {
-    /// Opens the address and card store and the form history. Cards open with the password manager's key, so call
-    /// this after [`StubBackend::attach_logins`].
-    pub fn attach_autofill(&self, path: Option<PathBuf>, history_path: Option<PathBuf>) {
-        let key = self.logins_key();
-        let store = path
-            .as_deref()
-            .map(|path| {
-                AutofillStore::load(path, key.as_ref()).unwrap_or_else(|error| {
-                    eprintln!("zendia: autofill.json is unreadable: {error}");
-                    AutofillStore::default()
-                })
-            })
-            .unwrap_or_default();
+    /// Opens the address and card store and the form history. Cards open with the password manager's key; until
+    /// [`StubBackend::attach_logins`] or the primary password brings it, they stay sealed.
+    pub fn attach_autofill(&self, mut path: Option<PathBuf>, history_path: Option<PathBuf>) {
+        let store = match path.as_deref().map(AutofillStore::load) {
+            Some(Ok(store)) => store,
+            Some(Err(error)) => {
+                eprintln!("zendia: autofill.json is unreadable, so nothing is saved over it: {error}");
+                path = None;
+                AutofillStore::default()
+            }
+            None => AutofillStore::default(),
+        };
         let history = history_path.as_deref().map(FormHistory::load).unwrap_or_default();
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
@@ -74,7 +73,35 @@ impl StubBackend {
             runtime.store = store;
             runtime.history = history;
         }
+        self.unseal_autofill_cards();
         self.publish_autofill();
+    }
+
+    /// Opens the cards that waited for the password manager's key, now that there is one.
+    pub(super) fn unseal_autofill_cards(&self) {
+        let (opened, stale) = {
+            let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let state = &mut *guard;
+            let Some(key) = &state.logins_runtime.key else {
+                return;
+            };
+            let store = &mut state.autofill_runtime.store;
+            let opened = store.unseal(key);
+            // NB: Zendia up to 0.3.1 left the cards under the keyring's key when a primary password was set, and a crash
+            // while it is set still does.
+            let stale = state
+                .logins_runtime
+                .keyring_key
+                .as_ref()
+                .is_some_and(|key| store.unseal(key));
+            (opened, stale)
+        };
+        if stale && let Err(error) = self.save_autofill() {
+            eprintln!("zendia: could not seal the saved cards again: {error}");
+        }
+        if opened || stale {
+            self.publish_autofill();
+        }
     }
 
     pub(super) fn publish_autofill(&self) {
@@ -90,18 +117,13 @@ impl StubBackend {
     }
 
     pub(super) fn save_autofill(&self) -> CommandResult {
-        let key = self.logins_key();
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let runtime = &state.autofill_runtime;
         let Some(path) = &runtime.path else {
             return Ok(());
         };
-        let Some(key) = key else {
-            return Err(CommandError::Failed(
-                "Saved payment methods are locked by the primary password".to_string(),
-            ));
-        };
-        runtime.store.save(path, &key).map_err(CommandError::Failed)
+        let key = state.logins_runtime.key.as_ref();
+        runtime.store.save(path, key).map_err(CommandError::Failed)
     }
 
     fn change_autofill(&self, change: impl FnOnce(&mut AutofillStore)) -> CommandResult {
@@ -454,7 +476,7 @@ impl StubBackend {
             (
                 state.effective_form_history(),
                 state.effective_autofill_addresses(),
-                state.effective_autofill_cards(),
+                state.effective_autofill_cards() && state.logins_runtime.key.is_some(),
             )
         };
         let sections = fields::sections(&form);
@@ -670,6 +692,9 @@ impl StubBackend {
                         message: "that is not a valid card number".to_string(),
                     });
                 }
+                if self.logins_key().is_none() {
+                    return Err(CommandError::Failed(autofill::CARDS_LOCKED.to_string()));
+                }
                 let now = now_millis();
                 self.change_autofill(|store| {
                     if let Some(existing) = guid
@@ -737,6 +762,10 @@ impl StubBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download_prefs::SecretStore;
+    use crate::passwords::{LOGINS_FILE, LOGINS_KEY, LoginsKey};
+    use std::path::Path;
+    use std::sync::Arc;
 
     fn field(field_ref: u64, name: &str, autocomplete: &str, value: &str) -> PageField {
         PageField {
@@ -751,32 +780,172 @@ mod tests {
         }
     }
 
-    fn core() -> (StubBackend, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("zendia-stub-autofill-{}", crate::passwords::new_guid()));
-        let core = StubBackend::new();
-        #[derive(Default)]
-        struct Memory(std::sync::Mutex<BTreeMap<String, String>>);
-        impl crate::download_prefs::SecretStore for Memory {
-            fn get(&self, key: &str) -> Option<String> {
-                self.0.lock().unwrap().get(key).cloned()
-            }
-            fn set(&self, key: &str, _: &str, value: &str) -> Result<(), String> {
-                self.0.lock().unwrap().insert(key.into(), value.into());
-                Ok(())
-            }
-            fn delete(&self, _: &str) -> Result<(), String> {
-                Ok(())
-            }
-            fn location(&self) -> String {
-                String::new()
-            }
+    #[derive(Default)]
+    struct Memory(std::sync::Mutex<BTreeMap<String, String>>);
+
+    impl SecretStore for Memory {
+        fn get(&self, key: &str) -> Option<String> {
+            self.0.lock().unwrap().get(key).cloned()
         }
-        core.attach_logins(Some(dir.join("logins.json")), std::sync::Arc::new(Memory::default()));
+        fn set(&self, key: &str, _: &str, value: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(key.into(), value.into());
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn location(&self) -> String {
+            String::new()
+        }
+    }
+
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("zendia-stub-autofill-{}", crate::passwords::new_guid()))
+    }
+
+    fn core() -> (StubBackend, PathBuf) {
+        let dir = temp_dir();
+        (start(&dir, &Arc::default()), dir)
+    }
+
+    /// Starts on the profile in `dir` as the app does: the cards are read before their key is.
+    fn start(dir: &Path, secrets: &Arc<Memory>) -> StubBackend {
+        let core = StubBackend::new();
         core.attach_autofill(
             Some(dir.join(autofill::AUTOFILL_FILE)),
             Some(dir.join(autofill::FORM_HISTORY_FILE)),
         );
-        (core, dir)
+        core.attach_logins(Some(dir.join(LOGINS_FILE)), secrets.clone());
+        core
+    }
+
+    fn save_card(core: &StubBackend) -> CommandResult {
+        core.invoke(Command::AutofillCardSave {
+            guid: None,
+            name: "Ada".into(),
+            number: "4111111111111111".into(),
+            exp_month: 8,
+            exp_year: 2029,
+        })
+    }
+
+    /// A profile with one saved card.
+    fn profile_with_card() -> (PathBuf, Arc<Memory>) {
+        let (dir, secrets) = (temp_dir(), Arc::default());
+        save_card(&start(&dir, &secrets)).unwrap();
+        (dir, secrets)
+    }
+
+    fn save_address(core: &StubBackend) {
+        let address = Box::new(Address {
+            name: "Ada".into(),
+            ..Address::default()
+        });
+        core.invoke(Command::AutofillAddressSave { address }).unwrap();
+    }
+
+    fn set_primary(core: &StubBackend, current: Option<&str>, new: Option<&str>) {
+        let (current, new) = (current.map(Into::into), new.map(Into::into));
+        core.invoke(Command::PasswordsSetPrimary { current, new }).unwrap();
+    }
+
+    fn unlock(core: &StubBackend, password: &str) {
+        let password = password.into();
+        core.invoke(Command::PasswordsUnlock { password }).unwrap();
+    }
+
+    #[test]
+    fn cards_outlive_restarts_and_primary_password_changes() {
+        let (dir, secrets) = profile_with_card();
+        for (current, new) in [
+            (None, None),
+            (None, Some("a")),
+            (Some("a"), Some("b")),
+            (Some("b"), None),
+        ] {
+            if current != new {
+                set_primary(&start(&dir, &secrets), current, new);
+            }
+            let core = start(&dir, &secrets);
+            assert_eq!(core.model().autofill_cards.len(), usize::from(new.is_none()));
+            // While they are locked no card can be added. Saving something else keeps them.
+            assert!(new.is_none() || save_card(&core).is_err());
+            save_address(&core);
+            let core = start(&dir, &secrets);
+            if let Some(password) = new {
+                unlock(&core, password);
+            }
+            let cards = core.model().autofill_cards.clone();
+            assert_eq!((cards.len(), cards[0].number.as_str()), (1, "4111111111111111"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cards_left_under_the_keyring_key_are_sealed_again() {
+        let (dir, secrets) = profile_with_card();
+        let path = dir.join(autofill::AUTOFILL_FILE);
+        // Zendia up to 0.3.1 set a primary password without sealing the cards again.
+        let old = std::fs::read_to_string(&path).unwrap();
+        set_primary(&start(&dir, &secrets), None, Some("a"));
+        std::fs::write(&path, &old).unwrap();
+        let core = start(&dir, &secrets);
+        unlock(&core, "a");
+        assert_eq!(core.model().autofill_cards.len(), 1);
+        let keyring_key = LoginsKey::from_base64(&secrets.get(LOGINS_KEY).unwrap()).unwrap();
+        assert!(!AutofillStore::load(&path).unwrap().unseal(&keyring_key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_primary_password_that_cannot_be_saved_changes_nothing() {
+        let (dir, secrets) = profile_with_card();
+        set_primary(&start(&dir, &secrets), None, Some("a"));
+        let core = start(&dir, &secrets);
+        unlock(&core, "a");
+        // The logins can't be written while a folder has their temporary file's name.
+        let blocker = dir.join(LOGINS_FILE).with_extension("json.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        let (current, new) = (Some("a".into()), Some("b".into()));
+        assert!(core.invoke(Command::PasswordsSetPrimary { current, new }).is_err());
+        save_address(&core);
+        let core = start(&dir, &secrets);
+        unlock(&core, "a");
+        assert_eq!(core.model().autofill_cards.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_not_overwritten() {
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(autofill::AUTOFILL_FILE);
+        std::fs::write(&path, "{ damaged").unwrap();
+        save_address(&start(&dir, &Arc::default()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ damaged");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn locked_cards_are_removed_by_sync_and_by_the_wipe() {
+        for wipe in [false, true] {
+            let (dir, secrets) = profile_with_card();
+            let first = start(&dir, &secrets);
+            let guid = first.model().autofill_cards[0].guid.clone();
+            set_primary(&first, None, Some("a"));
+            let locked = start(&dir, &secrets);
+            if wipe {
+                locked.wipe_local_synced_data();
+            } else {
+                locked.apply_sync_remote_delta(zendia_sync_protocol::SyncRemoteDelta {
+                    delete_card_guids: vec![guid.clone()],
+                    ..Default::default()
+                });
+            }
+            let text = std::fs::read_to_string(dir.join(autofill::AUTOFILL_FILE)).unwrap();
+            assert!(!text.contains(&guid), "wipe: {wipe}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

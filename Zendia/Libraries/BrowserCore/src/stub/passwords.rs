@@ -30,7 +30,7 @@ pub(super) struct LoginsRuntime {
     path: Option<PathBuf>,
     secrets: Option<Arc<dyn SecretStore>>,
     /// The key from the keyring.
-    keyring_key: Option<LoginsKey>,
+    pub(super) keyring_key: Option<LoginsKey>,
     /// The key the store is sealed with, once unlocked.
     pub(super) key: Option<LoginsKey>,
     pub(super) logins: Logins,
@@ -108,6 +108,7 @@ impl StubBackend {
                 _ => runtime.damaged = path.as_deref().is_some_and(std::path::Path::exists),
             }
         }
+        self.unseal_autofill_cards();
         self.publish_logins();
     }
 
@@ -1243,34 +1244,54 @@ impl StubBackend {
     }
 
     fn set_primary_password(&self, current: Option<String>, new: Option<String>) -> CommandResult {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut guard = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = &mut *guard;
         let runtime = &mut state.logins_runtime;
         let Some(keyring_key) = runtime.keyring_key.clone() else {
             return Err(CommandError::Failed("Saved logins have no key".to_string()));
         };
-        if runtime.logins.has_primary_password() || primary_password_on_disk(runtime) {
-            let path = runtime
-                .path
-                .clone()
-                .ok_or_else(|| CommandError::Failed("No profile".to_string()))?;
+        let path = runtime
+            .path
+            .clone()
+            .ok_or_else(|| CommandError::Failed("No profile".to_string()))?;
+        let mut logins = runtime.logins.clone();
+        let mut cards = state.autofill_runtime.store.clone();
+        if logins.has_primary_password() || primary_password_on_disk(runtime) {
             let given = current.as_deref().unwrap_or_default();
-            let opened = Logins::load(&path, &keyring_key, Some(given)).map_err(|error| match error {
+            logins = Logins::load(&path, &keyring_key, Some(given)).map_err(|error| match error {
                 LoginsError::WrongPrimaryPassword | LoginsError::Locked => {
                     CommandError::Failed("The current primary password is wrong".to_string())
                 }
                 other => CommandError::Failed(other.to_string()),
             })?;
-            runtime.logins = opened;
+            if runtime.key.is_none() {
+                let old_key = logins
+                    .unlocked_key(&keyring_key, Some(given))
+                    .map_err(|error| CommandError::Failed(error.to_string()))?;
+                cards.unseal(&old_key);
+            }
         }
-        let key = runtime
-            .logins
+        cards.unseal(&keyring_key);
+        // NB: The two files can't change at once. In between, the cards are under the keyring's key, which opens them
+        // whichever primary password a crash leaves behind.
+        let has_cards = !cards.cards.is_empty();
+        if has_cards && let Some(path) = &state.autofill_runtime.path {
+            cards.save(path, Some(&keyring_key)).map_err(CommandError::Failed)?;
+        }
+        let key = logins
             .set_primary_password(new.as_deref(), &keyring_key)
             .map_err(CommandError::Failed)?;
+        logins.save(&path, &key).map_err(CommandError::Failed)?;
+        runtime.logins = logins;
         runtime.key = Some(key);
         runtime.damaged = false;
-        drop(state);
-        self.save_logins()?;
+        state.autofill_runtime.store = cards;
+        drop(guard);
         self.publish_logins();
+        if has_cards {
+            self.publish_autofill();
+            self.save_autofill()?;
+        }
         self.toast(if new.is_some() {
             "Primary password set"
         } else {
@@ -1295,6 +1316,7 @@ impl StubBackend {
         runtime.logins = logins;
         runtime.key = Some(key);
         drop(state);
+        self.unseal_autofill_cards();
         self.publish_logins();
         Ok(())
     }
