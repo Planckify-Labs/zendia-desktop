@@ -6,6 +6,7 @@
 
 use libipc_rust::wire::{Decode, Encode};
 
+use super::persistence::ValueRows;
 use super::store::Undo;
 use super::{Backend, ClientId, DatabaseMetadata};
 use crate::indexed_db::Name;
@@ -78,6 +79,11 @@ impl Backend {
                 InspectionResult::Databases(databases)
             }
             Inspection::Records { database, store } => {
+                let rows = ValueRows {
+                    persistence: self.persistence.as_deref(),
+                    storage_key: &storage_key,
+                    database: &database,
+                };
                 let records = self
                     .database(&storage_key, &database)
                     .and_then(|database| {
@@ -86,18 +92,22 @@ impl Backend {
                             .iter()
                             .find(|object_store| object_store.name == store)
                     })
-                    .map(|object_store| {
+                    .map_or(Some(Vec::new()), |object_store| {
                         object_store
                             .records
-                            .iter()
-                            .map(|(key, value)| InspectedRecord {
-                                key: key.key().as_ref().clone(),
-                                value: value.as_ref().clone(),
+                            .keys()
+                            .map(|key| {
+                                Some(InspectedRecord {
+                                    key: key.key().as_ref().clone(),
+                                    value: rows.value_of(object_store, key).ok()??,
+                                })
                             })
                             .collect()
-                    })
-                    .unwrap_or_default();
-                InspectionResult::Records(records)
+                    });
+                records.map_or(
+                    InspectionResult::Status(InspectionStatus::Failed),
+                    InspectionResult::Records,
+                )
             }
             Inspection::DeleteDatabase { database } => {
                 InspectionResult::Status(self.delete_database_for_inspection(&storage_key, &database))

@@ -5,6 +5,7 @@
  */
 
 #include <AK/AnyOf.h>
+#include <AK/AtomicRefCounted.h>
 #include <AK/Checked.h>
 #include <AK/Debug.h>
 #include <AK/JsonArray.h>
@@ -58,6 +59,7 @@
 #include <LibWebCommon/WebDriver/Screenshot.h>
 #include <LibWebCommon/WebDriver/TimeoutsConfiguration.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/BackgroundDatabaseRead.h>
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/BrowserArguments.h>
 #include <LibWebView/CompositorClient.h>
@@ -376,6 +378,8 @@ Application::~Application()
         m_cpu_profiler_process.clear();
         m_cpu_profiler_control_socket.clear();
     }
+
+    m_site_data_estimates.clear();
 
     // NB: Unloading the extensions closes their background pages, views that no window owns, while what those views
     //     use is still here.
@@ -4514,9 +4518,6 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
                 storage_sizes.since_requested_time += file_system_sizes.since_requested_time;
                 storage_sizes.total += file_system_sizes.total;
             }
-            auto indexed_db_sizes = m_default_session->indexed_db_store
-                ? m_default_session->indexed_db_store->estimate_size_written_since(since)
-                : Requests::CacheSizes {};
             auto service_worker_sizes = m_default_session->service_worker_store
                 ? m_default_session->service_worker_store->estimate_size_written_since(since)
                 : Requests::CacheSizes {};
@@ -4531,10 +4532,39 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
             sizes.cache_size_since_requested_time = cache_sizes.since_requested_time;
             sizes.total_cache_size = cache_sizes.total;
 
-            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time + indexed_db_sizes.since_requested_time + service_worker_sizes.since_requested_time;
-            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total + indexed_db_sizes.total + service_worker_sizes.total;
+            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time + service_worker_sizes.since_requested_time;
+            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total + service_worker_sizes.total;
 
-            promise->resolve(sizes);
+            auto& indexed_db_store = m_default_session->indexed_db_store;
+            if (!indexed_db_store || !indexed_db_store->database_path().has_value()) {
+                promise->resolve(sizes);
+                return;
+            }
+
+            // NB: IndexedDB databases can take gigabytes, all of which this has to read.
+            struct IndexedDBSizes : public AtomicRefCounted<IndexedDBSizes> {
+                Requests::CacheSizes sizes;
+            };
+            auto indexed_db_sizes = adopt_ref(*new IndexedDBSizes);
+            auto estimate_id = m_next_site_data_estimate_id++;
+            auto read = BackgroundDatabaseRead::start(
+                *indexed_db_store->database_path(),
+                [indexed_db_sizes, since](Database::Database& database) {
+                    if (auto store = IndexedDBStore::create(database); !store.is_error())
+                        indexed_db_sizes->sizes = store.value()->estimate_size_written_since(since);
+                },
+                [this, indexed_db_sizes, sizes, promise, estimate_id]() mutable {
+                    sizes.site_data_size_since_requested_time += indexed_db_sizes->sizes.since_requested_time;
+                    sizes.total_site_data_size += indexed_db_sizes->sizes.total;
+                    m_site_data_estimates.remove(estimate_id);
+                    promise->resolve(sizes);
+                });
+            if (read.is_error()) {
+                warnln("Unable to estimate the size of IndexedDB databases: {}", read.error());
+                promise->resolve(sizes);
+                return;
+            }
+            m_site_data_estimates.set(estimate_id, read.release_value());
         })
         .when_rejected([promise](Error& error) {
             promise->reject(move(error));

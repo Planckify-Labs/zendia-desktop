@@ -41,6 +41,37 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
 
+## 2026-12-31: No freeze at the first start after a reboot
+
+The window froze for 12 to 17 seconds at the first start after the computer's, and the desktop offered to end it. The
+fix of Round 14 was for something else. The Hub's main thread, which the UI waits for, did two things it must not do:
+
+- At each start it added up the size of all stored site data, twice, for a number only the Privacy settings show.
+- When a page opened a site's IndexedDB databases, it read all of the site's rows. WhatsApp Web can have 686,000.
+
+Both are read on a thread now, large values stay on the disk until a page asks for them, and the indexes take less
+memory and are built in one pass. Each site's memory is released once that site rests, not once all do. `Zendia/FORK.md`
+has the details ("Site data is read in the background").
+
+Measured with a 1.37 GB database that isn't in the page cache, like after a reboot, on an NVMe disk, without a network:
+
+| What | 0.3.0 | Now |
+| --- | ---: | ---: |
+| Start with a page to open: its first frame | 17.5 s | **2.1 s** |
+| A page opened right after the start froze the window for | 12.5 s | **0.05 s** |
+| A site opens 686,000 records: everything else waits for | 32.4 s | **0.02 s** |
+| The same: the site has its data after | 33.4 s | **14.6 s** |
+| The same: memory of the Hub, at most | 2,983 MB | **1,204 MB** |
+| `get()` of one record | 0.07 ms | 0.09 ms |
+| `getAll()` of 5,000 records | 56 ms | 105 ms |
+
+Once the site has closed its databases, the Hub is back at 10 MB within 15 seconds. It frees a little at a time, and no
+page waited longer than 14 ms for it in three runs. All at once took it 0.9 s.
+
+The last two rows are the price of values that stay on the disk. Four threads that read at once saved 2 more seconds of
+the reading, which isn't worth their connections and memory. The numbers are of single runs, not of `perf.py`.
+`Zendia/Tests/Engine/big_site_data.py` guards the waiting, and `zendia.py check-engine` runs it.
+
 ## 2026-12-30: First-launch freeze fix, security hardening, and idle/VRAM/UI pass (Round 14)
 
 Full-stack stability, security, and efficiency pass across Linux and Windows (`Results/2026-12-30-round14.json`)

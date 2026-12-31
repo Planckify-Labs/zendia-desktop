@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::rc::Rc;
 
 use libipc_rust::wire::{Decode, Encode};
@@ -16,8 +16,28 @@ use crate::indexed_db::key::{Key, KeyType, KeyValue};
 use crate::indexed_db::key_generator::{KeyGenerator, MAX_KEY_GENERATOR_VALUE};
 use crate::indexed_db::key_range::{KeyRange, OrderedKey};
 
+/// The longest value that a persistent backend keeps in memory. Sites have hundreds of megabytes of longer ones, which
+/// take a few microseconds each to read when the site asks for them.
+/// NB: Tests leave nearly all values in their rows, so that everything they check works with those.
+pub const LARGEST_VALUE_IN_MEMORY: u64 = if cfg!(test) { 2 } else { 256 };
+
 /// A record's value, serialized by the agent that stored it, https://w3c.github.io/IndexedDB/#object-store-record
-pub type Value = Rc<Vec<u8>>;
+#[derive(Clone)]
+pub enum Value {
+    Memory(Rc<Vec<u8>>),
+    /// The value of the record's row, which has this many bytes. The row can't change while the record has this: Only
+    /// a commit writes rows, and the records that it writes have their values in memory until then.
+    Row(u64),
+}
+
+impl Value {
+    pub fn length(&self) -> u64 {
+        match self {
+            Self::Memory(value) => value.len() as u64,
+            Self::Row(length) => *length,
+        }
+    }
+}
 
 // https://w3c.github.io/IndexedDB/#key-path-construct
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
@@ -64,6 +84,80 @@ fn with_generated_key(key: &Key, index_key_path: &KeyPath, store_key_path: &Name
     }
 }
 
+/// The keys of the object store records that one key of an index references: just one for most, which then takes no
+/// allocation of its own. An index can have millions of these.
+#[derive(Clone)]
+pub(super) enum References {
+    One(OrderedKey),
+    Many(BTreeSet<OrderedKey>),
+}
+
+impl References {
+    /// Returns whether the key is new.
+    fn insert(&mut self, primary_key: OrderedKey) -> bool {
+        match self {
+            Self::One(key) if *key == primary_key => false,
+            Self::One(key) => {
+                *self = Self::Many(BTreeSet::from([key.clone(), primary_key]));
+                true
+            }
+            Self::Many(keys) => keys.insert(primary_key),
+        }
+    }
+
+    /// Returns whether the key was there, and whether none is left.
+    fn remove(&mut self, primary_key: &OrderedKey) -> (bool, bool) {
+        match self {
+            // NB: The caller removes this whole then.
+            Self::One(key) => (key == primary_key, key == primary_key),
+            Self::Many(keys) => (keys.remove(primary_key), keys.is_empty()),
+        }
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &OrderedKey> {
+        let (one, many) = match self {
+            Self::One(key) => (Some(key), None),
+            Self::Many(keys) => (None, Some(keys.iter())),
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+
+    fn range(
+        &self,
+        range: (core::ops::Bound<OrderedKey>, core::ops::Bound<OrderedKey>),
+    ) -> impl DoubleEndedIterator<Item = &OrderedKey> {
+        use core::ops::RangeBounds;
+        let (one, many) = match self {
+            Self::One(key) => (range.contains(key).then_some(key), None),
+            Self::Many(keys) => (None, Some(keys.range(range))),
+        };
+        one.into_iter().chain(many.into_iter().flatten())
+    }
+}
+
+/// The index keys of one object store record, of which most indexes have one.
+#[derive(Clone)]
+pub(super) enum KeysOfRecord {
+    One(OrderedKey),
+    Many(Vec<OrderedKey>),
+}
+
+impl KeysOfRecord {
+    fn push(&mut self, key: OrderedKey) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![first.clone(), key]),
+            Self::Many(keys) => keys.push(key),
+        }
+    }
+
+    fn as_slice(&self) -> &[OrderedKey] {
+        match self {
+            Self::One(key) => core::slice::from_ref(key),
+            Self::Many(keys) => keys,
+        }
+    }
+}
+
 // https://w3c.github.io/IndexedDB/#index-construct
 #[derive(Clone)]
 pub struct Index {
@@ -74,10 +168,10 @@ pub struct Index {
     pub unique: bool,
     pub multi_entry: bool,
 
-    records: BTreeMap<OrderedKey, BTreeSet<OrderedKey>>,
+    records: BTreeMap<OrderedKey, References>,
 
     // The index keys of each referenced object store record, so removing a record's index records needs no scan.
-    keys_of_record: BTreeMap<OrderedKey, Vec<OrderedKey>>,
+    keys_of_record: BTreeMap<OrderedKey, KeysOfRecord>,
 
     bytes: u64,
 }
@@ -103,9 +197,52 @@ impl Index {
     }
 
     fn insert(&mut self, key: OrderedKey, primary_key: OrderedKey) {
-        if self.records.entry(key.clone()).or_default().insert(primary_key.clone()) {
-            self.bytes += index_record_bytes(&key, &primary_key);
-            self.keys_of_record.entry(primary_key).or_default().push(key);
+        let mut key = key;
+        match self.records.entry(key.clone()) {
+            btree_map::Entry::Vacant(entry) => {
+                entry.insert(References::One(primary_key.clone()));
+            }
+            btree_map::Entry::Occupied(mut entry) => {
+                if !entry.get_mut().insert(primary_key.clone()) {
+                    return;
+                }
+                // NB: An index of words has the same few thousand for millions of records, which share them then.
+                if entry.key().key().is_same_as(key.key()) {
+                    key = entry.key().clone();
+                }
+            }
+        }
+        self.bytes += index_record_bytes(&key, &primary_key);
+        match self.keys_of_record.entry(primary_key) {
+            btree_map::Entry::Vacant(entry) => {
+                entry.insert(KeysOfRecord::One(key));
+            }
+            btree_map::Entry::Occupied(mut entry) => entry.get_mut().push(key),
+        }
+    }
+
+    /// Takes all records of the index, sorted, by their key and by the key of the object store record.
+    pub(super) fn set_records(
+        &mut self,
+        records: Vec<(OrderedKey, References)>,
+        keys_of_record: Vec<(OrderedKey, KeysOfRecord)>,
+    ) {
+        self.bytes = keys_of_record
+            .iter()
+            .flat_map(|(primary_key, keys)| {
+                keys.as_slice()
+                    .iter()
+                    .map(move |key| index_record_bytes(key, primary_key))
+            })
+            .sum();
+        self.records = BTreeMap::from_iter(records);
+        self.keys_of_record = BTreeMap::from_iter(keys_of_record);
+    }
+
+    /// Gives back the room that the keys of a record were given to grow.
+    fn did_insert_all_keys_of(&mut self, primary_key: &OrderedKey) {
+        if let Some(KeysOfRecord::Many(keys)) = self.keys_of_record.get_mut(primary_key) {
+            keys.shrink_to_fit();
         }
     }
 
@@ -113,20 +250,23 @@ impl Index {
         let Some(keys) = self.keys_of_record.remove(primary_key) else {
             return;
         };
-        for key in keys {
-            if let Some(referenced) = self.records.get_mut(&key) {
-                if referenced.remove(primary_key) {
-                    self.bytes -= index_record_bytes(&key, primary_key);
+        for key in keys.as_slice() {
+            if let Some(referenced) = self.records.get_mut(key) {
+                let (was_there, none_is_left) = referenced.remove(primary_key);
+                if was_there {
+                    self.bytes -= index_record_bytes(key, primary_key);
                 }
-                if referenced.is_empty() {
-                    self.records.remove(&key);
+                if none_is_left {
+                    self.records.remove(key);
                 }
             }
         }
     }
 
     fn keys_of(&self, primary_key: &OrderedKey) -> Vec<OrderedKey> {
-        self.keys_of_record.get(primary_key).cloned().unwrap_or_default()
+        self.keys_of_record
+            .get(primary_key)
+            .map_or_else(Vec::new, |keys| keys.as_slice().to_vec())
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -134,17 +274,26 @@ impl Index {
     }
 
     pub fn len(&self) -> usize {
-        self.keys_of_record.values().map(Vec::len).sum()
+        self.keys_of_record.values().map(|keys| keys.as_slice().len()).sum()
     }
 
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
 
-    pub(crate) fn clear_records_for_parking(&mut self) {
-        self.records.clear();
-        self.keys_of_record.clear();
-        self.bytes = 0;
+    pub(super) fn into_records(self) -> (BTreeMap<OrderedKey, References>, BTreeMap<OrderedKey, KeysOfRecord>) {
+        (self.records, self.keys_of_record)
+    }
+
+    /// An index like this one, without its records.
+    fn shape(&self) -> Self {
+        Self::new(
+            self.id,
+            self.name.clone(),
+            self.key_path.clone(),
+            self.unique,
+            self.multi_entry,
+        )
     }
 
     /// Skips to the object store key within an index key, so continuing a cursor doesn't rescan duplicates.
@@ -159,7 +308,7 @@ impl Index {
             return Box::new(core::iter::empty());
         }
         let groups = self.records.range(range.bounds());
-        let groups: Box<dyn Iterator<Item = (&'a OrderedKey, &'a BTreeSet<OrderedKey>)> + 'a> = if reverse {
+        let groups: Box<dyn Iterator<Item = (&'a OrderedKey, &'a References)> + 'a> = if reverse {
             Box::new(groups.rev())
         } else {
             Box::new(groups)
@@ -290,11 +439,36 @@ impl ObjectStore {
         Some(old_value)
     }
 
-    pub(crate) fn clear_records_for_parking(&mut self) {
-        self.records.clear();
-        self.bytes = 0;
-        for index in &mut self.indexes {
-            index.clear_records_for_parking();
+    /// Takes all records of the store, sorted by their key.
+    pub(super) fn set_records(&mut self, records: Vec<(OrderedKey, Value)>) {
+        self.bytes = records.iter().map(|(key, value)| record_bytes(key, value)).sum();
+        self.records = BTreeMap::from_iter(records);
+    }
+
+    /// Leaves the shape of the store, and returns its records, with those of its indexes.
+    pub(crate) fn take_records_for_parking(&mut self) -> ObjectStore {
+        let mut shape = ObjectStore::new(
+            self.id,
+            self.name.clone(),
+            self.key_path.clone(),
+            self.key_generator.is_some(),
+        );
+        shape.key_generator.clone_from(&self.key_generator);
+        shape.populating = core::mem::take(&mut self.populating);
+        shape.indexes = self.indexes.iter().map(Index::shape).collect();
+        core::mem::replace(self, shape)
+    }
+
+    /// Fills a parked object store with the records of one that was read from the same rows.
+    pub(crate) fn take_records_of(&mut self, read: ObjectStore) {
+        self.records = read.records;
+        self.bytes = read.bytes;
+        for read_index in read.indexes {
+            if let Some(index) = self.indexes.iter_mut().find(|index| index.id == read_index.id) {
+                index.records = read_index.records;
+                index.keys_of_record = read_index.keys_of_record;
+                index.bytes = read_index.bytes;
+            }
         }
     }
 
@@ -337,6 +511,15 @@ impl ObjectStore {
             return Box::new(core::iter::empty());
         }
         Box::new(self.records.range(range.bounds()))
+    }
+
+    /// Forgets the value of a record whose row has it by now, if it's worth it.
+    pub(crate) fn leave_value_in_row(&mut self, key: &OrderedKey) {
+        if let Some(value) = self.records.get_mut(key)
+            && value.length() > LARGEST_VALUE_IN_MEMORY
+        {
+            *value = Value::Row(value.length());
+        }
     }
 
     fn index_records_of(&self, primary_key: &OrderedKey) -> Vec<(u64, Vec<OrderedKey>)> {
@@ -562,6 +745,7 @@ impl ObjectStore {
                 for index_key in keys {
                     index.insert(OrderedKey(Rc::new(index_key)), ordered_key.clone());
                 }
+                index.did_insert_all_keys_of(&ordered_key);
             }
         }
         self.insert_record(ordered_key, value);
@@ -701,7 +885,7 @@ pub(crate) fn key_path_bytes(key_path: &KeyPath) -> u64 {
 }
 
 fn record_bytes(key: &OrderedKey, value: &Value) -> u64 {
-    key_bytes(key.key()) + value.len() as u64 + ENTRY_OVERHEAD
+    key_bytes(key.key()) + value.length() + ENTRY_OVERHEAD
 }
 
 fn index_record_bytes(key: &OrderedKey, primary_key: &OrderedKey) -> u64 {

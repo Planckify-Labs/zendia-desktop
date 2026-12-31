@@ -8,11 +8,15 @@
 //! encoded, and events leave as one buffer of encoded events per client.
 
 use core::ffi::c_void;
+use core::time::Duration;
 
 use libipc_rust::wire::{Decoder, Encoder};
 
 use crate::indexed_db::backend::inspection::Inspection;
-use crate::indexed_db::backend::persistence::{DatabaseRowSink, Persistence, RecordRowSink, Write};
+use crate::indexed_db::backend::persistence::{
+    DatabaseRowSink, LoadedStorageKey, Persistence, RecordRowSink, RowValue, Write, read_storage_key,
+};
+use crate::indexed_db::backend::store::LARGEST_VALUE_IN_MEMORY;
 use crate::indexed_db::backend::{Backend, ClientId, Error, ErrorKind, Event, Limits, Request};
 use crate::rust_panic::abort_on_panic;
 
@@ -46,11 +50,13 @@ pub unsafe extern "C" fn rust_indexed_db_backend_set_session_limit(backend: *mut
 pub struct IndexedDbPersistenceCallbacks {
     pub context: *mut c_void,
     /// Hands each row of a storage key's databases to `on_database` and then `on_record`, with `sink`, and returns
-    /// whether every row could be read; it hands over none if not.
+    /// whether every row could be read; what it handed over is void if not. A value over `largest_value` bytes isn't
+    /// handed over, only its size, which `on_record` is given of each.
     pub load: unsafe extern "C" fn(
         context: *mut c_void,
         storage_key: *const u8,
         storage_key_length: usize,
+        largest_value: u64,
         sink: *mut c_void,
         on_database: unsafe extern "C" fn(
             sink: *mut c_void,
@@ -68,9 +74,23 @@ pub struct IndexedDbPersistenceCallbacks {
             key_length: usize,
             value: *const u8,
             value_length: usize,
+            value_size: u64,
             index_keys: *const u8,
             index_keys_length: usize,
         ),
+    ) -> bool,
+    /// Hands the value of one record to `on_value`, with `sink`, and returns whether it could be read.
+    pub read_value: unsafe extern "C" fn(
+        context: *mut c_void,
+        storage_key: *const u8,
+        storage_key_length: usize,
+        database: *const u8,
+        database_length: usize,
+        store: u64,
+        key: *const u8,
+        key_length: usize,
+        sink: *mut c_void,
+        on_value: unsafe extern "C" fn(sink: *mut c_void, value: *const u8, length: usize),
     ) -> bool,
     /// Starts the changes to one database's rows, which apply all at once at `end_write`.
     pub begin_write: unsafe extern "C" fn(
@@ -88,6 +108,15 @@ pub struct IndexedDbPersistenceCallbacks {
         key_length: usize,
         value: *const u8,
         value_length: usize,
+        index_keys: *const u8,
+        index_keys_length: usize,
+    ),
+    /// Replaces the index keys of a record, whose value stays.
+    pub put_index_keys: unsafe extern "C" fn(
+        context: *mut c_void,
+        store: u64,
+        key: *const u8,
+        key_length: usize,
         index_keys: *const u8,
         index_keys_length: usize,
     ),
@@ -132,6 +161,7 @@ unsafe extern "C" fn sink_record(
     key_length: usize,
     value: *const u8,
     value_length: usize,
+    value_size: u64,
     index_keys: *const u8,
     index_keys_length: usize,
 ) {
@@ -142,10 +172,19 @@ unsafe extern "C" fn sink_record(
             ak::slice_from_raw_parts(database, database_length),
             store,
             ak::slice_from_raw_parts(key, key_length),
-            ak::slice_from_raw_parts(value, value_length),
+            if value_length as u64 == value_size {
+                RowValue::Read(ak::slice_from_raw_parts(value, value_length))
+            } else {
+                RowValue::Left(value_size)
+            },
             ak::slice_from_raw_parts(index_keys, index_keys_length),
         );
     }
+}
+
+unsafe extern "C" fn sink_value(sink: *mut c_void, value: *const u8, length: usize) {
+    // SAFETY: The sink is the one read_value() lent, and the bytes are lent for the call.
+    unsafe { *sink.cast::<Option<Vec<u8>>>() = Some(ak::slice_from_raw_parts(value, length).to_vec()) };
 }
 
 impl Persistence for CallbackPersistence {
@@ -162,11 +201,32 @@ impl Persistence for CallbackPersistence {
                 self.0.context,
                 storage_key.as_ptr(),
                 storage_key.len(),
+                LARGEST_VALUE_IN_MEMORY,
                 (&raw mut sink).cast(),
                 sink_database,
                 sink_record,
             )
         }
+    }
+
+    fn read_value(&self, storage_key: &str, database: &[u8], store: u64, key: &[u8]) -> Option<Vec<u8>> {
+        let mut value: Option<Vec<u8>> = None;
+        // SAFETY: The context is the caller's, and the sink and every slice are live for the call.
+        let was_read = unsafe {
+            (self.0.read_value)(
+                self.0.context,
+                storage_key.as_ptr(),
+                storage_key.len(),
+                database.as_ptr(),
+                database.len(),
+                store,
+                key.as_ptr(),
+                key.len(),
+                (&raw mut value).cast(),
+                sink_value,
+            )
+        };
+        value.filter(|_| was_read)
     }
 
     fn write(&mut self, storage_key: &str, database: &[u8], writes: Vec<Write>, durable: bool) -> bool {
@@ -196,6 +256,14 @@ impl Persistence for CallbackPersistence {
                         key.len(),
                         value.as_ptr(),
                         value.len(),
+                        index_keys.as_ptr(),
+                        index_keys.len(),
+                    ),
+                    Write::IndexKeys { store, key, index_keys } => (callbacks.put_index_keys)(
+                        context,
+                        *store,
+                        key.as_ptr(),
+                        key.len(),
                         index_keys.as_ptr(),
                         index_keys.len(),
                     ),
@@ -291,6 +359,175 @@ pub unsafe extern "C" fn rust_indexed_db_backend_handle(
     })
 }
 
+/// What has to happen before a request can be handled.
+#[repr(u8)]
+pub enum IndexedDbRequestNeeds {
+    Nothing,
+    /// The rows of the client's storage key, which rust_indexed_db_read_storage_key() reads. Handled without them, the
+    /// request has the backend read them itself.
+    Rows,
+    /// The request can't be decoded.
+    NotARequest,
+}
+
+/// # Safety
+///
+/// `backend` must be live, and `bytes` must lend `length` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_request_needs(
+    backend: *const IndexedDbBackend,
+    client: ClientId,
+    bytes: *const u8,
+    length: usize,
+) -> IndexedDbRequestNeeds {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend and `length` bytes.
+        let (backend, bytes) = unsafe { (&(*backend).0, ak::slice_from_raw_parts(bytes, length)) };
+        // NB: A request can carry megabytes, which are only decoded here when the answer isn't known without.
+        if backend.has_rows(client) {
+            return IndexedDbRequestNeeds::Nothing;
+        }
+        match Decoder::new(bytes, Vec::new()).decode::<Request>() {
+            Ok(request) if backend.needs_rows(client, &request) => IndexedDbRequestNeeds::Rows,
+            Ok(_) => IndexedDbRequestNeeds::Nothing,
+            Err(_) => IndexedDbRequestNeeds::NotARequest,
+        }
+    })
+}
+
+pub struct IndexedDbStorageKeyRows(LoadedStorageKey);
+
+/// Reads the rows of a storage key through the callbacks, of which only `load` is called. This may happen on any
+/// thread, and the result be adopted on another. Returns null if a row couldn't be read.
+///
+/// # Safety
+///
+/// The callbacks must be callable on this thread, and the storage key `length` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_read_storage_key(
+    callbacks: IndexedDbPersistenceCallbacks,
+    storage_key: *const u8,
+    length: usize,
+) -> *mut IndexedDbStorageKeyRows {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends `length` bytes of UTF-8.
+        let storage_key = unsafe { core::str::from_utf8_unchecked(ak::slice_from_raw_parts(storage_key, length)) };
+        read_storage_key(&mut CallbackPersistence(callbacks), storage_key).map_or(core::ptr::null_mut(), |rows| {
+            Box::into_raw(Box::new(IndexedDbStorageKeyRows(rows)))
+        })
+    })
+}
+
+/// # Safety
+///
+/// `rows` must come from rust_indexed_db_read_storage_key(), and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_storage_key_rows_destroy(rows: *mut IndexedDbStorageKeyRows) {
+    abort_on_panic(|| {
+        // SAFETY: The caller hands over rows it was given.
+        drop(unsafe { Box::from_raw(rows) });
+    });
+}
+
+/// A number that changes whenever the rows of the storage key do.
+///
+/// # Safety
+///
+/// `backend` must be live, and the storage key `length` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_epoch(
+    backend: *const IndexedDbBackend,
+    storage_key: *const u8,
+    length: usize,
+) -> u64 {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend and `length` bytes of UTF-8.
+        let (backend, storage_key) = unsafe {
+            (
+                &(*backend).0,
+                core::str::from_utf8_unchecked(ak::slice_from_raw_parts(storage_key, length)),
+            )
+        };
+        backend.epoch(storage_key)
+    })
+}
+
+/// Gives the backend the rows of a storage key that were read since it was at the epoch, or null if they couldn't be
+/// read. Returns false if they changed since, and have to be read again.
+///
+/// # Safety
+///
+/// `backend` must be live, the storage key `length` bytes of UTF-8, and `rows` null or as for
+/// rust_indexed_db_storage_key_rows_destroy().
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_adopt_rows(
+    backend: *mut IndexedDbBackend,
+    storage_key: *const u8,
+    length: usize,
+    epoch: u64,
+    rows: *mut IndexedDbStorageKeyRows,
+) -> bool {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend and `length` bytes of UTF-8, and hands over the rows.
+        let (backend, storage_key, rows) = unsafe {
+            (
+                &mut (*backend).0,
+                core::str::from_utf8_unchecked(ak::slice_from_raw_parts(storage_key, length)),
+                (!rows.is_null()).then(|| Box::from_raw(rows).0),
+            )
+        };
+        backend.adopt_storage_key(storage_key, epoch, rows)
+    })
+}
+
+/// The bytes that a storage key's databases hold, or -1 if that takes reading its rows.
+///
+/// # Safety
+///
+/// `backend` must be live, and the storage key `length` bytes of UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_known_usage(
+    backend: *const IndexedDbBackend,
+    storage_key: *const u8,
+    length: usize,
+) -> i64 {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend and `length` bytes of UTF-8.
+        let (backend, storage_key) = unsafe {
+            (
+                &(*backend).0,
+                core::str::from_utf8_unchecked(ak::slice_from_raw_parts(storage_key, length)),
+            )
+        };
+        backend
+            .known_usage(storage_key)
+            .map_or(-1, |bytes| i64::try_from(bytes).unwrap_or(i64::MAX))
+    })
+}
+
+/// The milliseconds until rust_indexed_db_backend_release_idle_memory() may release something that it can't yet, or -1 if
+/// there is nothing.
+///
+/// # Safety
+///
+/// `backend` must be live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_milliseconds_until_next_release(
+    backend: *const IndexedDbBackend,
+    unload_after_ms: u64,
+    park_after_ms: u64,
+) -> i64 {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend.
+        unsafe { &(*backend).0 }
+            .time_until_next_release(
+                Duration::from_millis(unload_after_ms),
+                Duration::from_millis(park_after_ms),
+            )
+            .map_or(-1, |time| i64::try_from(time.as_millis()).unwrap_or(i64::MAX))
+    })
+}
+
 /// Reports writes in this run; the timestamp is milliseconds since the epoch.
 ///
 /// # Safety
@@ -357,35 +594,40 @@ pub unsafe extern "C" fn rust_indexed_db_backend_usage(
     })
 }
 
-/// Releases idle in-memory database record trees that are already backed by persistence.
+/// Releases what storage keys hold in memory that their rows have as well: all of one without open connections that wasn't
+/// used for the first time, and the records of one with some that wasn't used for the second.
 ///
 /// # Safety
 ///
 /// `backend` must be live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_indexed_db_backend_release_idle_memory(backend: *mut IndexedDbBackend) -> bool {
-    abort_on_panic(|| {
-        // SAFETY: The caller lends a live backend.
-        let backend = unsafe { &mut *backend };
-        backend.0.release_idle_memory()
-    })
-}
-
-/// Releases idle persisted IndexedDB memory; when `park_open_connections` is false, only unloads storage keys with
-/// zero open connections so active tabs avoid park/unpark churn on short idle pauses.
-///
-/// # Safety
-///
-/// `backend` must be live.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_indexed_db_backend_release_idle_memory_with_options(
+pub unsafe extern "C" fn rust_indexed_db_backend_release_idle_memory(
     backend: *mut IndexedDbBackend,
-    park_open_connections: bool,
+    unload_after_ms: u64,
+    park_after_ms: u64,
 ) -> bool {
     abort_on_panic(|| {
         // SAFETY: The caller lends a live backend.
-        let backend = unsafe { &mut *backend };
-        backend.0.release_idle_memory_with_options(park_open_connections)
+        unsafe { &mut (*backend).0 }.release_idle_memory_after(
+            Duration::from_millis(unload_after_ms),
+            Duration::from_millis(park_after_ms),
+        )
+    })
+}
+
+/// Frees what rust_indexed_db_backend_release_idle_memory() released, for about this long. Returns whether there is more.
+///
+/// # Safety
+///
+/// `backend` must be live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_indexed_db_backend_free_released_memory(
+    backend: *mut IndexedDbBackend,
+    milliseconds: u64,
+) -> bool {
+    abort_on_panic(|| {
+        // SAFETY: The caller lends a live backend.
+        unsafe { &mut (*backend).0 }.free_released_memory(Duration::from_millis(milliseconds))
     })
 }
 

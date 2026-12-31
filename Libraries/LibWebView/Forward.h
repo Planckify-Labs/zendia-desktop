@@ -20,6 +20,7 @@ class AudioServerControlClient;
 class CameraServerControlClient;
 class Autocomplete;
 class AutocompleteService;
+class BackgroundDatabaseRead;
 class BlobURLStore;
 class BrowsingSession;
 class CanonicalBrowsingContext;

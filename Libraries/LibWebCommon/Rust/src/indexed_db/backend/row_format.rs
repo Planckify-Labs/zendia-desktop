@@ -94,7 +94,7 @@ fn write_length(count: usize, bytes: &mut Vec<u8>) -> Option<()> {
     u32::try_from(count).ok()?.write(bytes)
 }
 
-fn read_length(input: &mut &[u8], minimum_size: usize) -> Option<usize> {
+pub(super) fn read_length(input: &mut &[u8], minimum_size: usize) -> Option<usize> {
     let count = usize::try_from(u32::read(input)?).ok()?;
     (count <= input.len() / minimum_size).then_some(count)
 }
@@ -240,6 +240,34 @@ fn read_key(input: &mut &[u8], depth: usize) -> Option<Key> {
         _ => return None,
     };
     Some(Rc::unwrap_or_clone(key))
+}
+
+/// Takes the bytes of a key, which decode() may still refuse.
+pub(super) fn take_key<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
+    fn skip(input: &mut &[u8], depth: usize) -> Option<()> {
+        if depth > MAX_KEY_DEPTH {
+            return None;
+        }
+        let length = match u8::read(input)? {
+            0 | 1 => size_of::<f64>(),
+            2 => {
+                let width = if bool::read(input)? { 1 } else { 2 };
+                read_length(input, width)? * width
+            }
+            3 => read_length(input, 1)?,
+            4 => {
+                for _ in 0..read_length(input, 1)? {
+                    skip(input, depth + 1)?;
+                }
+                0
+            }
+            _ => return None,
+        };
+        take(input, length).map(|_| ())
+    }
+    let whole = *input;
+    skip(input, 0)?;
+    Some(&whole[..whole.len() - input.len()])
 }
 
 impl Row for Key {

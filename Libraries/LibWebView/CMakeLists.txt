@@ -12,6 +12,7 @@ set(SOURCES
     AutocompleteMuxer.cpp
     AutocompleteRanker.cpp
     AutocompleteService.cpp
+    BackgroundDatabaseRead.cpp
     BlobURLStore.cpp
     BrowsingSession.cpp
     CameraServerControlClient.cpp
