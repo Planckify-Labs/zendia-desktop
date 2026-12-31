@@ -197,13 +197,7 @@ impl Component for KeyLabel {
                 .map(|c| c.text.to_ascii_uppercase())
                 .collect::<Vec<_>>()
                 .join("+");
-            let (bg, border_color, fg) = if self.active {
-                (
-                    Color::from_argb(230, 255, 255, 255),
-                    Color::from_argb(120, 255, 255, 255),
-                    theme.color(ThemeRole::Accent),
-                )
-            } else if theme.scheme.is_dark() {
+            let (bg, border_color, fg) = if theme.scheme.is_dark() {
                 (
                     Color::from_argb(18, 255, 255, 255),
                     Color::from_argb(28, 255, 255, 255),

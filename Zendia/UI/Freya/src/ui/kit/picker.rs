@@ -41,8 +41,6 @@ pub struct PickerItem {
     pub action_chip: Option<String>,
     /// Optional custom pill color for the trailing action chip (used for workspace switch pills).
     pub action_chip_color: Option<Color>,
-    /// When true, highlighting this row uses the full accent fill (Zen heuristic row style).
-    pub accent_highlight: bool,
     /// Optional section header shown above the first item of a contiguous run sharing it.
     pub section: Option<String>,
     /// Optional right-aligned muted detail (used in Zendia's list picker and grid tiles).
@@ -82,7 +80,6 @@ impl PickerItem {
             key_hint: None,
             action_chip: None,
             action_chip_color: None,
-            accent_highlight: false,
             section: None,
             detail: None,
             key_badge: None,
@@ -123,11 +120,6 @@ impl PickerItem {
 
     pub fn action_chip_color(mut self, color: Color) -> Self {
         self.action_chip_color = Some(color);
-        self
-    }
-
-    pub fn accent_highlight(mut self, accent: bool) -> Self {
-        self.accent_highlight = accent;
         self
     }
 
@@ -500,7 +492,7 @@ impl Component for PickerList {
 
         let plate_target = self
             .highlighted
-            .filter(|index| self.items.get(*index).is_some_and(|item| !item.accent_highlight))
+            .filter(|index| *index < self.items.len())
             .map(|index| (index as f32 * (ROW_HEIGHT + ROW_GAP), ROW_HEIGHT));
         let plate_color = match theme.scheme {
             ResolvedScheme::Dark => Rgba::from_rgb_alpha(255, 255, 255, 0.1).to_color(),
@@ -689,19 +681,7 @@ impl Component for PickerRow {
         let theme = use_theme();
         let mut hovered = use_state(|| false);
 
-        let is_accent = self.highlighted && self.item.accent_highlight;
-        let is_neutral_highlight = (self.highlighted && !self.item.accent_highlight) || hovered();
-
-        let (bg, title_color, subtitle_color, icon_color) = if is_accent {
-            // The bar's primary action takes Zendia's primary colour (the only tinted row: tint only what matters).
-            let on = theme.rgba(ThemeRole::TextOnAccent);
-            (
-                theme.color(ThemeRole::Accent),
-                on.to_color(),
-                on.with_alpha(0.78).to_color(),
-                on.to_color(),
-            )
-        } else if is_neutral_highlight {
+        let (bg, title_color, subtitle_color, icon_color) = if self.highlighted || hovered() {
             // The list's gliding plate draws a highlighted row's fill.
             let hover_bg = if self.highlighted {
                 Color::TRANSPARENT
@@ -778,23 +758,13 @@ impl Component for PickerRow {
 
         let trailing_el: Option<Element> = if let Some(action_label) = &self.item.action_chip {
             let chip_bg = if let Some(custom) = self.item.action_chip_color {
-                if is_accent {
-                    Color::from_argb(235, 255, 255, 255)
-                } else {
-                    custom
-                }
-            } else if is_accent {
-                Color::from_argb(235, 255, 255, 255)
+                custom
             } else if theme.scheme.is_dark() {
                 Color::from_argb(220, 232, 234, 240)
             } else {
                 Color::from_argb(215, 58, 62, 74)
             };
-            let chip_fg = if is_accent {
-                self.item
-                    .action_chip_color
-                    .unwrap_or_else(|| theme.color(ThemeRole::Accent))
-            } else if self.item.action_chip_color.is_some() {
+            let chip_fg = if self.item.action_chip_color.is_some() {
                 Color::WHITE
             } else if theme.scheme.is_dark() {
                 Color::from_rgb(28, 30, 38)
@@ -802,7 +772,6 @@ impl Component for PickerRow {
                 Color::WHITE
             };
             let arrow_el: Element = Icon::new("go").size(IconSize::Regular).color(chip_fg).into_element();
-            let chip_opacity = if is_accent { 1.0 } else { 0.7 };
             Some(
                 rect()
                     .direction(Direction::Horizontal)
@@ -814,12 +783,12 @@ impl Component for PickerRow {
                             .text(action_label.clone())
                             .font_size(12.5)
                             .font_weight(FontWeight::SEMI_BOLD)
-                            .color(if is_accent { Color::WHITE } else { subtitle_color }),
+                            .color(subtitle_color),
                     )
                     .child(
                         rect()
                             // The label is muted by its colour, which is solved for the glass; faded, it couldn't be read.
-                            .opacity(chip_opacity)
+                            .opacity(0.7)
                             .width(Size::px(22.0))
                             .height(Size::px(22.0))
                             .corner_radius(CornerRadius::new_all(5.0))
@@ -830,12 +799,10 @@ impl Component for PickerRow {
                     .into_element(),
             )
         } else {
-            self.item.key_hint.as_ref().map(|shortcut| {
-                KeyLabel::new(shortcut.clone())
-                    .subtle(true)
-                    .active(is_accent)
-                    .into_element()
-            })
+            self.item
+                .key_hint
+                .as_ref()
+                .map(|shortcut| KeyLabel::new(shortcut.clone()).subtle(true).into_element())
         };
 
         let a11y_label = match &self.item.subtitle {

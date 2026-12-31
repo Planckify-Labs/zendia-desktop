@@ -712,7 +712,7 @@ pub struct AddressBarResult {
     pub subtitle: Option<String>,
     pub icon: Option<String>,
     pub score: i32,
-    /// True for the primary heuristic top row (search or direct URL) that receives Zen's accent selection highlight.
+    /// True for the primary heuristic top row (search, direct URL, or a learned action).
     pub heuristic: bool,
     pub shortcut_hint: Option<String>,
     /// Trailing action chip text (such as `"Switch to Tab"` or `"Open"`).
