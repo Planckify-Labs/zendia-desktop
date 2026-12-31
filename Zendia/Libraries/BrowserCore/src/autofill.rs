@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const AUTOFILL_FILE: &str = "autofill.json";
+/// Why a card can't be saved without the password manager's key.
+pub const CARDS_LOCKED: &str = "Saved payment methods are locked by the primary password";
 pub const FORM_HISTORY_FILE: &str = "formhistory.json";
 /// Firefox's minimum of filled address fields for a form to count as an address.
 pub const ADDRESS_MIN_FIELDS: usize = 3;
@@ -602,37 +604,62 @@ struct AutofillFile {
 pub struct AutofillStore {
     pub addresses: Vec<Address>,
     pub cards: Vec<CreditCard>,
+    /// Cards no key has opened yet (a locked primary password), `number` still sealed. They are written back as they
+    /// are.
+    sealed_cards: Vec<CreditCard>,
 }
 
 impl AutofillStore {
-    /// Reads the file; cards stay out when `key` can't open them (a locked primary password).
-    pub fn load(path: &Path, key: Option<&LoginsKey>) -> Result<Self, String> {
+    /// Reads the file. Its cards wait for [`Self::unseal`].
+    pub fn load(path: &Path) -> Result<Self, String> {
         let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error.to_string()),
         };
         let file: AutofillFile = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-        let cards = match key {
-            Some(key) => file
-                .credit_cards
-                .into_iter()
-                .filter_map(|mut card| {
-                    card.number = key.open_text(&card.number).ok()?;
-                    Some(card)
-                })
-                .collect(),
-            None => Vec::new(),
-        };
         Ok(Self {
             addresses: file.addresses,
-            cards,
+            cards: Vec::new(),
+            sealed_cards: file.credit_cards,
         })
     }
 
-    pub fn save(&self, path: &Path, key: &LoginsKey) -> Result<(), String> {
-        let mut cards = Vec::with_capacity(self.cards.len());
+    /// Opens the sealed cards that `key` fits. True when there were any.
+    pub fn unseal(&mut self, key: &LoginsKey) -> bool {
+        let opened = self.cards.len();
+        for mut card in std::mem::take(&mut self.sealed_cards) {
+            match key.open_text(&card.number) {
+                Ok(number) => {
+                    card.number = number;
+                    self.cards.push(card);
+                }
+                Err(_) => self.sealed_cards.push(card),
+            }
+        }
+        self.cards.len() > opened
+    }
+
+    /// Removes the card with `guid`, also while it is sealed.
+    pub fn remove_card(&mut self, guid: &str) {
+        self.cards.retain(|card| card.guid != guid);
+        self.sealed_cards.retain(|card| card.guid != guid);
+    }
+
+    /// Adds `card`, or replaces the one with its guid, also while that one is sealed.
+    pub fn put_card(&mut self, card: CreditCard) {
+        self.sealed_cards.retain(|sealed| sealed.guid != card.guid);
+        match self.cards.iter_mut().find(|existing| existing.guid == card.guid) {
+            Some(existing) => *existing = card,
+            None => self.cards.push(card),
+        }
+    }
+
+    /// Writes the file. Only opened cards need `key`; the sealed ones are written as they were read.
+    pub fn save(&self, path: &Path, key: Option<&LoginsKey>) -> Result<(), String> {
+        let mut cards = self.sealed_cards.clone();
         for card in &self.cards {
+            let key = key.ok_or(CARDS_LOCKED)?;
             let mut sealed = card.clone();
             sealed.number = key.seal_text(&card.number)?;
             cards.push(sealed);
@@ -877,10 +904,17 @@ mod tests {
             None,
             1,
         );
-        store.save(&path, &key).unwrap();
+        assert!(store.save(&path, None).is_err());
+        store.save(&path, Some(&key)).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("4111111111111111"));
-        assert_eq!(AutofillStore::load(&path, Some(&key)).unwrap(), store);
-        assert!(AutofillStore::load(&path, None).unwrap().cards.is_empty());
+        // Without the key the card is not shown, but it stays in the file.
+        let locked = AutofillStore::load(&path).unwrap();
+        assert!(locked.cards.is_empty());
+        locked.save(&path, None).unwrap();
+        let mut opened = AutofillStore::load(&path).unwrap();
+        assert!(!opened.unseal(&LoginsKey::generate().unwrap()));
+        assert!(opened.unseal(&key));
+        assert_eq!(opened, store);
         let _ = std::fs::remove_dir_all(dir);
     }
 
