@@ -614,11 +614,11 @@ Fork behaviour (`fork: plugins/ZendiaVisualContent.sys.mjs`, `core/ZendiaTextObj
   ends and page ends. `o` swaps ends. `<C-d> <C-u> <C-f> <C-b>` scroll. `s` and `S` extend by label. `?` which-key.
 - Objects `a`/`i` with `( ) b [ ] { } B < > " ' ` q w W e d s p t g _ . , ; : + - = ~ | / \ & $ #`, within 50 lines,
   counted, growing when repeated.
-- `y` (`<C-c>` / `<D-c>`): copy as a normal copy (HTML and text), flash `rgba(255,199,119,.55)` for 300 ms, cursor to the start, normal mode.
+- `y`: copy as a normal copy (HTML and text), flash `rgba(255,199,119,.55)` for 300 ms, cursor to the start, normal mode.
 - `v` and `<Esc>` leave, collapsing at the cursor. Clicking into a field ends visual mode.
 
 The motions, text objects, `o`, land labels, yank flash and cursor color match. Ladybird supports the selection motions
-they use.
+they use. Zendia also binds `<C-c>` and `<D-c>` to what `y` does, since Visual mode swallows keys that have no binding.
 
 | ID | Sev | Ev | Defect | Needed |
 | --- | --- | --- | --- | --- |

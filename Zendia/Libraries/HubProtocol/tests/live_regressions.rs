@@ -8,6 +8,7 @@
 //! - Vim Automation World (`v` VisualEnter, `i` InputChoose) round-trip latency and cross-frame behavior.
 //! - Real uBlock Origin (`_uBlock0@raymondhill.net.xpi` when installed locally) popup rendering, `webRequest`
 //!   registration, and `contextMenus` ("Block element...") end-to-end execution.
+//! - Copy, cut and yank from the page and from its frames, and what they must leave alone.
 
 #![cfg(unix)]
 
@@ -314,6 +315,231 @@ fn live_vim_automation_visual_and_input_latency() {
         i2_dt < Duration::from_millis(250),
         "InputChoose regression: took {i2_dt:?} (expected <250ms)"
     );
+}
+
+/// Copy, cut and yank reach the clipboard from the page and from frames of the same and of another process, and they act
+/// where the cursor is: a selection left behind in another frame stays as it is.
+#[test]
+fn live_copy_and_cut_act_where_the_cursor_is() {
+    let Some(hub_path) = find_hub_executable() else {
+        eprintln!("skipping: ladybird-hub not built");
+        return;
+    };
+
+    // The page has its frames select and report through messages, as they may be in other processes.
+    let frame = "<!doctype html><p id=text>Frame text</p><input id=f value=WORD><script>
+        onmessage = ({ data: [start, end] }) => {
+            if (start === 'text') getSelection().selectAllChildren(text);
+            else if (start !== null) { f.focus(); f.setSelectionRange(start, end); }
+            parent.postMessage([name, f.value], '*');
+        };</script>";
+    let page = |frame_url: &str| {
+        format!(
+            "<!doctype html><p id=text>Top text</p><input id=field value=field>
+            <iframe name=a src='{frame_url}?a'></iframe><iframe name=b src='{frame_url}?b'></iframe><script>
+            const answers = document.documentElement.dataset;
+            onmessage = ({{ data: [name, value] }}) => answers[name] = value;
+            document.addEventListener('ask', () => {{
+                const [name, start, end] = JSON.parse(answers.ask);
+                delete answers[name];
+                const frame = document.querySelector(`iframe[name=${{name}}]`);
+                if (start !== null) frame.focus();
+                frame.contentWindow.postMessage([start, end], '*');
+            }});</script>"
+        )
+    };
+
+    for is_other_site in [false, true] {
+        let (frame_url, _frame_server) = spawn_local_http_server(frame.replace("WORD", "alpha"));
+        // `localhost` is another site than `127.0.0.1`, so its frames live in another process.
+        let frame_url = if is_other_site {
+            frame_url.replace("127.0.0.1", "localhost")
+        } else {
+            frame_url
+        };
+        let (url, _server) = spawn_local_http_server(page(&frame_url));
+
+        let (hub, socket) =
+            spawn_hub(&hub_path, &["--temporary-profile".to_string()], test_ui_info()).expect("spawn hub");
+        let (sender, incoming) = mpsc::channel();
+        let connection = HubConnection::new(socket, move |message| {
+            let _ = sender.send(message);
+        })
+        .expect("HubConnection");
+        struct Guard(std::process::Child, std::sync::Arc<HubConnection>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.1.shutdown();
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _guard = Guard(hub, std::sync::Arc::clone(&connection));
+
+        connection.send_sync(server::Initialize).expect("Initialize");
+        connection.post(server::UiDidStart).expect("UiDidStart");
+        let view_id = connection
+            .send_sync(server::CreateView {
+                request: test_new_view_request(true),
+            })
+            .expect("CreateView")
+            .view_id;
+        connection
+            .post(server::ViewSetViewport {
+                view_id,
+                size: Web_DevicePixelSize {
+                    width: 1024,
+                    height: 768,
+                },
+                device_pixel_ratio: 1.0,
+            })
+            .unwrap();
+        connection
+            .post(server::ViewSetSystemVisibilityState {
+                view_id,
+                visibility_state: Web_HTML_VisibilityState::Visible,
+            })
+            .unwrap();
+        connection
+            .post(server::ViewLoad {
+                view_id,
+                url: Some(URL_URL::from_serialization(url.clone())),
+                history_behavior: Web_Bindings_NavigationHistoryBehavior::Auto,
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < deadline, "{url} did not load");
+            if let Ok(Incoming::Message(message)) = incoming.recv_timeout(Duration::from_millis(50))
+                && let HubMessage::ViewLoadFinish(client::ViewLoadFinish { url: loaded, .. }) = *message
+                && loaded.as_str() == url
+            {
+                break;
+            }
+        }
+
+        // Runs a script and returns its answer, and the text that reached the clipboard until a moment after it.
+        let next_request_id = std::cell::Cell::new(1);
+        let run = |world: &str, script: String, settle: Duration| -> (String, Option<String>) {
+            let id = next_request_id.replace(next_request_id.get() + 1);
+            connection
+                .post(server::ViewEmbedderMessage {
+                    view_id,
+                    request_id: id,
+                    world: Utf8String::from(world),
+                    script: Utf8String::from(script),
+                })
+                .unwrap();
+            let (mut answer, mut copied) = (None, None);
+            let mut deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let Ok(Incoming::Message(message)) = incoming.recv_timeout(Duration::from_millis(10)) else {
+                    continue;
+                };
+                match *message {
+                    HubMessage::ViewEmbedderReply(client::ViewEmbedderReply {
+                        request_id,
+                        result_json,
+                        ..
+                    }) if request_id == id => {
+                        answer = Some(result_json.as_str().unwrap_or_default().to_string());
+                        deadline = Instant::now() + settle;
+                    }
+                    HubMessage::AppInsertClipboardItem(client::AppInsertClipboardItem { item }) => {
+                        copied = item.plain_text_of();
+                    }
+                    _ => {}
+                }
+            }
+            (answer.expect("the page did not answer"), copied)
+        };
+        let evaluate = |script: &str| run("test", script.to_string(), Duration::ZERO).0;
+        let act = |request: AutomationRequest| {
+            let script = build_eval_script(&request, true).expect("build_eval_script");
+            run(request.world_name(), script, Duration::from_millis(300)).1
+        };
+        // Has a frame select something, given as the two values its script takes, or with nulls only asks for its field.
+        const NOTHING: &str = "null, null";
+        const TEXT: &str = "'text', null";
+        let ask = |frame: &str, range: &str| {
+            evaluate(&format!(
+                "document.documentElement.dataset.ask = JSON.stringify(['{frame}', {range}]);
+                document.dispatchEvent(new Event('ask')); 'asked'"
+            ));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let value = evaluate(&format!("String(document.documentElement.dataset.{frame})"));
+                if value != "undefined" {
+                    return value;
+                }
+                assert!(Instant::now() < deadline, "frame {frame} did not answer");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let select_text = "getSelection().selectAllChildren(document.querySelector('#text')); 'selected'";
+        let copied = |text: &str| Some(text.to_string());
+
+        // Without the user's activation the browser takes nothing from the page.
+        evaluate(select_text);
+        let script = build_eval_script(&AutomationRequest::CopySelection, true).unwrap();
+        let (_, taken) = run(AUTOMATION_WORLD_NAME, script, Duration::from_millis(300));
+        assert_eq!(taken, None, "copied without activation");
+
+        assert_eq!(act(AutomationRequest::CopySelection), copied("Top text"));
+        evaluate(select_text);
+        assert_eq!(act(AutomationRequest::VisualYank), copied("Top text"));
+
+        ask("a", "0, 3");
+        assert_eq!(act(AutomationRequest::CopySelection), copied("alp"), "{is_other_site}");
+        ask("b", TEXT);
+        assert_eq!(
+            act(AutomationRequest::CopySelection),
+            copied("Frame text"),
+            "{is_other_site}"
+        );
+        // Visual mode keeps what is selected in the frame too.
+        ask("b", TEXT);
+        act(AutomationRequest::VisualEnter);
+        assert_eq!(
+            act(AutomationRequest::VisualYank),
+            copied("Frame text"),
+            "{is_other_site}: Visual mode"
+        );
+        ask("b", TEXT);
+
+        // Frame b and then the page keep a selection while the cursor is in the field of frame a, with nothing selected.
+        ask("a", "2, 2");
+        assert_eq!(
+            act(AutomationRequest::CopySelection),
+            None,
+            "{is_other_site}: text of frame b"
+        );
+        assert_eq!(act(AutomationRequest::CutSelection), None, "{is_other_site}");
+        evaluate(select_text);
+        ask("a", "2, 2");
+        assert_eq!(
+            act(AutomationRequest::CopySelection),
+            None,
+            "{is_other_site}: text of the page"
+        );
+        assert_eq!((ask("a", NOTHING), ask("b", NOTHING)), ("alpha".into(), "alpha".into()));
+
+        // The same with the cursor in a field of the page itself.
+        ask("b", TEXT);
+        evaluate(
+            "getSelection().removeAllRanges();
+            const field = document.querySelector('#field'); field.focus(); field.setSelectionRange(1, 1); 'ok'",
+        );
+        assert_eq!(
+            act(AutomationRequest::CopySelection),
+            None,
+            "{is_other_site}: text of frame b"
+        );
+
+        ask("a", "0, 3");
+        assert_eq!(act(AutomationRequest::CutSelection), copied("alp"), "{is_other_site}");
+        assert_eq!((ask("a", NOTHING), ask("b", NOTHING)), ("ha".into(), "alpha".into()));
+    }
 }
 
 /// A Hub that crashes as it exits leaves its temporary profile behind and spends a second on a crash dump.

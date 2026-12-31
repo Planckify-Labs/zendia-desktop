@@ -6763,6 +6763,16 @@
       activeVisualFrame = null;
     }
     const selection = getSelection();
+    // Text selected in the frame the user is in stays selected, as it does in the page itself.
+    const active = deepActiveElement();
+    if (active && (active.localName === "iframe" || active.localName === "frame") && (!selection || selection.isCollapsed)) {
+      const res = await evalInFrame(active, { op: "has_copy_selection" });
+      const sub = res && res.has ? await evalInFrame(active, { op: "visual_enter" }) : null;
+      if (sub && sub.active && !sub.land) {
+        activeVisualFrame = active;
+        return mapFrameVisualState(active, sub, false);
+      }
+    }
     if (selection && (!selection.rangeCount || !focusOnScreen())) {
       const start = firstVisibleText();
       if (start) {
@@ -7384,6 +7394,13 @@
     return null;
   }
 
+  // A field with the cursor in it gets the copy or cut even with nothing selected, as in any browser: its page may have
+  // a `copy` handler of its own, and a selection left behind in another frame is not what the user means.
+  async function hasFocusedField(frame) {
+    const res = await evalInFrame(frame, { op: "has_editable_focus" });
+    return !!(res && res.editing);
+  }
+
   async function hasCopySelection() {
     if (hasTopCopySelection()) return { kind: "has_selection", has: true };
     return { kind: "has_selection", has: !!(await findFrameWithOp("has_copy_selection")) };
@@ -7405,8 +7422,12 @@
         return { kind: "ok" };
       }
       activeFrameTimedOut = !res;
+      if (res && (await hasFocusedField(activeFrame))) {
+        await evalInFrame(activeFrame, { op: "copy_selection" });
+        return { kind: "ok" };
+      }
     }
-    if (hasTopCopySelection()) {
+    if (hasTopCopySelection() || isEditable(active)) {
       performPageCopy();
       return { kind: "ok" };
     }
@@ -7435,8 +7456,12 @@
         return { kind: "ok" };
       }
       activeFrameTimedOut = !res;
+      if (res && (await hasFocusedField(activeFrame))) {
+        await evalInFrame(activeFrame, { op: "cut_selection" });
+        return { kind: "ok" };
+      }
     }
-    if (hasTopCutSelection()) {
+    if (hasTopCutSelection() || isEditable(active)) {
       performPageCut();
       return { kind: "ok" };
     }
