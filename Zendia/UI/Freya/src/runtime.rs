@@ -2922,6 +2922,12 @@ impl BrowserRuntime {
             }
             HubMessage::ViewUrlChange(client::ViewUrlChange { view_id, url }) => {
                 adapter.on_url_changed(view_id, url.as_str().to_string());
+                // Without any extension the server isn't running, and the store page has nothing to install one with.
+                if zendia_browser_core::site_info::is_extension_store_page(url.as_str()) {
+                    let hub_adapter = Arc::clone(&self.hub_adapter);
+                    self.ext_adapter
+                        .start_for_page(move || hub_adapter.load_store_page_again(view_id));
+                }
             }
             HubMessage::ViewLoadingStateChange(client::ViewLoadingStateChange { view_id, is_loading }) => {
                 adapter.note_auxiliary_loading(view_id, is_loading);

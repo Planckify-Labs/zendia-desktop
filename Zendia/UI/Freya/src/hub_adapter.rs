@@ -2447,6 +2447,23 @@ impl HubTabAdapter {
         hub::connection().post_or_log(server::DestroyView { view_id });
     }
 
+    /// Loads the extension store page in `view_id` again, now that its install buttons can work, unless the tab has
+    /// moved on.
+    pub fn load_store_page_again(&self, view_id: u64) {
+        let url = self
+            .core
+            .model()
+            .tab(self.tab_id_for_view(view_id))
+            .map(|tab| tab.url.clone())
+            .filter(|url| zendia_browser_core::site_info::is_extension_store_page(url));
+        // NB: Not a reload: the page may still be on its way, and a reload would bring back the one before it.
+        if let Some(url) = url
+            && self.has_view(view_id)
+        {
+            load_in_hub(view_id, URL_URL::from_serialization(url));
+        }
+    }
+
     /// Reloads an auxiliary Hub view (e.g. an active Web chat site).
     pub fn reload_auxiliary_view(&self, view_id: u64) {
         if !self.has_view(view_id) {

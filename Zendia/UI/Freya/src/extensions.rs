@@ -186,6 +186,21 @@ impl ExtensionAdapter {
         arc.start_locked()
     }
 
+    /// Starts the server for a page that needs it and calls `started` once it runs. Does nothing when it already does:
+    /// the page got its scripts then.
+    pub fn start_for_page(self: &Arc<Self>, started: impl FnOnce() + Send + 'static) {
+        if self.connection_if_running().is_some() {
+            return;
+        }
+        let adapter = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("zendia-ext-page".to_string())
+            .spawn(move || match adapter.ensure_started() {
+                Ok(()) => started(),
+                Err(err) => eprintln!("zendia: ExtensionServer failed to start: {err}"),
+            });
+    }
+
     pub(crate) fn signal_startup_network_ready(&self) {
         let (lock, cvar) = &*self.startup_network_ready;
         let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());

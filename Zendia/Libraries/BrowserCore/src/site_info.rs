@@ -661,6 +661,16 @@ pub const GET_EXTENSIONS_URL: &str = "https://addons.mozilla.org/en-US/firefox/"
 /// The Chrome Web Store, the `+` tile's second choice (the ExtensionServer installs from both).
 pub const CHROME_WEB_STORE_URL: &str = "https://chromewebstore.google.com/";
 
+/// Whether `url` is a page of a store that installs extensions with its own buttons, which need the ExtensionServer.
+pub fn is_extension_store_page(url: &str) -> bool {
+    ["https://addons.mozilla.org", "https://chromewebstore.google.com"]
+        .iter()
+        .any(|origin| {
+            url.strip_prefix(origin)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+        })
+}
+
 /// An extension store `site.get_extensions` can open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ExtensionStore {
@@ -792,6 +802,26 @@ mod tests {
         );
         assert!(SiteSecurityState::NotSecure.is_warning());
         assert!(!SiteSecurityState::Secure.is_warning());
+    }
+
+    #[test]
+    fn store_pages_are_recognised_by_their_exact_origin() {
+        for url in [
+            GET_EXTENSIONS_URL,
+            CHROME_WEB_STORE_URL,
+            "https://chromewebstore.google.com",
+            "https://addons.mozilla.org?q=x",
+        ] {
+            assert!(is_extension_store_page(url), "{url}");
+        }
+        for url in [
+            "http://addons.mozilla.org/",
+            "https://addons.mozilla.org.evil.test/",
+            "https://addons.mozilla.org:8443/",
+            "https://evil.test/https://addons.mozilla.org/",
+        ] {
+            assert!(!is_extension_store_page(url), "{url}");
+        }
     }
 
     #[test]
