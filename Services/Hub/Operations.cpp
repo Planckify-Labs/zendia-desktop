@@ -550,6 +550,12 @@ void hub_view_request_selected_text(View* view, u64 request_id)
 void hub_view_request_close_preflight(View* view, u64 request_id)
 {
     auto view_id = view->view_id();
+    // NB: A page that nothing would ask in is not waited for: a busy one held up the closing of its window.
+    if (!view->needs_beforeunload_check()) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->send<Messages::HubClient::ViewClosePreflightFinished>(view_id, request_id, true);
+        return;
+    }
     view->request_close_preflight([view_id, request_id](bool may_close) {
         if (auto* ui = ConnectionFromUI::the())
             ui->send<Messages::HubClient::ViewClosePreflightFinished>(view_id, request_id, may_close);

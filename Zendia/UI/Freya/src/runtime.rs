@@ -2011,6 +2011,17 @@ impl BrowserRuntime {
                 if self.core.model().pip.is_some() {
                     let _ = self.core.invoke(Command::PipClose { keep_playing: false });
                 }
+                // The user is done with the browser: nothing below, such as clearing data, keeps its windows open.
+                let windows: Vec<_> = self
+                    .windows
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .filter_map(|entry| entry.os_window_id)
+                    .collect();
+                for window in windows {
+                    Platform::get().with_window(window, |window| window.set_visible(false));
+                }
                 let settings = self.core.model().settings;
                 let wipes_session = settings.clear_history_on_close
                     && settings.clear_on_shutdown_selection.browsing_history_and_downloads;
