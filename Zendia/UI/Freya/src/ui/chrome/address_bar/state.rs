@@ -13,6 +13,7 @@ use crate::ui::chrome::menus::AnchorRect;
 use freya::prelude::*;
 use std::time::{Duration, Instant};
 use zendia_browser_core::address_bar::AddressBarFilter;
+use zendia_browser_core::result_highlight::{HighlightFollower, ResultKey};
 
 /// How long an unsubmitted new-tab floating address bar draft is remembered when reopened.
 const NEW_TAB_WAIT_TO_CLEAR: Duration = Duration::from_secs(10);
@@ -450,6 +451,46 @@ pub fn use_address_bar_state() -> AddressBarViewState {
 /// Consumes [`AddressBarViewState`] if a provider is installed in this window.
 pub fn try_use_address_bar_state() -> Option<AddressBarViewState> {
     try_consume_context::<AddressBarViewState>()
+}
+
+/// The highlight of a list whose results can change on their own: it stays on the result the user chose. `S` is what the
+/// list is for, as in [`HighlightFollower`].
+pub struct FollowedHighlight<S: 'static> {
+    follower: State<HighlightFollower<S>>,
+    row: State<Option<usize>>,
+}
+
+impl<S> Clone for FollowedHighlight<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for FollowedHighlight<S> {}
+
+/// Keeps the highlighted row in `row`.
+pub fn use_followed_highlight<S: PartialEq + 'static>(row: State<Option<usize>>) -> FollowedHighlight<S> {
+    let follower = use_state(HighlightFollower::default);
+    FollowedHighlight { follower, row }
+}
+
+impl<S: PartialEq + 'static> FollowedHighlight<S> {
+    /// Returns the row to highlight in the list about to be shown. `default` is the row while the user chose none.
+    pub fn show(mut self, scope: S, rows: Vec<ResultKey>, default: Option<usize>) -> Option<usize> {
+        let current = *self.row.peek();
+        let next = self.follower.write().show(scope, rows, default, current);
+        self.row.set_if_modified(next);
+        *self.row.read()
+    }
+
+    pub fn choose(mut self, row: Option<usize>) {
+        self.follower.write().choose(row);
+        self.row.set_if_modified(row);
+    }
+
+    pub fn row(self) -> Option<usize> {
+        *self.row.peek()
+    }
 }
 
 /// Steps a highlight cursor across `count` rows by `delta` (`+1` or `-1`), wrapping around.

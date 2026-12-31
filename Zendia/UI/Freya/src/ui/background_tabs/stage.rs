@@ -14,6 +14,7 @@ use crate::ui::background_tabs::autocomplete::{
 };
 use crate::ui::background_tabs::overlay::floating_card_glass;
 use crate::ui::background_tabs::state::BackgroundTabsViewState;
+use crate::ui::chrome::address_bar::state::use_followed_highlight;
 use crate::ui::chrome::layout::{FLOATING_SPLIT_GAP, FLOATING_SPLIT_INNER_RADIUS};
 use crate::ui::chrome::sidebar::favicon::TabFavicon;
 use crate::ui::core_view::{SliceMask, use_core};
@@ -43,6 +44,7 @@ use zendia_browser_core::background_tabs::{BackgroundTabOwner, BackgroundTabsVie
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::contributions::SidePanelId;
 use zendia_browser_core::model::{ConversationId, Tab, TabId};
+use zendia_browser_core::result_highlight::ResultKey;
 
 /// Height of the separated floating Liquid Glass top islands & circular action buttons.
 const TOP_ISLAND_HEIGHT: f32 = 40.0;
@@ -163,7 +165,7 @@ impl Component for BackgroundTabsTopBar {
         let mut url_caret_request = use_state(|| None::<usize>);
         let mut url_prev_typed = use_state(|| state.url_bar_text.peek().clone());
         let mut url_highlighted = use_state(|| None::<usize>);
-        let mut url_last_query = use_state(|| state.url_bar_text.peek().clone());
+        let url_highlight = use_followed_highlight(url_highlighted);
         let mut url_last_suggest = use_state(String::new);
         let url_suggest_seq = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
 
@@ -311,8 +313,7 @@ impl Component for BackgroundTabsTopBar {
             if *state.url_bar_text.peek() != synced_url {
                 let mut u = state.url_bar_text;
                 u.set(synced_url.clone());
-                url_prev_typed.set(synced_url.clone());
-                url_last_query.set(synced_url);
+                url_prev_typed.set(synced_url);
             }
             url_autofill_suppressed.set_if_modified(true);
             url_highlighted.set_if_modified(None);
@@ -543,15 +544,11 @@ impl Component for BackgroundTabsTopBar {
         };
 
         let url_ac_count = url_autocomplete.results.len();
-        if *url_last_query.peek() != url_query {
-            url_last_query.set(url_query.clone());
-            url_highlighted.set(if url_ac_count > 0 && url_user_typing {
-                Some(0)
-            } else {
-                None
-            });
-        }
-        let url_current_hl = url_highlighted.read().filter(|&i| i < url_ac_count);
+        let url_current_hl = url_highlight.show(
+            (url_query.clone(), url_user_typing, *url_autofill_suppressed.peek()),
+            url_autocomplete.results.iter().map(ResultKey::from).collect(),
+            Some(0),
+        );
         let url_inline_suffix = (url_user_typing && url_current_hl == Some(0))
             .then(|| url_autocomplete.autofill.as_ref().map(|af| af.suffix.clone()))
             .flatten();
@@ -613,7 +610,7 @@ impl Component for BackgroundTabsTopBar {
             highlighted: url_current_hl,
             top_offset: TOP_ISLAND_HEIGHT + 8.0,
             on_select: EventHandler::new(move |idx: usize| pick_url_click(idx)),
-            on_hover: EventHandler::new(move |idx: usize| url_highlighted.set_if_modified(Some(idx))),
+            on_hover: EventHandler::new(move |idx: usize| url_highlight.choose(Some(idx))),
             key: DiffKey::from(&"bg-top-url-autocomplete"),
         });
 
@@ -758,8 +755,8 @@ impl Component for BackgroundTabsTopBar {
                                                 {
                                                     e.stop_propagation();
                                                     e.prevent_default();
-                                                    let cur = *url_highlighted.peek();
-                                                    url_highlighted.set(step_highlight(cur, url_ac_count, 1));
+                                                    let cur = url_highlight.row();
+                                                    url_highlight.choose(step_highlight(cur, url_ac_count, 1));
                                                     return false;
                                                 }
                                                 if e.key == Key::Named(NamedKey::ArrowUp)
@@ -767,8 +764,8 @@ impl Component for BackgroundTabsTopBar {
                                                 {
                                                     e.stop_propagation();
                                                     e.prevent_default();
-                                                    let cur = *url_highlighted.peek();
-                                                    url_highlighted.set(step_highlight(cur, url_ac_count, -1));
+                                                    let cur = url_highlight.row();
+                                                    url_highlight.choose(step_highlight(cur, url_ac_count, -1));
                                                     return false;
                                                 }
                                             }
@@ -1490,7 +1487,7 @@ impl Component for BackgroundTabsPageCard {
         let mut empty_caret_request = use_state(|| None::<usize>);
         let mut empty_prev_typed = use_state(|| state.empty_url_input.peek().clone());
         let mut empty_highlighted = use_state(|| None::<usize>);
-        let mut empty_last_query = use_state(|| state.empty_url_input.peek().clone());
+        let empty_highlight = use_followed_highlight(empty_highlighted);
         let mut empty_last_suggest = use_state(String::new);
         let empty_suggest_seq = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
 
@@ -1757,15 +1754,11 @@ impl Component for BackgroundTabsPageCard {
             };
 
             let empty_ac_count = empty_autocomplete.results.len();
-            if *empty_last_query.peek() != empty_query {
-                empty_last_query.set(empty_query.clone());
-                empty_highlighted.set(if empty_ac_count > 0 && empty_typing {
-                    Some(0)
-                } else {
-                    None
-                });
-            }
-            let empty_current_hl = empty_highlighted.read().filter(|&i| i < empty_ac_count);
+            let empty_current_hl = empty_highlight.show(
+                (empty_query.clone(), empty_typing, *empty_autofill_suppressed.peek()),
+                empty_autocomplete.results.iter().map(ResultKey::from).collect(),
+                Some(0),
+            );
             let empty_inline_suffix = (empty_typing && empty_current_hl == Some(0))
                 .then(|| empty_autocomplete.autofill.as_ref().map(|af| af.suffix.clone()))
                 .flatten();
@@ -1836,7 +1829,7 @@ impl Component for BackgroundTabsPageCard {
                     highlighted: empty_current_hl,
                     top_offset: EMPTY_SEARCH_HEIGHT + 10.0,
                     on_select: EventHandler::new(move |idx: usize| pick_empty_click(idx)),
-                    on_hover: EventHandler::new(move |idx: usize| empty_highlighted.set_if_modified(Some(idx))),
+                    on_hover: EventHandler::new(move |idx: usize| empty_highlight.choose(Some(idx))),
                     key: DiffKey::from(&"bg-empty-url-autocomplete"),
                 });
 
@@ -1926,8 +1919,8 @@ impl Component for BackgroundTabsPageCard {
                                                     {
                                                         e.stop_propagation();
                                                         e.prevent_default();
-                                                        let cur = *empty_highlighted.peek();
-                                                        empty_highlighted.set(step_highlight(cur, empty_ac_count, 1));
+                                                        let cur = empty_highlight.row();
+                                                        empty_highlight.choose(step_highlight(cur, empty_ac_count, 1));
                                                         return false;
                                                     }
                                                     if e.key == Key::Named(NamedKey::ArrowUp)
@@ -1935,8 +1928,8 @@ impl Component for BackgroundTabsPageCard {
                                                     {
                                                         e.stop_propagation();
                                                         e.prevent_default();
-                                                        let cur = *empty_highlighted.peek();
-                                                        empty_highlighted.set(step_highlight(cur, empty_ac_count, -1));
+                                                        let cur = empty_highlight.row();
+                                                        empty_highlight.choose(step_highlight(cur, empty_ac_count, -1));
                                                         return false;
                                                     }
                                                 }

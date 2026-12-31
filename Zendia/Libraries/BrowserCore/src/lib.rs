@@ -85,6 +85,7 @@ pub mod push_service;
 mod radicals;
 pub mod reader;
 pub mod region;
+pub mod result_highlight;
 pub mod results_learner;
 pub mod screen_capture;
 pub mod search_engines;
