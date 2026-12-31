@@ -32,13 +32,8 @@ const MAX_ADDRESS_BAR_RESULTS: usize = MAX_RICH_RESULTS;
 const MAX_EMPTY_SUGGESTIONS: usize = 5;
 const SUGGESTIONS_DEBOUNCE_MS: u64 = 100;
 
-fn address_bar_result_to_picker_item(
-    result: &AddressBarResult,
-    theme: &ResolvedTheme,
-    query_is_empty: bool,
-) -> PickerItem {
-    let is_heuristic = !query_is_empty && result.heuristic;
-    let mut item = PickerItem::new(result.id.clone(), result.title.clone()).accent_highlight(is_heuristic);
+fn address_bar_result_to_picker_item(result: &AddressBarResult, theme: &ResolvedTheme) -> PickerItem {
+    let mut item = PickerItem::new(result.id.clone(), result.title.clone());
     if let Some(sub) = &result.subtitle {
         item = item.subtitle(sub.clone());
     }
@@ -65,7 +60,7 @@ fn address_bar_result_to_picker_item(
 }
 
 fn palette_item_to_picker_item(entry: &ResolvedPaletteItem) -> PickerItem {
-    let mut item = PickerItem::new(entry.id.clone(), entry.title.clone()).accent_highlight(false);
+    let mut item = PickerItem::new(entry.id.clone(), entry.title.clone());
     if let Some(icon) = &entry.icon {
         item = item.icon(icon.clone());
     }
@@ -587,13 +582,12 @@ impl Component for FloatingAddressBarCard {
             }
         };
 
-        let query_is_empty = query_text.trim().is_empty();
         let picker_items: Vec<PickerItem> = if is_actions {
             palette_results.iter().map(palette_item_to_picker_item).collect()
         } else {
             address_results
                 .iter()
-                .map(|r| address_bar_result_to_picker_item(r, &theme, query_is_empty))
+                .map(|r| address_bar_result_to_picker_item(r, &theme))
                 .collect()
         };
 
