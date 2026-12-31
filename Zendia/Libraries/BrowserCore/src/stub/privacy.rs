@@ -175,8 +175,9 @@ impl StubBackend {
         {
             let _ = source.set_engine_setting("dnsSettings", &dns.to_engine_json().to_string());
         }
-        // Pull back the authoritative engine snapshot and initial total disk usage estimate.
-        let _ = self.handle_privacy_refresh_engine_settings();
+        // NB: How much the browser stores isn't asked here. Only the Privacy settings show it, which ask when they
+        //     open, and the engine has to read all of it to answer: gigabytes, from a disk that is busy with the start.
+        self.pull_engine_privacy_snapshot(source.as_ref());
     }
 
     /// Receives an asynchronous browsing data disk-usage estimate from Hub (`ZendiaBrowsingDataEstimated`).
@@ -377,14 +378,25 @@ impl StubBackend {
         let _ = source.estimate_browsing_data(req_id, since_ms);
     }
 
+    fn pull_engine_privacy_snapshot(&self, source: &dyn crate::tab_source::TabSource) {
+        if let Some(json_str) = source.read_engine_settings()
+            && let Some(snapshot) = EnginePrivacySnapshot::from_engine_settings_json(json_str.as_bytes())
+        {
+            self.feed_engine_privacy_snapshot(snapshot);
+        }
+    }
+
     fn handle_privacy_refresh_engine_settings(&self) -> CommandResult {
         if let Some(source) = self.current_tab_source() {
-            if let Some(json_str) = source.read_engine_settings()
-                && let Some(snapshot) = EnginePrivacySnapshot::from_engine_settings_json(json_str.as_bytes())
-            {
-                self.feed_engine_privacy_snapshot(snapshot);
+            self.pull_engine_privacy_snapshot(source.as_ref());
+            // NB: Opening the Privacy settings asks from two places, and the engine reads all that is stored to answer.
+            let is_estimating = {
+                let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                state.model.privacy.estimating_total
+            };
+            if !is_estimating {
+                self.request_total_browsing_data_estimate();
             }
-            self.request_total_browsing_data_estimate();
         }
         Ok(())
     }
@@ -1098,7 +1110,6 @@ mod tests {
     use crate::BrowserCore;
     use crate::model::{Download, DownloadId, TabId};
     use crate::privacy::{ClearDataItem, DohMode, DohProvider, EngineDnsType, HttpsOnlyMode};
-    use crate::tab_source::TabSource;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -1112,7 +1123,7 @@ mod tests {
         popups_blocked: Mutex<Option<bool>>,
     }
 
-    impl TabSource for MockPrivacySource {
+    impl crate::tab_source::TabSource for MockPrivacySource {
         fn new_tab(&self, _: Option<&str>, _: Option<TabId>, _: bool) -> CommandResult {
             Ok(())
         }
@@ -1442,6 +1453,22 @@ mod tests {
         assert!(p.content_blocker_enabled);
         assert_eq!(p.content_blocker_disabled_sites, vec!["news.example.com"]);
         assert_eq!(p.dns.server, "9.9.9.9");
+    }
+
+    #[test]
+    fn a_start_does_not_ask_how_much_is_stored() {
+        let core = StubBackend::new();
+        let mock = Arc::new(MockPrivacySource::default());
+        *mock.engine_settings_json.lock().unwrap() = serde_json::json!({ "globalPrivacyControl": true }).to_string();
+        core.attach_tab_source(mock.clone());
+
+        core.sync_startup_privacy_settings_to_engine();
+        assert!(core.model().privacy.engine_loaded);
+        assert!(mock.estimate_calls.lock().unwrap().is_empty());
+
+        core.invoke(Command::PrivacyRefreshEngineSettings).unwrap();
+        core.invoke(Command::PrivacyRefreshEngineSettings).unwrap();
+        assert_eq!(mock.estimate_calls.lock().unwrap().len(), 1, "one is still under way");
     }
 
     #[test]

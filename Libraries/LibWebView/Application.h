@@ -901,6 +901,9 @@ private:
     Optional<Core::AnonymousBuffer> m_content_blocker_list_buffer;
     RefPtr<Core::Timer> m_content_blocker_list_update_timer;
     RefPtr<Core::Timer> m_deferred_content_blocker_update_timer;
+
+    HashMap<u64, NonnullOwnPtr<BackgroundDatabaseRead>> m_site_data_estimates;
+    u64 m_next_site_data_estimate_id { 0 };
     RefPtr<Core::Timer> m_idle_memory_trim_timer;
     ByteString m_instance_data_directory;
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)

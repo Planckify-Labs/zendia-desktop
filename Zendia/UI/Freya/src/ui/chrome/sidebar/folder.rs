@@ -26,7 +26,9 @@ use crate::ui::kit::icon_set::{
 };
 use crate::ui::kit::icons::use_increase_contrast;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, KeyLabel, KitTooltip, TextField, scroll_item_into_view, use_surface_theme};
+use crate::ui::kit::{
+    Icon, IconSize, KeyLabel, KitTooltip, TextField, icon_exists, scroll_item_into_view, use_surface_theme,
+};
 use crate::ui::theme::{POPUP_OVERLAY_LEVEL, ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use crate::ui::vim::explorer::{
     apply_explorer_background, apply_explorer_border, is_explorer_active, is_explorer_cursor,
@@ -62,7 +64,8 @@ const DRAG_THRESHOLD_PX: f32 = 6.0;
 
 fn is_custom_folder_icon(icon: &str) -> bool {
     let trimmed = icon.trim();
-    !trimmed.is_empty() && trimmed != "folder" && trimmed != "folder-open"
+    // A name synced from elsewhere may be in no set: the folder then looks like any other.
+    trimmed != "folder" && trimmed != "folder-open" && (is_emoji_icon(trimmed) || icon_exists(trimmed))
 }
 
 fn is_emoji_icon(icon: &str) -> bool {

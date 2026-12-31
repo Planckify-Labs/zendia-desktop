@@ -18,6 +18,7 @@ use crate::ui::core_view::{CoreView, use_core};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
 use crate::ui::kit::tile::{Plate, plate_color, plate_edge};
+use crate::ui::kit::use_pulse;
 use crate::ui::kit::{
     Icon, IconSize, KitTooltip, ListNavAction, ListNavConfig, TILE_GAP, classify_list_key, focus_ring_border,
     mix_color, scroll_item_into_view, use_interactive_feedback, use_surface_theme, use_vivid,
@@ -1704,19 +1705,7 @@ impl Component for RosterAvatar {
         let is_pulsing_attention =
             self.group == RosterGroup::NeedsYou && self.kind != RosterKind::Error && !self.static_snapshot;
 
-        let pulse = use_animation_with_dependencies(&is_pulsing_attention, |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::reverse());
-            } else {
-                conf.on_creation(OnCreation::Finish);
-            }
-            AnimNum::new(0.42, 1.0)
-                .duration(motion::AGENTS_ATTENTION_PULSE)
-                .ease(Ease::InOut)
-                .function(Function::Sine)
-        });
+        let pulse = use_pulse(is_pulsing_attention, 0.42, motion::AGENTS_ATTENTION_PULSE);
 
         // Working shows the agent's orb in the badge corner, on a surface disc so it reads over the logo.
         let working_orb = is_working.then(|| {
@@ -1733,14 +1722,7 @@ impl Component for RosterAvatar {
 
         let dot: Option<(Color, f32)> = match (self.group, self.kind) {
             (_, RosterKind::Error) => Some((theme.color(ThemeRole::Danger), 1.0)),
-            (RosterGroup::NeedsYou, _) => Some((
-                theme.color(ThemeRole::Warning),
-                if is_pulsing_attention {
-                    pulse.get().value().clamp(0.42, 1.0)
-                } else {
-                    1.0
-                },
-            )),
+            (RosterGroup::NeedsYou, _) => Some((theme.color(ThemeRole::Warning), pulse)),
             (RosterGroup::Finished, _) => Some((theme.color(ThemeRole::Success), 1.0)),
             (RosterGroup::Working | RosterGroup::Idle, _) => None,
         };

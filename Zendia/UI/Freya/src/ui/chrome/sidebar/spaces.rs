@@ -13,7 +13,7 @@ use crate::ui::chrome::sidebar::rename::{RenameTarget, commit_rename};
 use crate::ui::chrome::sidebar::state::{alt_scroll_space_step, try_use_sidebar_state};
 use crate::ui::chrome::sidebar::tab_row::InlineRenameField;
 use crate::ui::core_view::use_core;
-use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon};
+use crate::ui::kit::{Icon, IconSize, KitTooltip, SpaceIcon, icon_exists};
 use crate::ui::liquid_glass::motion::SpringSpec;
 use crate::ui::liquid_glass::spring::use_spring_spec;
 use crate::ui::liquid_glass::use_glass_appearance;
@@ -114,7 +114,7 @@ impl Component for SpaceHeader {
         if self.collapsed {
             let glyph: Element = if is_emoji_str(&icon) {
                 label().text(icon).font_size(13.0).color(palette.text).into_element()
-            } else if !icon.is_empty() {
+            } else if icon_exists(&icon) {
                 Icon::new(icon)
                     .size(IconSize::Regular)
                     .role(if self.floating {
@@ -219,7 +219,7 @@ impl Component for SpaceHeader {
             )
         } else if is_emoji_str(&icon) {
             Some(label().text(icon).font_size(13.0).color(palette.text).into_element())
-        } else if !icon.is_empty() {
+        } else if icon_exists(&icon) {
             Some(
                 Icon::new(icon)
                     .size(IconSize::Regular)

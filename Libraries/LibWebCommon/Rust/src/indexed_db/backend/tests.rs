@@ -1257,6 +1257,12 @@ impl persistence::Persistence for FlakyPersistence {
         self.0.get() && self.1.load(storage_key, on_database, on_record)
     }
 
+    fn read_value(&self, storage_key: &str, database: &[u8], store: u64, key: &[u8]) -> Option<Vec<u8>> {
+        self.0
+            .get()
+            .then(|| self.1.read_value(storage_key, database, store, key))?
+    }
+
     fn write(&mut self, storage_key: &str, database: &[u8], writes: Vec<persistence::Write>, durable: bool) -> bool {
         self.1.write(storage_key, database, writes, durable)
     }
@@ -1270,6 +1276,10 @@ impl persistence::Persistence for FailingPersistence {
         _: &mut persistence::RecordRowSink<'_>,
     ) -> bool {
         true
+    }
+
+    fn read_value(&self, _: &str, _: &[u8], _: u64, _: &[u8]) -> Option<Vec<u8>> {
+        None
     }
 
     fn write(&mut self, _: &str, _: &[u8], _: Vec<persistence::Write>, _: bool) -> bool {
@@ -1290,12 +1300,22 @@ impl persistence::Persistence for FakePersistence {
                 on_database(name, metadata);
             }
         }
-        for ((key, database, store, record_key), (value, index_keys)) in &rows.records {
+        for ((key, database, store_id, record_key), (value, index_keys)) in &rows.records {
             if key == storage_key {
-                on_record(database, *store, record_key, value, index_keys);
+                let value = if value.len() as u64 > store::LARGEST_VALUE_IN_MEMORY {
+                    persistence::RowValue::Left(value.len() as u64)
+                } else {
+                    persistence::RowValue::Read(value)
+                };
+                on_record(database, *store_id, record_key, value, index_keys);
             }
         }
         true
+    }
+
+    fn read_value(&self, storage_key: &str, database: &[u8], store: u64, key: &[u8]) -> Option<Vec<u8>> {
+        let row = (storage_key.to_owned(), database.to_vec(), store, key.to_vec());
+        self.0.borrow().records.get(&row).map(|(value, _)| value.clone())
     }
 
     fn write(&mut self, storage_key: &str, database: &[u8], writes: Vec<persistence::Write>, _: bool) -> bool {
@@ -1317,6 +1337,12 @@ impl persistence::Persistence for FakePersistence {
                         (storage_key.to_owned(), database.to_vec(), store, key),
                         (value.as_ref().clone(), index_keys),
                     );
+                }
+                persistence::Write::IndexKeys { store, key, index_keys } => {
+                    rows.records
+                        .get_mut(&(storage_key.to_owned(), database.to_vec(), store, key))
+                        .expect("only a record that has a row leaves its value there")
+                        .1 = index_keys;
                 }
                 persistence::Write::DeleteRecord { store, key } => {
                     rows.records
@@ -2602,13 +2628,18 @@ fn release_idle_memory_parks_open_connections_and_unloads_closed_ones_transparen
     // While an idle IDBDatabase connection remains open, release_idle_memory() parks the record payloads on disk
     // while keeping usage() exact and reloading seamlessly on the next transaction.
     assert!(harness.backend.release_idle_memory());
-    assert!(!harness.backend.release_idle_memory(), "second call while still parked is a no-op");
+    assert!(
+        !harness.backend.release_idle_memory(),
+        "second call while still parked is a no-op"
+    );
     assert_eq!(harness.backend.usage(STORAGE_KEY), usage_before);
 
     harness.transaction(client, connection, 1, &["store"], Mode::ReadWrite);
     assert_eq!(harness.get(client, 1, "store", number(1.0)), Some(vec![7; 128]));
     assert_eq!(harness.get(client, 1, "store", number(2.0)), Some(vec![9; 256]));
-    harness.put(client, 1, "store", Some(number(3.0)), b"after-unpark").unwrap();
+    harness
+        .put(client, 1, "store", Some(number(3.0)), b"after-unpark")
+        .unwrap();
     harness.commit(client, 1);
 
     // Once the connection closes, release_idle_memory() unloads the storage key completely and reloads it on reopen.
@@ -2617,5 +2648,395 @@ fn release_idle_memory_parks_open_connections_and_unloads_closed_ones_transparen
     let (reopened, upgrade) = harness.open(client, "db", Some(1));
     assert!(upgrade.is_none());
     harness.transaction(client, reopened, 2, &["store"], Mode::ReadOnly);
-    assert_eq!(harness.get(client, 2, "store", number(3.0)), Some(value(b"after-unpark")));
+    assert_eq!(
+        harness.get(client, 2, "store", number(3.0)),
+        Some(value(b"after-unpark"))
+    );
+}
+
+fn read_ahead(rows: &Rc<core::cell::RefCell<Rows>>) -> Option<persistence::LoadedStorageKey> {
+    persistence::read_storage_key(&mut FakePersistence(Rc::clone(rows)), STORAGE_KEY)
+}
+
+#[test]
+fn rows_read_ahead_serve_new_and_parked_storage_keys() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    let connection = harness.database_with_records(client, &[(1.0, &[7; 128]), (2.0, &[9; 256])]);
+    let usage = harness.backend.usage(STORAGE_KEY);
+    let read = || Request::CreateTransaction {
+        connection,
+        transaction: 1,
+        scope: vec![name("store")],
+        mode: Mode::ReadOnly,
+        strict: false,
+    };
+    assert!(harness.backend.has_rows(client));
+    assert!(!harness.backend.needs_rows(client, &read()));
+
+    assert!(harness.backend.release_idle_memory());
+    assert!(!harness.backend.has_rows(client));
+    assert!(harness.backend.needs_rows(client, &read()));
+    assert!(!harness.backend.needs_rows(client, &Request::Close { connection }));
+    let epoch = harness.backend.epoch(STORAGE_KEY);
+    assert!(harness.backend.adopt_storage_key(STORAGE_KEY, epoch, read_ahead(&rows)));
+    assert!(harness.backend.has_rows(client));
+    assert_eq!(harness.backend.usage(STORAGE_KEY), usage);
+    harness.transaction(client, connection, 1, &["store"], Mode::ReadOnly);
+    assert_eq!(harness.get(client, 1, "store", number(2.0)), Some(vec![9; 256]));
+    harness.commit(client, 1);
+
+    let mut next_run = persistent_harness(&rows);
+    let client = next_run.client();
+    assert!(next_run.backend.needs_rows(client, &Request::Databases { request: 1 }));
+    assert_eq!(next_run.backend.known_usage(STORAGE_KEY), None);
+    assert!(next_run.backend.adopt_storage_key(STORAGE_KEY, 0, read_ahead(&rows)));
+    assert_eq!(next_run.backend.known_usage(STORAGE_KEY), Some(usage));
+    let (connection, upgrade) = next_run.open(client, "db", Some(1));
+    assert!(upgrade.is_none());
+    next_run.transaction(client, connection, 1, &["store"], Mode::ReadOnly);
+    assert_eq!(next_run.get(client, 1, "store", number(1.0)), Some(vec![7; 128]));
+}
+
+#[test]
+fn rows_that_changed_while_they_were_read_are_refused() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut first_run = persistent_harness(&rows);
+    let client = first_run.client();
+    first_run.database_with_records(client, &[(1.0, b"one")]);
+
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    let epoch = harness.backend.epoch(STORAGE_KEY);
+    let stale = read_ahead(&rows);
+    assert!(harness.backend.clear_storage_key(STORAGE_KEY));
+    assert!(!harness.backend.adopt_storage_key(STORAGE_KEY, epoch, stale));
+    assert!(harness.backend.needs_rows(client, &Request::Databases { request: 1 }));
+    let epoch = harness.backend.epoch(STORAGE_KEY);
+    assert!(harness.backend.adopt_storage_key(STORAGE_KEY, epoch, read_ahead(&rows)));
+    assert_eq!(harness.backend.usage(STORAGE_KEY), 0);
+}
+
+#[test]
+fn rows_that_cannot_be_read_ahead_leave_the_databases_unavailable() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    assert!(harness.backend.adopt_storage_key(STORAGE_KEY, 0, None));
+    assert!(!harness.backend.needs_rows(client, &Request::Databases { request: 1 }));
+    harness.backend.handle(client, Request::Databases { request: 1 });
+    assert!(matches!(
+        harness.events().as_slice(),
+        [(_, Event::DatabasesFailed { .. })]
+    ));
+}
+
+#[test]
+fn a_storage_key_that_was_slow_to_read_is_not_parked_right_away() {
+    struct SlowPersistence(FakePersistence);
+    impl persistence::Persistence for SlowPersistence {
+        fn load(
+            &mut self,
+            storage_key: &str,
+            on_database: &mut persistence::DatabaseRowSink<'_>,
+            on_record: &mut persistence::RecordRowSink<'_>,
+        ) -> bool {
+            std::thread::sleep(Duration::from_millis(20));
+            self.0.load(storage_key, on_database, on_record)
+        }
+
+        fn read_value(&self, storage_key: &str, database: &[u8], store: u64, key: &[u8]) -> Option<Vec<u8>> {
+            self.0.read_value(storage_key, database, store, key)
+        }
+
+        fn write(&mut self, key: &str, database: &[u8], writes: Vec<persistence::Write>, durable: bool) -> bool {
+            self.0.write(key, database, writes, durable)
+        }
+    }
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut first_run = persistent_harness(&rows);
+    let client = first_run.client();
+    first_run.database_with_records(client, &[(1.0, b"one")]);
+
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    let slow = persistence::read_storage_key(&mut SlowPersistence(FakePersistence(Rc::clone(&rows))), STORAGE_KEY);
+    assert!(harness.backend.adopt_storage_key(STORAGE_KEY, 0, slow));
+    let (connection, _) = harness.open(client, "db", Some(1));
+    assert!(
+        !harness.backend.release_idle_memory(),
+        "reading it again would take too long"
+    );
+    assert!(
+        harness
+            .backend
+            .time_until_next_release(Duration::ZERO, Duration::ZERO)
+            .is_some_and(|time| time > Duration::from_millis(100))
+    );
+    harness.backend.handle(client, Request::Close { connection });
+    // NB: Reading it took at least 20 ms, and it stays for that long.
+    let time = harness.backend.time_until_next_release(Duration::ZERO, Duration::ZERO);
+    assert!(time.is_some_and(|time| time <= Duration::from_secs(10)));
+    std::thread::sleep(time.unwrap() + Duration::from_millis(1));
+    assert!(harness.backend.release_idle_memory(), "nothing uses it any more");
+    assert_eq!(
+        harness.backend.time_until_next_release(Duration::ZERO, Duration::ZERO),
+        None
+    );
+}
+
+fn index_keys_of_value(rows: &Rc<core::cell::RefCell<Rows>>, value: &[u8]) -> Vec<u8> {
+    let rows = rows.borrow();
+    let (_, index_keys) = rows.records.values().find(|(row_value, _)| row_value == value).unwrap();
+    index_keys.clone()
+}
+
+#[test]
+fn a_new_index_keeps_the_values_that_are_left_in_their_rows() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut first_run = persistent_harness(&rows);
+    let client = first_run.client();
+    first_run.database_with_records(client, &[(1.0, &[7; 128]), (2.0, &[9; 256])]);
+    let before = index_keys_of_value(&rows, &[7; 128]);
+
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    let (_, upgrade) = harness.open(client, "db", Some(2));
+    let upgrade = upgrade.unwrap();
+    harness
+        .operation(
+            client,
+            upgrade,
+            Operation::CreateIndex {
+                store: name("store"),
+                name: name("index"),
+                key_path: KeyPath::String(name("path")),
+                unique: false,
+                multi_entry: false,
+            },
+        )
+        .unwrap();
+    harness
+        .operation(
+            client,
+            upgrade,
+            Operation::AddIndexKeys {
+                store: name("store"),
+                index: name("index"),
+                entries: vec![IndexKeyEntry {
+                    primary_key: number(1.0),
+                    keys: vec![number(5.0)],
+                }],
+            },
+        )
+        .unwrap();
+    // NB: One record is written anew as well, and one that's new.
+    harness
+        .put(client, upgrade, "store", Some(number(2.0)), b"changed")
+        .unwrap();
+    harness
+        .put(client, upgrade, "store", Some(number(3.0)), b"added")
+        .unwrap();
+    harness.commit(client, upgrade);
+    assert_ne!(index_keys_of_value(&rows, &[7; 128]), before);
+
+    let mut next_run = persistent_harness(&rows);
+    let client = next_run.client();
+    let (connection, _) = next_run.open(client, "db", Some(2));
+    next_run.transaction(client, connection, 1, &["store"], Mode::ReadOnly);
+    for (key, value) in [
+        (1.0, vec![7; 128]),
+        (2.0, b"changed".to_vec()),
+        (3.0, b"added".to_vec()),
+    ] {
+        assert_eq!(next_run.get(client, 1, "store", number(key)), Some(value));
+    }
+    let found = next_run
+        .operation(
+            client,
+            1,
+            Operation::Get {
+                source: Source::Index {
+                    store: name("store"),
+                    index: name("index"),
+                },
+                range: KeyRange::only(number(5.0)),
+            },
+        )
+        .unwrap();
+    assert!(matches!(found, OperationResult::Value(Some(record)) if record.value == Some(vec![7; 128])));
+}
+
+#[test]
+fn an_abort_brings_back_a_value_that_is_left_in_its_row() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    let connection = harness.database_with_records(client, &[(1.0, &[7; 128]), (2.0, &[9; 256])]);
+    let usage = harness.backend.usage(STORAGE_KEY);
+
+    harness.transaction(client, connection, 1, &["store"], Mode::ReadWrite);
+    harness.put(client, 1, "store", Some(number(1.0)), b"changed").unwrap();
+    assert_eq!(harness.get(client, 1, "store", number(1.0)), Some(b"changed".to_vec()));
+    harness
+        .operation(client, 1, Operation::Clear { store: name("store") })
+        .unwrap();
+    harness.backend.handle(client, Request::Abort { transaction: 1 });
+    harness.events();
+
+    harness.transaction(client, connection, 2, &["store"], Mode::ReadOnly);
+    assert_eq!(harness.get(client, 2, "store", number(1.0)), Some(vec![7; 128]));
+    assert_eq!(harness.get(client, 2, "store", number(2.0)), Some(vec![9; 256]));
+    assert_eq!(harness.backend.usage(STORAGE_KEY), usage);
+}
+
+#[test]
+fn a_value_that_cannot_be_read_fails_its_request() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let works = Rc::new(core::cell::Cell::new(true));
+    let mut harness = Harness::with_backend(Backend::with_persistence(Box::new(FlakyPersistence(
+        Rc::clone(&works),
+        FakePersistence(Rc::clone(&rows)),
+    ))));
+    let client = harness.client();
+    let connection = harness.database_with_records(client, &[(1.0, &[7; 128])]);
+    harness.transaction(client, connection, 1, &["store"], Mode::ReadOnly);
+    let get = || Operation::Get {
+        source: Source::ObjectStore(name("store")),
+        range: KeyRange::only(number(1.0)),
+    };
+    works.set(false);
+    assert_eq!(
+        harness.operation(client, 1, get()).err().map(|error| error.kind),
+        Some(ErrorKind::Unknown)
+    );
+    works.set(true);
+    assert!(harness.operation(client, 1, get()).is_ok());
+}
+
+#[test]
+fn a_storage_key_in_use_keeps_no_other_one_in_memory() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut harness = persistent_harness(&rows);
+    let idle = harness.client();
+    harness.database_with_records(idle, &[(1.0, &[7; 128])]);
+    let busy = harness.client_of("https://busy.example");
+    let connection = harness.database_with_records(busy, &[(1.0, &[7; 128])]);
+    let after = Duration::from_millis(150);
+    std::thread::sleep(after);
+    harness.transaction(busy, connection, 1, &["store"], Mode::ReadOnly);
+    harness.commit(busy, 1);
+    assert_eq!(
+        harness.backend.time_until_next_release(after, after),
+        Some(Duration::ZERO)
+    );
+
+    assert!(harness.backend.release_idle_memory_after(after, after));
+    assert!(!harness.backend.has_rows(idle));
+    assert!(harness.backend.has_rows(busy));
+    assert!(
+        harness
+            .backend
+            .time_until_next_release(after, after)
+            .is_some_and(|time| !time.is_zero())
+    );
+}
+
+#[test]
+fn many_records_are_freed_a_little_at_a_time_and_come_back() {
+    let rows = Rc::new(core::cell::RefCell::new(Rows::default()));
+    let mut harness = persistent_harness(&rows);
+    let client = harness.client();
+    let (connection, upgrade) = harness.open(client, "db", Some(1));
+    let upgrade = upgrade.unwrap();
+    harness.create_store(client, upgrade, "store", true);
+    harness
+        .operation(
+            client,
+            upgrade,
+            Operation::CreateIndex {
+                store: name("store"),
+                name: name("index"),
+                key_path: KeyPath::String(name("path")),
+                unique: false,
+                multi_entry: true,
+            },
+        )
+        .unwrap();
+    let value = vec![7; 1024];
+    let group = |id: i32| {
+        Key::create_array(vec![Rc::new(number(f64::from(id % 7)))])
+            .as_ref()
+            .clone()
+    };
+    for id in 1..=2000 {
+        harness
+            .operation(
+                client,
+                upgrade,
+                Operation::Put {
+                    store: name("store"),
+                    value: value.clone(),
+                    key: None,
+                    index_keys: vec![NamedIndexKeys {
+                        index: name("index"),
+                        keys: IndexKeys::Keys(vec![group(id)]),
+                    }],
+                    no_overwrite: false,
+                },
+            )
+            .unwrap();
+    }
+    harness.commit(client, upgrade);
+    let usage = harness.backend.usage(STORAGE_KEY);
+    assert!(usage > 2 * 1024 * 1024);
+
+    for transaction in 1..4 {
+        // NB: Without optimizations, reading them takes long enough to keep them.
+        harness.backend.read_times.clear();
+        assert!(harness.backend.release_idle_memory());
+        assert!(!harness.backend.has_rows(client));
+        assert_eq!(harness.backend.usage(STORAGE_KEY), usage);
+        // NB: Every other time, the page is back before all is free.
+        assert!(harness.backend.free_released_memory(Duration::ZERO));
+        if transaction % 2 == 0 {
+            while harness.backend.free_released_memory(Duration::ZERO) {}
+            assert!(!harness.backend.free_released_memory(Duration::ZERO));
+        }
+
+        harness.transaction(client, connection, transaction, &["store"], Mode::ReadWrite);
+        assert_eq!(
+            harness.get(client, transaction, "store", number(1999.0)),
+            Some(value.clone())
+        );
+        let in_group = Operation::Count {
+            source: Source::Index {
+                store: name("store"),
+                index: name("index"),
+            },
+            range: KeyRange::only(group(3)),
+        };
+        assert!(matches!(
+            harness.operation(client, transaction, in_group),
+            Ok(OperationResult::Count(286))
+        ));
+        // NB: The key generator goes on where it was.
+        let key = harness.put(client, transaction, "store", None, b"one more").unwrap();
+        assert_eq!(
+            key.value_as_double(),
+            f64::from(2000 + i32::try_from(transaction).unwrap())
+        );
+        harness
+            .operation(
+                client,
+                transaction,
+                Operation::Delete {
+                    store: name("store"),
+                    range: KeyRange::only(key),
+                },
+            )
+            .unwrap();
+        harness.commit(client, transaction);
+    }
 }

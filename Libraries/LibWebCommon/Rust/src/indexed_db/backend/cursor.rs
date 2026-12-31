@@ -10,6 +10,7 @@ use libipc_rust::wire::{Decode, Encode};
 
 use crate::indexed_db::Name;
 
+use crate::indexed_db::backend::persistence::ValueRows;
 use crate::indexed_db::backend::store::ObjectStore;
 use crate::indexed_db::backend::{Error, ErrorKind};
 use crate::indexed_db::key::Key;
@@ -134,9 +135,10 @@ impl Cursor {
     }
 
     // https://w3c.github.io/IndexedDB/#iterate-a-cursor
-    pub fn iterate(
+    pub(super) fn iterate(
         &mut self,
         store: &ObjectStore,
+        rows: &ValueRows<'_>,
         key: Option<Key>,
         primary_key: Option<Key>,
         count: u32,
@@ -381,10 +383,7 @@ impl Cursor {
         let value = if self.key_only {
             None
         } else {
-            store
-                .records
-                .get(&OrderedKey(found_referenced.clone()))
-                .map(|value| value.as_ref().clone())
+            rows.value_of(store, &OrderedKey(found_referenced.clone()))?
         };
 
         // NB: The agent returns the cursor in step 15.

@@ -8,13 +8,16 @@
 
 #include <AK/ByteBuffer.h>
 #include <AK/HashMap.h>
+#include <AK/LexicalPath.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/String.h>
 #include <AK/Time.h>
+#include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibCore/Timer.h>
 #include <LibWebCommon/IndexedDB/Backend.h>
+#include <LibWebView/BackgroundDatabaseRead.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
 
@@ -59,18 +62,46 @@ private:
 
     struct Client {
         u64 session_id { 0 };
+        String storage_key;
         IndexedDBClientOwner* owner { nullptr };
     };
+
+    // What a client sent while the rows of its storage key are read, or that it went away then, which has no request.
+    struct WaitingRequest {
+        u64 client_id { 0 };
+        Optional<ByteBuffer> request;
+    };
+
+    // The rows of a storage key on their way to its session's backend. Everything that the clients of the storage key
+    // send waits for them in order, while the main thread goes on with all else.
+    struct RowsBeingRead {
+        AK_ALLOC_WITH_KMALLOC;
+
+        u64 session_id { 0 };
+        String storage_key;
+        OwnPtr<BackgroundDatabaseRead> read;
+        Vector<WaitingRequest> waiting;
+    };
+
+    RowsBeingRead* rows_being_read(u64 session_id, StringView storage_key);
+    bool read_rows_in_background(RowsBeingRead&);
+    void did_read_rows(u64 session_id, String const& storage_key, u64 epoch, Web::IndexedDB::StorageKeyRows);
+    void handle_waiting_requests(Web::IndexedDB::Backend&, Vector<WaitingRequest>);
 
     Web::IndexedDB::Backend& backend_for_session(BrowsingSession&);
     Web::IndexedDB::Backend& backend_of_client(Client const&);
     void deliver_events(Web::IndexedDB::Backend&);
     void schedule_idle_memory_release();
+    void release_idle_memory();
+    void free_some_released_memory();
 
     HashMap<u64, NonnullOwnPtr<Web::IndexedDB::Backend>> m_backends;
+    // The files that the stores of the backends are in, for those that are on the disk.
+    HashMap<u64, LexicalPath> m_database_paths;
     HashMap<u64, Client> m_clients;
+    Vector<NonnullOwnPtr<RowsBeingRead>> m_rows_being_read;
     RefPtr<Core::Timer> m_idle_release_timer;
-    RefPtr<Core::Timer> m_open_park_timer;
+    RefPtr<Core::Timer> m_free_timer;
     u64 m_next_client_id { 0 };
 };
 

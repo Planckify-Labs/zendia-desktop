@@ -7,8 +7,10 @@
 //! Shared database storage and transaction scheduling. Agents handle script and exchange requests and events here.
 //! https://w3c.github.io/IndexedDB/
 
+mod bulk_load;
 pub mod cursor;
 pub mod inspection;
+mod leftovers;
 pub mod persistence;
 mod row_format;
 pub mod store;
@@ -18,15 +20,18 @@ mod tests;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use libipc_rust::wire::{Decode, Encode};
 
 use crate::indexed_db::Name;
 
 use crate::indexed_db::backend::cursor::{Cursor, Direction, FoundRecord, Source, records_from};
-use crate::indexed_db::backend::persistence::Persistence;
+use crate::indexed_db::backend::leftovers::Leftovers;
+use crate::indexed_db::backend::persistence::{Persistence, ValueRows};
 use crate::indexed_db::backend::store::{
-    ENTRY_OVERHEAD, Index, IndexKeys, KeyPath, NamedIndexKeys, ObjectStore, Undo, key_bytes, key_path_bytes, name_bytes,
+    ENTRY_OVERHEAD, Index, IndexKeys, KeyPath, NamedIndexKeys, ObjectStore, Undo, Value, key_bytes, key_path_bytes,
+    name_bytes,
 };
 use crate::indexed_db::key::Key;
 use crate::indexed_db::key_range::{KeyRange, OrderedKey};
@@ -76,6 +81,13 @@ impl Default for Limits {
         }
     }
 }
+
+/// An open storage key whose rows took a while to read keeps its records in memory for this many times as long after it
+/// was last used, so that a site that wakes up now and then doesn't have its whole database read each time.
+const IDLE_TIME_PER_READ_TIME: u32 = 10;
+
+/// Nobody notices rows that are read again this fast.
+const UNNOTICEABLE_READ_TIME: Duration = Duration::from_millis(10);
 
 /// The DOMException name that a failed request or transaction reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -596,6 +608,11 @@ pub struct Backend {
     loaded: HashSet<String>,
     // Loaded storage keys whose persisted record payloads were evicted while idle (mapping storage_key -> bytes_of).
     parked: HashMap<String, u64>,
+    // When a request last used each loaded storage key, and how long reading its rows took.
+    used: HashMap<String, Instant>,
+    read_times: HashMap<String, Duration>,
+    // What epoch() returns.
+    epochs: HashMap<String, u64>,
     // The databases of loaded storage keys whose rows this version can't read, and the storage keys whose rows
     // couldn't be read at all.
     unreadable: HashSet<(String, Name)>,
@@ -603,6 +620,7 @@ pub struct Backend {
     limits: Limits,
     written: HashMap<String, u64>,
     clearing: Option<String>,
+    leftovers: Leftovers,
 }
 
 impl Backend {
@@ -638,6 +656,7 @@ impl Backend {
         // NB: The connection queues wait until the clear is done: A request that one of the steps below let go on
         //     would otherwise run against a database that's about to go.
         self.clearing = Some(storage_key.to_owned());
+        self.rows_change(storage_key);
         let connections: Vec<_> = self
             .connections
             .iter()
@@ -797,12 +816,13 @@ impl Backend {
     /// handles keep their lightweight connection/schema metadata while parking their `ObjectStore` and `Index` trees
     /// back on disk until the next transaction. Returns `true` if any resident memory was freed.
     pub fn release_idle_memory(&mut self) -> bool {
-        self.release_idle_memory_with_options(true)
+        self.release_idle_memory_after(Duration::ZERO, Duration::ZERO)
     }
 
-    /// Variant of [`Self::release_idle_memory`] allowing callers to unload closed storage keys promptly without
-    /// parking still-open idle connections until a longer idle window has elapsed.
-    pub fn release_idle_memory_with_options(&mut self, park_open_connections: bool) -> bool {
+    /// Unloads each storage key that has no open connections and wasn't used for the first duration, and parks each that
+    /// has some and wasn't used for the second. That one storage key is in use keeps no other one in memory.
+    /// free_released_memory() has to free what this releases.
+    pub fn release_idle_memory_after(&mut self, unload_after: Duration, park_after: Duration) -> bool {
         if self.persistence.is_none() {
             return false;
         }
@@ -836,16 +856,25 @@ impl Backend {
                 .get(&key)
                 .is_some_and(|databases| databases.iter().any(|db| !db.connections.is_empty()));
             if !has_open_connections {
-                let had_data = self.databases.remove(&key).is_some_and(|dbs| !dbs.is_empty());
+                if self.time_until_unload(&key, unload_after) > Duration::ZERO {
+                    continue;
+                }
+                let databases = self.databases.remove(&key).unwrap_or_default();
+                let had_data = !databases.is_empty();
+                for store in databases.into_iter().flat_map(|database| database.object_stores) {
+                    self.leftovers.add(store);
+                }
                 self.loaded.remove(&key);
                 self.parked.remove(&key);
+                self.used.remove(&key);
+                self.read_times.remove(&key);
                 self.unreadable.retain(|(k, _)| k != &key);
                 if had_data {
                     released = true;
                 }
                 continue;
             }
-            if !park_open_connections || self.parked.contains_key(&key) {
+            if self.parked.contains_key(&key) || self.time_until_park(&key, park_after) > Duration::ZERO {
                 continue;
             }
             if let Some(databases) = self.databases.get_mut(&key) {
@@ -856,7 +885,7 @@ impl Backend {
                 if has_records {
                     for db in databases {
                         for store in &mut db.object_stores {
-                            store.clear_records_for_parking();
+                            self.leftovers.add(store.take_records_for_parking());
                         }
                     }
                     self.parked.insert(key, total_bytes);
@@ -865,6 +894,88 @@ impl Backend {
             }
         }
         released
+    }
+
+    /// Frees what release_idle_memory_after() released, for about this long, and returns whether there is more.
+    pub fn free_released_memory(&mut self, time: Duration) -> bool {
+        self.leftovers.free(time)
+    }
+
+    fn idle_time(&self, storage_key: &str) -> Duration {
+        self.used.get(storage_key).map_or(Duration::MAX, Instant::elapsed)
+    }
+
+    /// How long reading the rows of the storage key took, or zero if nobody notices that.
+    fn noticeable_read_time(&self, storage_key: &str) -> Duration {
+        self.read_times
+            .get(storage_key)
+            .copied()
+            .filter(|time| *time > UNNOTICEABLE_READ_TIME)
+            .unwrap_or_default()
+    }
+
+    /// NB: A page that is loaded again closes its databases and opens them. It shouldn't wait as long as the first time.
+    fn time_until_unload(&self, storage_key: &str, unload_after: Duration) -> Duration {
+        unload_after
+            .max(self.noticeable_read_time(storage_key))
+            .saturating_sub(self.idle_time(storage_key))
+    }
+
+    fn time_until_park(&self, storage_key: &str, park_after: Duration) -> Duration {
+        park_after
+            .max(self.noticeable_read_time(storage_key) * IDLE_TIME_PER_READ_TIME)
+            .saturating_sub(self.idle_time(storage_key))
+    }
+
+    /// How long until release_idle_memory_after() may release something with these durations, if there is something.
+    /// That's zero for what it couldn't release because it's busy.
+    pub fn time_until_next_release(&self, unload_after: Duration, park_after: Duration) -> Option<Duration> {
+        self.persistence.as_ref()?;
+        self.loaded
+            .iter()
+            .filter_map(|key| {
+                let databases = self.databases.get(key).map_or(&[][..], Vec::as_slice);
+                if databases.iter().all(|database| database.connections.is_empty()) {
+                    return Some(self.time_until_unload(key, unload_after));
+                }
+                let has_records = databases
+                    .iter()
+                    .any(|database| database.object_stores.iter().any(|store| !store.records.is_empty()));
+                has_records.then(|| self.time_until_park(key, park_after))
+            })
+            .min()
+    }
+
+    /// Whether the rows of the client's storage key have to be read before the request can be handled, which handle()
+    /// does itself if nobody did.
+    pub fn needs_rows(&self, client: ClientId, request: &Request) -> bool {
+        self.clients
+            .get(&client)
+            .is_some_and(|storage_key| self.needs_rows_for(storage_key, request))
+    }
+
+    /// Whether every request of the client can be handled without reading rows.
+    pub fn has_rows(&self, client: ClientId) -> bool {
+        self.persistence.is_none()
+            || self
+                .clients
+                .get(&client)
+                .is_none_or(|storage_key| self.loaded.contains(storage_key) && !self.parked.contains_key(storage_key))
+    }
+
+    /// The bytes that a storage key's databases hold, if that's known without reading its rows.
+    pub fn known_usage(&self, storage_key: &str) -> Option<u64> {
+        if let Some(&bytes) = self.parked.get(storage_key) {
+            return Some(bytes);
+        }
+        if self.persistence.is_some() && !self.loaded.contains(storage_key) {
+            return None;
+        }
+        Some(
+            self.databases
+                .get(storage_key)
+                .map_or(0, |databases| bytes_of(databases)),
+        )
     }
 
     pub fn disconnect_client(&mut self, client: ClientId) {
@@ -936,6 +1047,13 @@ impl Backend {
         };
         if !self.loaded.contains(&storage_key) && !self.unavailable.contains(&storage_key) {
             self.load_storage_key(&storage_key);
+        }
+        if self.persistence.is_some() {
+            if let Some(used) = self.used.get_mut(&storage_key) {
+                *used = Instant::now();
+            } else {
+                self.used.insert(storage_key.clone(), Instant::now());
+            }
         }
         match request {
             Request::Open { request, name, version } => {
@@ -2033,6 +2151,11 @@ impl Backend {
             .get_mut(&storage_key)
             .and_then(|databases| databases.iter_mut().find(|database| database.name == name))
             .ok_or_else(|| Error::new(ErrorKind::Unknown, "The database is gone"));
+        let rows = ValueRows {
+            persistence: self.persistence.as_deref(),
+            storage_key: &storage_key,
+            database: &name,
+        };
         let undo_before = undo.len();
         // NB: An upgrade's snapshot keeps what a store or an index that it deletes held before the upgrade, until the
         //     upgrade ends; one that the upgrade created leaves nothing behind.
@@ -2056,7 +2179,8 @@ impl Backend {
                 .map_or(0, Index::bytes),
             _ => 0,
         };
-        let result = database.and_then(|database| Self::perform_on(database, mode, &mut undo, &mut cursors, operation));
+        let result =
+            database.and_then(|database| Self::perform_on(database, &rows, mode, &mut undo, &mut cursors, operation));
         let transaction = self
             .transactions
             .get_mut(&(client, id))
@@ -2081,7 +2205,7 @@ impl Backend {
                 transaction.retained += ENTRY_OVERHEAD
                     + previous
                         .as_ref()
-                        .map_or(0, |value| key_bytes(key.key()) + value.len() as u64 + index_bytes);
+                        .map_or(0, |value| key_bytes(key.key()) + value.length() + index_bytes);
             }
             undo.push(entry);
         }
@@ -2223,6 +2347,7 @@ impl Backend {
 
     fn perform_on(
         database: &mut Database,
+        rows: &ValueRows<'_>,
         mode: Mode,
         undo: &mut Vec<Undo>,
         cursors: &mut HashMap<CursorId, Cursor>,
@@ -2245,7 +2370,11 @@ impl Backend {
                 ))
             }
         };
-        let first = |database: &Database, source: &Source, range: &KeyRange| -> Result<Option<FoundRecord>, Error> {
+        let first = |database: &Database,
+                     source: &Source,
+                     range: &KeyRange,
+                     with_value: bool|
+         -> Result<Option<FoundRecord>, Error> {
             let store = database.store(source.store_name())?;
             // https://w3c.github.io/IndexedDB/#retrieve-a-value-from-an-object-store
             // https://w3c.github.io/IndexedDB/#retrieve-a-key-from-an-object-store
@@ -2254,19 +2383,24 @@ impl Backend {
             // https://w3c.github.io/IndexedDB/#retrieve-a-value-from-an-index
             // 1. Let record be the first record in index’s list of records whose key is in range, if any.
             // NB: The agent returns undefined in step 2, deserializes values in step 4, or converts keys in step 3.
-            Ok(records_from(store, source, range, false)?
-                .next()
-                .map(|(key, referenced)| FoundRecord {
-                    key: key.key().as_ref().clone(),
-                    primary_key: referenced.key().as_ref().clone(),
-                    // https://w3c.github.io/IndexedDB/#retrieve-a-value-from-an-object-store
-                    // 3. Let serialized be record’s value. If an error occurs while reading the value from the
-                    //    underlying storage, return a newly created "NotReadableError" DOMException.
-                    // https://w3c.github.io/IndexedDB/#retrieve-a-referenced-value-from-an-index
-                    // 3. Let serialized be record’s referenced value.
-                    // NB: The agent reports unreadable serialized values in deserialize_a_stored_record().
-                    value: store.records.get(referenced).map(|value| value.as_ref().clone()),
-                }))
+            let Some((key, referenced)) = records_from(store, source, range, false)?.next() else {
+                return Ok(None);
+            };
+            Ok(Some(FoundRecord {
+                key: key.key().as_ref().clone(),
+                primary_key: referenced.key().as_ref().clone(),
+                // https://w3c.github.io/IndexedDB/#retrieve-a-value-from-an-object-store
+                // 3. Let serialized be record’s value. If an error occurs while reading the value from the
+                //    underlying storage, return a newly created "NotReadableError" DOMException.
+                // https://w3c.github.io/IndexedDB/#retrieve-a-referenced-value-from-an-index
+                // 3. Let serialized be record’s referenced value.
+                // NB: The agent reports unreadable serialized values in deserialize_a_stored_record().
+                value: if with_value {
+                    rows.value_of(store, referenced)?
+                } else {
+                    None
+                },
+            }))
         };
 
         match operation {
@@ -2280,7 +2414,7 @@ impl Backend {
                 require_write()?;
                 let store = database.store_mut(&store)?;
                 Ok(OperationResult::Key(store.store_a_record(
-                    Rc::new(value),
+                    Value::Memory(Rc::new(value)),
                     key,
                     &index_keys,
                     no_overwrite,
@@ -2289,11 +2423,11 @@ impl Backend {
             }
             // https://w3c.github.io/IndexedDB/#retrieve-a-value-from-an-object-store
             // https://w3c.github.io/IndexedDB/#retrieve-a-referenced-value-from-an-index
-            Operation::Get { source, range } => Ok(OperationResult::Value(first(database, &source, &range)?)),
+            Operation::Get { source, range } => Ok(OperationResult::Value(first(database, &source, &range, true)?)),
             // https://w3c.github.io/IndexedDB/#retrieve-a-key-from-an-object-store
             // https://w3c.github.io/IndexedDB/#retrieve-a-value-from-an-index
             Operation::GetKey { source, range } => Ok(OperationResult::OptionalKey(
-                first(database, &source, &range)?.map(|record| record.primary_key),
+                first(database, &source, &range, false)?.map(|record| record.primary_key),
             )),
             // https://w3c.github.io/IndexedDB/#retrieve-multiple-items-from-an-object-store
             // https://w3c.github.io/IndexedDB/#retrieve-multiple-items-from-an-index
@@ -2353,7 +2487,7 @@ impl Backend {
                                 let last = records.last_mut().expect("a record was found for the key");
                                 last.primary_key = referenced.key().as_ref().clone();
                                 if retrieve != Retrieve::Keys {
-                                    last.value = store.records.get(referenced).map(|value| value.as_ref().clone());
+                                    last.value = rows.value_of(store, referenced)?;
                                 }
                             }
                             continue;
@@ -2371,7 +2505,7 @@ impl Backend {
                         value: if retrieve == Retrieve::Keys {
                             None
                         } else {
-                            store.records.get(referenced).map(|value| value.as_ref().clone())
+                            rows.value_of(store, referenced)?
                         },
                     });
                 }
@@ -2411,7 +2545,7 @@ impl Backend {
             } => {
                 let store = database.store(source.store_name())?;
                 let mut new_cursor = Cursor::new(source, range, direction, key_only);
-                let found = new_cursor.iterate(store, None, None, 1)?;
+                let found = new_cursor.iterate(store, rows, None, None, 1)?;
                 cursors.insert(cursor, new_cursor);
                 Ok(OperationResult::Cursor(found))
             }
@@ -2427,6 +2561,7 @@ impl Backend {
                 let store = database.store(cursor.source.store_name())?;
                 Ok(OperationResult::Cursor(cursor.iterate(
                     store,
+                    rows,
                     key,
                     primary_key,
                     count,
@@ -2556,17 +2691,18 @@ impl Backend {
                 require_upgrade()?;
                 let store = database.store_mut(&store)?;
                 store.begin_population(&index);
-                Ok(OperationResult::Records(
-                    store
-                        .records
-                        .iter()
-                        .map(|(key, value)| FoundRecord {
+                let records: Result<_, Error> = store
+                    .records
+                    .keys()
+                    .map(|key| {
+                        Ok(FoundRecord {
                             key: key.key().as_ref().clone(),
                             primary_key: key.key().as_ref().clone(),
-                            value: Some(value.as_ref().clone()),
+                            value: rows.value_of(store, key)?,
                         })
-                        .collect(),
-                ))
+                    })
+                    .collect();
+                Ok(OperationResult::Records(records?))
             }
             Operation::AddIndexKeys { store, index, entries } => {
                 require_upgrade()?;

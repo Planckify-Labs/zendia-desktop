@@ -11,12 +11,15 @@
 
 use crate::ui::chrome::sidebar::try_use_sidebar_state;
 use crate::ui::core_view::use_core;
+use crate::ui::kit::icon_set::{IconLayer, LayerFx};
+use crate::ui::kit::icons::icon_element_with_room;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{AnimatedIcon, Icon, IconSize, focus_ring_border, use_liquid_press};
+use crate::ui::kit::{AnimatedIcon, Icon, IconSize, Pace, focus_ring_border, use_activity_loop, use_liquid_press};
 use crate::ui::liquid_glass::{GlassSlider, use_glass_appearance};
 use crate::ui::theme::{ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::media::{self, MediaControl};
@@ -36,6 +39,8 @@ const SEEK_SLIDER_SCALE: f32 = 1.0;
 /// How long after a drag the shown time follows the thumb rather than the page's last report.
 const SEEK_HOLD: Duration = Duration::from_millis(800);
 const PLAYBACK_TICK: Duration = Duration::from_secs(1);
+/// How long a note takes to rise from the playing session's icon.
+const NOTES_CYCLE: Duration = Duration::from_millis(2400);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct StackCardGeometry {
@@ -809,17 +814,7 @@ impl Component for MediaFocusButton {
 
         let show_playing = self.is_playing && !self.is_muted && !self.hovered && self.is_front;
         let animate_notes = show_playing && !reduce_motion;
-        let notes_anim = use_animation_with_dependencies(&animate_notes, |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::restart());
-            } else {
-                conf.on_creation(OnCreation::Finish);
-                conf.on_change(OnChange::Finish);
-            }
-            AnimNum::new(0.0, 1.0).duration(Duration::from_millis(2400))
-        });
+        let notes = use_activity_loop(animate_notes, NOTES_CYCLE, Pace::Calm);
 
         let session_id = self.session_id;
         let focus_core = core.clone();
@@ -832,25 +827,35 @@ impl Component for MediaFocusButton {
         let icon_name = self.favicon.as_deref().unwrap_or("sound").to_string();
         let accent = theme.color(ThemeRole::Accent);
 
-        let note_el = |phase: f32, start_x: f32| {
-            let p = phase.rem_euclid(1.0);
-            let y = 10.0 - 16.0 * p;
-            let sway = if p < 0.5 {
-                let q = p * 2.0;
-                4.0 * q * (1.0 - q)
-            } else {
-                let q = (p - 0.5) * 2.0;
-                -4.0 * q * (1.0 - q)
+        // NB: The notes' time is read as they are painted (see `ActivityLoop`).
+        let note = Icon::new("now-playing").size(IconSize::Small).color(accent).resolve();
+        let note_el = |ahead: f32, start_x: f32| {
+            let notes = notes?;
+            let px = IconSize::Small.px();
+            // As far as a note gets from its place.
+            const ROOM: f32 = 10.0;
+            let rise = move |_: &IconLayer| {
+                let p = (notes.phase() + ahead).fract();
+                let sway = if p < 0.5 {
+                    let q = p * 2.0;
+                    4.0 * q * (1.0 - q)
+                } else {
+                    let q = (p - 0.5) * 2.0;
+                    -4.0 * q * (1.0 - q)
+                };
+                LayerFx {
+                    alpha: (4.0 * p * (1.0 - p)).clamp(0.0, 1.0) * 0.9,
+                    offset: (sway * 3.0 / px, (10.0 - 16.0 * p) / px),
+                    ..LayerFx::default()
+                }
             };
-            let x = start_x + sway * 3.0;
-            let alpha = (4.0 * p * (1.0 - p)).clamp(0.0, 1.0) * 0.9;
-            rect()
-                .position(Position::new_absolute().left(x).top(y))
-                .opacity(alpha)
-                .child(Icon::new("now-playing").size(IconSize::Small).color(accent))
-                .into_element()
+            Some(
+                rect()
+                    .position(Position::new_absolute().left(start_x - ROOM).top(-ROOM))
+                    .interactive(Interactive::No)
+                    .child(icon_element_with_room(note.clone(), ROOM, Some(Rc::new(rise)))),
+            )
         };
-        let notes_t = notes_anim.get().value();
 
         let button = rect()
             .width(Size::px(BUTTON))
@@ -887,8 +892,8 @@ impl Component for MediaFocusButton {
                 IconSize::Regular,
                 theme.color(ThemeRole::Text),
             ))
-            .maybe_child(animate_notes.then(|| note_el(notes_t, 12.0)))
-            .maybe_child(animate_notes.then(|| note_el(notes_t + 0.5, 4.0)))
+            .maybe_child(note_el(0.0, 12.0))
+            .maybe_child(note_el(0.5, 4.0))
             .maybe_child((show_playing && reduce_motion).then(|| {
                 rect()
                     .position(Position::new_absolute().right(1.0).bottom(1.0))

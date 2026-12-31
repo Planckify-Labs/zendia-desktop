@@ -304,6 +304,14 @@ fn page_menus(model: &BrowserModel) -> Vec<NamedMenu> {
         }),
         ..page.clone()
     };
+    // A site that streams gives its player a blob address, which only the page itself can read.
+    let streamed = |is_video: bool| {
+        let mut request = media(is_video, false);
+        if let Some(media) = &mut request.media {
+            media.media_url = Some("blob:https://example.org/5f0c".into());
+        }
+        request
+    };
     let field = PageContextMenuRequest {
         is_editable: true,
         can_undo: true,
@@ -391,6 +399,15 @@ fn page_menus(model: &BrowserModel) -> Vec<NamedMenu> {
         ("video menu", media(true, false)),
         ("video menu (all on)", media(true, true)),
         ("audio menu", media(false, false)),
+        ("streamed video menu", streamed(true)),
+        (
+            "streamed video menu (in a post)",
+            PageContextMenuRequest {
+                media_item_url: Some("https://example.org/post/1".into()),
+                ..streamed(true)
+            },
+        ),
+        ("streamed audio menu", streamed(false)),
         ("text field menu", field.clone()),
         (
             "text field menu (selection)",

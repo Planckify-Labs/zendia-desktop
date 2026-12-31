@@ -5,6 +5,7 @@
  */
 
 #include <AK/ByteBuffer.h>
+#include <AK/NumericLimits.h>
 #include <AK/Vector.h>
 #include <LibDatabase/Database.h>
 #include <LibTest/TestCase.h>
@@ -37,12 +38,13 @@ static Rows load(WebView::IndexedDBStore& store, StringView storage_key)
 {
     Rows rows;
     store.load(
-        storage_key,
+        storage_key, NumericLimits<i64>::max(),
         [&](ReadonlyBytes name, ReadonlyBytes metadata) {
             rows.database_names.append(MUST(ByteBuffer::copy(name)));
             rows.metadata.append(MUST(ByteBuffer::copy(metadata)));
         },
-        [&](ReadonlyBytes database, u64 object_store, ReadonlyBytes key, ReadonlyBytes value, ReadonlyBytes index_keys) {
+        [&](ReadonlyBytes database, u64 object_store, ReadonlyBytes key, ReadonlyBytes value, u64 value_size, ReadonlyBytes index_keys) {
+            EXPECT_EQ(value_size, value.size());
             rows.records.append({ MUST(ByteBuffer::copy(database)), object_store, MUST(ByteBuffer::copy(key)), MUST(ByteBuffer::copy(value)), MUST(ByteBuffer::copy(index_keys)) });
         });
     return rows;
@@ -150,6 +152,52 @@ TEST_CASE(clearing_site_data_finds_and_deletes_the_storage_keys_written_since)
     EXPECT(store->estimate_size_written_since(before).total < sizes.total);
 }
 
+TEST_CASE(the_size_of_a_storage_key_is_estimated_from_its_own_rows)
+{
+    auto database = TRY_OR_FAIL(Database::Database::create_memory_backed());
+    EXPECT_EQ(TRY_OR_FAIL(WebView::IndexedDBStore::migrate_schema(*database)), Database::MigrationOutcome::Success);
+    auto store = TRY_OR_FAIL(WebView::IndexedDBStore::create(*database));
+    EXPECT_EQ(store->estimate_size_of("https://example.com"sv), 0u);
+
+    write_database(*store, "https://example.com"sv, "db"sv);
+    auto size = store->estimate_size_of("https://example.com"sv);
+    EXPECT(size > 0);
+    write_database(*store, "https://other.example"sv, "db"sv);
+    EXPECT_EQ(store->estimate_size_of("https://example.com"sv), size);
+
+    auto later = UnixDateTime::now() + AK::Duration::from_seconds(60);
+    EXPECT_EQ(store->estimate_size_written_since(later).since_requested_time, 0u);
+    EXPECT_EQ(store->estimate_size_written_since(later).total, store->estimate_size_written_since(UnixDateTime::earliest()).total);
+}
+
+TEST_CASE(a_load_leaves_large_values_in_their_rows)
+{
+    auto database = TRY_OR_FAIL(Database::Database::create_memory_backed());
+    EXPECT_EQ(TRY_OR_FAIL(WebView::IndexedDBStore::migrate_schema(*database)), Database::MigrationOutcome::Success);
+    auto store = TRY_OR_FAIL(WebView::IndexedDBStore::create(*database));
+    write_database(*store, "https://example.com"sv, "db"sv);
+
+    size_t left = 0;
+    EXPECT(store->load("https://example.com"sv, "first"sv.length(), [](auto...) { }, [&](ReadonlyBytes, u64, ReadonlyBytes, ReadonlyBytes value, u64 value_size, ReadonlyBytes) {
+        if (value_size > "first"sv.length()) {
+            EXPECT(value.is_empty());
+            ++left;
+        } else {
+            EXPECT_EQ(value, bytes("first"sv));
+        } }));
+    EXPECT_EQ(left, 2u);
+    EXPECT_EQ(store->read_value("https://example.com"sv, bytes("db"sv), 1, bytes("b"sv))->bytes(), bytes("second"sv));
+    EXPECT(!store->read_value("https://example.com"sv, bytes("db"sv), 1, bytes("c"sv)).has_value());
+
+    store->begin_write("https://example.com"sv, bytes("db"sv));
+    store->put_index_keys(1, bytes("b"sv), bytes("new index keys"sv));
+    EXPECT(store->end_write(false));
+    auto rows = load(*store, "https://example.com"sv);
+    auto changed = rows.records.first_matching([](auto const& row) { return row.store == 1 && row.key.bytes() == bytes("b"sv); });
+    EXPECT_EQ(changed->value.bytes(), bytes("second"sv));
+    EXPECT_EQ(changed->index_keys.bytes(), bytes("new index keys"sv));
+}
+
 TEST_CASE(a_durable_write_is_stored_like_any_other)
 {
     auto database = TRY_OR_FAIL(Database::Database::create_memory_backed());
@@ -160,6 +208,6 @@ TEST_CASE(a_durable_write_is_stored_like_any_other)
     EXPECT(store->end_write(true));
 
     size_t databases = 0;
-    EXPECT(store->load("https://example.com"sv, [&](ReadonlyBytes, ReadonlyBytes metadata) { EXPECT_EQ(StringView { metadata }, "shape"sv); ++databases; }, [&](auto...) { }));
+    EXPECT(store->load("https://example.com"sv, 0, [&](ReadonlyBytes, ReadonlyBytes metadata) { EXPECT_EQ(StringView { metadata }, "shape"sv); ++databases; }, [&](auto...) { }));
     EXPECT_EQ(databases, 1u);
 }

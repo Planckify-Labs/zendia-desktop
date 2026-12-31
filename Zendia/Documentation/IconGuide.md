@@ -243,6 +243,11 @@ Role of Animation and Motion in UX"). Roughly 15 to 20 of the ~130 meanings need
   pace. No new durations without a token.
 - Anything that moves on its own for more than five seconds and isn't essential information must be possible to stop
   (WCAG 2.2, 2.2.2 Pause, Stop, Hide). Our loops are tied to real activity, and Reduce Motion stops them.
+- **A loop that can last must not draw the window at the display's rate.** The window is always drawn as a whole, glass
+  included, so an endless `use_animation` costs as much as a video for as long as it runs. Use `use_activity_loop`
+  (`ui/kit/activity_loop.rs`) and read its phase while painting: a page's frames then move the icon for nothing, and a
+  window at rest is drawn 15 times a second (`Pace::Calm`) or 30 (`Pace::Lively`). `use_pulse` is for what can't be
+  painted by a callback. `AnimatedIcon::active` does this already.
 
 ### Reduce Motion
 

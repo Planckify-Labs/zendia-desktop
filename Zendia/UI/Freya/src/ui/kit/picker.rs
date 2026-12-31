@@ -8,7 +8,7 @@
 //! future Vim pickers, and declarative UI.
 
 use crate::ui::kit::IconSize;
-use crate::ui::kit::icons::Icon;
+use crate::ui::kit::icons::{Icon, favicon_glyph};
 use crate::ui::kit::key_label::KeyLabel;
 use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::popup_presence::StaggeredRow;
@@ -750,10 +750,7 @@ impl Component for PickerRow {
                 .child(glyph)
                 .into_element()
         } else if let Some(icon_name) = &self.item.icon {
-            let glyph: Element = Icon::new(icon_name)
-                .size(IconSize::Regular)
-                .color(icon_color)
-                .into_element();
+            let glyph: Element = favicon_glyph(icon_name, IconSize::Regular, icon_color);
             rect()
                 .width(Size::px(20.0))
                 .height(Size::px(20.0))
@@ -996,7 +993,7 @@ impl Component for VimPickerRow {
                     .into_element(),
             )
         } else if let Some(icon_name) = &self.item.icon {
-            let glyph: Element = Icon::new(icon_name).size(IconSize::Regular).color(fg).into_element();
+            let glyph: Element = favicon_glyph(icon_name, IconSize::Regular, fg);
             Some(glyph)
         } else {
             None
@@ -1702,14 +1699,12 @@ impl Component for PickerGridTile {
         } else if let Some(icon_name) = &self.item.icon {
             let glyph_dim = if self.item.icon_fill { 60.0 } else { 34.0 };
             {
-                Icon::new(icon_name)
-                    .size(IconSize::fit(glyph_dim))
-                    .color(if is_dimmed {
-                        Color::from_rgb(90, 92, 102)
-                    } else {
-                        Color::from_rgb(28, 30, 40)
-                    })
-                    .into_element()
+                let ink = if is_dimmed {
+                    Color::from_rgb(90, 92, 102)
+                } else {
+                    Color::from_rgb(28, 30, 40)
+                };
+                favicon_glyph(icon_name, IconSize::fit(glyph_dim), ink)
             }
         } else {
             Icon::new("sparkles")

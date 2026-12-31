@@ -36,6 +36,11 @@ package as well.
 Zendia's interface, follow while the browser runs, unless the user chose a theme. It also changes what websites are asked for, which the
 engine keeps, and checks that it is applied and saved. `check-engine` runs it too.
 
+`Engine/big_site_data.py PREFIX` fills the IndexedDB of a site with 400,000 records, takes them out of memory as a
+restart of the computer does, and fails if another site has to wait for the Hub while they are read. It takes about a
+minute, and `check-engine` runs it too. Up to 0.3.0 the whole browser froze meanwhile. Run it after changing what the Hub
+reads from its database.
+
 ## Extensions
 
 - `Extensions/tab-primitives/run.py`: a test extension checks `tabs.create`, `tabs.duplicate`, `windows.create`,

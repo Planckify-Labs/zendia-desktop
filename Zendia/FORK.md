@@ -1595,8 +1595,26 @@ both Linux and Windows without sacrificing throughput or features:
 - **Lazy IndexedDB loading & idle record parking**: `Libraries/LibWebCommon/Rust/src/indexed_db/backend/{mod,persistence,store,inspection,tests}.rs`,
   `Libraries/LibWebCommon/Rust/src/indexed_db/ffi.rs`, `Libraries/LibWebCommon/IndexedDB/Backend.{h,cpp}`, and
   `Libraries/LibWebView/IndexedDBRegistry.{h,cpp}` defer loading SQLite `IndexedDBRecords` until first access and park
-  record/index payloads of idle connections back on SQLite after a 2.5 s quiet window, reloading transparently on the
-  next transaction while preserving exact `usage()`.
+  record/index payloads of idle open connections back on SQLite after a 15 s quiet window (closed ones after 2.5 s),
+  reloading transparently on the next transaction. Databases that took long to read stay for 10 times as long as that.
+  Each site has its own quiet window: with one for all, a site that never rests kept every other one in memory. What is
+  released is freed on the main thread in slices of 3 ms (`backend/leftovers.rs`), since a second of it at once would be
+  felt. Not on another thread: the allocator gives the main thread the memory of threads that ended, and then leaves it
+  what others free to go through, for half a second in one go.
+- **Site data is read in the background**: `Libraries/LibWebView/BackgroundDatabaseRead.{h,cpp}` reads on a thread and a
+  SQLite connection of its own. The rows of a storage key come through it: `IndexedDBRegistry` keeps the storage key's
+  requests waiting in order meanwhile, and `Backend::adopt_rows()` takes the rows unless they changed since. So does the
+  size of all IndexedDB databases that the Privacy settings show. The main thread of the Hub must never read all rows of a
+  table, or all of a site: people have gigabytes there, which take many seconds from a disk that isn't in memory yet, and
+  the UI waits for that thread. Up to 0.3.0 it did both, and the browser froze at the first start after the computer's.
+  `Zendia/Tests/Engine/big_site_data.py` measures it.
+- **Large IndexedDB values stay on the disk**: records keep a value over 256 bytes as `Value::Row`, its length, and
+  `Persistence::read_value()` reads it when a page asks. An undo entry can hold one too, since only a commit writes rows.
+  A new index writes only index keys for them (`Write::IndexKeys`), so the rows of an object store whose indexes changed
+  are updated in place, not deleted and written again.
+- **Compact indexes, loaded in one pass**: one key's references and one record's index keys take no allocation of their
+  own when there is just one, and equal index keys are shared. `bulk_load.rs` sorts all rows of an object store once
+  instead of inserting each, and its tests compare the two. `IndexedDBStore::load()` reads rows in the order of the file.
 - **GC block return & hidden-tab page release**: `Libraries/LibGC/Heap.{h,cpp}` preserves Round 12's burst throughput
   budgets (`256 MiB` floor, `8x` growth) while tuning the idle allocator-release window to 2.5 s, returning `MADV_FREE`
   (`LazyFree`) freed blocks to the OS (`return_freed_blocks_to_system()`) once burst work settles, and notifying
@@ -1608,18 +1626,29 @@ both Linux and Windows without sacrificing throughput or features:
 - `Libraries/LibGC/Heap.h`
 - `Libraries/LibWebCommon/IndexedDB/Backend.cpp`
 - `Libraries/LibWebCommon/IndexedDB/Backend.h`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/bulk_load.rs` (new)
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/cursor.rs`
 - `Libraries/LibWebCommon/Rust/src/indexed_db/backend/inspection.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/leftovers.rs` (new)
 - `Libraries/LibWebCommon/Rust/src/indexed_db/backend/mod.rs`
 - `Libraries/LibWebCommon/Rust/src/indexed_db/backend/persistence.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/backend/row_format.rs`
 - `Libraries/LibWebCommon/Rust/src/indexed_db/backend/store.rs`
 - `Libraries/LibWebCommon/Rust/src/indexed_db/backend/tests.rs`
 - `Libraries/LibWebCommon/Rust/src/indexed_db/ffi.rs`
+- `Libraries/LibWebCommon/Rust/src/indexed_db/key.rs`
 - `Libraries/LibWebView/Application.cpp`
 - `Libraries/LibWebView/Application.h`
+- `Libraries/LibWebView/BackgroundDatabaseRead.cpp` (new)
+- `Libraries/LibWebView/BackgroundDatabaseRead.h` (new)
+- `Libraries/LibWebView/CMakeLists.txt`
 - `Libraries/LibWebView/EmbedderExtensionBridge.cpp`
+- `Libraries/LibWebView/Forward.h`
 - `Libraries/LibWebView/HeadlessWebView.cpp`
 - `Libraries/LibWebView/IndexedDBRegistry.cpp`
 - `Libraries/LibWebView/IndexedDBRegistry.h`
+- `Libraries/LibWebView/IndexedDBStore.cpp`
+- `Libraries/LibWebView/IndexedDBStore.h`
 - `Libraries/LibWebView/RequestServerManager.cpp`
 - `Libraries/LibWebView/ViewImplementation.cpp`
 - `Libraries/LibWebView/WebContentClient.cpp`
@@ -1628,6 +1657,9 @@ both Linux and Windows without sacrificing throughput or features:
 - `Services/WebContent/ConnectionFromClient.cpp`
 - `Services/WebContent/WebContentClient.ipc`
 - `Services/WebContent/main.cpp`
+- `Tests/LibWebView/CMakeLists.txt`
+- `Tests/LibWebView/TestBackgroundDatabaseRead.cpp` (new)
+- `Tests/LibWebView/TestIndexedDBStore.cpp`
 
 ### A page that changes during a style update
 

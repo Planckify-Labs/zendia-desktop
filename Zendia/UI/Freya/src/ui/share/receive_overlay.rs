@@ -9,9 +9,10 @@
 //! Shown over the active browser tab when navigating to a Zendia share URL, previewing the shared folders, split
 //! groups and tabs with a stacked badge footer and a primary accent button to import the space or folder into Zendia.
 
+use crate::ui::chrome::sidebar::favicon::tab_glyph;
 use crate::ui::core_view::use_core;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize, focus_ring_border, use_surface_theme};
+use crate::ui::kit::{Icon, IconSize, favicon_glyph, focus_ring_border, icon_exists, use_surface_theme};
 use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, motion, use_theme};
 use freya::animation::*;
 use freya::prelude::*;
@@ -454,7 +455,15 @@ impl Component for SharePreviewItemView {
                                 let next = !*collapsed.peek();
                                 collapsed.set(next);
                             })
-                            .child(Icon::new(icon.clone()).size(IconSize::Large).role(ThemeRole::Accent))
+                            .child(favicon_glyph(
+                                if !icon.is_ascii() || icon_exists(icon) {
+                                    icon
+                                } else {
+                                    "folder"
+                                },
+                                IconSize::Large,
+                                theme.color(ThemeRole::Accent),
+                            ))
                             .child(
                                 label()
                                     .text(name.clone())
@@ -528,11 +537,7 @@ impl Component for SharePreviewTabRow {
                     origin: None,
                 });
             })
-            .child(
-                Icon::new(self.icon.clone().unwrap_or_else(|| "globe".to_string()))
-                    .size(IconSize::Regular)
-                    .role(ThemeRole::TextMuted),
-            )
+            .child(tab_glyph(self.icon.as_deref(), theme.color(ThemeRole::TextMuted)))
             .child(
                 label()
                     .width(Size::flex(1.0))

@@ -33,11 +33,13 @@ public:
 
     virtual ~IndexedDBStore() override = default;
 
-    virtual bool load(StringView storage_key, OnDatabase const&, OnRecord const&) override;
+    virtual bool load(StringView storage_key, u64 largest_value, OnDatabase const&, OnRecord const&) override;
+    virtual Optional<ByteBuffer> read_value(StringView storage_key, ReadonlyBytes database, u64 store, ReadonlyBytes key) override;
 
     virtual void begin_write(StringView storage_key, ReadonlyBytes database) override;
     virtual void put_metadata(ReadonlyBytes metadata) override;
     virtual void put_record(u64 store, ReadonlyBytes key, ReadonlyBytes value, ReadonlyBytes index_keys) override;
+    virtual void put_index_keys(u64 store, ReadonlyBytes key, ReadonlyBytes index_keys) override;
     virtual void delete_record(u64 store, ReadonlyBytes key) override;
     virtual void delete_store(u64 store) override;
     virtual void delete_database() override;
@@ -49,14 +51,24 @@ public:
     bool delete_storage_key(StringView storage_key);
 
     // The bytes that the rows take, of every storage key, and of those whose databases changed at or after the time.
+    // NB: This reads every row. With a browsing database of gigabytes, only do so in the background.
     Requests::CacheSizes estimate_size_written_since(UnixDateTime) const;
+
+    // The bytes that the rows of a storage key take, of which this only reads so many that it returns right away: the
+    // most a page is told of databases that nothing opened yet.
+    u64 estimate_size_of(StringView storage_key) const;
+
+    // Where the rows are kept, unless that is only in memory.
+    Optional<LexicalPath> const& database_path() const { return m_database->database_path(); }
 
 private:
     struct Statements {
         Database::StatementID select_databases { 0 };
         Database::StatementID select_records { 0 };
+        Database::StatementID select_value { 0 };
         Database::StatementID put_database { 0 };
         Database::StatementID put_record { 0 };
+        Database::StatementID put_index_keys { 0 };
         Database::StatementID delete_record { 0 };
         Database::StatementID delete_store { 0 };
         Database::StatementID delete_database { 0 };
@@ -66,13 +78,16 @@ private:
         Database::StatementID select_storage_keys_in_range { 0 };
         Database::StatementID delete_storage_key_databases { 0 };
         Database::StatementID delete_storage_key_records { 0 };
+        Database::StatementID estimate_size { 0 };
         Database::StatementID estimate_size_written_since { 0 };
+        Database::StatementID estimate_size_of_storage_key { 0 };
     };
 
     struct PendingWrite {
         enum class Type : u8 {
             Metadata,
             Record,
+            IndexKeys,
             DeleteRecord,
             DeleteStore,
             DeleteDatabase,

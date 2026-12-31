@@ -55,6 +55,20 @@ impl Key {
         self.r#type
     }
 
+    /// Whether nothing tells the keys apart. Keys that compare as equal can differ: 0 and -0.
+    pub fn is_same_as(&self, other: &Key) -> bool {
+        core::mem::discriminant(&self.r#type) == core::mem::discriminant(&other.r#type)
+            && match (&self.value, &other.value) {
+                (KeyValue::Double(value), KeyValue::Double(other)) => value.to_bits() == other.to_bits(),
+                (KeyValue::String(value), KeyValue::String(other)) => value == other,
+                (KeyValue::Bytes(value), KeyValue::Bytes(other)) => value == other,
+                (KeyValue::Keys(keys), KeyValue::Keys(others)) => {
+                    keys.len() == others.len() && keys.iter().zip(others).all(|(key, other)| key.is_same_as(other))
+                }
+                _ => false,
+            }
+    }
+
     pub fn value(&self) -> &KeyValue {
         &self.value
     }

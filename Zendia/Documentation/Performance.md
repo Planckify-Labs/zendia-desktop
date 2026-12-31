@@ -21,7 +21,7 @@ pair stays beside them.
 ```sh
 Zendia/Meta/zendia.py build
 Zendia/Tests/Performance/perf.py install ~/zendia-perf/copy
-Zendia/Tests/Performance/perf.py run --prefix ~/zendia-perf/copy --out after.json            # about 6 minutes
+Zendia/Tests/Performance/perf.py run --prefix ~/zendia-perf/copy --out after.json            # about 7 minutes
 Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-27-round12.json after.json
 ```
 
@@ -40,6 +40,67 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
+
+## 2026-12-31: Tabs that play cost what they show
+
+A report from Windows (GitHub issue 20) had YouTube at 27 % CPU and 31 % GPU, and the desktop's window manager at as
+much again. There were two causes, neither of them in the page:
+
+1. **The speaker on a playing tab had the window drawn at the display's full rate.** Its waves were an endless
+   `use_animation`, and the window is always drawn as a whole. A film of 30 pictures a second therefore cost 60 windows,
+   and music cost 60 for nothing. Endless motion now goes through `ui/kit/activity_loop.rs`: icons read the time as they
+   are painted, so a page's frames move them for nothing, and a window at rest is drawn 15 times a second for them. The
+   media card's notes use it too, and the pulsing dots of the toolbar, the Agents panel and the web chat step at that
+   rate.
+2. **The media poller never paused.** It asks a tab that plays in the background, or owns a Picture-in-Picture window,
+   for its position once a second. But each answer woke it (`on_media_automation_event`), and waking up ended the pause,
+   so the UI, the Hub and the page asked and answered as fast as they could. Each view now has its own time to be asked
+   again (`MediaPolls` in `hub_adapter/media.rs`), which no wake-up brings forward.
+
+| `perf.py idle` | 0.3.0 | now |
+| --- | --- | --- |
+| `playing_sound`: windows a second / CPU / GPU | 60 / 27 % / 6.8 % | **14 / 12 % / 2.5 %** |
+| `playing_film`: windows a second / CPU / GPU | 60 / 46 % / 10 % | **30 / 35 % / 6.2 %** |
+| `playing_in_background`: windows a second / CPU / GPU | 60 / 106 % / 6.6 % | **14 / 14 % / 3.2 %** |
+| `playing_in_background`: wake-ups a second | 10,047 | **597** |
+
+CPU is in % of one core. The new build had its UI optimized less than a release (`opt-level=1`), so its CPU is if
+anything too high.
+
+`perf.py idle` now has `playing_sound`, `playing_film` and `playing_in_background`. Opening YouTube's home page, signed
+out, took about 6 s of CPU time over 4 s, over a third of it on the page's main thread, and nothing stood out. Not
+measured: Windows, and pages of people who are signed in.
+
+## 2026-12-31: No freeze at the first start after a reboot
+
+The window froze for 12 to 17 seconds at the first start after the computer's, and the desktop offered to end it. The
+fix of Round 14 was for something else. The Hub's main thread, which the UI waits for, did two things it must not do:
+
+- At each start it added up the size of all stored site data, twice, for a number only the Privacy settings show.
+- When a page opened a site's IndexedDB databases, it read all of the site's rows. WhatsApp Web can have 686,000.
+
+Both are read on a thread now, large values stay on the disk until a page asks for them, and the indexes take less
+memory and are built in one pass. Each site's memory is released once that site rests, not once all do. `Zendia/FORK.md`
+has the details ("Site data is read in the background").
+
+Measured with a 1.37 GB database that isn't in the page cache, like after a reboot, on an NVMe disk, without a network:
+
+| What | 0.3.0 | Now |
+| --- | ---: | ---: |
+| Start with a page to open: its first frame | 17.5 s | **2.1 s** |
+| A page opened right after the start froze the window for | 12.5 s | **0.05 s** |
+| A site opens 686,000 records: everything else waits for | 32.4 s | **0.02 s** |
+| The same: the site has its data after | 33.4 s | **14.6 s** |
+| The same: memory of the Hub, at most | 2,983 MB | **1,204 MB** |
+| `get()` of one record | 0.07 ms | 0.09 ms |
+| `getAll()` of 5,000 records | 56 ms | 105 ms |
+
+Once the site has closed its databases, the Hub is back at 10 MB within 15 seconds. It frees a little at a time, and no
+page waited longer than 14 ms for it in three runs. All at once took it 0.9 s.
+
+The last two rows are the price of values that stay on the disk. Four threads that read at once saved 2 more seconds of
+the reading, which isn't worth their connections and memory. The numbers are of single runs, not of `perf.py`.
+`Zendia/Tests/Engine/big_site_data.py` guards the waiting, and `zendia.py check-engine` runs it.
 
 ## 2026-12-30: First-launch freeze fix, security hardening, and idle/VRAM/UI pass (Round 14)
 
@@ -772,5 +833,5 @@ refresh more.
 - The baseline was recorded again after the harness learned to count swapped memory and to tell late frames from pauses.
 - The compositor is KWin, not Hyprland, and "on screen" means handed to the compositor: the display's own delay is not
   in it.
-- Not measured yet: extensions other than uBlock Origin, long sessions, video, downloads, touchpad gestures, vim mode, battery
+- Not measured yet: extensions other than uBlock Origin, long sessions, real video in `perf.py` (it has a moving picture with a sound), downloads, touchpad gestures, vim mode, battery
   drain, macOS and Windows.

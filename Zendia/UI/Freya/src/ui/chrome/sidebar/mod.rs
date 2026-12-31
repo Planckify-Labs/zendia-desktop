@@ -36,6 +36,7 @@ use crate::ui::chrome::layout::{
 };
 use crate::ui::chrome::menus::{open_sidebar_context_menu, try_use_menu_state};
 use crate::ui::chrome::sidebar::essentials::EssentialsGrid;
+use crate::ui::chrome::sidebar::favicon::tab_glyph;
 use crate::ui::chrome::sidebar::folder::{
     FolderGroup, SidebarViewport, build_folder_tree, folder_node_height, folder_tree_row_offsets, virtual_spacer_height,
 };
@@ -1550,11 +1551,7 @@ impl Component for SidebarFrame {
                                             total_tab_content_h,
                                         );
                                     })
-                                    .child(
-                                        Icon::new(active_tab_favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                                            .size(IconSize::Regular)
-                                            .role(ThemeRole::Text),
-                                    )
+                                    .child(tab_glyph(active_tab_favicon.as_deref(), theme.color(ThemeRole::Text)))
                                     .child(
                                         Icon::new(if dir_up { "chevron-up" } else { "chevron-down" })
                                             .size(IconSize::Regular)
@@ -1679,11 +1676,7 @@ impl Component for SidebarFrame {
                     .direction(Direction::Horizontal)
                     .content(Content::Flex)
                     .cross_align(Alignment::center())
-                    .child(
-                        Icon::new(t.favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                            .size(IconSize::Regular)
-                            .role(ThemeRole::TextMuted),
-                    )
+                    .child(tab_glyph(t.favicon.as_deref(), theme.color(ThemeRole::TextMuted)))
                     .child(
                         rect().width(Size::flex(1.0)).overflow(Overflow::Clip).child(
                             label()

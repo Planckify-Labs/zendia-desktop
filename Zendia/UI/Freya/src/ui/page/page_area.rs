@@ -1637,11 +1637,10 @@ impl Component for SplitPaneTopHandle {
                                 })
                                 .child(Icon::new("drag").size(IconSize::Regular).role(ThemeRole::TextMuted)),
                         )
-                        .child(
-                            Icon::new(self.favicon.clone().unwrap_or_else(|| "globe".to_string()))
-                                .size(IconSize::Regular)
-                                .role(ThemeRole::Text),
-                        )
+                        .child(crate::ui::chrome::sidebar::favicon::tab_glyph(
+                            self.favicon.as_deref(),
+                            theme.color(ThemeRole::Text),
+                        ))
                         .child(
                             rect()
                                 .max_width(Size::px(max_title_w))

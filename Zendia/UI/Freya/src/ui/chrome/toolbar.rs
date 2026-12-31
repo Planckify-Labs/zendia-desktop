@@ -18,7 +18,9 @@ use crate::ui::core_view::use_core;
 use crate::ui::kit::Pressable;
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, mix_color, use_interactive_feedback};
+use crate::ui::kit::{
+    AnimatedIcon, Icon, IconAnimation, IconSize, KitTooltip, mix_color, use_interactive_feedback, use_pulse,
+};
 use crate::ui::liquid_glass::Corners;
 use crate::ui::liquid_glass::{
     Glass, GlassMaterial, GlassTune, GlassVariant, use_glass_tokens, use_provide_glass_presence,
@@ -2604,24 +2606,7 @@ impl KeyExt for ToolbarPulseDot {
 
 impl Component for ToolbarPulseDot {
     fn render(&self) -> impl IntoElement {
-        let pulse = use_animation_with_dependencies(&self.pulsing, |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::reverse());
-            } else {
-                conf.on_creation(OnCreation::Finish);
-            }
-            AnimNum::new(0.38, 1.0)
-                .duration(motion::TOOLBAR_DOT_PULSE)
-                .ease(Ease::InOut)
-                .function(Function::Sine)
-        });
-        let alpha = if self.pulsing {
-            pulse.get().value().clamp(0.38, 1.0)
-        } else {
-            1.0
-        };
+        let alpha = use_pulse(self.pulsing, 0.38, motion::TOOLBAR_DOT_PULSE);
         let pos = match self.left_offset {
             Some(left) => Position::new_absolute().top(-1.0).left(left),
             None => Position::new_absolute().top(-1.0).right(-1.0),
@@ -2659,24 +2644,7 @@ impl KeyExt for ToolbarPulseBadge {
 
 impl Component for ToolbarPulseBadge {
     fn render(&self) -> impl IntoElement {
-        let pulse = use_animation_with_dependencies(&self.pulsing, |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::reverse());
-            } else {
-                conf.on_creation(OnCreation::Finish);
-            }
-            AnimNum::new(0.45, 1.0)
-                .duration(motion::AGENTS_ATTENTION_PULSE)
-                .ease(Ease::InOut)
-                .function(Function::Sine)
-        });
-        let alpha = if self.pulsing {
-            pulse.get().value().clamp(0.45, 1.0)
-        } else {
-            1.0
-        };
+        let alpha = use_pulse(self.pulsing, 0.45, motion::AGENTS_ATTENTION_PULSE);
         rect()
             .position(Position::new_absolute().top(-4.0).right(-4.0))
             .min_width(Size::px(15.0))

@@ -101,6 +101,19 @@ pub fn purge_dead_entries() {
 /// The favicon of a tab the user unloaded, as Firefox's `.tab-icon-image[pending][discarded]`.
 pub const UNLOADED_FAVICON_OPACITY: f32 = 0.5;
 
+/// A tab's favicon name as an icon in the interface's ink, for a place that shows no page favicons. A site pinned during
+/// onboarding shows its mark.
+pub fn tab_glyph(icon: Option<&str>, color: Color) -> Element {
+    let name = icon.unwrap_or("globe");
+    if name.starts_with(SITE_MARK) {
+        TabFavicon::new(None, Some(name.to_string()))
+            .tile(16.0, 11.5, 4.0)
+            .into_element()
+    } else {
+        favicon_glyph(name, IconSize::Regular, color)
+    }
+}
+
 /// A `tile`-sized square showing a tab's favicon.
 #[derive(Clone, PartialEq)]
 pub struct TabFavicon {

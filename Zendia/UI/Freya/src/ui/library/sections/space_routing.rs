@@ -12,7 +12,7 @@ use crate::ui::chrome::menus::{OpenContextMenu, try_use_menu_state};
 use crate::ui::core_view::use_core;
 use crate::ui::kit::list_nav::scroll_item_into_view;
 use crate::ui::kit::surface_glass;
-use crate::ui::kit::{Icon, IconSize};
+use crate::ui::kit::{Icon, IconSize, SpaceIcon};
 use crate::ui::library::nav::{LibraryCursorRing, LibraryNavLayout, LibraryNavRow, use_library_nav};
 use crate::ui::library::search::LibrarySearchBar;
 use crate::ui::library::try_use_library_state;
@@ -587,7 +587,11 @@ impl Component for SpaceRouteRow {
             .map(|s| s.name.as_str())
             .unwrap_or("Most recent space")
             .to_string();
-        let target_icon = target_space.map(|s| s.icon.clone()).filter(|i| !i.is_empty());
+        let target_icon = target_space.filter(|space| !space.icon.is_empty()).map(|space| {
+            SpaceIcon::new(space.icon.clone())
+                .size(IconSize::Regular)
+                .role(ThemeRole::TextMuted)
+        });
 
         let edit_rule = rule.clone();
         let on_row_press = move |_| {
@@ -719,103 +723,100 @@ impl Component for SpaceRouteRow {
                 )
         });
 
-        let row =
-            crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
-                .width(Size::fill())
-                // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
-                .child(
-                    rect()
-                        .a11y_role(AccessibilityRole::Button)
-                        .a11y_alt(format!(
-                            "{} {} opens in {target_name}",
-                            rule.match_type.label(),
-                            rule.pattern
-                        ))
-                        .width(Size::fill())
-                        .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
-                        .spacing(10.0)
-                        .direction(Direction::Horizontal)
-                        .content(Content::Flex)
-                        .cross_align(Alignment::Center)
-                        .corner_radius(CornerRadius::new_all(16.0))
-                        .background(if hovered() {
-                            palette.tab_hover_bg
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .cursor(CursorIcon::Pointer)
-                        .on_pointer_over(move |_| hovered.set_if_modified(true))
-                        .on_pointer_out(move |_| hovered.set_if_modified(false))
-                        .on_mouse_down(on_row_mouse_down)
-                        .on_press(on_row_press)
-                        .child(
-                            rect()
-                                .width(Size::flex(1.0))
-                                .spacing(4.0)
-                                .overflow(Overflow::Clip)
-                                .child(
-                                    rect()
-                                        .width(Size::fill())
-                                        .direction(Direction::Horizontal)
-                                        .content(Content::Flex)
-                                        .cross_align(Alignment::Center)
-                                        .spacing(6.0)
-                                        .child(Icon::new("link").size(IconSize::Regular).role(ThemeRole::TextMuted))
-                                        .child(
-                                            label()
-                                                .text(rule.match_type.label())
-                                                .font_size(13.0)
-                                                .font_weight(FontWeight::BOLD)
-                                                .color(palette.text)
-                                                .max_lines(1),
-                                        )
-                                        .child(
-                                            label()
-                                                .text(rule.pattern.clone())
-                                                .width(Size::flex(1.0))
-                                                .font_size(13.0)
-                                                .color(palette.text)
-                                                .max_lines(1)
-                                                .text_overflow(TextOverflow::Ellipsis),
-                                        ),
-                                )
-                                .child(
-                                    rect()
-                                        .width(Size::fill())
-                                        .padding(Gaps::new(0.0, 0.0, 0.0, 21.0))
-                                        .direction(Direction::Horizontal)
-                                        .content(Content::Flex)
-                                        .cross_align(Alignment::Center)
-                                        .spacing(6.0)
-                                        .child(
-                                            Icon::new("routes-to")
-                                                .size(IconSize::Regular)
-                                                .role(ThemeRole::TextMuted),
-                                        )
-                                        .maybe_child(target_icon.map(|name| {
-                                            Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)
-                                        }))
-                                        .child(
-                                            label()
-                                                .text(target_name)
-                                                .width(Size::flex(1.0))
-                                                .font_size(12.5)
-                                                .color(palette.text_muted)
-                                                .max_lines(1)
-                                                .text_overflow(TextOverflow::Ellipsis),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            rect()
-                                .direction(Direction::Horizontal)
-                                .cross_align(Alignment::Center)
-                                .spacing(2.0)
-                                .maybe_child(up_button)
-                                .maybe_child(down_button)
-                                .maybe_child(delete_button),
-                        ),
-                );
+        let row = crate::ui::kit::PressWrap::new(Corners::Fixed(16.0))
+            .width(Size::fill())
+            // Lifts into glass while pressed, sized to the row (LiquidGlassEverywhere.md).
+            .child(
+                rect()
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_alt(format!(
+                        "{} {} opens in {target_name}",
+                        rule.match_type.label(),
+                        rule.pattern
+                    ))
+                    .width(Size::fill())
+                    .padding(Gaps::new(10.0, 12.0, 10.0, 12.0))
+                    .spacing(10.0)
+                    .direction(Direction::Horizontal)
+                    .content(Content::Flex)
+                    .cross_align(Alignment::Center)
+                    .corner_radius(CornerRadius::new_all(16.0))
+                    .background(if hovered() {
+                        palette.tab_hover_bg
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .cursor(CursorIcon::Pointer)
+                    .on_pointer_over(move |_| hovered.set_if_modified(true))
+                    .on_pointer_out(move |_| hovered.set_if_modified(false))
+                    .on_mouse_down(on_row_mouse_down)
+                    .on_press(on_row_press)
+                    .child(
+                        rect()
+                            .width(Size::flex(1.0))
+                            .spacing(4.0)
+                            .overflow(Overflow::Clip)
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::Center)
+                                    .spacing(6.0)
+                                    .child(Icon::new("link").size(IconSize::Regular).role(ThemeRole::TextMuted))
+                                    .child(
+                                        label()
+                                            .text(rule.match_type.label())
+                                            .font_size(13.0)
+                                            .font_weight(FontWeight::BOLD)
+                                            .color(palette.text)
+                                            .max_lines(1),
+                                    )
+                                    .child(
+                                        label()
+                                            .text(rule.pattern.clone())
+                                            .width(Size::flex(1.0))
+                                            .font_size(13.0)
+                                            .color(palette.text)
+                                            .max_lines(1)
+                                            .text_overflow(TextOverflow::Ellipsis),
+                                    ),
+                            )
+                            .child(
+                                rect()
+                                    .width(Size::fill())
+                                    .padding(Gaps::new(0.0, 0.0, 0.0, 21.0))
+                                    .direction(Direction::Horizontal)
+                                    .content(Content::Flex)
+                                    .cross_align(Alignment::Center)
+                                    .spacing(6.0)
+                                    .child(
+                                        Icon::new("routes-to")
+                                            .size(IconSize::Regular)
+                                            .role(ThemeRole::TextMuted),
+                                    )
+                                    .maybe_child(target_icon)
+                                    .child(
+                                        label()
+                                            .text(target_name)
+                                            .width(Size::flex(1.0))
+                                            .font_size(12.5)
+                                            .color(palette.text_muted)
+                                            .max_lines(1)
+                                            .text_overflow(TextOverflow::Ellipsis),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        rect()
+                            .direction(Direction::Horizontal)
+                            .cross_align(Alignment::Center)
+                            .spacing(2.0)
+                            .maybe_child(up_button)
+                            .maybe_child(down_button)
+                            .maybe_child(delete_button),
+                    ),
+            );
 
         LibraryCursorRing::new(self.focused, row)
             .corner_radius(16.0)
@@ -1329,7 +1330,7 @@ impl Component for SpaceTargetPickerButton {
                         }
                     })
                     .maybe_child(
-                        icon_name.map(|name| Icon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)),
+                        icon_name.map(|name| SpaceIcon::new(name).size(IconSize::Regular).role(ThemeRole::TextMuted)),
                     )
                     .child(
                         label()
@@ -1509,7 +1510,7 @@ impl Component for SpaceTargetDropdownRow {
                         routing_state.close_picker();
                     })
                     .maybe_child(self.icon.as_ref().map(|name| {
-                        Icon::new(name.clone())
+                        SpaceIcon::new(name.clone())
                             .size(IconSize::Regular)
                             .role(ThemeRole::TextMuted)
                     }))

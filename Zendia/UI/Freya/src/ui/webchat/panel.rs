@@ -16,6 +16,7 @@ use crate::ui::core_view::use_core;
 use crate::ui::dnd::{RectBounds, WebChatDropHint, WebChatStageRect, try_use_drag_context};
 use crate::ui::kit::liquid::use_liquid_press;
 use crate::ui::kit::surface_glass;
+use crate::ui::kit::use_pulse;
 use crate::ui::kit::{
     Icon, IconSize, IndeterminateBar, KitTooltip, ListNavAction, ListNavConfig, PopupPresence, TextField,
     classify_list_key, focus_ring_border, mix_color, use_interactive_feedback, use_surface_theme,
@@ -1080,19 +1081,7 @@ impl Component for WebChatSiteTab {
         });
 
         let pulse_active = self.replying && !self.static_snapshot;
-        let dot_pulse = use_animation_with_dependencies(&pulse_active, |conf, running| {
-            if *running {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::reverse());
-            } else {
-                conf.on_creation(OnCreation::Finish);
-            }
-            AnimNum::new(0.42, 1.0)
-                .duration(motion::TOOLBAR_DOT_PULSE)
-                .ease(Ease::InOut)
-                .function(Function::Sine)
-        });
+        let dot_pulse = use_pulse(pulse_active, 0.42, motion::TOOLBAR_DOT_PULSE);
 
         let p = active_anim.get().value().clamp(0.0, 1.0);
         let accent = parse_hex_color(&self.site.accent_hex, theme.color(ThemeRole::Accent));
@@ -1184,17 +1173,12 @@ impl Component for WebChatSiteTab {
                         )
                     }))
                     .maybe_child((self.replying || self.unseen).then(|| {
-                        let dot_opacity = if self.replying {
-                            dot_pulse.get().value().clamp(0.42, 1.0)
-                        } else {
-                            1.0
-                        };
                         rect()
                             .position(Position::new_absolute().top(3.0).left(21.0))
                             .width(Size::px(7.0))
                             .height(Size::px(7.0))
                             .corner_radius(CornerRadius::new_all(999.0))
-                            .opacity(dot_opacity)
+                            .opacity(dot_pulse)
                             .background(accent)
                             .border(Border::new().width(1.5).alignment(BorderAlignment::Outer).fill(surface))
                     })),
@@ -1691,29 +1675,12 @@ impl Component for WaitingEmblem {
         });
 
         let pulse_active = self.visible && self.pulsing;
-        let pulse = use_animation_with_dependencies(&pulse_active, |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::reverse());
-            } else {
-                conf.on_creation(OnCreation::Finish);
-            }
-            AnimNum::new(0.45, 1.0)
-                .duration(motion::WAITING_PULSE)
-                .ease(Ease::InOut)
-                .function(Function::Sine)
-        });
+        let pulse_alpha = use_pulse(pulse_active, 0.45, motion::WAITING_PULSE);
 
         let fade_alpha = fade.get().value().clamp(0.0, 1.0);
         if !self.visible && fade_alpha <= 0.01 {
             return rect().into_element();
         }
-        let pulse_alpha = if pulse_active {
-            pulse.get().value().clamp(0.45, 1.0)
-        } else {
-            1.0
-        };
 
         rect()
             .position(Position::new_absolute().top(0.0).left(0.0))

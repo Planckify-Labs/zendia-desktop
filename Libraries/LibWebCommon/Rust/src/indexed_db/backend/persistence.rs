@@ -6,16 +6,18 @@
 
 //! Persist index keys with records: Recomputing them requires the agent to run script.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use super::bulk_load::BulkLoad;
 use super::row_format::{
     FORMAT, PersistedDatabase, PersistedIndex, PersistedIndexKeys, PersistedObjectStore, decode, encode,
 };
 use super::store::{Index, ObjectStore, Undo, Value};
-use super::{Backend, Database, Transaction};
+use super::{Backend, Database, Error, ErrorKind, Request, Transaction};
 use crate::indexed_db::Name;
-use crate::indexed_db::key::Key;
 use crate::indexed_db::key_range::OrderedKey;
 
 pub enum Write {
@@ -23,7 +25,13 @@ pub enum Write {
     Record {
         store: u64,
         key: Vec<u8>,
-        value: Value,
+        value: Rc<Vec<u8>>,
+        index_keys: Vec<u8>,
+    },
+    /// Replaces the index keys of a record whose row has its value already.
+    IndexKeys {
+        store: u64,
+        key: Vec<u8>,
         index_keys: Vec<u8>,
     },
     DeleteRecord {
@@ -39,11 +47,17 @@ pub type DatabaseRowSink<'a> = dyn FnMut(&[u8], &[u8]) + 'a;
 
 /// What receives a record's row as it loads: its database's name, its object store's id, its key, its value, and its
 /// index keys.
-pub type RecordRowSink<'a> = dyn FnMut(&[u8], u64, &[u8], &[u8], &[u8]) + 'a;
+pub type RecordRowSink<'a> = dyn FnMut(&[u8], u64, &[u8], RowValue<'_>, &[u8]) + 'a;
+
+/// The value of a row, of which only the length is read if it's over LARGEST_VALUE_IN_MEMORY.
+pub enum RowValue<'a> {
+    Read(&'a [u8]),
+    Left(u64),
+}
 
 pub trait Persistence {
     /// Hands over the rows of every database of a storage key: each database's name and shape, and then each record
-    /// with the name of its database. Returns whether every row could be read; it hands over none if not.
+    /// with the name of its database. Returns whether every row could be read; what it handed over is void if not.
     fn load(
         &mut self,
         storage_key: &str,
@@ -51,16 +65,43 @@ pub trait Persistence {
         on_record: &mut RecordRowSink<'_>,
     ) -> bool;
 
+    /// Reads the value of a record that a load left in its row, or that a write put there.
+    fn read_value(&self, storage_key: &str, database: &[u8], store: u64, key: &[u8]) -> Option<Vec<u8>>;
+
     /// Applies the changes to one database's rows, all or none, and returns whether it did.
     fn write(&mut self, storage_key: &str, database: &[u8], writes: Vec<Write>, durable: bool) -> bool;
 }
 
-struct LoadedRecord {
-    database: Vec<u8>,
-    store: u64,
-    key: Key,
-    value: Value,
-    index_keys: Vec<(u64, Vec<Key>)>,
+/// Where the values of a database are that aren't in memory.
+pub(super) struct ValueRows<'a> {
+    pub persistence: Option<&'a dyn Persistence>,
+    pub storage_key: &'a str,
+    pub database: &'a Name,
+}
+
+impl ValueRows<'_> {
+    pub fn value_of(&self, store: &ObjectStore, key: &OrderedKey) -> Result<Option<Vec<u8>>, Error> {
+        // NB: The row is under the key that the store holds: An equal key can differ in its bytes (0 and -0).
+        let Some((stored_key, value)) = store.records.get_key_value(key) else {
+            return Ok(None);
+        };
+        if let Value::Memory(value) = value {
+            return Ok(Some(value.as_ref().clone()));
+        }
+        let read = || {
+            self.persistence?.read_value(
+                self.storage_key,
+                &encode(self.database)?,
+                store.id,
+                &encode(stored_key.key().as_ref())?,
+            )
+        };
+        // NB: The specification has a "NotReadableError" for this, which the agent reports for values it can't
+        //     deserialize; what it's told of here is a disk that fails.
+        read()
+            .map(Some)
+            .ok_or_else(|| Error::new(ErrorKind::Unknown, "The value couldn't be read from the disk"))
+    }
 }
 
 fn metadata_of(database: &Database, committed: &HashMap<Name, u64>) -> Option<Vec<u8>> {
@@ -132,18 +173,25 @@ fn database_from_metadata(name: Name, bytes: &[u8]) -> Option<Database> {
 fn record_write(store: &ObjectStore, key: &OrderedKey) -> Option<Write> {
     Some(match store.records.get_key_value(key) {
         // NB: The key that the store holds is the one to persist: An equal key can differ in its bytes (0 and -0).
-        Some((stored_key, value)) => Write::Record {
-            store: store.id,
-            key: encode(stored_key.key().as_ref())?,
-            value: Rc::clone(value),
-            index_keys: encode(
+        Some((stored_key, value)) => {
+            let index_keys = encode(
                 &store
                     .index_keys_by_id(stored_key)
                     .into_iter()
                     .map(|(index, keys)| PersistedIndexKeys { index, keys })
                     .collect::<Vec<_>>(),
-            )?,
-        },
+            )?;
+            let (store, key) = (store.id, encode(stored_key.key().as_ref())?);
+            match value {
+                Value::Memory(value) => Write::Record {
+                    store,
+                    key,
+                    value: Rc::clone(value),
+                    index_keys,
+                },
+                Value::Row(_) => Write::IndexKeys { store, key, index_keys },
+            }
+        }
         None => Write::DeleteRecord {
             store: store.id,
             key: encode(key.key().as_ref())?,
@@ -156,7 +204,7 @@ fn touched_record_writes(
     undo: &[Undo],
     skip_stores: &HashSet<u64>,
     writes: &mut Vec<Write>,
-) -> Option<()> {
+) -> Option<BTreeSet<(u64, OrderedKey)>> {
     let mut seen: BTreeSet<(u64, OrderedKey)> = BTreeSet::new();
     for entry in undo {
         let Undo::Record { store_id, key, .. } = entry else {
@@ -180,88 +228,204 @@ fn touched_record_writes(
             writes.push(record_write(store, key)?);
         }
     }
-    Some(())
+    Some(seen)
+}
+
+/// The databases of a storage key as its rows describe them, read apart from the backend that adopts them: Reading
+/// takes seconds for a site that keeps hundreds of thousands of records, so it can happen on another thread.
+pub struct LoadedStorageKey {
+    databases: Vec<Database>,
+    unreadable: Vec<Name>,
+    read_time: Duration,
+}
+
+// SAFETY: Everything reachable from the databases was made by read_storage_key() and is reachable from nowhere else, so
+//         no count of an `Rc` is touched by two threads.
+unsafe impl Send for LoadedStorageKey {}
+
+/// Returns none if a row couldn't be read.
+pub fn read_storage_key(persistence: &mut dyn Persistence, storage_key: &str) -> Option<LoadedStorageKey> {
+    struct Reading {
+        databases: Vec<Database>,
+        by_name: HashMap<Vec<u8>, usize>,
+        // The records of each object store of each database.
+        records: Vec<Vec<BulkLoad>>,
+        unreadable: Vec<Name>,
+        broken: HashSet<usize>,
+    }
+    let started = Instant::now();
+    let reading = RefCell::new(Reading {
+        databases: Vec::new(),
+        by_name: HashMap::new(),
+        records: Vec::new(),
+        unreadable: Vec::new(),
+        broken: HashSet::new(),
+    });
+    let loaded = persistence.load(
+        storage_key,
+        &mut |name, metadata| {
+            let Some(name_value) = decode::<Name>(name) else {
+                return;
+            };
+            let mut reading = reading.borrow_mut();
+            match database_from_metadata(name_value.clone(), metadata) {
+                Some(database) => {
+                    let position = reading.databases.len();
+                    reading.by_name.insert(name.to_vec(), position);
+                    reading
+                        .records
+                        .push(database.object_stores.iter().map(BulkLoad::new).collect());
+                    reading.databases.push(database);
+                }
+                // NB: A database that another version of Ladybird wrote, in a format this one can't read, stays
+                //     where it is: Opening it fails, so nothing here replaces it, though deleting it removes its rows.
+                None => reading.unreadable.push(name_value),
+            }
+        },
+        &mut |database, store, key, value, index_keys| {
+            let reading = &mut *reading.borrow_mut();
+            let Some(&position) = reading.by_name.get(database) else {
+                return;
+            };
+            let Some(records) = reading.databases[position]
+                .object_stores
+                .iter()
+                .position(|entry| entry.id == store)
+                .map(|store| &mut reading.records[position][store])
+            else {
+                return;
+            };
+            let value = match value {
+                RowValue::Read(value) => Value::Memory(Rc::new(value.to_vec())),
+                RowValue::Left(length) => Value::Row(length),
+            };
+            if records.add(key, value, index_keys).is_none() {
+                // NB: A database missing a record it has in the profile would replace the record's row on its
+                //     next write, so it's left alone like one whose shape can't be read.
+                reading.broken.insert(position);
+            }
+        },
+    );
+    if !loaded {
+        return None;
+    }
+    let Reading {
+        databases,
+        records,
+        mut unreadable,
+        broken,
+        ..
+    } = reading.into_inner();
+    let mut readable = Vec::with_capacity(databases.len());
+    for (position, (mut database, records)) in databases.into_iter().zip(records).enumerate() {
+        if broken.contains(&position) {
+            unreadable.push(database.name);
+        } else {
+            for (store, records) in database.object_stores.iter_mut().zip(records) {
+                records.finish(store);
+            }
+            readable.push(database);
+        }
+    }
+    Some(LoadedStorageKey {
+        databases: readable,
+        unreadable,
+        read_time: started.elapsed(),
+    })
 }
 
 impl Backend {
+    /// Whether the rows of a storage key have to be read before a request can be handled.
+    pub(super) fn needs_rows_for(&self, storage_key: &str, request: &Request) -> bool {
+        if self.persistence.is_none() {
+            return false;
+        }
+        if self.parked.contains_key(storage_key) {
+            // NB: Only what may start a transaction, or rewrites the databases, needs the records of a parked storage
+            //     key. An open may have to upgrade.
+            return matches!(
+                request,
+                Request::CreateTransaction { .. } | Request::Open { .. } | Request::DeleteDatabase { .. }
+            );
+        }
+        !self.loaded.contains(storage_key) && !self.unavailable.contains(storage_key)
+    }
+
+    /// Changes whenever the rows of a storage key do.
+    pub fn epoch(&self, storage_key: &str) -> u64 {
+        self.epochs.get(storage_key).copied().unwrap_or(0)
+    }
+
+    /// Takes over what was read of a storage key at an epoch, or that it couldn't be read. Returns false if the rows
+    /// changed since, so that they have to be read again.
+    pub fn adopt_storage_key(&mut self, storage_key: &str, epoch: u64, loaded: Option<LoadedStorageKey>) -> bool {
+        let is_parked = self.parked.contains_key(storage_key);
+        // NB: Something that couldn't wait, such as the developer tools, may have read the rows in the meantime.
+        if !is_parked && self.loaded.contains(storage_key) {
+            return true;
+        }
+        if self.epoch(storage_key) != epoch {
+            return false;
+        }
+        let Some(loaded) = loaded else {
+            // NB: Nothing of the storage key's databases may change while the profile has rows this didn't read. The
+            //     next client for the storage key tries again.
+            self.unavailable.insert(storage_key.to_owned());
+            return true;
+        };
+        self.unavailable.remove(storage_key);
+        self.read_times.insert(storage_key.to_owned(), loaded.read_time);
+        self.used.insert(storage_key.to_owned(), Instant::now());
+        if !is_parked {
+            self.loaded.insert(storage_key.to_owned());
+            self.databases
+                .entry(storage_key.to_owned())
+                .or_default()
+                .extend(loaded.databases);
+            self.unreadable
+                .extend(loaded.unreadable.into_iter().map(|name| (storage_key.to_owned(), name)));
+            return true;
+        }
+        self.parked.remove(storage_key);
+        let Some(databases) = self.databases.get_mut(storage_key) else {
+            return true;
+        };
+        for read in loaded.databases {
+            let Some(database) = databases.iter_mut().find(|database| database.name == read.name) else {
+                continue;
+            };
+            for read_store in read.object_stores {
+                if let Some(store) = database
+                    .object_stores
+                    .iter_mut()
+                    .find(|store| store.id == read_store.id)
+                {
+                    store.take_records_of(read_store);
+                }
+            }
+        }
+        true
+    }
+
+    fn read_and_adopt(&mut self, storage_key: &str) {
+        let Some(persistence) = self.persistence.as_mut() else {
+            return;
+        };
+        let loaded = read_storage_key(persistence.as_mut(), storage_key);
+        let epoch = self.epoch(storage_key);
+        self.adopt_storage_key(storage_key, epoch, loaded);
+    }
+
+    /// Reads the rows of a storage key right away, for a caller that couldn't have them read ahead.
     pub(super) fn load_storage_key(&mut self, storage_key: &str) {
         if self.loaded.contains(storage_key) {
             return;
         }
-        let Some(persistence) = self.persistence.as_mut() else {
+        if self.persistence.is_none() {
             self.loaded.insert(storage_key.to_owned());
             return;
-        };
-        let mut databases: Vec<(Vec<u8>, Database)> = Vec::new();
-        let mut unreadable: Vec<Name> = Vec::new();
-        let mut records: Vec<LoadedRecord> = Vec::new();
-        let mut broken: HashSet<Vec<u8>> = HashSet::new();
-        let loaded = persistence.load(
-            storage_key,
-            &mut |name, metadata| {
-                let Some(name_value) = decode::<Name>(name) else {
-                    return;
-                };
-                match database_from_metadata(name_value.clone(), metadata) {
-                    Some(database) => databases.push((name.to_vec(), database)),
-                    // NB: A database that another version of Ladybird wrote, in a format this one can't read, stays
-                    //     where it is: Opening it fails, so nothing here replaces it, though deleting it removes its rows.
-                    None => unreadable.push(name_value),
-                }
-            },
-            &mut |database, store, key, value, index_keys| {
-                let (Some(key), Some(index_keys)) = (decode::<Key>(key), decode::<Vec<PersistedIndexKeys>>(index_keys))
-                else {
-                    // NB: A database missing a record it has in the profile would replace the record's row on its
-                    //     next write, so it's left alone like one whose shape can't be read.
-                    broken.insert(database.to_vec());
-                    return;
-                };
-                let index_keys = index_keys.into_iter().map(|entry| (entry.index, entry.keys)).collect();
-                records.push(LoadedRecord {
-                    database: database.to_vec(),
-                    store,
-                    key,
-                    value: Rc::new(value.to_vec()),
-                    index_keys,
-                });
-            },
-        );
-        if !loaded {
-            // NB: Nothing of the storage key's databases may change while the profile has rows this didn't read. The
-            //     next client for the storage key tries again.
-            self.unavailable.insert(storage_key.to_owned());
-            return;
         }
-        self.loaded.insert(storage_key.to_owned());
-        self.unavailable.remove(storage_key);
-        databases.retain(|(name, database)| {
-            if broken.contains(name) {
-                unreadable.push(database.name.clone());
-                return false;
-            }
-            true
-        });
-
-        let mut by_name: HashMap<Vec<u8>, usize> = HashMap::new();
-        for (position, (name, _)) in databases.iter().enumerate() {
-            by_name.insert(name.clone(), position);
-        }
-        for record in records {
-            let Some(position) = by_name.get(&record.database) else {
-                continue;
-            };
-            let database = &mut databases[*position].1;
-            if let Some(store) = database.object_stores.iter_mut().find(|store| store.id == record.store) {
-                store.load_record(record.key, record.value, record.index_keys);
-            }
-        }
-        self.databases
-            .entry(storage_key.to_owned())
-            .or_default()
-            .extend(databases.into_iter().map(|(_, database)| database));
-        self.unreadable
-            .extend(unreadable.into_iter().map(|name| (storage_key.to_owned(), name)));
+        self.read_and_adopt(storage_key);
     }
 
     /// Reads only persisted database names (skipping record payloads and without inserting hollow database shells into
@@ -288,57 +452,16 @@ impl Backend {
     /// Returns `false` if reloading from disk failed; in that case `storage_key` remains marked parked so subsequent
     /// operations do not treat empty object stores as live data.
     pub(super) fn unpark_storage_key(&mut self, storage_key: &str) -> bool {
-        if !self.parked.contains_key(storage_key) {
-            return true;
+        if self.parked.contains_key(storage_key) {
+            self.read_and_adopt(storage_key);
         }
-        let Some(persistence) = self.persistence.as_mut() else {
-            self.parked.remove(storage_key);
-            return true;
-        };
-        let mut records: Vec<LoadedRecord> = Vec::new();
-        let loaded = persistence.load(
-            storage_key,
-            &mut |_, _| {},
-            &mut |database, store, key, value, index_keys| {
-                let (Some(key), Some(index_keys)) = (decode::<Key>(key), decode::<Vec<PersistedIndexKeys>>(index_keys))
-                else {
-                    return;
-                };
-                let index_keys = index_keys.into_iter().map(|entry| (entry.index, entry.keys)).collect();
-                records.push(LoadedRecord {
-                    database: database.to_vec(),
-                    store,
-                    key,
-                    value: Rc::new(value.to_vec()),
-                    index_keys,
-                });
-            },
-        );
-        if !loaded {
-            self.unavailable.insert(storage_key.to_owned());
-            return false;
+        !self.parked.contains_key(storage_key)
+    }
+
+    pub(super) fn rows_change(&mut self, storage_key: &str) {
+        if self.persistence.is_some() {
+            *self.epochs.entry(storage_key.to_owned()).or_default() += 1;
         }
-        self.parked.remove(storage_key);
-        self.unavailable.remove(storage_key);
-        let Some(databases) = self.databases.get_mut(storage_key) else {
-            return true;
-        };
-        let mut by_name: HashMap<Vec<u8>, usize> = HashMap::new();
-        for (position, database) in databases.iter().enumerate() {
-            if let Some(encoded_name) = encode(&database.name) {
-                by_name.insert(encoded_name, position);
-            }
-        }
-        for record in records {
-            let Some(&position) = by_name.get(&record.database) else {
-                continue;
-            };
-            let database = &mut databases[position];
-            if let Some(store) = database.object_stores.iter_mut().find(|store| store.id == record.store) {
-                store.load_record(record.key, record.value, record.index_keys);
-            }
-        }
-        true
     }
 
     /// Hands the writes to the persistence, and returns whether they were made: always, without a persistence.
@@ -349,6 +472,7 @@ impl Backend {
         let Some(database) = encode(database) else {
             return false;
         };
+        self.rows_change(storage_key);
         match self.persistence.as_mut() {
             Some(persistence) => persistence.write(storage_key, &database, writes, durable),
             None => true,
@@ -379,7 +503,19 @@ impl Backend {
             return false;
         };
         let (storage_key, name) = (transaction.storage_key.clone(), transaction.database.clone());
-        self.persist(&storage_key, &name, writes, transaction.strict)
+        if !self.persist(&storage_key, &name, writes, transaction.strict) {
+            return false;
+        }
+        if let Some(database) = self.database_mut(&storage_key, &name) {
+            for entry in &transaction.undo {
+                if let Undo::Record { store_id, key, .. } = entry
+                    && let Some(store) = database.object_stores.iter_mut().find(|store| store.id == *store_id)
+                {
+                    store.leave_value_in_row(key);
+                }
+            }
+        }
+        true
     }
 
     fn commit_writes(
@@ -396,9 +532,11 @@ impl Backend {
             writes.push(Write::Metadata(metadata_of(database, committed)?));
         }
         let mut rewritten: HashSet<u64> = HashSet::new();
+        let mut reindexed: Vec<&ObjectStore> = Vec::new();
         if let Some(snapshot) = &transaction.snapshot {
             // NB: An upgrade can create, delete and rename object stores and indexes. An object store that's new, or
-            //     whose set of indexes changed, gets all of its rows again, since its records' index keys changed.
+            //     whose set of indexes changed, gets all of its rows again, since its records' index keys changed. The
+            //     rows of the latter stay for that, since the records may have left their values there.
             for store in &database.object_stores {
                 let before = snapshot.object_stores.iter().find(|before| before.id == store.id);
                 let same_indexes = before.is_some_and(|before| {
@@ -406,6 +544,10 @@ impl Backend {
                     ids(before) == ids(store)
                 });
                 if same_indexes {
+                    continue;
+                }
+                if before.is_some() {
+                    reindexed.push(store);
                     continue;
                 }
                 rewritten.insert(store.id);
@@ -421,7 +563,14 @@ impl Backend {
                 }
             }
         }
-        touched_record_writes(database, &transaction.undo, &rewritten, &mut writes)?;
+        let touched = touched_record_writes(database, &transaction.undo, &rewritten, &mut writes)?;
+        for store in reindexed {
+            for key in store.records.keys() {
+                if !touched.contains(&(store.id, key.clone())) {
+                    writes.push(record_write(store, key)?);
+                }
+            }
+        }
         Some(writes)
     }
 
