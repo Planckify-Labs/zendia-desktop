@@ -592,13 +592,33 @@ def suite_idle(session: Session, results: Results) -> None:
                 continue
         return cpu, switches
 
-    page = [session.server.url("/tab.html")]
-    for name, urls, key in (("empty", [], None), ("page", page, None), ("palette_left_open", page, "ctrl+k")):
+    server = session.server
+    page = [server.url("/tab.html")]
+
+    def play() -> None:
+        session.desktop.input.click(Desktop.WIDTH / 2, Desktop.HEIGHT / 2)
+        if not server.wait("playing", 10):
+            raise RuntimeError("the page did not play its sound")
+
+    def play_and_leave() -> None:
+        play()
+        session.desktop.input.press("ctrl+tab")
+
+    for name, urls, act in (
+        ("empty", [], None),
+        ("page", page, None),
+        ("palette_left_open", page, lambda: session.desktop.input.press("ctrl+k")),
+        # NB: A tab that plays shows it in the sidebar. That must not have the window drawn at the display's full rate.
+        ("playing_sound", [server.url("/sound.html")], play),
+        ("playing_film", [server.url("/film.html")], play),
+        # The media card in the sidebar asks the page how far it is, once a second.
+        ("playing_in_background", [*page, server.url("/sound.html")], play_and_leave),
+    ):
         browser = session.open(urls)
         try:
             time.sleep(6)
-            if key:
-                session.desktop.input.press(key)
+            if act:
+                act()
                 time.sleep(2)
             processes = browser.processes()
             begin = time.monotonic_ns()

@@ -27,6 +27,7 @@ use std::time::Duration;
 use freya::animation::*;
 use freya::prelude::*;
 
+use super::activity_loop::{ActivityLoop, Pace, use_activity_loop};
 use super::icon_set::{IconLayer, IconSize, LayerFx, drawing, entry_in};
 use super::icons::{Icon, Painted, icon_element, use_reduce_motion};
 use crate::ui::theme::{ThemeRole, motion};
@@ -169,6 +170,14 @@ enum Morph {
     Swap,
 }
 
+/// Waves that grow and eyes that look around are slow. Arrows that turn, a lens that travels and the like are not.
+fn activity_pace(name: &str, size: IconSize) -> Pace {
+    let is_calm = entry_in(super::icon_set::IconSet::Interface, name)
+        .and_then(|entry| drawing(entry, size))
+        .is_some_and(|drawing| drawing.has_layer("waves") || drawing.has_layer("eyes"));
+    if is_calm { Pace::Calm } else { Pace::Lively }
+}
+
 /// The layer two drawings differ by, if one is the other plus a named layer.
 fn added_layer(base: &str, with: &str, size: IconSize) -> Option<String> {
     let (Some(base_entry), Some(with_entry)) = (
@@ -224,18 +233,7 @@ impl Component for AnimatedIcon {
 
         // Activity loops while true; it stops the moment it isn't.
         let active = matches!(self.animation, IconAnimation::Activity(true)) && !reduce;
-        let activity = use_animation_with_dependencies(&active, move |conf, active| {
-            if *active {
-                conf.on_creation(OnCreation::Run);
-                conf.on_change(OnChange::Rerun);
-                conf.on_finish(OnFinish::restart());
-            } else {
-                conf.on_change(OnChange::Reset);
-            }
-            AnimNum::new(0.0, 1.0)
-                .duration(ACTIVITY_CYCLE)
-                .function(Function::Linear)
-        });
+        let activity = use_activity_loop(active, ACTIVITY_CYCLE, activity_pace(&self.name, size));
 
         // Events play once on each new trigger.
         let (event_trigger, event_kind) = match &self.animation {
@@ -268,7 +266,6 @@ impl Component for AnimatedIcon {
 
         let t_state = state.get().value();
         let t_confirm = confirm.get().value();
-        let t_activity = activity.get().value();
         let t_event = event.get().value();
         let t_hover = hover.get().value();
         let (from, to) = names.read().clone();
@@ -294,7 +291,7 @@ impl Component for AnimatedIcon {
         };
 
         let ongoing = Ongoing {
-            activity: active.then_some(t_activity),
+            activity,
             event: event_kind
                 .filter(|_| t_event > 0.0 && t_event < 1.0)
                 .map(|kind| (kind, t_event)),
@@ -362,7 +359,8 @@ impl Component for AnimatedIcon {
 /// The loops and one-off motions playing at the moment.
 #[derive(Clone, Copy)]
 struct Ongoing {
-    activity: Option<f32>,
+    // NB: Its time is read as the icon is painted, so that a loop needs no new elements.
+    activity: Option<ActivityLoop>,
     event: Option<(IconEvent, f32)>,
     hover: Option<f32>,
 }
@@ -389,7 +387,7 @@ impl Ongoing {
                     fx.alpha = *t;
                 }
             }
-            if let Some(t) = self.activity {
+            if let Some(t) = self.activity.map(|activity| activity.phase()) {
                 match name {
                     // Sound waves spread out from the speaker, then rest.
                     Some("waves") => fx.drawn = (t / 0.7).min(1.0),

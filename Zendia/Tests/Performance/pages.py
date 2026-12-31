@@ -4,12 +4,15 @@
 
 """The pages the performance tests load, and the local server for them. The pages are the same bytes on every run."""
 
+import io
 import json
+import math
 import mimetypes
 import queue
 import random
 import threading
 import time
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -42,6 +45,25 @@ flex-wrap:wrap;padding:0;list-style:none}.card li{border:1px solid #ddd;border-r
 
 REPORT = """const report = (kind, data) => navigator.sendBeacon('/report', JSON.stringify({kind, ...data}));"""
 
+
+def hum() -> bytes:
+    """A second of a sound too quiet to hear."""
+    file = io.BytesIO()
+    with wave.open(file, "wb") as sound:
+        sound.setnchannels(1)
+        sound.setsampwidth(2)
+        sound.setframerate(8000)
+        sound.writeframes(
+            b"".join(round(40 * math.sin(math.tau * 200 * n / 8000)).to_bytes(2, "little", signed=True) for n in range(8000))
+        )
+    return file.getvalue()
+
+
+# A click anywhere starts the sound, as pages may not start it themselves.
+PLAYER = f"""<audio src=/hum.wav loop></audio><script>{REPORT}const audio = document.querySelector('audio');
+addEventListener('click', () => audio.play()); audio.onplaying = () => report('playing', {{}});
+onload = () => report('ready', {{}});</script>"""
+
 PAGES = {
     # Changes colour on each key: the next frame of the page is that key's answer.
     "/key.html": lambda: f"""<!doctype html><title>Key</title><style>{STYLE}</style><main>{article(8)}</main>
@@ -69,6 +91,14 @@ onload = () => report('ready', {{}});</script>""",
   const name = card.querySelector('h2').textContent.split(' ')[0];
   totals.set(name, (totals.get(name) || 0) + card.querySelectorAll('li').length);
   card.dataset.total = totals.get(name); }""",
+    "/hum.wav": hum,
+    # Music: a sound, and nothing that moves.
+    "/sound.html": lambda: f"<!doctype html><title>Sound</title>{PLAYER}",
+    # A film: a sound, and 30 pictures a second.
+    "/film.html": lambda: f"""<!doctype html><title>Film</title><canvas width=1280 height=720></canvas>{PLAYER}
+<script>const canvas = document.querySelector('canvas').getContext('2d'); let picture = 0;
+audio.addEventListener('playing', () => setInterval(() => {{ canvas.fillStyle = `hsl(${{++picture % 360}} 50% 50%)`;
+  canvas.fillRect(0, 0, 1280, 720); }}, 1000 / 30), {{once: true}});</script>""",
     "/tab.html": lambda: f"""<!doctype html><title>Tab</title><style>{STYLE}</style><main>{article(120)}</main>
 <script>{REPORT}onload = () => report('ready', {{}});</script>""",
 }  # fmt: skip
@@ -84,7 +114,9 @@ addEventListener('error', e => report('error', {{text: String(e.message)}}));</s
 class Server:
     def __init__(self, speedometer: Path | None = None):
         self.reports: queue.Queue[dict] = queue.Queue()
-        cache = self.pages = {path: make().encode() for path, make in PAGES.items()}
+        cache = self.pages = {
+            path: body if isinstance(body := make(), bytes) else body.encode() for path, make in PAGES.items()
+        }
         reports = self.reports
 
         class Handler(BaseHTTPRequestHandler):

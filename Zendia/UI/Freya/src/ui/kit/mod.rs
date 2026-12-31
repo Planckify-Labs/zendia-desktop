@@ -8,6 +8,7 @@
 
 #![allow(dead_code, unused_imports)]
 
+pub mod activity_loop;
 pub mod animated_icon;
 pub mod controls;
 pub mod declared;
@@ -41,6 +42,7 @@ pub mod tooltip;
 pub mod transitions;
 pub mod virtual_list;
 
+pub use activity_loop::{Pace, use_activity_loop, use_pulse};
 pub use animated_icon::{AnimatedIcon, IconAnimation};
 pub use controls::{IconButton, KitCheckbox, KitChip, KitSlider, KitSwitch};
 pub use declared::{DeclaredUi, command_from_action, render_ui_node};

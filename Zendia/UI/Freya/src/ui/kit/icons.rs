@@ -51,6 +51,12 @@ pub(crate) type LayerMotion = std::rc::Rc<dyn Fn(&crate::ui::kit::icon_set::Icon
 
 /// An element `size` square drawing `painted`, with `fx` moving its layers (for animation).
 pub(crate) fn icon_element(painted: Painted, fx: Option<LayerMotion>) -> Element {
+    icon_element_with_room(painted, 0.0, fx)
+}
+
+/// Like [`icon_element`], with `room` px free on each side for `fx` to move layers into. What leaves the element is
+/// cut off.
+pub(crate) fn icon_element_with_room(painted: Painted, room: f32, fx: Option<LayerMotion>) -> Element {
     let px = painted.size.px();
     // A name from data rather than code (a space's own icon shown in a picker, a list row, a share preview) may be a
     // space icon: it is content, and shown as the space set draws it. Names written in code are checked by
@@ -69,12 +75,14 @@ pub(crate) fn icon_element(painted: Painted, fx: Option<LayerMotion>) -> Element
     let callback = RenderCallback::new(move |ctx| {
         if let RenderTarget::Background { canvas, .. } = &mut ctx.target {
             let fx = fx.as_deref();
+            // NB: The canvas is saved and restored around this callback.
+            canvas.translate((room, room));
             paint_icon(canvas, &found, px, &style, fx);
         }
     });
     rect()
-        .width(Size::px(px))
-        .height(Size::px(px))
+        .width(Size::px(px + 2.0 * room))
+        .height(Size::px(px + 2.0 * room))
         .background(Fill::Callback(callback))
         .into_element()
 }

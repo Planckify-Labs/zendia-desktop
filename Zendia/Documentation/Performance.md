@@ -21,7 +21,7 @@ pair stays beside them.
 ```sh
 Zendia/Meta/zendia.py build
 Zendia/Tests/Performance/perf.py install ~/zendia-perf/copy
-Zendia/Tests/Performance/perf.py run --prefix ~/zendia-perf/copy --out after.json            # about 6 minutes
+Zendia/Tests/Performance/perf.py run --prefix ~/zendia-perf/copy --out after.json            # about 7 minutes
 Zendia/Tests/Performance/perf.py compare Zendia/Tests/Performance/Results/2026-12-27-round12.json after.json
 ```
 
@@ -40,6 +40,36 @@ profiles, and no internet. It touches neither your desktop nor your profile.
 
 The numbers come from Zendia itself: `ZENDIA_PERF_LOG=<file>` makes it log start-up marks, each frame, key times (never
 which key) and page frames (`UI/Freya/src/perf.rs`). Without the variable nothing is logged.
+
+## 2026-12-31: Tabs that play cost what they show
+
+A report from Windows (GitHub issue 20) had YouTube at 27 % CPU and 31 % GPU, and the desktop's window manager at as
+much again. There were two causes, neither of them in the page:
+
+1. **The speaker on a playing tab had the window drawn at the display's full rate.** Its waves were an endless
+   `use_animation`, and the window is always drawn as a whole. A film of 30 pictures a second therefore cost 60 windows,
+   and music cost 60 for nothing. Endless motion now goes through `ui/kit/activity_loop.rs`: icons read the time as they
+   are painted, so a page's frames move them for nothing, and a window at rest is drawn 15 times a second for them. The
+   media card's notes use it too, and the pulsing dots of the toolbar, the Agents panel and the web chat step at that
+   rate.
+2. **The media poller never paused.** It asks a tab that plays in the background, or owns a Picture-in-Picture window,
+   for its position once a second. But each answer woke it (`on_media_automation_event`), and waking up ended the pause,
+   so the UI, the Hub and the page asked and answered as fast as they could. Each view now has its own time to be asked
+   again (`MediaPolls` in `hub_adapter/media.rs`), which no wake-up brings forward.
+
+| `perf.py idle` | 0.3.0 | now |
+| --- | --- | --- |
+| `playing_sound`: windows a second / CPU / GPU | 60 / 27 % / 6.8 % | **14 / 12 % / 2.5 %** |
+| `playing_film`: windows a second / CPU / GPU | 60 / 46 % / 10 % | **30 / 35 % / 6.2 %** |
+| `playing_in_background`: windows a second / CPU / GPU | 60 / 106 % / 6.6 % | **14 / 14 % / 3.2 %** |
+| `playing_in_background`: wake-ups a second | 10,047 | **597** |
+
+CPU is in % of one core. The new build had its UI optimized less than a release (`opt-level=1`), so its CPU is if
+anything too high.
+
+`perf.py idle` now has `playing_sound`, `playing_film` and `playing_in_background`. Opening YouTube's home page, signed
+out, took about 6 s of CPU time over 4 s, over a third of it on the page's main thread, and nothing stood out. Not
+measured: Windows, and pages of people who are signed in.
 
 ## 2026-12-31: No freeze at the first start after a reboot
 
@@ -803,5 +833,5 @@ refresh more.
 - The baseline was recorded again after the harness learned to count swapped memory and to tell late frames from pauses.
 - The compositor is KWin, not Hyprland, and "on screen" means handed to the compositor: the display's own delay is not
   in it.
-- Not measured yet: extensions other than uBlock Origin, long sessions, video, downloads, touchpad gestures, vim mode, battery
+- Not measured yet: extensions other than uBlock Origin, long sessions, real video in `perf.py` (it has a moving picture with a sound), downloads, touchpad gestures, vim mode, battery
   drain, macOS and Windows.

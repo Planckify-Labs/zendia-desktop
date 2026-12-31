@@ -13,7 +13,7 @@ use hub_protocol::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zendia_automation::{AutomationRequest, AutomationResponse};
 use zendia_browser_core::BrowserCore;
 use zendia_browser_core::commands::{Command, CommandResult};
@@ -55,6 +55,39 @@ pub(super) struct MediaAdapterState {
     pub poller_adapter: Option<Weak<HubTabAdapter>>,
     /// Condvar pair waking the parked media poller when media/PiP activity starts or shuts down.
     pub poller_wake: Arc<(Mutex<bool>, Condvar)>,
+}
+
+/// How often a view that plays is asked how far it is.
+const MEDIA_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// When each polled view was last asked.
+///
+/// NB: Each answer wakes the poller, as it may be the first news of a view that plays. Waking up must therefore not be
+///     a reason to ask again: that had the UI, the Hub and the page ask and answer each other without a pause.
+#[derive(Default)]
+struct MediaPolls {
+    asked: HashMap<u64, Instant>,
+}
+
+impl MediaPolls {
+    /// The `views` to ask now, and how long until the next one is due.
+    fn due(&mut self, views: &HashSet<u64>, now: Instant) -> (Vec<u64>, Duration) {
+        self.asked.retain(|view_id, _| views.contains(view_id));
+        let mut due = Vec::new();
+        let mut wait = MEDIA_POLL_INTERVAL;
+        for &view_id in views {
+            let left = self.asked.get(&view_id).map_or(Duration::ZERO, |asked| {
+                MEDIA_POLL_INTERVAL.saturating_sub(now.saturating_duration_since(*asked))
+            });
+            if left.is_zero() {
+                self.asked.insert(view_id, now);
+                due.push(view_id);
+            } else {
+                wait = wait.min(left);
+            }
+        }
+        (due, wait)
+    }
 }
 
 impl Drop for MediaAdapterState {
@@ -540,6 +573,7 @@ impl HubTabAdapter {
             let _ = std::thread::Builder::new()
                 .name("zendia-media-poller".into())
                 .spawn(move || {
+                    let mut polls = MediaPolls::default();
                     loop {
                         let Some(adapter) = weak.upgrade() else {
                             break;
@@ -577,14 +611,15 @@ impl HubTabAdapter {
                             *woken = false;
                             continue;
                         }
-                        for view_id in views_to_poll {
+                        let (due, wait) = polls.due(&views_to_poll, Instant::now());
+                        for view_id in due {
                             adapter.post_automation(view_id, AutomationRequest::MediaSnapshot, false);
                         }
                         drop(adapter);
                         let (lock, cvar) = &*poller_wake;
                         let woken = lock.lock().unwrap_or_else(|error| error.into_inner());
                         let (mut guard, _) = cvar
-                            .wait_timeout_while(woken, Duration::from_secs(1), |flag| !*flag)
+                            .wait_timeout_while(woken, wait, |flag| !*flag)
                             .unwrap_or_else(|error| error.into_inner());
                         *guard = false;
                     }
@@ -804,5 +839,30 @@ impl HubTabAdapter {
         };
         self.post_automation(view_id, request, false);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_does_not_bring_the_next_question_forward() {
+        let mut polls = MediaPolls::default();
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let one = HashSet::from([1]);
+        assert_eq!(polls.due(&one, start), (vec![1], MEDIA_POLL_INTERVAL));
+        assert_eq!(polls.due(&one, after(5)), (vec![], Duration::from_millis(995)));
+        assert_eq!(polls.due(&one, after(1000)), (vec![1], MEDIA_POLL_INTERVAL));
+
+        // One that begins to play is asked at once, and the other when it is due.
+        let two = HashSet::from([1, 2]);
+        assert_eq!(polls.due(&two, after(1400)), (vec![2], Duration::from_millis(600)));
+        assert_eq!(polls.due(&two, after(2000)), (vec![1], Duration::from_millis(400)));
+
+        // One that stopped is forgotten, so that it is asked at once when it plays again.
+        assert_eq!(polls.due(&HashSet::new(), after(2100)).0, Vec::<u64>::new());
+        assert_eq!(polls.due(&one, after(2200)).0, vec![1]);
     }
 }
