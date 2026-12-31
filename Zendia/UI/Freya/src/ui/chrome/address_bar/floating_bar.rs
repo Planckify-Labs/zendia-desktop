@@ -9,7 +9,7 @@
 
 use crate::ui::chrome::address_bar::state::{
     AddressBarMode, FLOATING_BAR_ROW, compute_floating_bar_geometry, floating_bar_over_field, step_highlight,
-    use_address_bar_state,
+    use_address_bar_state, use_followed_highlight,
 };
 use crate::ui::chrome::sidebar::state::favicon_badge_colors;
 use crate::ui::core_view::{CoreView, SliceMask, use_core};
@@ -26,6 +26,7 @@ use zendia_browser_core::address_bar::{
     query_address_bar_with_autofill, query_palette,
 };
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::result_highlight::ResultKey;
 use zendia_keymap::KeyTable;
 
 const MAX_ADDRESS_BAR_RESULTS: usize = MAX_RICH_RESULTS;
@@ -393,7 +394,6 @@ impl Component for FloatingAddressBarCard {
 
         let query_text = self.query.read().clone();
         let current_filter = self.filter.map(|f| *f.read()).unwrap_or(AddressBarFilter::All);
-        let mut last_query = use_state(|| query_text.clone());
         let mut last_suggest_key = use_state(|| (query_text.clone(), current_filter));
         // Suppress inline autofill when the bar opens with the current URL pre-selected, or after Backspace/deletion,
         // re-enabling automatically as soon as the user types forward again.
@@ -401,6 +401,7 @@ impl Component for FloatingAddressBarCard {
         let mut caret_request = use_state(|| None::<usize>);
         // Every action the bar showed while you typed, for the results learner when you pick a result.
         let mut seen_actions = use_state(Vec::<String>::new);
+        let highlight = use_followed_highlight(self.highlighted);
         let suggest_seq = use_hook(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
 
         let allow_autofill = !*autofill_suppressed.read() && !is_actions && !is_download_url;
@@ -539,20 +540,18 @@ impl Component for FloatingAddressBarCard {
             }
         };
 
-        let mut highlighted = self.highlighted;
-        if *last_query.peek() != query_text {
-            last_query.set(query_text.clone());
-            let next_highlight = if result_count == 0 {
-                None
-            } else if is_actions || !query_text.trim().is_empty() {
-                Some(0)
-            } else {
-                None
-            };
-            highlighted.set(next_highlight);
-        }
-
-        let current_highlighted = highlighted.read().filter(|&idx| idx < result_count);
+        let result_keys: Vec<ResultKey> = if is_actions {
+            palette_results.iter().map(ResultKey::from).collect()
+        } else {
+            address_results.iter().map(ResultKey::from).collect()
+        };
+        // The top row, except in the list the empty bar opens with.
+        let has_default = is_actions || current_filter != AddressBarFilter::All || !query_text.trim().is_empty();
+        let current_highlighted = highlight.show(
+            (query_text.clone(), current_filter, self.mode, allow_autofill),
+            result_keys,
+            has_default.then_some(0),
+        );
 
         let active_inline_suffix = (!is_actions
             && !is_download_url
@@ -635,8 +634,7 @@ impl Component for FloatingAddressBarCard {
                     }
                     return;
                 }
-                let chosen = (*highlighted.peek()).filter(|&idx| idx < result_count);
-                if let Some(idx) = chosen {
+                if let Some(idx) = highlight.row() {
                     run_index(idx);
                 } else if !is_actions {
                     let typed = query.peek().clone();
@@ -647,8 +645,6 @@ impl Component for FloatingAddressBarCard {
                             close.call(());
                         }
                     }
-                } else if result_count > 0 {
-                    run_index(0);
                 }
             }
         };
@@ -674,29 +670,29 @@ impl Component for FloatingAddressBarCard {
                 Key::Named(NamedKey::ArrowDown) => {
                     e.stop_propagation();
                     e.prevent_default();
-                    let next = step_highlight(*highlighted.peek(), result_count, 1);
-                    highlighted.set(next);
+                    let next = step_highlight(highlight.row(), result_count, 1);
+                    highlight.choose(next);
                     false
                 }
                 Key::Named(NamedKey::ArrowUp) => {
                     e.stop_propagation();
                     e.prevent_default();
-                    let next = step_highlight(*highlighted.peek(), result_count, -1);
-                    highlighted.set(next);
+                    let next = step_highlight(highlight.row(), result_count, -1);
+                    highlight.choose(next);
                     false
                 }
                 Key::Named(NamedKey::PageDown) => {
                     e.stop_propagation();
                     e.prevent_default();
-                    let next = page_step_selectable(result_count, *highlighted.peek(), 5, true, |_| true);
-                    highlighted.set(next);
+                    let next = page_step_selectable(result_count, highlight.row(), 5, true, |_| true);
+                    highlight.choose(next);
                     false
                 }
                 Key::Named(NamedKey::PageUp) => {
                     e.stop_propagation();
                     e.prevent_default();
-                    let next = page_step_selectable(result_count, *highlighted.peek(), 5, false, |_| true);
-                    highlighted.set(next);
+                    let next = page_step_selectable(result_count, highlight.row(), 5, false, |_| true);
+                    highlight.choose(next);
                     false
                 }
                 Key::Named(NamedKey::Tab) if !ctrl_or_alt => {
@@ -709,8 +705,8 @@ impl Component for FloatingAddressBarCard {
                         }
                     } else {
                         let delta = if shift { -1 } else { 1 };
-                        let next = step_highlight(*highlighted.peek(), result_count, delta);
-                        highlighted.set(next);
+                        let next = step_highlight(highlight.row(), result_count, delta);
+                        highlight.choose(next);
                     }
                     false
                 }
@@ -721,14 +717,14 @@ impl Component for FloatingAddressBarCard {
                     if lower == "n" || e.code == Code::KeyN {
                         e.stop_propagation();
                         e.prevent_default();
-                        let next = step_highlight(*highlighted.peek(), result_count, 1);
-                        highlighted.set(next);
+                        let next = step_highlight(highlight.row(), result_count, 1);
+                        highlight.choose(next);
                         false
                     } else if lower == "p" || e.code == Code::KeyP {
                         e.stop_propagation();
                         e.prevent_default();
-                        let next = step_highlight(*highlighted.peek(), result_count, -1);
-                        highlighted.set(next);
+                        let next = step_highlight(highlight.row(), result_count, -1);
+                        highlight.choose(next);
                         false
                     } else {
                         true
@@ -748,7 +744,7 @@ impl Component for FloatingAddressBarCard {
                         e.stop_propagation();
                         e.prevent_default();
                         f_state.set(AddressBarFilter::All);
-                        highlighted.set(None);
+                        highlight.choose(None);
                         false
                     } else {
                         e.stop_propagation();
@@ -896,7 +892,7 @@ impl Component for FloatingAddressBarCard {
                         e.stop_propagation();
                         if let Some(mut f) = filter_opt {
                             f.set(AddressBarFilter::All);
-                            highlighted.set(None);
+                            highlight.choose(None);
                         }
                     })
                     .child(
