@@ -275,6 +275,9 @@ mod tests {
         is(0, false);
         assert_eq!(next(), report(0, false));
 
+        // Asking again reports where it stands, so by then no earlier change is left to be looked at.
+        watcher.watch_intervals(vec![60]);
+        assert_eq!(next(), report(0, false));
         watcher.watch_intervals(vec![]);
         is(90, true);
         let quiet = Instant::now();
