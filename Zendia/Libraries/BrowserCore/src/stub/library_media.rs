@@ -408,7 +408,7 @@ impl StubBackend {
         if let Some(path) = open_path
             && let Some(source) = self.current_download_source()
         {
-            let _ = source.open_file(Path::new(&path));
+            let _ = self.open_downloaded_file(source.as_ref(), Path::new(&path));
         }
         self.after_finished(id);
         self.update_taskbar();
@@ -732,8 +732,7 @@ impl StubBackend {
                     && !download.simulated
                     && let Some(path) = download.target_path.as_deref()
                 {
-                    source.open_file(Path::new(path))?;
-                    return Ok(());
+                    return self.open_downloaded_file(source.as_ref(), Path::new(path));
                 }
                 self.show_toast(format!("Opening {}", download.filename), None, None);
                 Ok(())
@@ -1668,6 +1667,18 @@ impl StubBackend {
         self.show_toast(format!("{} is no longer in {}", item.name, item.folder), None, None);
         self.refresh_library_media();
         Err(not_found("library.media", "file"))
+    }
+
+    /// Opens a finished download: an extension package with the install prompt, anything else with the app the system
+    /// has for it. A `.zip` is an archive like any other.
+    fn open_downloaded_file(&self, source: &dyn crate::download_source::DownloadSource, path: &Path) -> CommandResult {
+        let is_extension_package = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("crx") || ext.eq_ignore_ascii_case("xpi"));
+        match self.current_extension_source().filter(|_| is_extension_package) {
+            Some(extensions) => extensions.offer_package(path),
+            None => source.open_file(path),
+        }
     }
 
     pub(super) fn lock_state(&self) -> std::sync::MutexGuard<'_, StubState> {

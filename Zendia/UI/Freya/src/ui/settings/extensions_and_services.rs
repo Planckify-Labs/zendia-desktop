@@ -231,7 +231,7 @@ impl Component for ExtensionsAndServicesGroup {
         installed.push(settings_card(vec![
             subsection_heading(
                 "Load from this computer",
-                Some("An unpacked folder, or a .crx, .xpi or .zip package."),
+                Some("A .crx, .xpi or .zip package, or an unpacked folder: choose its manifest.json."),
             ),
             rect()
                 .width(Size::fill())
@@ -240,6 +240,10 @@ impl Component for ExtensionsAndServicesGroup {
                     WellField::new(install_path, "Path to the folder or package")
                         .width(Size::flex(1.0))
                         .on_submit(install)
+                        .into_element(),
+                    SettingsButton::new("Choose…", move |_| choose_package(install_path))
+                        .icon("folder")
+                        .key("choose-extension-path")
                         .into_element(),
                     SettingsButton::new("Load", move |_| {
                         let path = install_path.peek().clone();
@@ -304,6 +308,25 @@ impl Component for ExtensionsAndServicesGroup {
                 settings_card(service_rows),
             ]))
     }
+}
+
+/// The desktop's file chooser for a package, or for the manifest of an unpacked folder.
+fn choose_package(mut path: State<String>) {
+    let (send, receive) = async_channel::bounded(1);
+    let _ = std::thread::Builder::new()
+        .name("zendia-extension-file".to_string())
+        .spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose an extension")
+                .add_filter("Extensions", &["crx", "xpi", "zip", "json"])
+                .pick_file();
+            let _ = send.send_blocking(picked);
+        });
+    spawn(async move {
+        if let Ok(Some(picked)) = receive.recv().await {
+            path.set(picked.to_string_lossy().into_owned());
+        }
+    });
 }
 
 #[derive(Clone, PartialEq)]

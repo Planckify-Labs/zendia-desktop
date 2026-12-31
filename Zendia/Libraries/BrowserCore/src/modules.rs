@@ -421,9 +421,10 @@ pub fn apply_extension_order(tiles: &mut [SiteExtension], order: &[ExtensionId])
 /// The page that reports an extension to its store: addons.mozilla.org's feedback form, as the old fork opened, or
 /// the Chrome Web Store listing for extensions from there.
 pub fn extension_report_url(ext: &ExtensionInfo) -> String {
-    match ext.store.as_deref() {
-        Some("chrome") => format!("https://chromewebstore.google.com/detail/{}", ext.id.0),
-        _ => format!("https://addons.mozilla.org/en-US/firefox/feedback/addon/{}/", ext.id.0),
+    if crate::sync::is_chrome_web_store_extension(ext) {
+        format!("https://chromewebstore.google.com/detail/{}", ext.id.0)
+    } else {
+        format!("https://addons.mozilla.org/en-US/firefox/feedback/addon/{}/", ext.id.0)
     }
 }
 

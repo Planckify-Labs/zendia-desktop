@@ -1608,6 +1608,7 @@ mod tests {
     struct Rules {
         told: std::sync::Mutex<Vec<SiteRules>>,
         invoked: std::sync::Mutex<usize>,
+        offered: std::sync::Mutex<Vec<std::path::PathBuf>>,
         gone: std::sync::atomic::AtomicBool,
     }
 
@@ -1638,6 +1639,10 @@ mod tests {
         fn install_path(&self, _: &str) -> CommandResult {
             Ok(())
         }
+        fn offer_package(&self, path: &std::path::Path) -> CommandResult {
+            self.offered.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
         fn answer_prompt(&self, _: u64, _: bool) -> CommandResult {
             Ok(())
         }
@@ -1653,6 +1658,68 @@ mod tests {
         fn restart_service(&self) -> CommandResult {
             Ok(())
         }
+    }
+
+    /// A download folder that remembers which files were opened with the system's apps.
+    #[derive(Default)]
+    struct Opener(std::sync::Mutex<Vec<std::path::PathBuf>>);
+
+    impl crate::download_source::DownloadSource for Opener {
+        fn default_download_dir(&self) -> std::path::PathBuf {
+            std::env::temp_dir()
+        }
+        fn start(&self, _: &crate::model::Download, _: zendia_download_protocol::DownloadSpec) -> CommandResult {
+            Ok(())
+        }
+        fn pause(&self, _: &crate::model::Download) -> CommandResult {
+            Ok(())
+        }
+        fn resume(&self, _: &crate::model::Download, _: zendia_download_protocol::DownloadSpec) -> CommandResult {
+            Ok(())
+        }
+        fn retry(&self, _: &crate::model::Download, _: zendia_download_protocol::DownloadSpec) -> CommandResult {
+            Ok(())
+        }
+        fn cancel(&self, _: &crate::model::Download) -> CommandResult {
+            Ok(())
+        }
+        fn remove(&self, _: &crate::model::Download, _: bool) -> CommandResult {
+            Ok(())
+        }
+        fn open_file(&self, path: &std::path::Path) -> CommandResult {
+            self.0.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_downloaded_extension_opens_with_the_install_prompt() {
+        let (core, extensions, _) = on_page("https://example.org/");
+        let opener = std::sync::Arc::new(Opener::default());
+        core.attach_download_source(opener.clone());
+        let dir = std::env::temp_dir().join(format!("zendia-open-download-{}", crate::passwords::new_guid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let open = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, "x").unwrap();
+            core.invoke(Command::DebugSampleDownload).unwrap();
+            let id = {
+                let mut state = core.lock_state();
+                let download = state.model.downloads.last_mut().unwrap();
+                download.simulated = false;
+                download.status = crate::model::DownloadStatus::Completed;
+                download.filename = name.to_string();
+                download.target_path = Some(path.to_string_lossy().into_owned());
+                download.id
+            };
+            core.invoke(Command::DownloadOpen { download_id: id }).unwrap();
+            path
+        };
+        let packages = vec![open("dark_reader.xpi"), open("Tool.CRX")];
+        let others = vec![open("archive.zip"), open("notes.txt")];
+        assert_eq!(*extensions.offered.lock().unwrap(), packages);
+        assert_eq!(*opener.0.lock().unwrap(), others);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A browser with one extension, on `url`.

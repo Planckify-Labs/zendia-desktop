@@ -27,14 +27,14 @@ use webext::content_scripts::{self, Target, matching_content_scripts};
 use webext::dispatch::{Dispatcher, InstallOptions};
 use webext::host::{ApiCall, ApiError, ContextKind, ErrorKind, ExtensionHost, Reply};
 use webext::loader::{Files, load_extension_for_locale};
-use webext::manifest::Severity;
+use webext::manifest::{Diagnostic, Severity};
 use webext::package::Package;
 use webext::permissions::PermissionRequest;
 use webext::registry::Registry;
 use webext::serve::EXTERNAL_BRIDGE_KEY;
 use webext::store::{
-    STORE_BRIDGE_KEY, StoreExpectation, check_store_package, chrome_web_store_download_url, permission_warnings,
-    preview_manifest, store_for_url,
+    PackageSummary, STORE_BRIDGE_KEY, StoreExpectation, check_store_package, chrome_web_store_download_url,
+    permission_warnings, preview_manifest, store_for_url,
 };
 use zendia_sandbox::{SandboxOutcome, SandboxProfile, enter_sandbox};
 use zendia_service::IpcStream;
@@ -44,6 +44,8 @@ use zendia_service::{Frame, FrameKind, read_frame, write_frame};
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const SERVICE_NAME: &str = "extension_server";
 
+/// Where the install prompt says that a package file comes from.
+const FROM_THIS_COMPUTER: &str = "This computer";
 const REPORTED_CHROME_VERSION: &str = "153.0.0.0";
 /// Threshold above which `storage.local` stays on disk while extension runtime is deferred on empty `about:newtab`.
 const DEFERRED_LOCAL_STORAGE_THRESHOLD_BYTES: u64 = 64 * 1024;
@@ -77,6 +79,12 @@ enum QueuedAction {
     },
     /// A store install ended (installed, failed for good, or cancelled); the store may start it again.
     EndCwsInstall(String),
+    /// The user accepted a package file from this computer.
+    InstallOffered {
+        install_id: u64,
+        bytes: Vec<u8>,
+        is_update: bool,
+    },
     /// A prompt that is accepted without asking. Answered from the main loop, where no borrow is held.
     AcceptPrompt(PromptCallback),
 }
@@ -115,6 +123,8 @@ struct SharedState {
     installs: HashMap<u64, Card>,
     /// What the Chrome Web Store's install prompt showed, by extension id, for the card once the install runs.
     cws_subjects: HashMap<String, (String, Option<install::Icon>)>,
+    /// The open prompt about a package file from this computer: its token and install id. There is one at a time.
+    offered_package: Option<(u64, u64)>,
 }
 
 impl SharedState {
@@ -167,11 +177,40 @@ impl SharedState {
         Some(token)
     }
 
+    /// Asks whether to install the package `summary` describes.
+    fn request_install_prompt(
+        &mut self,
+        summary: &PackageSummary,
+        source: &str,
+        is_update: bool,
+        on_answer: PromptCallback,
+    ) -> Option<u64> {
+        let (verb, accept_label) = if is_update {
+            ("Reinstall", "Reinstall")
+        } else {
+            ("Add", "Add extension")
+        };
+        let message = if summary.warnings.is_empty() {
+            "It asks for no special permissions."
+        } else {
+            "It will be able to:"
+        };
+        self.request_prompt(
+            format!("{verb} {}?", summary.name),
+            message.to_string(),
+            summary.warnings.iter().map(|w| install::warning_detail(w)).collect(),
+            accept_label.to_string(),
+            Some(json!({ "name": summary.name, "version": summary.version, "source": source })),
+            on_answer,
+        )
+    }
+
     // ---- Install cards ----------------------------------------------------------------------------------------------
 
-    /// Starts a card for an install; it shows "Downloading". `on_cancel` answers whoever asked for the install.
+    /// Starts a card for an install at `stage`. `on_cancel` answers whoever asked for the install.
     fn install_start(
         &mut self,
+        stage: Stage,
         extension_id: String,
         name: String,
         source: String,
@@ -191,7 +230,7 @@ impl SharedState {
                 on_retry: None,
             },
         );
-        self.install_stage(install_id, Stage::Downloading);
+        self.install_stage(install_id, stage);
         install_id
     }
 
@@ -580,6 +619,7 @@ impl ServerState {
             queued_actions: Vec::new(),
             installs: HashMap::new(),
             cws_subjects: HashMap::new(),
+            offered_package: None,
         }));
         let host = Rc::new(ServerHost {
             shared: Rc::clone(&shared),
@@ -646,6 +686,20 @@ impl ServerState {
                             self.shared.borrow_mut().cws_subjects.remove(&id);
                         }
                     }
+                    QueuedAction::InstallOffered {
+                        install_id,
+                        bytes,
+                        is_update,
+                    } => match self.install_package_bytes(bytes, "", "auto", true, true) {
+                        Ok(info) => {
+                            let id = info.get("id").and_then(Value::as_str).unwrap_or("");
+                            self.shared.borrow_mut().install_done(install_id, id, is_update);
+                        }
+                        Err(error) => self
+                            .shared
+                            .borrow_mut()
+                            .install_failed_final(install_id, format!("It couldn't be installed: {error}")),
+                    },
                     QueuedAction::AcceptPrompt(on_answer) => on_answer(true),
                     QueuedAction::EndCwsInstall(id) => {
                         if let Some(store) = self.store.as_mut() {
@@ -819,12 +873,13 @@ impl ServerState {
                     match crate::xpi_verify::verify_mozilla_xpi(&frame.binary, expected_id) {
                         Ok(verified) => {
                             let verified_id = expected_id.unwrap_or(verified.signer_cn.as_str());
-                            self.install_package_bytes(frame.binary, verified_id, "auto", keep)
+                            self.install_package_bytes(frame.binary, verified_id, "auto", keep, false)
                         }
                         Err(err) => Err(format!("Mozilla XPI signature verification failed: {err}")),
                     }
                 } else {
-                    self.install_package_bytes(frame.binary, "", "auto", keep)
+                    let from_file = frame.json.get("fromFile").and_then(Value::as_bool).unwrap_or(false);
+                    self.install_package_bytes(frame.binary, "", "auto", keep, from_file)
                 };
                 if frame.kind == FrameKind::Request {
                     match result {
@@ -832,6 +887,10 @@ impl ServerState {
                         Err(err) => self.shared.borrow_mut().send_ui(&Frame::response_err(frame.id, err)),
                     }
                 }
+            }
+            "offer_package" => {
+                let file_name = frame.json.get("fileName").and_then(Value::as_str).unwrap_or("");
+                self.offer_package(file_name, frame.binary);
             }
             "install_unpacked_files" => {
                 let seed = frame
@@ -2239,6 +2298,7 @@ impl ServerState {
         let shared = Rc::clone(&self.shared);
         let ext_id = extension_id.to_string();
         let install_id = self.shared.borrow_mut().install_start(
+            Stage::Downloading,
             extension_id.to_string(),
             name,
             "Chrome Web Store".to_string(),
@@ -2285,6 +2345,7 @@ impl ServerState {
 
         let shared = Rc::clone(&self.shared);
         let install_id = self.shared.borrow_mut().install_start(
+            Stage::Downloading,
             String::new(),
             amo_name_from_url(&url),
             store_display_name("firefox").to_string(),
@@ -2321,6 +2382,62 @@ impl ServerState {
         .start();
     }
 
+    /// A package file from this computer was opened: shows what the extension may do, and installs it once accepted.
+    fn offer_package(&mut self, file_name: &str, bytes: Vec<u8>) {
+        let previous = self.shared.borrow_mut().offered_package.take();
+        if let Some((token, install_id)) = previous {
+            let mut s = self.shared.borrow_mut();
+            if s.pending_prompts.remove(&token).is_some() {
+                s.install_forget(install_id);
+            }
+        }
+
+        let locale = self.shared.borrow().locale.clone();
+        let install_id = self.shared.borrow_mut().install_start(
+            Stage::Checking,
+            String::new(),
+            file_name.to_string(),
+            FROM_THIS_COMPUTER.to_string(),
+            None,
+            Box::new(|_| {}),
+        );
+        let summary = match summarize_package(&bytes, &locale) {
+            Ok(summary) => summary,
+            Err(error) => {
+                self.shared
+                    .borrow_mut()
+                    .install_failed_final(install_id, format!("It couldn't be installed: {error}"));
+                return;
+            }
+        };
+
+        let is_update = self.dispatcher.management_info(&summary.id).is_some();
+        let shared = Rc::clone(&self.shared);
+        let mut s = self.shared.borrow_mut();
+        s.install_rename(install_id, &summary.id, &summary.name);
+        s.install_stage(install_id, Stage::AwaitingApproval);
+        let token = s.request_install_prompt(
+            &summary,
+            FROM_THIS_COMPUTER,
+            is_update,
+            Box::new(move |accepted| {
+                let mut s = shared.borrow_mut();
+                s.offered_package = None;
+                if accepted {
+                    s.install_stage(install_id, Stage::Installing);
+                    s.queued_actions.push(QueuedAction::InstallOffered {
+                        install_id,
+                        bytes,
+                        is_update,
+                    });
+                } else {
+                    s.install_forget(install_id);
+                }
+            }),
+        );
+        s.offered_package = token.map(|token| (token, install_id));
+    }
+
     fn packages_dir(&self) -> PathBuf {
         self.store
             .as_ref()
@@ -2344,17 +2461,27 @@ impl ServerState {
         id
     }
 
+    /// `from_file` is for a package the user has as a file, which may come from anywhere.
     fn install_package_bytes(
         &mut self,
         bytes: Vec<u8>,
         id_override: &str,
         base_url: &str,
         keep: bool,
+        from_file: bool,
     ) -> Result<Value, String> {
         let was_installed = false;
         let locale = self.shared.borrow().locale.clone();
         let id = if keep && let Some(store) = self.store.as_mut() {
-            install_package_and_keep(&self.dispatcher, bytes, &locale, id_override, base_url, store)?
+            install_package_and_keep(
+                &self.dispatcher,
+                bytes,
+                &locale,
+                id_override,
+                base_url,
+                from_file,
+                store,
+            )?
         } else {
             self.install_package_internal(bytes, id_override, base_url)?
         };
@@ -2474,14 +2601,7 @@ impl ServerState {
         } else {
             ""
         };
-        let mut ext = load_extension_for_locale(&files, crx_id.as_deref(), &locale).map_err(|diags| {
-            diags
-                .iter()
-                .filter(|d| d.severity == Severity::Error)
-                .map(|d| format!("{}: {}", d.field, d.message))
-                .collect::<Vec<_>>()
-                .join("; ")
-        })?;
+        let mut ext = load_extension_for_locale(&files, crx_id.as_deref(), &locale).map_err(load_errors)?;
         let id = if !effective_override.is_empty() {
             effective_override.to_string()
         } else if let Some(id) = ext.id.clone() {
@@ -3287,22 +3407,6 @@ impl AmoDownload {
         }
 
         let is_update = self.dispatcher.management_info(&summary.id).is_some();
-        let title = if is_update {
-            format!("Reinstall {}?", summary.name)
-        } else {
-            format!("Add {}?", summary.name)
-        };
-        let message = if summary.warnings.is_empty() {
-            "It asks for no special permissions.".to_string()
-        } else {
-            "It will be able to:".to_string()
-        };
-        let details = summary.warnings.iter().map(|w| install::warning_detail(w)).collect();
-        let subject = json!({
-            "name": summary.name,
-            "version": summary.version,
-            "source": store_display_name("firefox"),
-        });
         {
             let mut s = shared.borrow_mut();
             s.install_rename(install_id, &summary.id, &summary.name);
@@ -3320,12 +3424,10 @@ impl AmoDownload {
         }
 
         let flow = self.clone();
-        shared.borrow_mut().request_prompt(
-            title,
-            message,
-            details,
-            if is_update { "Reinstall" } else { "Add extension" }.to_string(),
-            Some(subject),
+        shared.borrow_mut().request_install_prompt(
+            &summary,
+            store_display_name("firefox"),
+            is_update,
             Box::new(move |accepted| flow.answered(accepted, bytes, is_update)),
         );
     }
@@ -3422,6 +3524,38 @@ fn release_unused_heap() {
     zendia_service::release_unused_heap();
 }
 
+fn load_errors(diagnostics: Vec<Diagnostic>) -> String {
+    diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| format!("{}: {}", d.field, d.message))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// What the prompt says about a package file from this computer. Unlike a store's package it may carry no id: it then
+/// gets the one that [`install_package_and_keep`] derives from its contents.
+fn summarize_package(bytes: &[u8], locale: &str) -> Result<PackageSummary, String> {
+    let pkg = Package::open(bytes.to_vec()).map_err(|e| e.to_string())?;
+    let files = Files::from_package(&pkg).map_err(|e| e.to_string())?;
+    let crx_id = pkg.crx_header().and_then(|c| c.extension_id());
+    let signed_id = pkg.mozilla_signed_id().filter(|_| crx_id.is_none());
+    let ext = load_extension_for_locale(&files, crx_id.as_deref(), locale).map_err(load_errors)?;
+    let id = signed_id.or(ext.id).unwrap_or_else(|| {
+        let seed: String = webext::encoding::sha256(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        webext::encoding::chrome_extension_id_from_public_key(seed.as_bytes())
+    });
+    Ok(PackageSummary {
+        id,
+        name: ext.display_name,
+        warnings: permission_warnings(&ext.manifest),
+        version: ext.manifest.version,
+    })
+}
+
 fn install_package_file_into_dispatcher(
     dispatcher: &Dispatcher,
     path: &Path,
@@ -3461,6 +3595,7 @@ fn install_package_and_keep(
     locale: &str,
     id_override: &str,
     base_url: &str,
+    from_file: bool,
     store: &mut StoreState,
 ) -> Result<String, String> {
     let seed: String = webext::encoding::sha256(&bytes)
@@ -3501,7 +3636,10 @@ fn install_package_and_keep(
     } else {
         base_url.to_string()
     };
-    let store_kind = if resolved_base.starts_with("moz-extension://") {
+    // NB: Nothing in a `.crx` proves that it came from the Chrome Web Store.
+    let store_kind = if from_file && crate::xpi_verify::verify_mozilla_xpi(&raw_for_save, None).is_err() {
+        "file"
+    } else if resolved_base.starts_with("moz-extension://") {
         "firefox"
     } else {
         "chrome"
@@ -3622,14 +3760,7 @@ fn install_files_into_dispatcher(
     base_url: &str,
     derive_id_from: Option<&str>,
 ) -> Result<String, String> {
-    let ext = load_extension_for_locale(&files, crx_id, locale).map_err(|diags| {
-        diags
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .map(|d| format!("{}: {}", d.field, d.message))
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
+    let ext = load_extension_for_locale(&files, crx_id, locale).map_err(load_errors)?;
     let id = if !id_override.is_empty() {
         id_override.to_string()
     } else if let Some(id) = ext.id.clone() {
@@ -4128,6 +4259,97 @@ mod tests {
         let opened = json!({ "op": "hub_host_call_reply", "token": asked["token"], "ok": true, "data": null });
         write_frame(&mut hub, &Frame::event(opened)).unwrap();
         assert_eq!(next_op(&mut hub, "api_reply")["ok"], true);
+
+        drop(ui);
+        drop(hub);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn an_opened_package_is_installed_only_once_accepted() {
+        let (mut ui, ui_server) = zendia_service::ipc_pair().unwrap();
+        let (hub, hub_server) = zendia_service::ipc_pair().unwrap();
+        let thread = std::thread::spawn(move || run(ui_server, Some(hub_server)).unwrap());
+        let tmp = std::env::temp_dir().join(format!("zendia-extsrv-offer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // SAFETY: as in the first test of this module, which sets the same flag to the same value.
+        unsafe { std::env::set_var("ZENDIA_DISABLE_SANDBOX", "1") };
+        let init = json!({ "op": "init", "dataDir": tmp.to_string_lossy(), "locale": "en-US", "loadExtensions": [] });
+        write_frame(&mut ui, &Frame::request(1, init)).unwrap();
+
+        // An unsigned package without an id, as a developer sends one around.
+        let package = |name: &str| {
+            let manifest = json!({
+                "manifest_version": 3,
+                "name": name,
+                "version": "1.2",
+                "permissions": ["history"],
+                "host_permissions": ["<all_urls>"],
+            });
+            build_stored_zip(&[("manifest.json", manifest.to_string().as_bytes())])
+        };
+        let offer = |ui: &mut _, bytes: Vec<u8>| {
+            let frame = json!({ "op": "offer_package", "fileName": "tool.xpi" });
+            write_frame(ui, &Frame::event_with_binary(frame, bytes)).unwrap();
+        };
+        let answer = |ui: &mut _, prompt: &Value, accepted: bool| {
+            let reply = json!({ "op": "prompt_reply", "token": prompt["token"], "accepted": accepted });
+            write_frame(ui, &Frame::event(reply)).unwrap();
+        };
+        // The stages of the install card up to `last`.
+        let until = |ui: &mut _, last: &str| loop {
+            let card = next_op(ui, "install_progress");
+            if card["stage"] == last {
+                break card;
+            }
+            assert_ne!(card["stage"], "installed", "installed before {last}");
+        };
+
+        offer(&mut ui, package("Tool"));
+        let prompt = next_op(&mut ui, "prompt");
+        assert_eq!(prompt["title"], "Add Tool?");
+        assert_eq!(
+            prompt["subject"],
+            json!({ "name": "Tool", "version": "1.2", "source": "This computer" })
+        );
+        assert!(!prompt["details"].as_array().unwrap().is_empty());
+        answer(&mut ui, &prompt, false);
+        until(&mut ui, "cancelled");
+
+        // A second file takes the place of a prompt nobody answered.
+        offer(&mut ui, package("Unanswered"));
+        let unanswered = next_op(&mut ui, "prompt");
+        offer(&mut ui, package("Tool"));
+        until(&mut ui, "cancelled");
+        let prompt = next_op(&mut ui, "prompt");
+        assert_eq!(prompt["title"], "Add Tool?");
+        answer(&mut ui, &unanswered, true);
+        answer(&mut ui, &prompt, true);
+        let installed = until(&mut ui, "installed");
+        assert_eq!(
+            (&installed["name"], &installed["updated"]),
+            (&json!("Tool"), &json!(false))
+        );
+
+        // Nobody vouches for it, so it is not shown as coming from a store.
+        let index = std::fs::read_to_string(tmp.join("ExtensionPackages/index.json")).unwrap();
+        let index: Value = serde_json::from_str(&index).unwrap();
+        assert_eq!(index["extensions"][0]["store"], "file");
+
+        // The prompt recognises it now, by the same id.
+        offer(&mut ui, package("Tool"));
+        let prompt = next_op(&mut ui, "prompt");
+        assert_eq!(prompt["title"], "Reinstall Tool?");
+        answer(&mut ui, &prompt, true);
+        let again = until(&mut ui, "installed");
+        assert_eq!(
+            (&again["extensionId"], &again["updated"]),
+            (&installed["extensionId"], &json!(true))
+        );
+
+        offer(&mut ui, b"not a package".to_vec());
+        assert_eq!(until(&mut ui, "failed")["canRetry"], false);
 
         drop(ui);
         drop(hub);

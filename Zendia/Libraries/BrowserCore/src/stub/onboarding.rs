@@ -303,6 +303,9 @@ mod tests {
         fn install_path(&self, path: &str) -> CommandResult {
             self.record(format!("install:{path}"))
         }
+        fn offer_package(&self, _: &std::path::Path) -> CommandResult {
+            Ok(())
+        }
         fn answer_prompt(&self, token: u64, accepted: bool) -> CommandResult {
             self.record(format!("prompt:{token}:{accepted}"))
         }

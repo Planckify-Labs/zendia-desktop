@@ -362,10 +362,18 @@ impl ExtensionAdapter {
         }
     }
 
-    /// Installs a folder or package from disk and returns the service's info for it (`id`, `name`, ...), quietly.
-    pub fn install_from_path(&self, raw_path: &str) -> Result<Value, CommandError> {
+    /// Installs a folder or package from disk and returns the service's info for it (`id`, `name`, ...), quietly. A
+    /// folder may also be named by its `manifest.json`, which a file dialog can choose.
+    /// `from_file` is false for the kept package of another profile, whose source is known.
+    pub fn install_from_path(&self, raw_path: &str, from_file: bool) -> Result<Value, CommandError> {
         let conn = self.connection()?;
-        let expanded = expand_tilde(raw_path.trim());
+        // NB: Windows' "Copy as path" puts the path in quotes.
+        let mut expanded = expand_tilde(raw_path.trim().trim_matches('"'));
+        if expanded.file_name().is_some_and(|name| name == "manifest.json")
+            && let Some(folder) = expanded.parent()
+        {
+            expanded = folder.to_path_buf();
+        }
         let meta = std::fs::metadata(&expanded)
             .map_err(|e| CommandError::Failed(format!("cannot read `{}`: {e}", expanded.display())))?;
 
@@ -388,6 +396,7 @@ impl ExtensionAdapter {
                 json!({
                     "op": "install_package",
                     "keep": true,
+                    "fromFile": from_file,
                 }),
                 bytes,
                 Duration::from_secs(15),
@@ -1267,7 +1276,7 @@ impl ExtensionSource for ExtensionAdapter {
     }
 
     fn install_path(&self, raw_path: &str) -> CommandResult {
-        let data = self.install_from_path(raw_path)?;
+        let data = self.install_from_path(raw_path, true)?;
         let name = data.get("name").and_then(Value::as_str).unwrap_or("Extension");
         let _ = self.core.invoke(Command::ToastShow {
             message: format!("Installed {name}"),
@@ -1278,9 +1287,43 @@ impl ExtensionSource for ExtensionAdapter {
         Ok(())
     }
 
+    fn offer_package(&self, path: &Path) -> CommandResult {
+        let Some(me) = self.me.upgrade() else {
+            return Ok(());
+        };
+        let path = path.to_path_buf();
+        // NB: Reading the file and starting the service both take a while, and the window waits for this command.
+        std::thread::Builder::new()
+            .name("zendia-offer-extension".to_string())
+            .spawn(move || {
+                let file_name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let offered = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| {
+                    let conn = me.connection().map_err(|e| e.to_string())?;
+                    conn.send(&Frame::event_with_binary(
+                        json!({ "op": "offer_package", "fileName": file_name }),
+                        bytes,
+                    ))
+                    .map_err(|e| e.to_string())
+                });
+                if let Err(error) = offered {
+                    let _ = me.core.invoke(Command::ToastShow {
+                        message: format!("Couldn't open {file_name}: {error}"),
+                        timeout_ms: None,
+                        action_label: None,
+                        action_command: None,
+                    });
+                }
+            })
+            .map(drop)
+            .map_err(|e| CommandError::Failed(e.to_string()))
+    }
+
     fn install_quietly(&self, path: &std::path::Path) -> Result<ExtensionId, String> {
         let installed = self
-            .install_from_path(&path.to_string_lossy())
+            .install_from_path(&path.to_string_lossy(), false)
             .map_err(|error| error.to_string())?;
         installed
             .get("id")

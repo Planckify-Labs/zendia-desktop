@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 pub struct KeptPackage {
     pub id: String,
     pub file: String,
+    /// "chrome" or "firefox", or "file" for a package from the user that no store signed.
     pub store: String,
 }
 
