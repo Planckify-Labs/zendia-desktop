@@ -85,6 +85,12 @@ enum QueuedAction {
         bytes: Vec<u8>,
         is_update: bool,
     },
+    /// An extension asks for optional permissions. Asked from the main loop, which can look up the extension's name.
+    RequestPermissions {
+        id: String,
+        request: PermissionRequest,
+        on_answer: PromptCallback,
+    },
     /// A prompt that is accepted without asking. Answered from the main loop, where no borrow is held.
     AcceptPrompt(PromptCallback),
 }
@@ -501,21 +507,14 @@ impl ExtensionHost for ServerHost {
     }
 
     fn request_permissions(&self, extension_id: &str, request: &PermissionRequest, reply: Box<dyn FnOnce(bool)>) {
-        let mut details = Vec::new();
-        for perm in &request.permissions {
-            details.push(format!("Permission: {perm}"));
-        }
-        for origin in &request.origins {
-            details.push(format!("Access site: {origin}"));
-        }
-        self.shared.borrow_mut().request_prompt(
-            format!("Allow additional permissions for \"{extension_id}\"?"),
-            "This extension is requesting additional access:".to_string(),
-            install::plain_details(details),
-            "Allow".to_string(),
-            None,
-            reply,
-        );
+        self.shared
+            .borrow_mut()
+            .queued_actions
+            .push(QueuedAction::RequestPermissions {
+                id: extension_id.to_string(),
+                request: request.clone(),
+                on_answer: reply,
+            });
     }
 
     fn schedule_alarm_check(&self, at_ms: i64) {
@@ -525,6 +524,14 @@ impl ExtensionHost for ServerHost {
             None => at_ms,
         });
     }
+}
+
+fn name_or_id(info: Option<&Value>, id: &str) -> String {
+    info.and_then(|info| info.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(id)
+        .to_string()
 }
 
 fn is_hub_host_call(function: &str) -> bool {
@@ -700,6 +707,9 @@ impl ServerState {
                             .borrow_mut()
                             .install_failed_final(install_id, format!("It couldn't be installed: {error}")),
                     },
+                    QueuedAction::RequestPermissions { id, request, on_answer } => {
+                        self.prompt_for_permissions(&id, &request, on_answer);
+                    }
                     QueuedAction::AcceptPrompt(on_answer) => on_answer(true),
                     QueuedAction::EndCwsInstall(id) => {
                         if let Some(store) = self.store.as_mut() {
@@ -2044,7 +2054,7 @@ impl ServerState {
                         self.send_api_reply(context_id, request_id, true, "");
                         return;
                     }
-                    let display_name = info.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
+                    let display_name = name_or_id(Some(&info), &id);
                     let shared = Rc::clone(&self.shared);
                     let target_id = id.clone();
                     self.shared.borrow_mut().request_prompt(
@@ -2768,6 +2778,30 @@ impl ServerState {
         self.push_ui_state();
     }
 
+    /// What to call an extension in a prompt: its name, or its id if it has none.
+    fn extension_name(&self, id: &str) -> String {
+        name_or_id(self.dispatcher.management_info(id).as_ref(), id)
+    }
+
+    fn prompt_for_permissions(&self, id: &str, request: &PermissionRequest, on_answer: PromptCallback) {
+        let name = self.extension_name(id);
+        let mut details = Vec::new();
+        for perm in &request.permissions {
+            details.push(format!("Permission: {perm}"));
+        }
+        for origin in &request.origins {
+            details.push(format!("Access site: {origin}"));
+        }
+        self.shared.borrow_mut().request_prompt(
+            format!("Allow additional permissions for \"{name}\"?"),
+            "This extension is requesting additional access:".to_string(),
+            install::plain_details(details),
+            "Allow".to_string(),
+            None,
+            on_answer,
+        );
+    }
+
     fn remove_extension(&mut self, id: &str, confirm: bool) {
         if self.dispatcher.management_info(id).is_none() {
             return;
@@ -2776,11 +2810,7 @@ impl ServerState {
             self.finish_uninstall(id);
             return;
         }
-        let name = self
-            .dispatcher
-            .management_info(id)
-            .and_then(|v| v.get("name").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_else(|| id.to_string());
+        let name = self.extension_name(id);
         let target_id = id.to_string();
         let shared = Rc::clone(&self.shared);
         self.shared.borrow_mut().request_prompt(
@@ -4149,6 +4179,7 @@ mod tests {
             "name": "Watcher",
             "version": "1",
             "permissions": ["bookmarks", "cookies", "idle", "offscreen"],
+            "optional_permissions": ["history"],
             "host_permissions": ["<all_urls>"],
             "background": { "service_worker": "background.js" },
         });
@@ -4250,6 +4281,10 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the edit never arrived: {found}");
         }
 
+        // Prompts are accepted without asking here.
+        call(&mut hub, "permissions.request", json!([{ "permissions": ["history"] }]));
+        assert_eq!(result(next_op(&mut hub, "api_reply")), true);
+
         // An offscreen page is the Hub's to open.
         let details = json!([{ "url": "offscreen.html", "reasons": ["DOM_PARSER"], "justification": "a test" }]);
         call(&mut hub, "offscreen.createDocument", details);
@@ -4259,6 +4294,95 @@ mod tests {
         let opened = json!({ "op": "hub_host_call_reply", "token": asked["token"], "ok": true, "data": null });
         write_frame(&mut hub, &Frame::event(opened)).unwrap();
         assert_eq!(next_op(&mut hub, "api_reply")["ok"], true);
+
+        drop(ui);
+        drop(hub);
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prompts_call_an_extension_by_its_id_only_without_a_name() {
+        assert_eq!(name_or_id(Some(&json!({ "name": "Watcher" })), "abc"), "Watcher");
+        assert_eq!(name_or_id(Some(&json!({ "name": " " })), "abc"), "abc");
+        assert_eq!(name_or_id(Some(&json!({})), "abc"), "abc");
+        assert_eq!(name_or_id(None, "abc"), "abc");
+    }
+
+    #[test]
+    fn a_permission_prompt_names_the_extension_and_its_answer_arrives() {
+        let (mut ui, ui_server) = zendia_service::ipc_pair().unwrap();
+        let (mut hub, hub_server) = zendia_service::ipc_pair().unwrap();
+        // A frame that never comes fails the test instead of hanging it.
+        for stream in [&ui, &hub] {
+            stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        }
+        let thread = std::thread::spawn(move || run(ui_server, Some(hub_server)).unwrap());
+
+        let tmp = std::env::temp_dir().join(format!("zendia-extsrv-permissions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let extension = tmp.join("extension");
+        std::fs::create_dir_all(extension.join("_locales/en")).unwrap();
+        let manifest = json!({
+            "manifest_version": 3,
+            "name": "__MSG_extName__",
+            "version": "1",
+            "default_locale": "en",
+            "optional_permissions": ["history"],
+        });
+        let messages = json!({ "extName": { "message": "Readable Name" } });
+        std::fs::write(extension.join("manifest.json"), manifest.to_string()).unwrap();
+        std::fs::write(extension.join("_locales/en/messages.json"), messages.to_string()).unwrap();
+
+        // SAFETY: as in the first test of this module, which sets the same flag to the same value.
+        unsafe { std::env::set_var("ZENDIA_DISABLE_SANDBOX", "1") };
+        let init = json!({
+            "op": "init",
+            "dataDir": tmp.join("data").to_string_lossy(),
+            "locale": "en-US",
+            "loadExtensions": [extension.to_string_lossy()],
+        });
+        write_frame(&mut ui, &Frame::request(1, init)).unwrap();
+
+        let snapshot = next_op(&mut ui, "ui_state")["snapshot"].clone();
+        let base_url = snapshot["extensions"][0]["baseUrl"].as_str().unwrap().to_string();
+        let page = json!({
+            "op": "context_init",
+            "url": format!("{base_url}page.html"),
+            "origin": base_url.trim_end_matches('/'),
+        });
+        write_frame(&mut hub, &Frame::request(10, page)).unwrap();
+        let context_id = loop {
+            let frame = read_frame(&mut hub).unwrap().unwrap();
+            if frame.kind == FrameKind::Response && frame.id == 10 {
+                break frame.json["data"]["contextId"].as_u64().unwrap();
+            }
+        };
+
+        for (request_id, accepted) in [(1, false), (2, true)] {
+            let call = json!({
+                "op": "api_call",
+                "contextId": context_id,
+                "requestId": request_id,
+                "name": "permissions.request",
+                "argsJson": json!([{ "permissions": ["history"] }]).to_string(),
+            });
+            write_frame(&mut hub, &Frame::event(call)).unwrap();
+            let prompt = next_op(&mut ui, "prompt");
+            assert_eq!(prompt["title"], "Allow additional permissions for \"Readable Name\"?");
+            assert_eq!(prompt["details"][0]["text"], "Permission: history");
+            let answer = json!({ "op": "prompt_reply", "token": prompt["token"], "accepted": accepted });
+            write_frame(&mut ui, &Frame::event(answer)).unwrap();
+            let reply = next_op(&mut hub, "api_reply");
+            assert_eq!(
+                (&reply["contextId"], &reply["requestId"]),
+                (&json!(context_id), &json!(request_id))
+            );
+            assert_eq!(
+                (&reply["ok"], &reply["json"]),
+                (&json!(true), &json!(accepted.to_string()))
+            );
+        }
 
         drop(ui);
         drop(hub);

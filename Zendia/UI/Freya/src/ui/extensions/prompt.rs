@@ -143,6 +143,8 @@ fn header(prompt: &ExtensionPrompt, theme: &ResolvedTheme) -> Element {
                             .text(prompt.title.clone())
                             .font_size(theme.font_sizes.xl + 1.0)
                             .font_weight(FontWeight::SEMI_BOLD)
+                            .max_lines(2)
+                            .text_overflow(TextOverflow::Ellipsis)
                             .color(theme.color(ThemeRole::Text)),
                     ),
             )
