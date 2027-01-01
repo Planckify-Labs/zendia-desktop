@@ -282,6 +282,8 @@ struct StubState {
     /// Persistent local Sync GUIDs, change counters, and tombstones (`<profile>/sync-ids.json`).
     sync_ids: crate::sync::SyncIdIndex,
     sync_ids_path: Option<std::path::PathBuf>,
+    /// `sync-ids.json` could not be saved after something was cleared, and still holds it.
+    sync_ids_hold_cleared: bool,
     /// Optional `(config_root, data_root)` override for profile registry commands (used by isolated tests).
     profile_registry_roots: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// Whether some window of this browser came to the front before.
@@ -532,6 +534,7 @@ impl StubBackend {
                 closed_kind_stack: Vec::new(),
                 sync_ids: crate::sync::SyncIdIndex::default(),
                 sync_ids_path: None,
+                sync_ids_hold_cleared: false,
                 profile_registry_roots: None,
                 was_window_used: false,
                 has_its_spaces: false,
@@ -735,9 +738,10 @@ impl StubBackend {
 
     /// Opens the browsing history at `path`; it replaces the model's history (the sample's, in the real window).
     pub fn attach_history(&self, path: Option<std::path::PathBuf>) {
+        // Before the lock: opening may rewrite the file.
+        let store = crate::history_store::HistoryStore::open(path);
         let history = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let store = crate::history_store::HistoryStore::open(path);
             state.model.history = store.entries();
             state.history_store = Some(store);
             state.model.history.clone()
@@ -7182,6 +7186,7 @@ impl BrowserCore for StubBackend {
                             Some(min_ts) => state.model.history.retain(|entry| entry.visited_at_unix < min_ts),
                         }
                     }
+                    Self::forget_cleared_sync_ids_locked(&mut state);
                     state.model.history.clone()
                 };
                 self.bus.publish(Event::HistoryChanged { history });
@@ -7219,6 +7224,7 @@ impl BrowserCore for StubBackend {
                         .model
                         .history
                         .retain(|entry| crate::history::day_index(entry.visited_at_unix) != day_index);
+                    Self::forget_cleared_sync_ids_locked(&mut state);
                     state.model.history.clone()
                 };
                 self.bus.publish(Event::HistoryChanged { history });

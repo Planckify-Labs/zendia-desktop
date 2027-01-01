@@ -128,6 +128,7 @@ impl StubBackend {
                     extract_host(&entry.url).is_none_or(|host| host != site && !host.ends_with(&below))
                 });
             }
+            Self::forget_cleared_sync_ids_locked(&mut state);
             state.model.history.clone()
         };
         self.bus.publish(Event::HistoryChanged { history });
