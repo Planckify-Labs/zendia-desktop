@@ -86,7 +86,7 @@ class Browser:
         for name in ("session.json", "session.conf", "last-session.conf"):
             (settings / name).unlink(missing_ok=True)  # Every start has the same tabs: those in `urls`.
         dead = "http://127.0.0.1:9/none"
-        environment = {
+        self.environment = {
             "PATH": "/usr/bin", "LANG": "en_US.UTF-8", "HOME": str(home), "SHELL": "/bin/sh",
             "XDG_CONFIG_HOME": str(home / "config"), "XDG_DATA_HOME": str(home / "data"),
             "XDG_CACHE_HOME": str(home / "cache"),
@@ -95,9 +95,19 @@ class Browser:
         } | desktop.environment()  # fmt: skip
         self.output = open(home / "browser.log", "a")
         self.started = time.monotonic_ns()
+        self.command = [str(prefix / "zendia"), "--profile-path", str(profile), "--skip-profile-picker"]
         self.process = subprocess.Popen(
-            [str(prefix / "zendia"), "--profile-path", str(profile), "--skip-profile-picker", *urls],
-            env=environment, stdout=self.output, stderr=self.output, start_new_session=True,
+            [*self.command, *urls],
+            env=self.environment, stdout=self.output, stderr=self.output, start_new_session=True,
+        )  # fmt: skip
+
+    def launch_again(self, *arguments: str) -> None:
+        """Starts Zendia once more on the same profile: the browser that runs takes what it is asked to open."""
+        # The log is the running browser's: this process would add a start of its own to it.
+        environment = {name: value for name, value in self.environment.items() if name != "ZENDIA_PERF_LOG"}
+        subprocess.run(
+            [*self.command, *arguments],
+            env=environment, stdout=self.output, stderr=self.output, timeout=40, check=True,
         )  # fmt: skip
 
     def read(self) -> list[dict]:

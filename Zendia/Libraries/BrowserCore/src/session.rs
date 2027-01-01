@@ -6,7 +6,7 @@
 
 //! Profile session persistence and `<leader>qs` (`session.restore`) snapshot rotation (`NAV-02`).
 
-use crate::model::{BrowserModel, TabKind};
+use crate::model::{BrowserModel, Space, SpaceId, TabKind};
 use std::path::{Path, PathBuf};
 
 /// One persisted workspace entry in a session snapshot.
@@ -78,25 +78,31 @@ fn unescape_field(raw: &str) -> String {
     out
 }
 
-/// Captures a [`SessionSnapshot`] from `model`.
+/// Captures a [`SessionSnapshot`] from `model`, without private windows: their tabs and spaces are never saved.
 pub fn snapshot_from_model(model: &BrowserModel) -> SessionSnapshot {
-    let spaces: Vec<SessionSpaceRecord> = model
-        .spaces
+    let is_private_space = |id: SpaceId| {
+        model
+            .space_owners
+            .get(&id)
+            .and_then(|owner| model.window(*owner))
+            .is_some_and(|window| window.is_private)
+    };
+    let saved_spaces: Vec<&Space> = model.spaces.iter().filter(|s| !is_private_space(s.id)).collect();
+    // NB: The records name a space by its place among the saved ones, not among all of them.
+    let saved_space_index = |id: SpaceId| saved_spaces.iter().position(|s| s.id == id);
+    let spaces: Vec<SessionSpaceRecord> = saved_spaces
         .iter()
         .map(|s| SessionSpaceRecord {
             name: s.name.clone(),
             icon: s.icon.clone(),
         })
         .collect();
-    let active_space_index = model
-        .active_space
-        .and_then(|id| model.spaces.iter().position(|s| s.id == id))
-        .unwrap_or(0);
+    let active_space_index = model.active_space.and_then(saved_space_index).unwrap_or(0);
 
     let mut tabs = Vec::new();
     let mut active_tab_index = None;
     for tab in &model.tabs {
-        if model.is_glance_tab(tab.id) || tab.kind == TabKind::Background {
+        if model.private_tabs.contains(&tab.id) || model.is_glance_tab(tab.id) || tab.kind == TabKind::Background {
             continue;
         }
         if tab.url.is_empty() || tab.url == "about:blank" || tab.url == "about:newtab" {
@@ -105,9 +111,7 @@ pub fn snapshot_from_model(model: &BrowserModel) -> SessionSnapshot {
         if model.active_tab == Some(tab.id) {
             active_tab_index = Some(tabs.len());
         }
-        let space_index = tab
-            .space_id
-            .and_then(|sid| model.spaces.iter().position(|s| s.id == sid));
+        let space_index = tab.space_id.and_then(saved_space_index);
         tabs.push(SessionTabRecord {
             url: tab.url.clone(),
             title: tab.title.clone(),
@@ -227,4 +231,50 @@ pub fn rotate_session_on_startup() -> Option<SessionSnapshot> {
         return Some(prev);
     }
     load_session_from(&last_path).filter(|s| !s.tabs.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BrowserCore;
+    use crate::model::{TabId, WindowId};
+    use crate::stub::StubBackend;
+    use crate::windows::WindowKind;
+
+    #[test]
+    fn private_windows_are_left_out_of_the_snapshot() {
+        let core = StubBackend::new();
+        let before = snapshot_from_model(&core.model());
+        assert!(!before.tabs.is_empty() && !before.spaces.is_empty());
+
+        let open = |kind, url: &str| -> (WindowId, TabId) {
+            let window = core.open_window(kind, Some(url.to_string()), None).unwrap();
+            (window, core.model().window(window).unwrap().active_tab.unwrap())
+        };
+        let (private_window, private_tab) = open(WindowKind::Private, "https://secret.example/");
+        assert!(core.model().private_tabs.contains(&private_tab));
+        // The private window is in front, and nothing of it may show, not even that it was.
+        let snapshot = snapshot_from_model(&core.model());
+        assert_eq!(snapshot.tabs, before.tabs);
+        assert_eq!(snapshot.spaces, before.spaces);
+        assert_eq!(snapshot.active_tab_index, None);
+        assert!(snapshot.active_space_index < snapshot.spaces.len());
+
+        // The space of a window opened later comes after the private one, and its tab must still find it.
+        let (blank_window, blank_tab) = open(WindowKind::Blank, "https://example.org/blank");
+        let model = core.model();
+        assert_ne!(private_window, blank_window);
+        let blank_space = model.tab(blank_tab).unwrap().space_id.unwrap();
+        let name = &model.spaces.iter().find(|s| s.id == blank_space).unwrap().name;
+        let snapshot = snapshot_from_model(&model);
+        assert_eq!(snapshot.tabs.len(), before.tabs.len() + 1);
+        let saved = snapshot
+            .tabs
+            .iter()
+            .find(|t| t.url == "https://example.org/blank")
+            .unwrap();
+        assert_eq!(&snapshot.spaces[saved.space_index.unwrap()].name, name);
+        assert_eq!(Some(snapshot.active_space_index), saved.space_index);
+        assert!(!snapshot.tabs.iter().any(|t| t.url.contains("secret.example")));
+    }
 }
