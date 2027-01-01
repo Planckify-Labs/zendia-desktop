@@ -3320,7 +3320,8 @@ impl BrowserRuntime {
                 };
                 if let Ok(new_wid) = core.open_window(kind, first, Some(&source)) {
                     for url in urls.into_iter().skip(1) {
-                        let _ = adapter.create_and_adopt_tab_in_window(new_wid, Some(url), None, true, false);
+                        let _ =
+                            adapter.create_and_adopt_tab_in_window(new_wid, Some(url), None, true, kind.is_private());
                     }
                 }
             }

@@ -63,7 +63,7 @@ def check_browser(prefix: Path) -> None:
         return
     if not (prefix / "zendia").is_file():
         sys.exit(f"There is no {prefix / 'zendia'} to check. Build it with: Zendia/Meta/zendia.py build")
-    for check in ("popups.py", "extension_delays.py", "color_scheme.py", "big_site_data.py"):
+    for check in ("popups.py", "extension_delays.py", "color_scheme.py", "private_window.py", "big_site_data.py"):
         run([sys.executable, str(ZENDIA_ROOT / "Tests" / "Engine" / check), str(prefix)], SOURCE_ROOT)
 
 
