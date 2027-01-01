@@ -10,10 +10,12 @@
 use crate::contributions::MenuEntryKind;
 use crate::menus::ResolvedMenuItem;
 use crate::model::{HistoryEntry, HistoryEntryId};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Seconds in one UTC day.
+/// Seconds in a day of 24 hours. A local day can be shorter or longer: see [`day_index`].
 pub const SECS_PER_DAY: u64 = 86_400;
 /// Seconds in one hour.
 pub const SECS_PER_HOUR: u64 = 3_600;
@@ -212,7 +214,7 @@ pub struct HistoryGroup {
     pub key: String,
     /// Empty when the active sort displays a flat list without group headers.
     pub title: String,
-    /// UTC day number when grouped by day, used by day-level clear actions.
+    /// Local day number ([`day_index`]) when grouped by day, used by day-level clear actions.
     pub day_index: Option<i64>,
     pub entries: Vec<HistoryEntry>,
 }
@@ -225,9 +227,26 @@ pub fn current_unix_secs() -> u64 {
         .unwrap_or(SAMPLE_NOW_UNIX)
 }
 
-/// Whole UTC day index since the Unix epoch (`1970-01-01` = 0).
-pub fn day_index(unix_secs: u64) -> i64 {
-    (unix_secs / SECS_PER_DAY) as i64
+/// `unix_secs` on the calendar and clock of `tz`, with the offset that applied at that moment.
+pub fn local_time(unix_secs: u64, tz: &TimeZone) -> Zoned {
+    i64::try_from(unix_secs)
+        .ok()
+        .and_then(|secs| Timestamp::from_second(secs).ok())
+        .unwrap_or(Timestamp::MAX)
+        .to_zoned(tz.clone())
+}
+
+/// The calendar day of `unix_secs` in `tz`, counted in days since `1970-01-01` (= 0).
+pub fn day_index(unix_secs: u64, tz: &TimeZone) -> i64 {
+    let date = local_time(unix_secs, tz).date();
+    i64::from((date - jiff::civil::date(1970, 1, 1)).get_days())
+}
+
+/// When the calendar day of `unix_secs` began in `tz`.
+pub(crate) fn start_of_day(unix_secs: u64, tz: &TimeZone) -> u64 {
+    local_time(unix_secs, tz)
+        .start_of_day()
+        .map_or(unix_secs, |start| start.timestamp().as_second().max(0) as u64)
 }
 
 /// Converts a Unix day index into `(year, month 1..=12, day 1..=31)` in the proleptic Gregorian calendar.
@@ -291,28 +310,9 @@ pub fn format_day_label(entry_day: i64, today_day: i64) -> String {
     }
 }
 
-/// Formats a visit timestamp shown on row hover (e.g. `"Nov 26, 2026, 2:30 PM"`).
-pub fn format_visit_timestamp(unix_secs: u64) -> String {
-    let day = day_index(unix_secs);
-    let (year, month, dom) = civil_from_days(day);
-    let secs_of_day = unix_secs % SECS_PER_DAY;
-    let hour24 = (secs_of_day / 3600) as u32;
-    let minute = ((secs_of_day % 3600) / 60) as u32;
-    let (hour12, meridiem) = match hour24 {
-        0 => (12, "AM"),
-        1..=11 => (hour24, "AM"),
-        12 => (12, "PM"),
-        _ => (hour24 - 12, "PM"),
-    };
-    format!(
-        "{} {}, {}, {}:{:02} {}",
-        month_short(month),
-        dom,
-        year,
-        hour12,
-        minute,
-        meridiem
-    )
+/// Formats a visit timestamp shown on row hover in the time zone `tz` (e.g. `"Nov 26, 2026, 2:30 PM"`).
+pub fn format_visit_timestamp(unix_secs: u64, tz: &TimeZone) -> String {
+    local_time(unix_secs, tz).strftime("%b %-d, %Y, %-I:%M %p").to_string()
 }
 
 /// Strips the scheme, leading `www.`, and trailing slash from a URL, matching Zen's history row subtitle.
@@ -365,12 +365,13 @@ pub fn favicon_for_url(url: &str) -> &'static str {
     }
 }
 
-/// Computes the earliest Unix timestamp removed by `range`, or `None` when `range` clears all history.
-pub fn cutoff_for_clear_range(range: HistoryClearRange, now_unix: u64) -> Option<u64> {
+/// Computes the earliest Unix timestamp removed by `range`, or `None` when `range` clears all history. Today
+/// starts at midnight in `tz`.
+pub fn cutoff_for_clear_range(range: HistoryClearRange, now_unix: u64, tz: &TimeZone) -> Option<u64> {
     match range {
         HistoryClearRange::LastHour => Some(now_unix.saturating_sub(SECS_PER_HOUR)),
         HistoryClearRange::Last12Hours => Some(now_unix.saturating_sub(12 * SECS_PER_HOUR)),
-        HistoryClearRange::Today => Some((now_unix / SECS_PER_DAY) * SECS_PER_DAY),
+        HistoryClearRange::Today => Some(start_of_day(now_unix, tz)),
         HistoryClearRange::LastWeek => Some(now_unix.saturating_sub(7 * SECS_PER_DAY)),
         HistoryClearRange::LastMonth => Some(now_unix.saturating_sub(30 * SECS_PER_DAY)),
         HistoryClearRange::All => None,
@@ -382,10 +383,10 @@ pub fn cutoff_for_clear_range(range: HistoryClearRange, now_unix: u64) -> Option
 /// Matches Zen's `ZenLibraryHistorySection`:
 /// - `when` filters entries within the selected day window relative to `query.now_unix`.
 /// - `query` matches case-insensitively against both title and URL.
-/// - `ByDate` groups newest-first by UTC day ("Today", "Yesterday", weekday, date).
+/// - `ByDate` groups newest-first by calendar day in `tz` ("Today", "Yesterday", weekday, date).
 /// - `BySite` groups alphabetically by host with non-HTTP entries placed under `"Other"` at the end.
 /// - `MostVisited` and `LastVisited` return a single flat group (with empty title) sorted accordingly.
-pub fn filter_and_group_history(entries: &[HistoryEntry], query: &HistoryQuery) -> Vec<HistoryGroup> {
+pub fn filter_and_group_history(entries: &[HistoryEntry], query: &HistoryQuery, tz: &TimeZone) -> Vec<HistoryGroup> {
     let needle = query.query.trim().to_ascii_lowercase();
     let cutoff = query
         .when
@@ -419,10 +420,10 @@ pub fn filter_and_group_history(entries: &[HistoryEntry], query: &HistoryQuery) 
                     .cmp(&a.visited_at_unix)
                     .then_with(|| b.id.0.cmp(&a.id.0))
             });
-            let today = day_index(query.now_unix);
+            let today = day_index(query.now_unix, tz);
             let mut groups: Vec<HistoryGroup> = Vec::new();
             for entry in filtered {
-                let d = day_index(entry.visited_at_unix);
+                let d = day_index(entry.visited_at_unix, tz);
                 if let Some(last) = groups.last_mut()
                     && last.day_index == Some(d)
                 {
@@ -707,7 +708,7 @@ mod tests {
     #[test]
     fn day_labels_cover_today_yesterday_weekdays_and_older_dates() {
         // 2026-11-26 is a Thursday.
-        let today = day_index(SAMPLE_NOW_UNIX);
+        let today = day_index(SAMPLE_NOW_UNIX, &TimeZone::UTC);
         assert_eq!(civil_from_days(today), (2026, 11, 26));
         assert_eq!(format_day_label(today, today), "Today");
         assert_eq!(format_day_label(today - 1, today), "Yesterday");
@@ -715,6 +716,76 @@ mod tests {
         assert_eq!(format_day_label(today - 6, today), "Friday");
         assert_eq!(format_day_label(today - 7, today), "Nov 19, 2026");
         assert_eq!(format_day_label(today - 14, today), "Nov 12, 2026");
+    }
+
+    fn unix(time: &str) -> u64 {
+        time.parse::<Timestamp>().unwrap().as_second() as u64
+    }
+
+    #[test]
+    fn days_and_times_are_those_of_the_time_zone() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let new_york = TimeZone::get("America/New_York").unwrap();
+
+        // Half past midnight on January 1 in Berlin is still December 31 in UTC.
+        let visit = unix("2026-12-31T23:30:00Z");
+        assert_eq!(format_visit_timestamp(visit, &berlin), "Jan 1, 2027, 12:30 AM");
+        assert_eq!(format_visit_timestamp(visit, &new_york), "Dec 31, 2026, 6:30 PM");
+        assert_eq!(civil_from_days(day_index(visit, &berlin)), (2027, 1, 1));
+        assert_eq!(civil_from_days(day_index(visit, &new_york)), (2026, 12, 31));
+
+        // Summer time applies to the moment of the visit, not to the moment of looking at it.
+        let summer = unix("2026-07-01T12:05:00Z");
+        assert_eq!(format_visit_timestamp(summer, &berlin), "Jul 1, 2026, 2:05 PM");
+
+        let titles = |now: &str, visits: &[u64], tz: &TimeZone| -> Vec<String> {
+            let items: Vec<HistoryEntry> = visits
+                .iter()
+                .enumerate()
+                .map(|(i, at)| entry(i as u64, "Page", "https://example.org/", *at, 1))
+                .collect();
+            filter_and_group_history(&items, &HistoryQuery::new(unix(now)), tz)
+                .into_iter()
+                .map(|group| group.title)
+                .collect()
+        };
+        // 10:00 in Berlin: 00:30 is today, 23:30 the evening before is not.
+        let late = unix("2026-12-31T22:30:00Z");
+        assert_eq!(
+            titles("2027-01-01T09:00:00Z", &[visit, late], &berlin),
+            ["Today", "Yesterday"]
+        );
+        // 20:00 in New York, already the next day in UTC: noon is still today.
+        let noon = unix("2026-12-31T17:00:00Z");
+        assert_eq!(titles("2027-01-01T01:00:00Z", &[noon], &new_york), ["Today"]);
+    }
+
+    #[test]
+    fn clearing_today_starts_at_local_midnight() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let new_york = TimeZone::get("America/New_York").unwrap();
+        let today = |now: &str, tz: &TimeZone| cutoff_for_clear_range(HistoryClearRange::Today, unix(now), tz).unwrap();
+
+        // 00:30 in Berlin clears half an hour, not the whole day before.
+        assert_eq!(today("2026-12-31T23:30:00Z", &berlin), unix("2026-12-31T23:00:00Z"));
+        // 20:00 in New York clears the whole day, not only the last hour.
+        assert_eq!(today("2027-01-01T01:00:00Z", &new_york), unix("2026-12-31T05:00:00Z"));
+        // On the day summer time starts, midnight still had the winter offset.
+        assert_eq!(today("2026-03-29T10:00:00Z", &berlin), unix("2026-03-28T23:00:00Z"));
+        // On the day it ends, midnight still had the summer offset.
+        assert_eq!(today("2026-10-25T09:00:00Z", &berlin), unix("2026-10-24T22:00:00Z"));
+        // Summer time starts at midnight in Cairo: that day begins at 01:00.
+        let cairo = TimeZone::get("Africa/Cairo").unwrap();
+        assert_eq!(today("2026-04-24T09:00:00Z", &cairo), unix("2026-04-23T22:00:00Z"));
+    }
+
+    #[test]
+    fn times_at_the_ends_of_the_range_are_shown() {
+        let new_york = TimeZone::get("America/New_York").unwrap();
+        assert_eq!(day_index(0, &new_york), -1);
+        assert_eq!(format_visit_timestamp(0, &new_york), "Dec 31, 1969, 7:00 PM");
+        assert_eq!(cutoff_for_clear_range(HistoryClearRange::Today, 0, &new_york), Some(0));
+        assert!(format_visit_timestamp(u64::MAX, &new_york).starts_with("Dec 30, 9999"));
     }
 
     #[test]
@@ -727,7 +798,7 @@ mod tests {
             entry(4, "Today Tokens", "https://zendia.local/design", now - 300, 3),
         ];
 
-        let all = filter_and_group_history(&items, &HistoryQuery::new(now));
+        let all = filter_and_group_history(&items, &HistoryQuery::new(now), &TimeZone::UTC);
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].title, "Today");
         assert_eq!(all[0].entries.len(), 2);
@@ -738,12 +809,12 @@ mod tests {
 
         let mut week = HistoryQuery::new(now);
         week.when = HistoryWhenFilter::ThisWeek;
-        let week_groups = filter_and_group_history(&items, &week);
+        let week_groups = filter_and_group_history(&items, &week, &TimeZone::UTC);
         assert_eq!(week_groups.len(), 2);
 
         let mut search = HistoryQuery::new(now);
         search.query = "DESIGN".to_string();
-        let search_groups = filter_and_group_history(&items, &search);
+        let search_groups = filter_and_group_history(&items, &search, &TimeZone::UTC);
         assert_eq!(search_groups.len(), 1);
         assert_eq!(search_groups[0].entries.len(), 1);
         assert_eq!(search_groups[0].entries[0].id, HistoryEntryId(4));
@@ -760,20 +831,20 @@ mod tests {
 
         let mut by_site = HistoryQuery::new(now);
         by_site.sort = HistorySort::BySite;
-        let site_groups = filter_and_group_history(&items, &by_site);
+        let site_groups = filter_and_group_history(&items, &by_site, &TimeZone::UTC);
         let titles: Vec<&str> = site_groups.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(titles, vec!["book.freyaui.dev", "rust-lang.org", "Other"]);
 
         let mut most = HistoryQuery::new(now);
         most.sort = HistorySort::MostVisited;
-        let most_groups = filter_and_group_history(&items, &most);
+        let most_groups = filter_and_group_history(&items, &most, &TimeZone::UTC);
         assert_eq!(most_groups.len(), 1);
         assert!(most_groups[0].title.is_empty());
         assert_eq!(most_groups[0].entries[0].id, HistoryEntryId(3));
 
         let mut last = HistoryQuery::new(now);
         last.sort = HistorySort::LastVisited;
-        let last_groups = filter_and_group_history(&items, &last);
+        let last_groups = filter_and_group_history(&items, &last, &TimeZone::UTC);
         assert_eq!(last_groups[0].entries[0].id, HistoryEntryId(2));
     }
 
@@ -817,11 +888,11 @@ mod tests {
     #[test]
     fn clear_range_cutoffs_are_monotonic() {
         let now = SAMPLE_NOW_UNIX;
-        assert!(cutoff_for_clear_range(HistoryClearRange::All, now).is_none());
-        let hour = cutoff_for_clear_range(HistoryClearRange::LastHour, now).unwrap();
-        let twelve = cutoff_for_clear_range(HistoryClearRange::Last12Hours, now).unwrap();
-        let week = cutoff_for_clear_range(HistoryClearRange::LastWeek, now).unwrap();
-        let month = cutoff_for_clear_range(HistoryClearRange::LastMonth, now).unwrap();
+        assert!(cutoff_for_clear_range(HistoryClearRange::All, now, &TimeZone::UTC).is_none());
+        let hour = cutoff_for_clear_range(HistoryClearRange::LastHour, now, &TimeZone::UTC).unwrap();
+        let twelve = cutoff_for_clear_range(HistoryClearRange::Last12Hours, now, &TimeZone::UTC).unwrap();
+        let week = cutoff_for_clear_range(HistoryClearRange::LastWeek, now, &TimeZone::UTC).unwrap();
+        let month = cutoff_for_clear_range(HistoryClearRange::LastMonth, now, &TimeZone::UTC).unwrap();
         assert!(hour > twelve);
         assert!(twelve > week);
         assert!(week > month);
@@ -928,15 +999,16 @@ mod tests {
         assert_eq!(stub.model().history.len(), outside);
         assert!(!stub.model().history.iter().any(|h| h.id == third.id));
 
-        // history.clear_day removes entries on that UTC day.
-        let target_day = day_index(second.visited_at_unix);
+        // history.clear_day removes entries on that local day.
+        let tz = TimeZone::system();
+        let target_day = day_index(second.visited_at_unix, &tz);
         stub.invoke(Command::HistoryClearDay { day_index: target_day }).unwrap();
         assert!(
             !stub
                 .model()
                 .history
                 .iter()
-                .any(|h| day_index(h.visited_at_unix) == target_day)
+                .any(|h| day_index(h.visited_at_unix, &tz) == target_day)
         );
 
         // history.clear all empties history.

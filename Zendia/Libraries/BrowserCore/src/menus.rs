@@ -1480,10 +1480,11 @@ fn sync_history_submenu(history_menu: &mut ResolvedMenuItem, closed_windows: &[c
                 );
             } else {
                 child.enabled = true;
+                let tz = crate::downloads::scheduler::system_time_zone();
                 for (idx, entry) in closed_windows.iter().enumerate() {
                     let mut item = ResolvedMenuItem::action(
                         format!("zendia.app.history.closed_windows.{idx}"),
-                        entry.menu_label(),
+                        entry.menu_label(&tz),
                         "window.reopen_closed",
                     )
                     .with_arg("index", idx.to_string());

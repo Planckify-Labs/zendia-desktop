@@ -1575,43 +1575,10 @@ impl KeyExt for DatePickerCard {
 }
 
 fn today() -> CivilDate {
-    let days = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64 / 86_400)
-        .unwrap_or(0);
-    // NB: The day is the local one, which the time zone offset of the desktop decides.
-    let offset = local_utc_offset_seconds() / 86_400;
-    CivilDate::from_days_since_epoch(days + offset)
-}
-
-fn local_utc_offset_seconds() -> i64 {
-    #[cfg(unix)]
-    // SAFETY: `localtime_r` writes only into `tm`.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff
-    }
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
-        const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
-        let mut tzi: TIME_ZONE_INFORMATION = std::mem::zeroed();
-        let state = GetTimeZoneInformation(&mut tzi);
-        let bias_minutes = if state == TIME_ZONE_ID_DAYLIGHT {
-            i64::from(tzi.Bias) + i64::from(tzi.DaylightBias)
-        } else {
-            i64::from(tzi.Bias) + i64::from(tzi.StandardBias)
-        };
-        -bias_minutes * 60
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        0
-    }
+    CivilDate::from_unix(
+        zendia_browser_core::history::current_unix_secs(),
+        &zendia_browser_core::downloads::scheduler::system_time_zone(),
+    )
 }
 
 impl Component for DatePickerCard {

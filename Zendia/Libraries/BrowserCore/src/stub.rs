@@ -7170,7 +7170,11 @@ impl BrowserCore for StubBackend {
             }
             Command::HistoryClear { range } => {
                 let now = crate::history::current_unix_secs();
-                let cutoff = crate::history::cutoff_for_clear_range(range, now);
+                let cutoff = crate::history::cutoff_for_clear_range(
+                    range,
+                    now,
+                    &crate::downloads::scheduler::system_time_zone(),
+                );
                 let history = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     if let Some(store) = state.history_store.as_mut() {
@@ -7210,15 +7214,16 @@ impl BrowserCore for StubBackend {
                 Ok(())
             }
             Command::HistoryClearDay { day_index } => {
+                let tz = crate::downloads::scheduler::system_time_zone();
                 let history = {
                     let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                     if let Some(store) = state.history_store.as_mut() {
-                        store.clear_day(day_index);
+                        store.clear_day(day_index, &tz);
                     }
                     state
                         .model
                         .history
-                        .retain(|entry| crate::history::day_index(entry.visited_at_unix) != day_index);
+                        .retain(|entry| crate::history::day_index(entry.visited_at_unix, &tz) != day_index);
                     state.model.history.clone()
                 };
                 self.bus.publish(Event::HistoryChanged { history });

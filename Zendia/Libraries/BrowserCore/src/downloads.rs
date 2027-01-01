@@ -22,11 +22,13 @@ pub mod scheduler;
 pub mod torrents;
 pub mod video;
 
+use crate::history::day_index;
 use crate::menus::ResolvedMenuItem;
 use crate::model::{
     ChecksumAlgorithm, Download, DownloadChecksum, DownloadError, DownloadErrorKind, DownloadId, DownloadLogEntry,
     DownloadLogLevel, DownloadOwner, DownloadSegment, DownloadStatus,
 };
+use jiff::tz::TimeZone;
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -143,7 +145,8 @@ impl DownloadFilter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadDayGroup<'a> {
     pub label: String,
-    pub day_index: u64,
+    /// The day in local time, as [`crate::history::day_index`] counts.
+    pub day_index: i64,
     pub downloads: Vec<&'a Download>,
 }
 
@@ -378,11 +381,12 @@ pub fn matches_filter(download: &Download, filter: &DownloadFilter, now_unix: u6
     true
 }
 
-/// Filters downloads, orders newest first, and groups them by calendar day relative to `now_unix`.
+/// Filters downloads, orders newest first, and groups them by calendar day in `tz` relative to `now_unix`.
 pub fn group_downloads_by_day<'a>(
     downloads: &'a [Download],
     filter: &DownloadFilter,
     now_unix: u64,
+    tz: &TimeZone,
 ) -> Vec<DownloadDayGroup<'a>> {
     let mut matching: Vec<&'a Download> = downloads
         .iter()
@@ -394,15 +398,15 @@ pub fn group_downloads_by_day<'a>(
             .then_with(|| b.id.0.cmp(&a.id.0))
     });
 
-    let today_index = now_unix / SECS_PER_DAY;
-    let mut buckets: BTreeMap<u64, Vec<&'a Download>> = BTreeMap::new();
+    let today_index = day_index(now_unix, tz);
+    let mut buckets: BTreeMap<i64, Vec<&'a Download>> = BTreeMap::new();
     for download in matching {
-        let day_index = if download.updated_at_unix == 0 {
+        let day = if download.updated_at_unix == 0 {
             today_index
         } else {
-            download.updated_at_unix / SECS_PER_DAY
+            day_index(download.updated_at_unix, tz)
         };
-        buckets.entry(day_index).or_default().push(download);
+        buckets.entry(day).or_default().push(download);
     }
 
     buckets
@@ -417,14 +421,14 @@ pub fn group_downloads_by_day<'a>(
 }
 
 /// Formats a day index as `"Today"`, `"Yesterday"`, or a calendar date such as `"Nov 23, 2026"`.
-pub fn format_day_heading(day_index: u64, today_index: u64) -> String {
+pub fn format_day_heading(day_index: i64, today_index: i64) -> String {
     if day_index >= today_index {
         return "Today".to_string();
     }
     if today_index - day_index == 1 {
         return "Yesterday".to_string();
     }
-    let (year, month, day) = civil_from_days(day_index as i64);
+    let (year, month, day) = civil_from_days(day_index);
     let month_name = match month {
         1 => "Jan",
         2 => "Feb",
@@ -589,7 +593,7 @@ fn torrent_status_line(download: &Download, info: &torrents::TorrentInfo) -> Str
 }
 
 /// Formats the status subtitle under a download's filename, matching Zen's Downloads section.
-pub fn format_status_line(download: &Download, now_unix: u64) -> String {
+pub fn format_status_line(download: &Download, now_unix: u64, tz: &TimeZone) -> String {
     if let Some(info) = download.torrent.as_ref() {
         return torrent_status_line(download, info);
     }
@@ -664,9 +668,10 @@ pub fn format_status_line(download: &Download, now_unix: u64) -> String {
                 }
             }
             if download.updated_at_unix > 0 {
-                let today_index = now_unix / SECS_PER_DAY;
-                let day_index = download.updated_at_unix / SECS_PER_DAY;
-                parts.push(format_day_heading(day_index, today_index));
+                parts.push(format_day_heading(
+                    day_index(download.updated_at_unix, tz),
+                    day_index(now_unix, tz),
+                ));
             }
             if parts.is_empty() {
                 "Completed".to_string()
@@ -1618,7 +1623,7 @@ mod tests {
     fn groups_newest_first_by_day_and_filters_by_query_type_and_when() {
         let now = sample_now();
         let list = sample_mixed_downloads(now, None);
-        let groups = group_downloads_by_day(&list, &DownloadFilter::default(), now);
+        let groups = group_downloads_by_day(&list, &DownloadFilter::default(), now, &TimeZone::UTC);
         assert_eq!(groups.len(), 3);
         assert_eq!(groups[0].label, "Today");
         assert_eq!(groups[0].downloads.len(), 4);
@@ -1632,7 +1637,7 @@ mod tests {
             file_groups: vec![DownloadFileGroup::Archives],
             when: None,
         };
-        let archives = group_downloads_by_day(&list, &archive_filter, now);
+        let archives = group_downloads_by_day(&list, &archive_filter, now, &TimeZone::UTC);
         assert_eq!(archives.len(), 1);
         assert_eq!(archives[0].downloads.len(), 2);
 
@@ -1641,7 +1646,7 @@ mod tests {
             file_groups: Vec::new(),
             when: None,
         };
-        let found = group_downloads_by_day(&list, &url_search, now);
+        let found = group_downloads_by_day(&list, &url_search, now, &TimeZone::UTC);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].downloads[0].filename, "ladybird-architecture.pdf");
 
@@ -1650,9 +1655,29 @@ mod tests {
             file_groups: Vec::new(),
             when: Some(DownloadWhenFilter::Today),
         };
-        let recent = group_downloads_by_day(&list, &today_only, now);
+        let recent = group_downloads_by_day(&list, &today_only, now, &TimeZone::UTC);
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].label, "Today");
+    }
+
+    #[test]
+    fn days_are_those_of_the_time_zone() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        // 2027-01-01 10:00 in Berlin, and a download that finished there at 00:30, when it was still December 31 in UTC.
+        let now = 1_798_794_000;
+        let mut download = sample_mixed_downloads(now, None).swap_remove(3);
+        download.updated_at_unix = 1_798_759_800;
+        assert!(format_status_line(&download, now, &berlin).ends_with("· Today"));
+        assert!(format_status_line(&download, now, &TimeZone::UTC).ends_with("· Yesterday"));
+
+        let list = [download];
+        let label = |tz: &TimeZone| {
+            group_downloads_by_day(&list, &DownloadFilter::default(), now, tz)[0]
+                .label
+                .clone()
+        };
+        assert_eq!(label(&berlin), "Today");
+        assert_eq!(label(&TimeZone::UTC), "Yesterday");
     }
 
     #[test]
@@ -1660,24 +1685,24 @@ mod tests {
         let now = sample_now();
         let list = sample_mixed_downloads(now, None);
 
-        let in_progress = format_status_line(&list[0], now);
+        let in_progress = format_status_line(&list[0], now, &TimeZone::UTC);
         assert!(in_progress.contains("54.8/88.4 MB"));
         assert!(in_progress.contains("4.2 MB/s"));
         assert!(in_progress.contains("8s"));
 
-        let paused = format_status_line(&list[1], now);
+        let paused = format_status_line(&list[1], now, &TimeZone::UTC);
         assert_eq!(paused, "Paused · 18.4/48 MB");
 
-        let completed = format_status_line(&list[3], now);
+        let completed = format_status_line(&list[3], now, &TimeZone::UTC);
         assert_eq!(completed, "2.5 MB · ladybird.org · Today");
 
-        let failed = format_status_line(&list[4], now);
+        let failed = format_status_line(&list[4], now, &TimeZone::UTC);
         assert_eq!(failed, "Failed · Network error");
 
-        let cancelled = format_status_line(&list[5], now);
+        let cancelled = format_status_line(&list[5], now, &TimeZone::UTC);
         assert_eq!(cancelled, "Canceled");
 
-        let missing = format_status_line(&list[6], now);
+        let missing = format_status_line(&list[6], now, &TimeZone::UTC);
         assert_eq!(missing, "File moved or missing");
     }
 

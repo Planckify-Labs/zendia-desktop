@@ -296,8 +296,8 @@ impl HistoryStore {
             .collect()
     }
 
-    /// Forgets the visits of one day (`day_index` as `history::day_index` counts).
-    pub fn clear_day(&mut self, day_index: i64) {
+    /// Forgets the visits of one day in `tz` (`day_index` as `history::day_index` counts).
+    pub fn clear_day(&mut self, day_index: i64, tz: &jiff::tz::TimeZone) {
         let urls: Vec<String> = self
             .places
             .values()
@@ -305,7 +305,7 @@ impl HistoryStore {
                 place
                     .visits
                     .first()
-                    .is_some_and(|at| crate::history::day_index(*at) == day_index)
+                    .is_some_and(|at| crate::history::day_index(*at, tz) == day_index)
             })
             .map(|place| place.url.clone())
             .collect();
@@ -428,6 +428,22 @@ mod tests {
                 ]
             );
         }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn clearing_a_day_goes_by_the_time_zone() {
+        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+        let unix = |time: &str| time.parse::<jiff::Timestamp>().unwrap().as_second() as u64;
+        let path = temp();
+        let mut store = HistoryStore::open(Some(path.clone()));
+        // 23:30 on December 31 and 00:30 on January 1 in Berlin; both are December 31 in UTC.
+        store.visit("https://old-year.test/", None, unix("2026-12-31T22:30:00Z"), false);
+        let new_year = unix("2026-12-31T23:30:00Z");
+        store.visit("https://new-year.test/", None, new_year, false);
+        store.clear_day(crate::history::day_index(new_year, &berlin), &berlin);
+        let urls: Vec<_> = store.entries().into_iter().map(|e| e.url).collect();
+        assert_eq!(urls, ["https://old-year.test/"]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -9,6 +9,7 @@
 //! `2026-12-07T13:05`. The page sanitizes what the picker sends, as upstream's picker relies on too.
 
 use crate::page_dialog::DateInputKind;
+use jiff::tz::TimeZone;
 
 /// A day of the proleptic Gregorian calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -38,6 +39,11 @@ pub enum TimePrecision {
 }
 
 impl CivilDate {
+    /// The calendar day of `unix_secs` in `tz`.
+    pub fn from_unix(unix_secs: u64, tz: &TimeZone) -> Self {
+        Self::from_days_since_epoch(crate::history::day_index(unix_secs, tz))
+    }
+
     pub fn new(year: i32, month: u32, day: u32) -> Option<Self> {
         ((1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)).then_some(Self {
             year,
@@ -362,6 +368,15 @@ mod tests {
 
     fn d(year: i32, month: u32, day: u32) -> CivilDate {
         CivilDate::new(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn the_day_is_the_one_in_the_time_zone() {
+        // 23:30 on December 31, 2026 in UTC.
+        let at = 1_798_759_800;
+        assert_eq!(CivilDate::from_unix(at, &TimeZone::UTC), d(2026, 12, 31));
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        assert_eq!(CivilDate::from_unix(at, &berlin), d(2027, 1, 1));
     }
 
     #[test]

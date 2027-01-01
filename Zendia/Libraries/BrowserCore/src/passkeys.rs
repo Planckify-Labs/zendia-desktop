@@ -12,6 +12,7 @@
 //! user interface for these requests (`LibWebView/PasskeyPrompts.h`).
 
 use crate::model::TabId;
+use jiff::tz::TimeZone;
 
 const BROWSER_NAME: &str = "Zendia";
 
@@ -447,13 +448,11 @@ pub struct StoredPasskey {
 
 impl StoredPasskey {
     /// "Created Dec 10, 2026 · Last used Dec 11, 2026".
-    pub fn dates(&self) -> String {
+    pub fn dates(&self, tz: &TimeZone) -> String {
         let date = |ms: i64| {
-            const MONTHS: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            let (year, month, day) = crate::history::civil_from_days(ms.div_euclid(86_400_000));
-            format!("{} {day}, {year}", MONTHS[(month as usize).clamp(1, 12) - 1])
+            jiff::Timestamp::from_millisecond(ms)
+                .map(|at| at.to_zoned(tz.clone()).strftime("%b %-d, %Y").to_string())
+                .unwrap_or_default()
         };
         let mut parts = Vec::new();
         if let Some(ms) = self.created_ms {
@@ -549,9 +548,20 @@ mod tests {
         assert!(list.available && !list.failed && list.remove_failed);
         assert_eq!(list.passkeys[0].site, "example.com");
         assert_eq!(
-            list.passkeys[0].dates(),
+            list.passkeys[0].dates(&TimeZone::UTC),
             "Created Dec 10, 2025 \u{b7} Last used Dec 11, 2025"
         );
+        // Midnight in UTC is the evening before in New York.
+        assert_eq!(
+            list.passkeys[0].dates(&TimeZone::get("America/New_York").unwrap()),
+            "Created Dec 9, 2025 \u{b7} Last used Dec 10, 2025"
+        );
+        let before_1970 = StoredPasskey {
+            created_ms: Some(-1),
+            last_used_ms: None,
+            ..list.passkeys[0].clone()
+        };
+        assert_eq!(before_1970.dates(&TimeZone::UTC), "Created Dec 31, 1969");
     }
 
     #[test]

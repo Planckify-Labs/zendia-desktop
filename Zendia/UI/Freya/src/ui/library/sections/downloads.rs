@@ -30,6 +30,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use zendia_browser_core::commands::Command;
 use zendia_browser_core::downloads::categories::{ListFilter, StatusFilter};
+use zendia_browser_core::downloads::scheduler::{TimeZone, system_time_zone};
 use zendia_browser_core::downloads::{
     self, DownloadFileGroup, DownloadFilter, DownloadWhenFilter, build_download_context_menu_with_queues, can_cancel,
     can_pause, can_resume, can_retry, can_start_over, can_stop_keep, current_unix_seconds, format_display_url,
@@ -254,6 +255,7 @@ impl Component for DownloadsSection {
 
         let _ = *retry_clock.read();
         let now_unix = current_unix_seconds();
+        let tz = system_time_zone();
         let filter = DownloadFilter {
             query: query.read().clone(),
             file_groups: selected_groups.read().clone(),
@@ -282,7 +284,7 @@ impl Component for DownloadsSection {
             .filter(|d| !list_filter.is_active() || list_filter.matches(d, &cat_defs))
             .cloned()
             .collect();
-        let day_groups = group_downloads_by_day(&filtered, &filter, now_unix);
+        let day_groups = group_downloads_by_day(&filtered, &filter, now_unix, &tz);
         {
             let visible: Vec<DownloadId> = day_groups
                 .iter()
@@ -598,6 +600,7 @@ impl Component for DownloadsSection {
                             scroll: scroll_controller,
                             viewport_height: *viewport_height.read(),
                             now_unix,
+                            tz,
                             focused_key,
                             entering_ids: Rc::new(entering_snapshot),
                             exiting_ids: Rc::new(exiting_ids),
@@ -850,7 +853,7 @@ impl Component for BulkBar {
 
 #[derive(Clone, PartialEq)]
 enum DownloadFlatRow {
-    Header { day_index: u64, label: String },
+    Header { day_index: i64, label: String },
     Item(Box<Download>),
 }
 
@@ -861,6 +864,7 @@ struct DownloadsVirtualList {
     scroll: ScrollController,
     viewport_height: f32,
     now_unix: u64,
+    tz: TimeZone,
     focused_key: Option<String>,
     entering_ids: Rc<HashSet<DownloadId>>,
     exiting_ids: Rc<HashSet<DownloadId>>,
@@ -905,6 +909,7 @@ impl Component for DownloadsVirtualList {
                             .child(DownloadRow {
                                 download: (**download).clone(),
                                 now_unix: self.now_unix,
+                                tz: self.tz.clone(),
                                 focused,
                                 animate_enter,
                                 exiting,
@@ -930,6 +935,7 @@ impl Component for DownloadsVirtualList {
 struct DownloadRow {
     download: Download,
     now_unix: u64,
+    tz: TimeZone,
     focused: bool,
     animate_enter: bool,
     exiting: bool,
@@ -1022,9 +1028,9 @@ impl Component for DownloadRow {
         } else if pending && download.status == DownloadStatus::InProgress {
             let mut eased_dl = download.clone();
             eased_dl.bytes_received = eased_bytes.min(download.total_bytes.unwrap_or(u64::MAX));
-            format_status_line(&eased_dl, self.now_unix)
+            format_status_line(&eased_dl, self.now_unix, &self.tz)
         } else {
-            format_status_line(download, self.now_unix)
+            format_status_line(download, self.now_unix, &self.tz)
         };
         // Through a debrid account: the row says which ("via Real-Debrid").
         let via = zendia_browser_core::downloads::debrid::via(&core.model().read().download_prefs.accounts, download);

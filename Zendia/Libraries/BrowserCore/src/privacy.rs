@@ -12,6 +12,8 @@
 //! `sanitize_v2.xhtml`, `sanitizeDialog.js`, `Sanitizer.sys.mjs`, `privacy.js`, `doh-providers.json`) and the old
 //! Zendia fork (`prefs/privatefox/privacy.yaml`: `privacy.globalprivacycontrol.enabled = true`).
 
+use crate::history::start_of_day;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -127,88 +129,22 @@ impl ClearTimeSpan {
         }
     }
 
-    /// Earliest Unix timestamp in milliseconds to clear, or `None` for [`Self::Everything`].
-    pub fn since_unix_ms(self, now_ms: i64) -> Option<i64> {
+    /// Earliest Unix timestamp in milliseconds to clear, or `None` for [`Self::Everything`]. Today starts at
+    /// midnight in `tz`.
+    pub fn since_unix_ms(self, now_ms: i64, tz: &TimeZone) -> Option<i64> {
         match self {
             Self::LastHour => Some(now_ms.saturating_sub(MS_PER_HOUR)),
             Self::Last2Hours => Some(now_ms.saturating_sub(2 * MS_PER_HOUR)),
             Self::Last4Hours => Some(now_ms.saturating_sub(4 * MS_PER_HOUR)),
-            Self::Today => Some(local_midnight_unix_ms(now_ms)),
+            Self::Today => Some(start_of_day(now_ms.max(0) as u64 / 1000, tz) as i64 * 1000),
             Self::Everything => None,
         }
     }
 
     /// Earliest Unix timestamp in seconds to clear, or `None` for [`Self::Everything`].
-    pub fn since_unix_secs(self, now_secs: u64) -> Option<u64> {
-        self.since_unix_ms((now_secs as i64).saturating_mul(1000))
+    pub fn since_unix_secs(self, now_secs: u64, tz: &TimeZone) -> Option<u64> {
+        self.since_unix_ms((now_secs as i64).saturating_mul(1000), tz)
             .map(|ms| ms.max(0) as u64 / 1000)
-    }
-}
-
-/// Computes local midnight (00:00:00) for the local calendar day of `now_ms`, falling back to UTC midnight.
-pub fn local_midnight_unix_ms(now_ms: i64) -> i64 {
-    let now_secs = now_ms.div_euclid(1000);
-    #[cfg(unix)]
-    {
-        if let Some(midnight_secs) = unix_local_midnight_secs(now_secs) {
-            return midnight_secs.saturating_mul(1000);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let offset = local_utc_offset_secs();
-        let local_secs = now_secs.saturating_add(offset);
-        let local_midnight = local_secs.div_euclid(86_400).saturating_mul(86_400);
-        return local_midnight.saturating_sub(offset).saturating_mul(1000);
-    }
-    #[cfg(not(target_os = "windows"))]
-    now_secs.div_euclid(86_400).saturating_mul(86_400).saturating_mul(1000)
-}
-
-#[cfg(unix)]
-fn unix_local_midnight_secs(now_secs: i64) -> Option<i64> {
-    #[repr(C)]
-    struct Tm {
-        tm_sec: i32,
-        tm_min: i32,
-        tm_hour: i32,
-        tm_mday: i32,
-        tm_mon: i32,
-        tm_year: i32,
-        tm_wday: i32,
-        tm_yday: i32,
-        tm_isdst: i32,
-        tm_gmtoff: isize,
-        tm_zone: *const std::ffi::c_char,
-    }
-    unsafe extern "C" {
-        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
-        fn mktime(tm: *mut Tm) -> i64;
-    }
-    let mut tm = Tm {
-        tm_sec: 0,
-        tm_min: 0,
-        tm_hour: 0,
-        tm_mday: 0,
-        tm_mon: 0,
-        tm_year: 0,
-        tm_wday: 0,
-        tm_yday: 0,
-        tm_isdst: -1,
-        tm_gmtoff: 0,
-        tm_zone: std::ptr::null(),
-    };
-    // SAFETY: `localtime_r` writes into our stack `Tm` and `mktime` reads/normalizes it without holding pointers.
-    unsafe {
-        if localtime_r(&now_secs, &mut tm).is_null() {
-            return None;
-        }
-        tm.tm_hour = 0;
-        tm.tm_min = 0;
-        tm.tm_sec = 0;
-        tm.tm_isdst = -1;
-        let midnight = mktime(&mut tm);
-        if midnight == -1 { None } else { Some(midnight) }
     }
 }
 
@@ -1456,18 +1392,31 @@ mod tests {
     #[test]
     fn clear_time_span_cutoffs_match_firefox() {
         let now_ms = 1_760_000_000_000i64;
-        assert_eq!(ClearTimeSpan::LastHour.since_unix_ms(now_ms), Some(now_ms - 3_600_000));
         assert_eq!(
-            ClearTimeSpan::Last2Hours.since_unix_ms(now_ms),
+            ClearTimeSpan::LastHour.since_unix_ms(now_ms, &TimeZone::UTC),
+            Some(now_ms - 3_600_000)
+        );
+        assert_eq!(
+            ClearTimeSpan::Last2Hours.since_unix_ms(now_ms, &TimeZone::UTC),
             Some(now_ms - 7_200_000)
         );
         assert_eq!(
-            ClearTimeSpan::Last4Hours.since_unix_ms(now_ms),
+            ClearTimeSpan::Last4Hours.since_unix_ms(now_ms, &TimeZone::UTC),
             Some(now_ms - 14_400_000)
         );
-        assert_eq!(ClearTimeSpan::Everything.since_unix_ms(now_ms), None);
-        let today = ClearTimeSpan::Today.since_unix_ms(now_ms).unwrap();
-        assert!(today <= now_ms && now_ms - today < 86_400_000 + 3_600_000);
+        assert_eq!(ClearTimeSpan::Everything.since_unix_ms(now_ms, &TimeZone::UTC), None);
+        let today = ClearTimeSpan::Today.since_unix_ms(now_ms, &TimeZone::UTC).unwrap();
+        assert_eq!(today, now_ms - now_ms % 86_400_000);
+    }
+
+    #[test]
+    fn today_starts_at_local_midnight_when_the_clocks_change() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let ms = |time: &str| time.parse::<jiff::Timestamp>().unwrap().as_millisecond();
+        let today = |now: &str| ClearTimeSpan::Today.since_unix_ms(ms(now), &berlin).unwrap();
+        // The offset of midnight counts, not the one that applies later that day.
+        assert_eq!(today("2026-03-29T08:00:00Z"), ms("2026-03-28T23:00:00Z"));
+        assert_eq!(today("2026-10-25T09:00:00Z"), ms("2026-10-24T22:00:00Z"));
     }
 
     #[test]
