@@ -235,7 +235,7 @@ impl Component for SpacesGroup {
                     use_page_width(),
                     vec![
                         SettingTile::new("spaces.continue_where_left_off", "restart", "Continue where you left off")
-                            .detail("Your spaces and tabs come back when Zendia starts")
+                            .detail("Your open tabs come back when Zendia starts")
                             .into_element(),
                         ControlTile::new(
                             "space-routing",

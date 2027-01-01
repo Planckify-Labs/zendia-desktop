@@ -229,7 +229,7 @@ impl Component for GeneralGroup {
                 "restart",
                 "Open previous windows and tabs",
             )
-            .detail("Start where you left off: your windows, spaces and tabs come back")
+            .detail("Start where you left off: your windows and open tabs come back")
             .into_element(),
             settings_card(vec![
                 home_page_row(&core, &theme, home_input, &settings.home_page),

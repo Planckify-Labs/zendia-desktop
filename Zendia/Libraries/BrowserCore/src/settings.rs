@@ -1279,7 +1279,7 @@ pub fn settings_catalog() -> Vec<SettingEntry> {
             SettingsGroupId::Spaces,
             "Spaces",
             "Continue where you left off",
-            "Restore your spaces and open tabs from your last browsing session on startup.",
+            "Reopen the tabs from your last session on startup. Spaces, folders, pinned tabs and essentials always come back.",
             SettingControl::Toggle,
         )
         .keywords(&["spaces", "workspaces", "session", "restore", "startup"]),

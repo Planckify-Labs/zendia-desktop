@@ -19,7 +19,7 @@ use crate::model::{
 use crate::space_appearance::SpaceAppearance;
 use crate::windows::{ClosedWindowEntry, WindowKind};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 pub const SESSION_FILE: &str = "session.json";
@@ -385,7 +385,9 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
         .filter(|folder| !model.space_owners.contains_key(&folder.space_id))
         .collect();
 
-    let non_private_windows: Vec<&Window> = model.windows.iter().filter(|w| !w.is_private).collect();
+    let mut non_private_windows: Vec<&Window> = model.windows.iter().filter(|w| !w.is_private).collect();
+    // The first window in the file carries what all normal windows share.
+    non_private_windows.sort_by_key(|window| !window.kind.is_synced());
     let mut window_records = Vec::new();
     let mut primary_synced_tabs: Vec<TabId> = Vec::new();
     let mut saved_primary_synced = false;
@@ -491,7 +493,7 @@ pub fn snapshot(model: &BrowserModel, now: u64) -> SessionFile {
                     active_space: window.active_space.and_then(synced_space_index),
                     tabs: own_tabs
                         .iter()
-                        .map(|tab| build_tab_record(model, tab, &synced_space_index, &[], &splits))
+                        .map(|tab| build_tab_record(model, tab, &synced_space_index, &synced_folders, &splits))
                         .collect(),
                     folders: Vec::new(),
                     splits: splits
@@ -986,6 +988,14 @@ pub fn restore(
                     .tab_session_history
                     .insert(*id, SessionHistoryBlob::from_hex(snapshot));
             }
+            // All normal windows share the folders, so a tab of this one can be in one of them.
+            let folder_id = record
+                .folder
+                .filter(|_| tab_kind == TabKind::Normal && !kind.is_blank())
+                .and_then(|i| folder_ids.get(i).copied());
+            if let Some(folder) = model.folders.iter_mut().find(|folder| Some(folder.id) == folder_id) {
+                folder.tab_ids.push(*id);
+            }
             model.tabs.push(Tab {
                 id: *id,
                 view_id: None,
@@ -994,7 +1004,7 @@ pub fn restore(
                 } else {
                     win_space_at(record.space).or_else(|| local_space_ids.first().copied())
                 },
-                folder_id: None,
+                folder_id,
                 split_group_id: if tab_kind == TabKind::Background {
                     None
                 } else {
@@ -1127,61 +1137,212 @@ pub fn restore(
     )
 }
 
-/// Restores ONLY explicitly pinned `TabKind::Background` records from `file` into `model` as sleeping (unloaded),
-/// pinned `User` background tabs without replacing the current windows, spaces, or normal tabs.
-pub fn restore_pinned_background_tabs(
-    model: &mut BrowserModel,
-    file: &SessionFile,
-    mut next_tab: u64,
-) -> (Vec<Tab>, u64) {
-    let mut restored = Vec::new();
-    for win_record in &file.windows {
-        for record in &win_record.tabs {
-            if kind_of(&record.kind) != TabKind::Background || !is_saveable_url(&record.url) {
-                continue;
-            }
-            let id = TabId(next_tab);
-            next_tab += 1;
-            if let Some(snapshot) = &record.history_snapshot
-                && !snapshot.is_empty()
-            {
-                model
-                    .tab_session_history
-                    .insert(id, SessionHistoryBlob::from_hex(snapshot));
-            }
-            let tab = Tab {
-                id,
-                view_id: None,
-                space_id: None,
-                folder_id: None,
-                split_group_id: None,
-                kind: TabKind::Background,
-                title: record.title.clone(),
-                custom_title: record.custom_title.clone(),
-                url: record.url.clone(),
-                favicon: crate::onboarding::mark_of_site(&record.url),
-                favicon_image: record.favicon.as_deref().and_then(decode_favicon),
-                is_loading: false,
-                can_navigate_back: false,
-                can_navigate_forward: false,
-                can_undo: false,
-                can_redo: false,
-                is_node_picker_active: false,
-                is_audible: false,
-                is_muted: record.muted,
-                closing: false,
-            };
-            model.tabs.push(tab.clone());
-            model
-                .background_tabs
-                .insert(id, crate::background_tabs::BackgroundTabOwner::User);
-            model.pinned_background_tabs.insert(id);
-            model.unloaded_tabs.insert(id);
-            model.tab_windows.remove(&id);
-            restored.push(tab);
+/// Whether a saved tab is one of the open tabs, which only "Continue where you left off" brings back. Essentials, pinned
+/// tabs, tabs in folders and pinned background tabs are there at every start.
+fn is_open_tab(record: &TabRecord) -> bool {
+    kind_of(&record.kind) == TabKind::Normal && record.folder.is_none()
+}
+
+/// Whether a tab saved with a window after the first is shared by all windows, so it is there at every start as well.
+fn is_shared_tab(window_kind: WindowKind, record: &TabRecord) -> bool {
+    match kind_of(&record.kind) {
+        TabKind::Background => is_saveable_url(&record.url),
+        TabKind::Normal => record.folder.is_some() && !window_kind.is_blank(),
+        TabKind::Pinned | TabKind::Essential => false,
+    }
+}
+
+/// Keeps the tabs of `window` that `keep` picks, and the positions that name them.
+fn retain_tabs(window: &mut WindowRecord, keep: impl Fn(&TabRecord) -> bool) {
+    let mut kept = 0;
+    let moved: Vec<Option<usize>> = window
+        .tabs
+        .iter()
+        .map(|tab| {
+            keep(tab).then(|| {
+                kept += 1;
+                kept - 1
+            })
+        })
+        .collect();
+    window.tabs.retain(keep);
+    let new_index = |index: usize| moved.get(index).copied().flatten();
+    window.active_tab = window.active_tab.and_then(new_index);
+    for space in &mut window.spaces {
+        space.last_active_tab = space.last_active_tab.and_then(new_index);
+    }
+}
+
+/// The part of `file` that is there at every start, whether or not it continues where the user left off: the spaces,
+/// essentials, pinned tabs, folders with their tabs and pinned background tabs, all in one window.
+pub fn lasting_part(file: &SessionFile) -> SessionFile {
+    let mut lasting = file.clone();
+    let mut later = lasting.windows.split_off(lasting.windows.len().min(1));
+    if let Some(first) = lasting.windows.first_mut() {
+        retain_tabs(first, |tab| {
+            !is_open_tab(tab) && (kind_of(&tab.kind) != TabKind::Background || is_saveable_url(&tab.url))
+        });
+        for window in &mut later {
+            let kind = window_kind_of(&window.kind);
+            let split_offset = first.splits.len();
+            first.splits.append(&mut window.splits);
+            let shared = window.tabs.drain(..).filter(|tab| is_shared_tab(kind, tab));
+            first.tabs.extend(shared.map(|tab| TabRecord {
+                split: tab.split.map(|index| index + split_offset),
+                ..tab
+            }));
         }
     }
-    (restored, next_tab)
+    lasting
+}
+
+/// What [`lasting_part`] leaves out of `file`: the open tabs, and the windows that had any.
+fn open_part(file: &SessionFile) -> SessionFile {
+    let mut open = file.clone();
+    let mut windows = open.windows.iter_mut();
+    if let Some(first) = windows.next() {
+        retain_tabs(first, is_open_tab);
+        first.folders.clear();
+        for window in windows {
+            let kind = window_kind_of(&window.kind);
+            retain_tabs(window, |tab| {
+                kind_of(&tab.kind) != TabKind::Background && !is_shared_tab(kind, tab)
+            });
+            // It names a tab of the first window that was there at the start already.
+            window.active_shared_tab = None;
+        }
+    }
+    // The first window stays, for its spaces.
+    let mut is_first = true;
+    open.windows
+        .retain(|window| std::mem::take(&mut is_first) || !window.tabs.is_empty());
+    open
+}
+
+/// What [`reopen_tabs`] added to the model.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReopenedTabs {
+    pub tab_ids: Vec<TabId>,
+    /// The windows that were opened for them.
+    pub windows: Vec<Window>,
+    /// The tabs to switch to, the one that ends up in front last.
+    pub active_tabs: Vec<TabId>,
+}
+
+/// Adds the open tabs of `file` to `model`, which was started with its [`lasting_part`] and may have changed since:
+/// nothing that is there now goes away. `spaces` are the spaces that start made of those in `file`, in their order, with
+/// `None` for one that was deleted since.
+///
+/// Returns `None` if `file` has no open tabs, or else what was added and the updated tab and split id counters.
+pub fn reopen_tabs(
+    model: &mut BrowserModel,
+    file: &SessionFile,
+    spaces: &[Option<SpaceId>],
+    next_tab: u64,
+    next_split: u64,
+) -> Option<(ReopenedTabs, u64, u64)> {
+    let open = open_part(file);
+    let first = open.windows.first().filter(|window| !window.spaces.is_empty())?;
+    if open.windows.iter().all(|window| window.tabs.is_empty()) {
+        return None;
+    }
+    let is_shared = |id: &SpaceId| model.space(*id).is_some() && !model.space_owners.contains_key(id);
+    let fallback_space = model
+        .active_space
+        .filter(is_shared)
+        .or_else(|| model.spaces.iter().map(|space| space.id).find(is_shared))?;
+
+    // Restored on the side, with ids `model` doesn't have, and then moved over.
+    let mut restored = model.clone();
+    let (summary, next_tab, _, next_split) = restore(&mut restored, &open, next_tab, 0, next_split);
+
+    // The spaces are there already. The tabs of one that was deleted since go to the space in front.
+    let space_ids: BTreeMap<SpaceId, SpaceId> = restored
+        .spaces
+        .iter()
+        .take(first.spaces.len())
+        .enumerate()
+        .map(|(index, space)| {
+            let existing = spaces.get(index).copied().flatten().filter(is_shared);
+            (space.id, existing.unwrap_or(fallback_space))
+        })
+        .collect();
+    let space_id_of = |id: SpaceId| space_ids.get(&id).copied().unwrap_or(id);
+
+    // The tabs of the first window go to the normal window in front, and the other windows open again.
+    let home = model
+        .focused_window()
+        .filter(|id| model.window(*id).is_some_and(|window| window.kind.is_synced()))
+        .or_else(|| {
+            model
+                .windows
+                .iter()
+                .find(|window| window.kind.is_synced())
+                .map(|window| window.id)
+        });
+    let mut next_window = model.windows.iter().map(|window| window.id.0).max().unwrap_or(0) + 1;
+    let mut window_ids: BTreeMap<WindowId, WindowId> = BTreeMap::new();
+    let mut opened = Vec::new();
+    for (index, window) in restored.windows.iter().enumerate() {
+        if index == 0 {
+            if first.tabs.is_empty() {
+                continue;
+            }
+            if let Some(home) = home {
+                window_ids.insert(window.id, home);
+                continue;
+            }
+        }
+        let id = WindowId(next_window);
+        next_window += 1;
+        window_ids.insert(window.id, id);
+        opened.push(Window {
+            id,
+            active_space: window.active_space.map(space_id_of),
+            ..window.clone()
+        });
+    }
+
+    for space in &restored.spaces {
+        let Some(owner) = restored.space_owners.get(&space.id).and_then(|id| window_ids.get(id)) else {
+            continue;
+        };
+        model.spaces.push(space.clone());
+        model.space_owners.insert(space.id, *owner);
+        if let Some(appearance) = restored.space_appearances.get(&space.id) {
+            model.space_appearances.insert(space.id, appearance.clone());
+        }
+    }
+    let tab_ids: Vec<TabId> = restored.tabs.iter().map(|tab| tab.id).collect();
+    for (tab_id, window_id) in &restored.tab_windows {
+        if let Some(window_id) = window_ids.get(window_id) {
+            model.tab_windows.insert(*tab_id, *window_id);
+        }
+    }
+    model.tab_session_history.append(&mut restored.tab_session_history);
+    model.unloaded_tabs.append(&mut restored.unloaded_tabs);
+    model.tabs.extend(restored.tabs.into_iter().map(|tab| Tab {
+        space_id: tab.space_id.map(space_id_of),
+        ..tab
+    }));
+    model
+        .split_groups
+        .extend(restored.split_groups.into_iter().map(|group| SplitGroup {
+            space_id: space_id_of(group.space_id),
+            ..group
+        }));
+    model.windows.extend(opened.iter().cloned());
+
+    let active_tabs = summary.windows.iter().rev().filter_map(|(_, active)| *active).collect();
+    Some((
+        ReopenedTabs {
+            tab_ids,
+            windows: opened,
+            active_tabs,
+        },
+        next_tab,
+        next_split,
+    ))
 }
 
 /// Restores a single [`ClosedWindowEntry`] as a new synced normal window inside `model`.
@@ -1305,9 +1466,13 @@ pub fn session_profile_path() -> Option<PathBuf> {
 
 pub fn load(path: &std::path::Path) -> Option<SessionFile> {
     let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<SessionFile>(&text)
+    let mut file = serde_json::from_str::<SessionFile>(&text)
         .ok()
-        .filter(|file| file.version == 2 || file.version == SESSION_VERSION)
+        .filter(|file| file.version == 2 || file.version == SESSION_VERSION)?;
+    // NB: Files from before `snapshot` did so may not have a normal window first.
+    file.windows
+        .sort_by_key(|window| window_kind_of(&window.kind).is_blank());
+    Some(file)
 }
 
 pub fn save(path: &std::path::Path, file: &SessionFile) -> Result<(), String> {
@@ -1647,16 +1812,73 @@ mod tests {
         );
         assert_ne!(summary.primary_active_tab, Some(bg_tabs[0].id));
 
-        // Partial `restore_pinned_background_tabs()` restores ONLY the pinned background tab.
-        let mut partial = crate::stub::sample_model(false);
-        let (tabs, next_id) = restore_pinned_background_tabs(&mut partial, &file, 4000);
-        assert_eq!(tabs.len(), 1);
-        assert_eq!(next_id, 4001);
-        assert_eq!(partial.tabs.len(), 1);
-        assert_eq!(partial.tabs[0].id, TabId(4000));
-        assert_eq!(partial.tabs[0].url, "https://music.example/");
-        assert!(partial.is_background_tab_pinned(TabId(4000)));
-        assert!(partial.is_tab_unloaded(TabId(4000)));
-        assert!(!partial.tab_windows.contains_key(&TabId(4000)));
+        // A start that doesn't continue the session has it as well.
+        let mut fresh = crate::stub::sample_model(false);
+        restore(&mut fresh, &lasting_part(&file), 4000, 500, 300);
+        let bg_tabs = fresh.background_tabs_ordered();
+        assert_eq!(bg_tabs.len(), 1);
+        assert_eq!(bg_tabs[0].url, "https://music.example/");
+        assert!(fresh.is_background_tab_pinned(bg_tabs[0].id));
+        assert!(fresh.is_tab_unloaded(bg_tabs[0].id));
+        assert!(!fresh.tab_windows.contains_key(&bg_tabs[0].id));
+    }
+
+    #[test]
+    fn a_folder_tab_of_a_second_window_stays_in_its_folder() {
+        let mut model = crate::stub::sample_model(true);
+        let folder = model.folders[0].clone();
+        let tab = folder.tab_ids[0];
+        let url = "https://in-a-folder.example/".to_string();
+        model.tabs.iter_mut().find(|t| t.id == tab).unwrap().url = url.clone();
+        let win2 = WindowId(2);
+        model
+            .windows
+            .push(Window::new_normal(win2, Some(folder.space_id), Some(tab)));
+        model.tab_windows.insert(tab, win2);
+        let file = snapshot(&model, 1);
+        assert_eq!(file.windows[1].tabs.len(), 1);
+
+        for saved in [file.clone(), lasting_part(&file)] {
+            let mut restored = crate::stub::sample_model(false);
+            restore(&mut restored, &saved, 1000, 500, 300);
+            let back = restored.folders.iter().find(|f| f.name == folder.name).unwrap();
+            assert_eq!(back.tab_ids.len(), folder.tab_ids.len());
+            let tab = restored.tabs.iter().find(|tab| tab.url == url).unwrap();
+            assert_eq!(tab.folder_id, Some(back.id));
+            assert!(back.tab_ids.contains(&tab.id));
+        }
+        assert!(
+            open_part(&file)
+                .windows
+                .iter()
+                .skip(1)
+                .all(|window| window.tabs.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_blank_window_opened_first_does_not_take_the_place_of_the_shared_tabs() {
+        let mut model = crate::stub::sample_model(true);
+        let space = Space {
+            id: SpaceId(99),
+            name: "Default".to_string(),
+            ..model.spaces[0].clone()
+        };
+        let blank = WindowId(99);
+        model.space_owners.insert(space.id, blank);
+        model.windows.insert(0, Window::new_blank(blank, Some(space.id), None));
+        model.spaces.push(space);
+        let file = snapshot(&model, 1);
+        assert_eq!(file.windows[0].kind, "normal");
+
+        // A file that was saved the other way around.
+        let mut old = file.clone();
+        old.windows.reverse();
+        assert_eq!(old.windows[0].kind, "blank");
+        let path = std::env::temp_dir().join(format!("zendia-blank-first-{}.json", std::process::id()));
+        save(&path, &old).unwrap();
+        let loaded = load(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded, Some(file));
     }
 }

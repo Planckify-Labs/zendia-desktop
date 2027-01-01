@@ -169,6 +169,8 @@ struct StubState {
     last_session: Option<crate::session::SessionSnapshot>,
     /// The previous run's session file, deflate-compressed JSON for `session.restore` when the start didn't restore it.
     last_session_file: Option<Vec<u8>>,
+    /// The spaces that the start made of those in `last_session_file`, in their order; `None` once deleted.
+    last_session_spaces: Vec<Option<SpaceId>>,
     session_restored: bool,
     is_private: bool,
     user_customized_compact: bool,
@@ -383,6 +385,15 @@ impl Default for StubBackend {
 }
 
 impl StubState {
+    /// A space was deleted. Another one can get its id, and the last session's tabs don't belong there.
+    fn forget_last_session_space(&mut self, space_id: SpaceId) {
+        for space in &mut self.last_session_spaces {
+            if *space == Some(space_id) {
+                *space = None;
+            }
+        }
+    }
+
     /// Allocates an id for an unloaded tab (restored, imported, or synced) above any sequential Hub view id.
     pub(super) fn alloc_unloaded_tab_id(&mut self) -> TabId {
         let mut id = self.next_tab_id.max(RESTORED_TAB_IDS);
@@ -472,6 +483,7 @@ impl StubBackend {
                 live_mode: false,
                 last_session: None,
                 last_session_file: None,
+                last_session_spaces: Vec::new(),
                 session_restored: false,
                 is_private: false,
                 user_customized_compact: false,
@@ -663,6 +675,71 @@ impl StubBackend {
         self.restore_session(file, false)
     }
 
+    /// The start of somebody who doesn't continue where they left off: the spaces, essentials, pinned tabs, folders and
+    /// pinned background tabs of `file` are there, unloaded, and its open tabs wait for `session.restore`.
+    pub fn restore_lasting_tabs_at_startup(&self, file: &crate::session_store::SessionFile) {
+        let Some(space_count) = file
+            .windows
+            .first()
+            .map(|window| window.spaces.len())
+            .filter(|n| *n > 0)
+        else {
+            return;
+        };
+        self.restore_session(&crate::session_store::lasting_part(file), false);
+        let compressed = Self::compress_session_file(file);
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.last_session_spaces = state
+            .model
+            .spaces
+            .iter()
+            .take(space_count)
+            .map(|space| Some(space.id))
+            .collect();
+        state.last_session_file = compressed;
+        // NB: This is the same session, and would bring what is here already a second time.
+        state.last_session = None;
+        state.session_restored = false;
+    }
+
+    /// Brings back the open tabs that [`Self::restore_lasting_tabs_at_startup`] left out, next to what is open now.
+    /// Returns the tabs to switch to, the one that ends up in front last, or `None` if there were no open tabs.
+    fn reopen_last_session_tabs(&self, file: &crate::session_store::SessionFile) -> Option<Vec<TabId>> {
+        let (reopened, histories, unloaded_event) = {
+            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let state = &mut *state;
+            state.session_restored = true;
+            let spaces = std::mem::take(&mut state.last_session_spaces);
+            let next_tab = state.next_tab_id.max(RESTORED_TAB_IDS);
+            let (reopened, next_tab, next_split) =
+                crate::session_store::reopen_tabs(&mut state.model, file, &spaces, next_tab, state.next_split_id)?;
+            state.next_tab_id = next_tab;
+            state.next_split_id = next_split;
+            let histories: Vec<(TabId, crate::model::SessionHistoryBlob)> = reopened
+                .tab_ids
+                .iter()
+                .filter_map(|id| Some((*id, state.model.tab_session_history.get(id)?.clone())))
+                .collect();
+            let unloaded_event = Event::TabUnloadedChanged {
+                unloaded_tabs: state.model.unloaded_tabs.clone(),
+                discarded_tabs: state.model.discarded_tabs.clone(),
+            };
+            (reopened, histories, unloaded_event)
+        };
+        if let Some(source) = self.current_tab_source() {
+            for (tab_id, blob) in histories {
+                source.set_restored_session_history(tab_id, blob);
+            }
+        }
+        for window in reopened.windows {
+            self.bus.publish(Event::WindowOpened { window });
+        }
+        self.bus.publish(Event::ModelReplaced);
+        // NB: This saves the session and tells extensions, which `ModelReplaced` doesn't.
+        self.bus.publish(unloaded_event);
+        Some(reopened.active_tabs)
+    }
+
     fn restore_session(
         &self,
         file: &crate::session_store::SessionFile,
@@ -713,19 +790,13 @@ impl StubBackend {
         summary
     }
 
-    /// Keeps the previous run's session (deflate-compressed) for `session.restore` when startup did not restore it.
-    pub fn set_last_session_file(&self, file: Option<crate::session_store::SessionFile>) {
+    /// A session file as it waits for `session.restore`.
+    fn compress_session_file(file: &crate::session_store::SessionFile) -> Option<Vec<u8>> {
         use std::io::Write as _;
-        let compressed = file.and_then(|session| {
-            let json = serde_json::to_vec(&session).ok()?;
-            let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-            enc.write_all(&json).ok()?;
-            enc.finish().ok()
-        });
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .last_session_file = compressed;
+        let json = serde_json::to_vec(file).ok()?;
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(&json).ok()?;
+        enc.finish().ok()
     }
 
     /// The session as it stands, for writing to the profile.
@@ -3735,6 +3806,7 @@ impl StubBackend {
                     let prev_active = state.model.active_space;
                     let new_active = space_routing::delete_space(&mut state.model, space_id)?;
                     state.sync_ids.space_uuids.remove(&space_id.0);
+                    state.forget_last_session_space(space_id);
                     let windows_event = state.model.windows_changed_event();
                     (
                         prev_active,
@@ -12420,6 +12492,270 @@ mod tests {
         assert!(model.tabs.iter().all(|tab| model.is_tab_unloaded(tab.id)));
         assert_eq!(restored.primary_active_tab, None);
         assert!(restored.windows.iter().all(|(_, active)| active.is_none()));
+    }
+
+    /// The sample session with a renamed space, a split view of two open tabs, a second window with a tab of its own and
+    /// a split view of two folder tabs, and a blank window.
+    fn session_to_start_from() -> (StubBackend, crate::session_store::SessionFile) {
+        let previous = StubBackend::new();
+        for (kind, url) in [
+            (crate::windows::WindowKind::Normal, "https://second-window.example/"),
+            (crate::windows::WindowKind::Blank, "https://blank-window.example/"),
+        ] {
+            previous.open_window(kind, Some(url.to_string()), None).unwrap();
+        }
+        {
+            let mut state = previous.state.lock().unwrap();
+            let model = &mut state.model;
+            model.spaces[0].name = "Renamed".to_string();
+            // Some sample tabs show the same page.
+            for tab in &mut model.tabs {
+                tab.url = format!("{}#{}", tab.url, tab.id.0);
+            }
+            let (first, second, space) = (model.windows[0].id, model.windows[1].id, model.spaces[0].id);
+            for (id, in_folder) in [(1, false), (2, true)] {
+                let tab_ids: Vec<TabId> = model
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.kind == TabKind::Normal && tab.space_id == Some(space))
+                    .filter(|tab| tab.folder_id.is_some() == in_folder && model.is_tab_visible_in_window(tab, first))
+                    .map(|tab| tab.id)
+                    .take(2)
+                    .collect();
+                assert_eq!(tab_ids.len(), 2);
+                for tab in model.tabs.iter_mut().filter(|tab| tab_ids.contains(&tab.id)) {
+                    tab.split_group_id = Some(SplitGroupId(id));
+                    if in_folder {
+                        model.tab_windows.insert(tab.id, second);
+                    }
+                }
+                model.split_groups.push(SplitGroup {
+                    id: SplitGroupId(id),
+                    space_id: space,
+                    direction: SplitDirection::Vertical,
+                    tab_ids,
+                    ratios: vec![0.3, 0.7],
+                    tree: None,
+                    zoomed_tab: None,
+                });
+            }
+            // The tab in front is an open one, and not the first.
+            let front = model.split_groups[0].tab_ids[1];
+            model.windows[0].active_tab = Some(front);
+            model.windows[0].active_space = Some(space);
+        }
+        let file = previous.session_file();
+        assert_eq!(file.windows.len(), 3);
+        (previous, file)
+    }
+
+    /// The addresses in each split view, with their shares.
+    fn splits(model: &BrowserModel) -> Vec<(Vec<String>, Vec<f32>)> {
+        let mut splits: Vec<(Vec<String>, Vec<f32>)> = model
+            .split_groups
+            .iter()
+            .map(|group| {
+                let tabs = group.tab_ids.iter().map(|id| model.tab(*id).unwrap());
+                let urls = tabs.map(|tab| {
+                    assert_eq!(tab.split_group_id, Some(group.id));
+                    tab.url.clone()
+                });
+                (urls.collect(), group.ratios.clone())
+            })
+            .collect();
+        splits.sort_by(|a, b| a.0.cmp(&b.0));
+        splits
+    }
+
+    fn restore_last_session(core: &StubBackend) {
+        core.invoke(Command::from_name_and_args("session.restore", &[]).unwrap())
+            .unwrap();
+    }
+
+    /// What is there at every start: the addresses of the essentials, of the pinned tabs, and of the tabs in each folder.
+    fn lasting_tabs(model: &BrowserModel) -> Vec<(String, Vec<String>)> {
+        let url = |id: TabId| model.tab(id).unwrap().url.clone();
+        let essentials = model.essentials.iter().map(|item| url(item.tab_id)).collect();
+        let pinned = model.pinned_tabs.iter().map(|item| url(item.tab_id)).collect();
+        let mut tabs = vec![("Essentials".to_string(), essentials), ("Pinned".to_string(), pinned)];
+        for folder in &model.folders {
+            tabs.push((folder.name.clone(), folder.tab_ids.iter().copied().map(url).collect()));
+        }
+        tabs
+    }
+
+    fn open_tab_urls(model: &BrowserModel) -> Vec<String> {
+        let mut urls: Vec<String> = model
+            .tabs
+            .iter()
+            .filter(|tab| tab.kind == TabKind::Normal && tab.folder_id.is_none())
+            .map(|tab| tab.url.clone())
+            .collect();
+        urls.sort();
+        urls
+    }
+
+    #[test]
+    fn a_start_without_the_last_session_keeps_all_but_the_open_tabs() {
+        let (previous, file) = session_to_start_from();
+        let before = previous.model();
+        assert!(before.folders.iter().any(|folder| !folder.tab_ids.is_empty()));
+
+        // Also the start after the next one, from what the first one saved.
+        let mut saved = file;
+        for _ in 0..2 {
+            let core = StubBackend::new_for_external_tabs();
+            core.restore_lasting_tabs_at_startup(&saved);
+            let model = core.model();
+            assert_eq!(lasting_tabs(&model), lasting_tabs(&before));
+            assert_eq!(open_tab_urls(&model), Vec::<String>::new());
+            let folder_split = splits(&before).into_iter().filter(|(urls, _)| {
+                let tab = before.tabs.iter().find(|tab| tab.url == urls[0]).unwrap();
+                tab.folder_id.is_some()
+            });
+            assert_eq!(splits(&model), folder_split.collect::<Vec<_>>());
+            let shared_spaces = before
+                .spaces
+                .iter()
+                .filter(|space| !before.space_owners.contains_key(&space.id));
+            assert_eq!(
+                model.spaces.iter().map(|space| &space.name).collect::<Vec<_>>(),
+                shared_spaces.map(|space| &space.name).collect::<Vec<_>>()
+            );
+            assert_eq!(model.windows.len(), 1);
+            assert_eq!(model.active_tab, None);
+            assert!(model.tabs.iter().all(|tab| model.is_tab_unloaded(tab.id)));
+            saved = core.session_file();
+        }
+    }
+
+    #[test]
+    fn restoring_the_last_session_adds_its_open_tabs_to_what_is_there() {
+        let (previous, file) = session_to_start_from();
+        let before = previous.model();
+        let core = StubBackend::new_for_external_tabs();
+        core.set_last_session(Some(crate::session::snapshot_from_model(&before)));
+        core.restore_lasting_tabs_at_startup(&file);
+        // The same session in the older file, which would bring everything a second time.
+        assert!(core.state.lock().unwrap().last_session.is_none());
+        let own = open_tab(&core, "https://since-startup.example/");
+        let pinned = open_tab(&core, "https://pinned-since-startup.example/");
+        core.invoke(Command::TabPin { tab_id: Some(pinned) }).unwrap();
+        let started = core.model();
+        let events = core.subscribe();
+
+        restore_last_session(&core);
+        let model = core.model();
+        assert_eq!(lasting_tabs(&model), lasting_tabs(&started));
+        let mut expected = open_tab_urls(&before);
+        expected.push(model.tab(own).unwrap().url.clone());
+        expected.sort();
+        assert_eq!(open_tab_urls(&model), expected);
+
+        // Each is in the space and the window it was in.
+        assert_eq!(
+            model
+                .spaces
+                .iter()
+                .map(|space| space.id)
+                .take(started.spaces.len())
+                .collect::<Vec<_>>(),
+            started.spaces.iter().map(|space| space.id).collect::<Vec<_>>()
+        );
+        assert_eq!(model.windows.len(), 3);
+        for (window, saved) in model.windows.iter().zip(&before.windows) {
+            assert_eq!(window.kind, saved.kind);
+            assert_eq!(
+                window.active_tab.and_then(|id| model.tab(id)).map(|tab| &tab.url),
+                saved.active_tab.and_then(|id| before.tab(id)).map(|tab| &tab.url)
+            );
+        }
+        // What saves the session and tells extensions.
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, Event::TabUnloadedChanged { .. }))
+        );
+        let place = |model: &BrowserModel, url: &str| {
+            let tab = model.tabs.iter().find(|tab| tab.url == url).unwrap();
+            let space = model.space(tab.space_id.unwrap()).unwrap().name.clone();
+            let window = model
+                .windows
+                .iter()
+                .position(|window| model.is_tab_visible_in_window(tab, window.id));
+            (space, window)
+        };
+        for url in open_tab_urls(&before) {
+            assert_eq!(place(&model, &url), place(&before, &url), "{url}");
+        }
+        let ids: std::collections::BTreeSet<TabId> = model.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids.len(), model.tabs.len());
+        assert_eq!(splits(&model), splits(&before));
+
+        // Once is enough.
+        restore_last_session(&core);
+        assert_eq!(core.model().tabs.len(), model.tabs.len());
+    }
+
+    #[test]
+    fn restored_tabs_of_a_space_deleted_since_go_to_the_one_in_front() {
+        let (previous, file) = session_to_start_from();
+        let core = StubBackend::new_for_external_tabs();
+        core.restore_lasting_tabs_at_startup(&file);
+        let (front, gone) = (core.model().spaces[0].id, core.model().spaces[1].id);
+        core.invoke(Command::SpaceDelete { space_id: gone }).unwrap();
+        core.invoke(Command::SpaceCreate {
+            name: Some("Another".to_string()),
+            icon: None,
+        })
+        .unwrap();
+        // It has the id of the deleted one.
+        assert!(core.model().space(gone).is_some_and(|space| space.name == "Another"));
+        core.invoke(Command::SpaceSwitch { space_id: front }).unwrap();
+
+        restore_last_session(&core);
+        let model = core.model();
+        assert_eq!(open_tab_urls(&model), open_tab_urls(&previous.model()));
+        assert!(model.tabs.iter().all(|tab| tab.space_id != Some(gone)));
+    }
+
+    #[test]
+    fn a_private_window_does_not_get_the_restored_tabs() {
+        let (previous, file) = session_to_start_from();
+        let core = StubBackend::new_for_external_tabs();
+        core.restore_lasting_tabs_at_startup(&file);
+        let private = core
+            .open_window(crate::windows::WindowKind::Private, None, None)
+            .unwrap();
+        let own = core.model().tab_windows.values().filter(|id| **id == private).count();
+        core.invoke_in(private, Command::from_name_and_args("session.restore", &[]).unwrap())
+            .unwrap();
+        let model = core.model();
+        for url in open_tab_urls(&previous.model()) {
+            assert!(model.tabs.iter().any(|tab| tab.url == url), "{url}");
+        }
+        assert_eq!(model.tab_windows.values().filter(|id| **id == private).count(), own);
+    }
+
+    #[test]
+    fn restoring_a_session_without_open_tabs_changes_nothing() {
+        let (_, file) = session_to_start_from();
+        let core = StubBackend::new_for_external_tabs();
+        core.restore_lasting_tabs_at_startup(&crate::session_store::lasting_part(&file));
+        let before = core.model();
+        restore_last_session(&core);
+        assert_eq!(core.model().tabs, before.tabs);
+        assert_eq!(core.model().windows, before.windows);
+    }
+
+    #[test]
+    fn a_session_restored_at_startup_is_not_restored_again() {
+        let (previous, file) = session_to_start_from();
+        let core = StubBackend::new_for_external_tabs();
+        core.set_last_session(Some(crate::session::snapshot_from_model(&previous.model())));
+        core.restore_session_at_startup(&file);
+        let before = core.model();
+        restore_last_session(&core);
+        assert_eq!(core.model().tabs, before.tabs);
     }
 
     #[test]
