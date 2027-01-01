@@ -41,6 +41,8 @@ pub(super) struct AutofillRuntime {
     pub(super) history_path: Option<PathBuf>,
     pub(super) store: AutofillStore,
     pub(super) history: FormHistory,
+    /// The form history's file could not be read, so what is missing from `history` was not necessarily cleared.
+    pub(super) history_unread: bool,
     pub(super) focused: Option<FocusedField>,
     next_seq: u64,
 }
@@ -64,7 +66,14 @@ impl StubBackend {
             }
             None => AutofillStore::default(),
         };
-        let history = history_path.as_deref().map(FormHistory::load).unwrap_or_default();
+        let (history, history_unread) = match history_path.as_deref().map(FormHistory::load) {
+            Some(Ok(history)) => (history, false),
+            Some(Err(error)) => {
+                eprintln!("zendia: could not read formhistory.json: {error}");
+                (FormHistory::default(), true)
+            }
+            None => (FormHistory::default(), false),
+        };
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let runtime = &mut state.autofill_runtime;
@@ -72,6 +81,7 @@ impl StubBackend {
             runtime.history_path = history_path;
             runtime.store = store;
             runtime.history = history;
+            runtime.history_unread = history_unread;
         }
         self.unseal_autofill_cards();
         self.publish_autofill();
@@ -731,6 +741,7 @@ impl StubBackend {
                     state.autofill_runtime.history.remove(&field, &value);
                     state.sync_ids.mark_form_deleted(&field, &value);
                     Self::save_sync_ids_locked(&state);
+                    Self::forget_cleared_sync_ids_locked(&mut state);
                     state.model.login_dropdown.clone()
                 };
                 self.save_form_history();
@@ -746,11 +757,12 @@ impl StubBackend {
                 Ok(())
             }
             Command::FormHistoryClear => {
-                self.state
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .autofill_runtime
-                    .history = FormHistory::default();
+                {
+                    let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+                    state.autofill_runtime.history = FormHistory::default();
+                    state.autofill_runtime.history_unread = false;
+                    Self::forget_cleared_sync_ids_locked(&mut state);
+                }
                 self.save_form_history();
                 Ok(())
             }

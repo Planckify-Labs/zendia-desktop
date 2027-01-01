@@ -49,6 +49,34 @@ impl StubBackend {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.sync_ids_path = path;
         state.sync_ids = index;
+        Self::forget_cleared_sync_ids_locked(&mut state);
+    }
+
+    /// Drops the addresses and form values that are no longer in the history and form history from `sync-ids.json`, which
+    /// would otherwise keep them readable. It leaves no tombstones: clearing this device (on every exit, if so set) is not
+    /// a wish to clear the others.
+    pub(super) fn forget_cleared_sync_ids_locked(state: &mut super::StubState) {
+        let mut changed = state.sync_ids_hold_cleared;
+        if let Some(store) = state.history_store.as_ref().filter(|store| store.is_complete()) {
+            changed |= state.sync_ids.retain_history(|url| store.contains(url));
+        }
+        if state.autofill_runtime.history_path.is_some() && !state.autofill_runtime.history_unread {
+            let kept: HashSet<String> = state
+                .autofill_runtime
+                .history
+                .entries
+                .iter()
+                .map(|entry| format!("{}\0{}", entry.field, entry.value))
+                .collect();
+            changed |= state.sync_ids.retain_forms(|key| kept.contains(key));
+        }
+        if changed && let Some(path) = &state.sync_ids_path {
+            let saved = state.sync_ids.save(path);
+            if let Err(error) = &saved {
+                eprintln!("zendia: could not save sync-ids.json: {error}");
+            }
+            state.sync_ids_hold_cleared = saved.is_err();
+        }
     }
 
     pub(super) fn save_sync_ids_locked(state: &super::StubState) {
@@ -611,6 +639,10 @@ impl StubBackend {
                     let key = format!("{}\0{}", e.field, e.value);
                     form_guids.get(&key).is_none_or(|g| !del_set.contains(g.as_str()))
                 });
+                state_ref
+                    .sync_ids
+                    .form_guids
+                    .retain(|_, guid| !del_set.contains(guid.as_str()));
                 for f in &delta.upsert_form_history {
                     state
                         .sync_ids
@@ -1224,12 +1256,13 @@ fn apply_history_delta_locked(state: &mut super::StubState, delta: &SyncRemoteDe
             .map(|(url, _)| url.clone())
             .collect();
         for url in &del_urls {
-            if let Some(hs) = &mut state.history_store {
-                hs.remove(url);
-            } else {
+            if state.history_store.is_none() {
                 state.model.history.retain(|h| h.url != *url);
             }
             state.sync_ids.history_guids.remove(url);
+        }
+        if let Some(hs) = &mut state.history_store {
+            hs.remove_all(del_urls);
         }
     }
 
@@ -1925,6 +1958,179 @@ mod tests {
         BOOKMARK_ROOT_TOOLBAR_GUID, SyncDeviceType, SyncedBookmarkItem, SyncedDeviceTabs, SyncedFormHistory,
         SyncedHistoryPlace, SyncedLogin, SyncedRemoteTab, SyncedSpace, SyncedSpacesDelta, SyncedVisit,
     };
+
+    /// What clearing leaves readable in the profile, for every way to clear.
+    #[test]
+    fn cleared_history_and_forms_leave_the_files_of_the_profile() {
+        use crate::history::{HistoryClearRange, current_unix_secs, day_index};
+        type Clear = fn(&StubBackend);
+        let ways: [(&str, Clear); 10] = [
+            ("delete", |core| {
+                let entry_id = core.model().history[0].id;
+                core.invoke(Command::HistoryDelete { entry_id }).unwrap();
+            }),
+            ("forget site", |core| {
+                let host = "secret.test".to_string();
+                core.invoke(Command::HistoryForgetSite { host }).unwrap();
+            }),
+            ("last hour", |core| {
+                let range = HistoryClearRange::LastHour;
+                core.invoke(Command::HistoryClear { range }).unwrap();
+            }),
+            ("everything", |core| {
+                let range = HistoryClearRange::All;
+                core.invoke(Command::HistoryClear { range }).unwrap();
+            }),
+            ("range", |core| {
+                let now = current_unix_secs();
+                core.invoke(Command::HistoryClearBetween {
+                    since_unix: now - 60,
+                    until_unix: now + 60,
+                })
+                .unwrap();
+            }),
+            ("day", |core| {
+                let day_index = day_index(core.model().history[0].visited_at_unix);
+                core.invoke(Command::HistoryClearDay { day_index }).unwrap();
+            }),
+            ("engine", |core| core.feed_engine_history_cleared_since(None)),
+            ("dialog", |core| {
+                use crate::privacy::{ClearDataDialogMode, ClearDataItem};
+                core.invoke(Command::ClearDataDialogOpen {
+                    mode: ClearDataDialogMode::ClearHistory,
+                    from_settings: false,
+                })
+                .unwrap();
+                core.invoke(Command::ClearDataToggleItem {
+                    item: ClearDataItem::FormData,
+                    checked: true,
+                })
+                .unwrap();
+                core.invoke(Command::ClearDataConfirm).unwrap();
+            }),
+            ("forms", |core| core.invoke(Command::FormHistoryClear).unwrap()),
+            ("another device", |core| {
+                let (pages, forms) = {
+                    let state = core.state.lock().unwrap();
+                    let guids = |map: &std::collections::BTreeMap<String, String>| map.values().cloned().collect();
+                    (guids(&state.sync_ids.history_guids), guids(&state.sync_ids.form_guids))
+                };
+                core.apply_sync_remote_delta(SyncRemoteDelta {
+                    delete_history_guids: pages,
+                    delete_form_guids: forms,
+                    ..Default::default()
+                });
+            }),
+        ];
+        for (way, clear) in ways {
+            let dir = std::env::temp_dir().join(format!("zendia-cleared-{}", crate::passwords::new_guid()));
+            let (history, forms, ids) = (
+                dir.join("history.jsonl"),
+                dir.join("forms.json"),
+                dir.join("sync-ids.json"),
+            );
+            let core = StubBackend::new();
+            core.attach_history(Some(history.clone()));
+            core.attach_autofill(None, Some(forms.clone()));
+            core.attach_sync_ids(Some(ids.clone()));
+            core.feed_visit(TabId(987_654), "https://secret.test/page", Some("Title"), false);
+            {
+                let mut state = core.state.lock().unwrap();
+                let now = crate::passwords::now_millis();
+                state.autofill_runtime.history.add("q", "typed words", now);
+                state.sync_ids.mark_form_changed("q", "typed words");
+                StubBackend::save_sync_ids_locked(&state);
+            }
+            core.save_form_history();
+            let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+            assert!(read(&ids).contains("secret.test") && read(&ids).contains("typed words"));
+
+            clear(&core);
+
+            let pages = way == "forms";
+            let typed = !matches!(way, "forms" | "dialog" | "another device");
+            assert_eq!(read(&history).contains("secret.test"), pages, "{way}: history");
+            assert_eq!(read(&ids).contains("secret.test"), pages, "{way}: sync ids");
+            assert_eq!(read(&forms).contains("typed words"), typed, "{way}: forms");
+            assert_eq!(read(&ids).contains("typed words"), typed, "{way}: sync ids of forms");
+            // Only deleting pages is passed on to other devices, not clearing this one.
+            let passed_on = !core.state.lock().unwrap().sync_ids.deleted_history_guids.is_empty();
+            assert_eq!(passed_on, matches!(way, "delete" | "range"), "{way}: tombstones");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn unreadable_histories_do_not_cost_their_sync_ids() {
+        let dir = std::env::temp_dir().join(format!("zendia-cleared-{}", crate::passwords::new_guid()));
+        let (history, forms, ids) = (
+            dir.join("history.jsonl"),
+            dir.join("forms.json"),
+            dir.join("sync-ids.json"),
+        );
+        let mut before = crate::sync::SyncIdIndex::default();
+        before.mark_history_changed("https://kept.test/");
+        before.mark_form_changed("q", "typed words");
+        before.save(&ids).unwrap();
+        // Reading a folder fails, as reading a locked file does.
+        std::fs::create_dir_all(&history).unwrap();
+        std::fs::create_dir_all(&forms).unwrap();
+
+        let core = StubBackend::new();
+        core.attach_history(Some(history));
+        core.attach_autofill(None, Some(forms));
+        core.attach_sync_ids(Some(ids.clone()));
+        assert_eq!(crate::sync::SyncIdIndex::load(&ids), before);
+
+        // Clearing everything is no guess about what was in them.
+        core.invoke(Command::FormHistoryClear).unwrap();
+        assert!(!std::fs::read_to_string(&ids).unwrap().contains("typed words"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_again_repeats_a_failed_save_of_the_sync_ids() {
+        use crate::history::HistoryClearRange;
+        let dir = std::env::temp_dir().join(format!("zendia-cleared-{}", crate::passwords::new_guid()));
+        let ids = dir.join("sync-ids.json");
+        let core = StubBackend::new();
+        core.attach_history(Some(dir.join("history.jsonl")));
+        core.attach_sync_ids(Some(ids.clone()));
+        core.feed_visit(TabId(987_654), "https://secret.test/", None, false);
+        // A folder where the save puts its temporary file makes it fail.
+        let blocker = ids.with_extension("json.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        let range = HistoryClearRange::LastHour;
+        core.invoke(Command::HistoryClear { range }).unwrap();
+        assert!(std::fs::read_to_string(&ids).unwrap().contains("secret.test"));
+        std::fs::remove_dir(&blocker).unwrap();
+        core.invoke(Command::HistoryClear { range }).unwrap();
+        assert!(!std::fs::read_to_string(&ids).unwrap().contains("secret.test"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_sync_ids_drops_addresses_cleared_by_older_versions() {
+        let dir = std::env::temp_dir().join(format!("zendia-cleared-{}", crate::passwords::new_guid()));
+        let (history, ids) = (dir.join("history.jsonl"), dir.join("sync-ids.json"));
+        let mut old = crate::sync::SyncIdIndex::default();
+        old.mark_history_changed("https://secret.test/");
+        old.mark_history_changed("https://kept.test/");
+        let kept_guid = old.history_guids["https://kept.test/"].clone();
+        old.save(&ids).unwrap();
+        let mut store = crate::history_store::HistoryStore::open(Some(history.clone()));
+        store.visit("https://kept.test/", None, 100, false);
+
+        let core = StubBackend::new();
+        core.attach_history(Some(history));
+        core.attach_sync_ids(Some(ids.clone()));
+        let text = std::fs::read_to_string(&ids).unwrap();
+        assert!(!text.contains("secret.test"), "{text}");
+        let index = crate::sync::SyncIdIndex::load(&ids);
+        assert_eq!(index.history_guids.get("https://kept.test/"), Some(&kept_guid));
+        assert_eq!(index.history_changes.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn private_window_tabs_are_excluded_from_sync_snapshot() {

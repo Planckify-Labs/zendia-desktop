@@ -254,6 +254,7 @@ impl StubBackend {
                     Some(cutoff) => state.model.history.retain(|entry| entry.visited_at_unix < cutoff),
                 }
             }
+            Self::forget_cleared_sync_ids_locked(&mut state);
             state.model.history.clone()
         };
         self.bus.publish(Event::HistoryChanged { history });
@@ -428,6 +429,7 @@ impl StubBackend {
                         Some(cutoff) => state.model.history.retain(|e| e.visited_at_unix < cutoff),
                     }
                 }
+                Self::forget_cleared_sync_ids_locked(&mut state);
 
                 // Inactive downloads (Completed, Cancelled, Failed, Damaged) created in the range are cleared;
                 // active/queued downloads remain untouched (matching Firefox and Ladybird).
@@ -484,8 +486,12 @@ impl StubBackend {
                 let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
                 match since_ms.filter(|ms| *ms > 0) {
                     Some(cutoff) => state.autofill_runtime.history.clear_since(cutoff),
-                    None => state.autofill_runtime.history = crate::autofill::FormHistory::default(),
+                    None => {
+                        state.autofill_runtime.history = crate::autofill::FormHistory::default();
+                        state.autofill_runtime.history_unread = false;
+                    }
                 }
+                Self::forget_cleared_sync_ids_locked(&mut state);
             }
             self.save_form_history();
         }

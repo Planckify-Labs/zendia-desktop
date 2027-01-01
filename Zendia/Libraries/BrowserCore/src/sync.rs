@@ -141,6 +141,22 @@ pub struct SyncIdIndex {
     pub containers: Vec<SyncedContainer>,
 }
 
+fn retain_guids(
+    guids: &mut BTreeMap<String, String>,
+    changes: &mut BTreeMap<String, u32>,
+    keep: impl Fn(&str) -> bool,
+) -> bool {
+    let before = guids.len();
+    guids.retain(|key, guid| {
+        let kept = keep(key);
+        if !kept {
+            changes.remove(guid);
+        }
+        kept
+    });
+    guids.len() != before
+}
+
 impl SyncIdIndex {
     pub fn load(path: &Path) -> Self {
         let Ok(bytes) = std::fs::read(path) else {
@@ -245,6 +261,16 @@ impl SyncIdIndex {
             self.history_changes.remove(&guid);
             self.deleted_history_guids.insert(guid);
         }
+    }
+
+    /// Drops the addresses `keep` does not pick, without telling other devices. Returns whether any were dropped.
+    pub fn retain_history(&mut self, keep: impl Fn(&str) -> bool) -> bool {
+        retain_guids(&mut self.history_guids, &mut self.history_changes, keep)
+    }
+
+    /// The same for form history, whose keys are `field\0value`.
+    pub fn retain_forms(&mut self, keep: impl Fn(&str) -> bool) -> bool {
+        retain_guids(&mut self.form_guids, &mut self.form_changes, keep)
     }
 
     pub fn mark_login_changed(&mut self, guid: &str) {

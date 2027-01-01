@@ -5,9 +5,10 @@
 //! The browsing history kept in the profile: every visit the engine reports, as the old Zendia's (Firefox's)
 //! Places kept them, read by the Library's History section and the address bar.
 //!
-//! The file, `history.jsonl`, is a log: each visit, title change and removal is a line appended as it happens, so
-//! a visit costs one short write. Reading it replays the log; when the log has grown well past what it describes,
-//! it is rewritten as one line per page.
+//! The file, `history.jsonl`, is a log: each visit and title change is a line appended as it happens, so a visit costs
+//! one short write. Reading it replays the log; when the log has grown well past what it describes, it is rewritten as
+//! one line per page. Forgetting pages or visits rewrites it at once, so that what was forgotten is not left readable in
+//! the file. Its line is appended first: should the rewrite fail, the pages stay forgotten and it is tried again.
 //!
 //! What is not kept follows Firefox's `canAddURI`: internal and scripting addresses (`about:`, `data:`, `blob:`,
 //! `javascript:`, `view-source:`, `file:` stays), and a reload is not a new visit. Each page keeps its 20 latest
@@ -67,6 +68,16 @@ enum LogLine {
     ClearAll,
 }
 
+impl LogLine {
+    /// Whether the line forgets something that lines before it still name.
+    fn forgets(&self) -> bool {
+        matches!(
+            self,
+            Self::Remove { .. } | Self::ClearSince { .. } | Self::ClearRange { .. } | Self::ClearAll
+        )
+    }
+}
+
 /// Whether visits to `url` are kept.
 pub fn is_recordable(url: &str) -> bool {
     let scheme = url.split(':').next().unwrap_or_default().to_ascii_lowercase();
@@ -94,6 +105,12 @@ pub struct HistoryStore {
     ids: BTreeMap<String, u64>,
     next_id: u64,
     lines: usize,
+    /// The file still holds lines about forgotten pages, and has to be rewritten.
+    holds_forgotten: bool,
+    /// The file is there but could not be read, so it may hold pages that are not in memory. Rewriting it would lose them.
+    unread: bool,
+    /// The file may end in the middle of a line, which the next line must not continue.
+    ends_in_partial_line: bool,
 }
 
 impl HistoryStore {
@@ -104,20 +121,38 @@ impl HistoryStore {
             next_id: 1,
             ..Self::default()
         };
-        if let Some(path) = &path
-            && let Ok(text) = std::fs::read_to_string(path)
-        {
-            for line in text.lines() {
-                if let Ok(entry) = serde_json::from_str::<LogLine>(line) {
-                    store.apply(entry);
-                    store.lines += 1;
+        if let Some(path) = &path {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    store.ends_in_partial_line = bytes.last().is_some_and(|byte| *byte != b'\n');
+                    // Line by line, as bytes: a damaged line costs only itself.
+                    for line in bytes.split(|byte| *byte == b'\n') {
+                        if let Ok(entry) = serde_json::from_slice::<LogLine>(line) {
+                            store.holds_forgotten |= entry.forgets();
+                            store.apply(entry);
+                            store.lines += 1;
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    eprintln!("zendia: could not read history: {error}");
+                    store.unread = true;
+                    store.ends_in_partial_line = true;
                 }
             }
         }
-        if store.lines > store.places.len() * 3 + 64 {
-            store.compact();
-        }
+        store.compact_if_needed();
         store
+    }
+
+    /// Whether the store knows every page its file holds.
+    pub fn is_complete(&self) -> bool {
+        !self.unread
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        self.places.contains_key(url)
     }
 
     fn apply(&mut self, line: LogLine) {
@@ -178,13 +213,28 @@ impl HistoryStore {
     }
 
     fn append(&mut self, line: LogLine) {
-        self.apply(line.clone());
+        self.append_all(vec![line]);
+    }
+
+    /// Applies `lines` and appends them to the log in one write, then rewrites the log at most once.
+    fn append_all(&mut self, lines: Vec<LogLine>) {
+        let mut text = String::new();
+        let mut written = 0;
+        for line in lines {
+            if let Ok(json) = serde_json::to_string(&line) {
+                text.push_str(&json);
+                text.push('\n');
+                written += 1;
+            }
+            self.holds_forgotten |= line.forgets();
+            self.apply(line);
+        }
         let Some(path) = &self.path else {
             return;
         };
-        let Ok(text) = serde_json::to_string(&line) else {
-            return;
-        };
+        if self.ends_in_partial_line {
+            text.insert(0, '\n');
+        }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -196,13 +246,24 @@ impl HistoryStore {
             options.mode(0o600);
         }
         match options.open(path) {
-            Ok(mut file) => {
-                let _ = writeln!(file, "{text}");
-                self.lines += 1;
-            }
+            Ok(mut file) => match file.write_all(text.as_bytes()) {
+                Ok(()) => {
+                    self.lines += written;
+                    self.ends_in_partial_line = false;
+                }
+                Err(error) => {
+                    eprintln!("zendia: could not write history: {error}");
+                    self.ends_in_partial_line = true;
+                }
+            },
             Err(error) => eprintln!("zendia: could not write history: {error}"),
         }
-        if self.lines > self.places.len() * 3 + 64 {
+        self.compact_if_needed();
+    }
+
+    /// Rewrites the log when it holds something forgotten, or has grown well past what it describes.
+    fn compact_if_needed(&mut self) {
+        if !self.unread && (self.holds_forgotten || self.lines > self.places.len() * 3 + 64) {
             self.compact();
         }
     }
@@ -219,8 +280,13 @@ impl HistoryStore {
                 text.push('\n');
             }
         }
-        if crate::passwords::write_private(&path, text.as_bytes()).is_ok() {
-            self.lines = self.places.len();
+        match crate::passwords::write_private(&path, text.as_bytes()) {
+            Ok(()) => {
+                self.lines = self.places.len();
+                self.holds_forgotten = false;
+                self.ends_in_partial_line = false;
+            }
+            Err(error) => eprintln!("zendia: could not rewrite history: {error}"),
         }
     }
 
@@ -255,8 +321,21 @@ impl HistoryStore {
     }
 
     pub fn remove(&mut self, url: &str) {
-        if self.places.contains_key(url) {
-            self.append(LogLine::Remove { url: url.to_string() });
+        self.remove_all(vec![url.to_string()]);
+    }
+
+    /// Forgets every page of `urls`, rewriting the file once.
+    pub fn remove_all(&mut self, urls: Vec<String>) {
+        let lines: Vec<LogLine> = urls
+            .into_iter()
+            .filter(|url| self.places.contains_key(url))
+            .map(|url| LogLine::Remove { url })
+            .collect();
+        if lines.is_empty() {
+            // Nothing new to forget, but the last rewrite may have failed.
+            self.compact_if_needed();
+        } else {
+            self.append_all(lines);
         }
     }
 
@@ -270,24 +349,42 @@ impl HistoryStore {
             })
             .cloned()
             .collect();
-        for url in urls {
-            self.remove(&url);
-        }
+        self.remove_all(urls);
+    }
+
+    /// Whether forgetting the visits `forget` picks would change the history, as far as it is known.
+    fn has_visits(&self, forget: impl Fn(u64) -> bool) -> bool {
+        self.unread
+            || self
+                .places
+                .values()
+                .any(|place| place.visits.iter().any(|at| forget(*at)))
     }
 
     /// Forgets visits since `since`, or everything.
     pub fn clear(&mut self, since: Option<u64>) {
         match since {
-            Some(since) => self.append(LogLine::ClearSince { since }),
+            Some(since) => {
+                if self.has_visits(|at| at >= since) {
+                    self.append(LogLine::ClearSince { since });
+                } else {
+                    self.compact_if_needed();
+                }
+            }
             None => {
+                // Everything goes, so there is nothing in an unread file to keep.
+                self.unread = false;
                 self.append(LogLine::ClearAll);
-                self.compact();
             }
         }
     }
 
     /// Forgets the visits from `since` to `until`, both included. Returns the pages that are gone altogether.
     pub fn clear_range(&mut self, since: u64, until: u64) -> Vec<String> {
+        if !self.has_visits(|at| (since..=until).contains(&at)) {
+            self.compact_if_needed();
+            return Vec::new();
+        }
         let before: Vec<String> = self.places.keys().cloned().collect();
         self.append(LogLine::ClearRange { since, until });
         before
@@ -309,9 +406,7 @@ impl HistoryStore {
             })
             .map(|place| place.url.clone())
             .collect();
-        for url in urls {
-            self.remove(&url);
-        }
+        self.remove_all(urls);
     }
 
     pub fn places(&self) -> impl Iterator<Item = &Place> {
@@ -428,6 +523,157 @@ mod tests {
                 ]
             );
         }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A store that visited a page of `gone.test` twice and one of `kept.test`, and its file.
+    fn store_with_a_page_to_forget() -> (PathBuf, HistoryStore) {
+        let path = temp();
+        let mut store = HistoryStore::open(Some(path.clone()));
+        store.visit("https://kept.test/", Some("Kept"), 100, false);
+        store.visit("https://gone.test/a", Some("Secret"), 90_000, false);
+        store.visit("https://gone.test/a", None, 90_010, false);
+        (path, store)
+    }
+
+    #[test]
+    fn forgotten_pages_leave_the_file_at_once() {
+        type Forget = fn(&mut HistoryStore);
+        let ways: [(&str, Forget); 6] = [
+            ("remove", |store| store.remove("https://gone.test/a")),
+            ("forget_site", |store| store.forget_site("gone.test")),
+            ("clear since", |store| store.clear(Some(90_000))),
+            ("clear_range", |store| {
+                store.clear_range(90_000, 90_010);
+            }),
+            ("clear_day", |store| store.clear_day(1)),
+            ("clear everything", |store| store.clear(None)),
+        ];
+        for (way, forget) in ways {
+            let (path, mut store) = store_with_a_page_to_forget();
+            forget(&mut store);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("gone.test") && !text.contains("Secret"), "{way}: {text}");
+            let kept = way != "clear everything";
+            assert_eq!(text.contains("kept.test"), kept, "{way}: {text}");
+            let reopened = HistoryStore::open(Some(path.clone()));
+            assert_eq!(reopened.entries().len(), usize::from(kept), "{way}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn opening_removes_what_older_versions_left_in_the_file() {
+        let path = temp();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"op":"visit","url":"https://gone.test/a","title":"Secret","at":100}"#,
+                "\n",
+                r#"{"op":"visit","url":"https://kept.test/","at":100}"#,
+                "\n",
+                r#"{"op":"remove","url":"https://gone.test/a"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let store = HistoryStore::open(Some(path.clone()));
+        assert_eq!(store.entries().len(), 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("gone.test") && text.contains("kept.test"), "{text}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_rewrite_keeps_the_page_forgotten_and_is_tried_again() {
+        let (path, mut store) = store_with_a_page_to_forget();
+        // A folder where the rewrite puts its temporary file makes it fail.
+        let blocker = path.with_extension("json.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+        store.remove("https://gone.test/a");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("gone.test"));
+        assert_eq!(HistoryStore::open(Some(path.clone())).entries().len(), 1);
+        std::fs::remove_dir(&blocker).unwrap();
+        store.visit("https://new.test/", None, 90_020, false);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("gone.test") && text.contains("new.test"), "{text}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn forgetting_again_repeats_a_failed_rewrite() {
+        type Forget = fn(&mut HistoryStore);
+        let ways: [Forget; 4] = [
+            |store| store.remove("https://gone.test/a"),
+            |store| store.forget_site("gone.test"),
+            |store| store.clear(Some(90_000)),
+            |store| {
+                store.clear_range(90_000, 90_010);
+            },
+        ];
+        for forget in ways {
+            let (path, mut store) = store_with_a_page_to_forget();
+            let blocker = path.with_extension("json.tmp");
+            std::fs::create_dir(&blocker).unwrap();
+            forget(&mut store);
+            assert!(std::fs::read_to_string(&path).unwrap().contains("gone.test"));
+            std::fs::remove_dir(&blocker).unwrap();
+            forget(&mut store);
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("gone.test"));
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_partial_line_does_not_take_the_next_one_with_it() {
+        let (path, store) = store_with_a_page_to_forget();
+        drop(store);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str(r#"{"op":"visit","url":"https://cut"#);
+        std::fs::write(&path, text).unwrap();
+        let mut store = HistoryStore::open(Some(path.clone()));
+        store.visit("https://next.test/", None, 90_020, false);
+        let reopened = HistoryStore::open(Some(path.clone()));
+        assert!(reopened.contains("https://next.test/"));
+        assert_eq!(reopened.entries().len(), 3);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_damaged_line_costs_only_itself() {
+        let (path, store) = store_with_a_page_to_forget();
+        drop(store);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"{\"op\":\"visit\",\"url\":\"https://bad.test/\xff\",\"at\":1}\n");
+        std::fs::write(&path, bytes).unwrap();
+        let mut store = HistoryStore::open(Some(path.clone()));
+        assert_eq!(store.entries().len(), 2);
+        // Forgetting a page rewrites the file, which must not lose the others.
+        store.remove("https://gone.test/a");
+        assert_eq!(
+            HistoryStore::open(Some(path.clone())).entries()[0].url,
+            "https://kept.test/"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_unreadable_file_is_not_rewritten() {
+        // Reading a folder fails, as reading a locked file does.
+        let path = temp();
+        std::fs::create_dir_all(&path).unwrap();
+        let mut store = HistoryStore::open(Some(path.clone()));
+        assert!(!store.is_complete());
+        store.visit("https://a.test/", None, 100, false);
+        store.remove("https://a.test/");
+        assert!(path.is_dir());
+        assert!(!path.with_extension("json.tmp").exists());
+        // Clearing everything does replace it, once that is possible.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"op":"visit","url":"https://unseen.test/","at":1}"#).unwrap();
+        store.clear(None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
