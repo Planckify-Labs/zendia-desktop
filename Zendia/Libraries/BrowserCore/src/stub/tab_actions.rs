@@ -701,7 +701,7 @@ impl StubBackend {
             Empty,
         }
 
-        // The previous run's full session (spaces, pins, folders, splits) takes the place of the fresh start.
+        // The start brought back everything but the open tabs of the previous run's session.
         let file = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             if state.session_restored {
@@ -717,13 +717,17 @@ impl StubBackend {
                 })
             }
         };
-        if let Some(file) = file.filter(|f| f.windows.first().is_some_and(|w| !w.tabs.is_empty())) {
-            let restored = self.restore_session_file(&file);
-            if let Some(source) = tab_source {
-                for (_, active_tab) in restored.windows {
-                    if let Some(tab_id) = active_tab {
+        if let Some(file) = file {
+            let Some(active_tabs) = self.reopen_last_session_tabs(&file) else {
+                self.show_toast("No previous session to restore".to_string(), None, None);
+                return Ok(());
+            };
+            for tab_id in active_tabs {
+                match tab_source {
+                    Some(source) => {
                         let _ = source.activate_tab(tab_id);
                     }
+                    None => self.feed_tab_activated(Some(tab_id)),
                 }
             }
             return Ok(());

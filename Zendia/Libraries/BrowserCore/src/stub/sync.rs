@@ -1855,6 +1855,7 @@ fn apply_spaces_delta_locked(state: &mut super::StubState, delta: &SyncedSpacesD
         if let Some(&sid) = uuid_to_space.get(del_uuid) {
             state.model.spaces.retain(|s| s.id != sid);
             state.sync_ids.space_uuids.remove(&sid.0);
+            state.forget_last_session_space(sid);
             if state.model.active_space == Some(sid) {
                 state.model.active_space = state.model.spaces.first().map(|s| s.id);
             }

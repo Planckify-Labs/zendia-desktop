@@ -972,20 +972,26 @@ impl BrowserRuntime {
         let _ = std::thread::Builder::new()
             .name("zendia-initial-tabs".to_string())
             .spawn(move || {
+                // Before the wait: it replaces the spaces and tabs, and the user can already add some.
+                let restored = rt.restore_last_session();
                 if !rt.ext_adapter.is_startup_network_ready() {
                     rt.ext_adapter
                         .wait_for_startup_network_ready(std::time::Duration::from_millis(1500));
                 }
-                rt.finish_open_initial_tabs();
+                rt.finish_open_initial_tabs(restored);
             });
     }
 
-    fn finish_open_initial_tabs(&self) {
+    /// Puts the saved session into the model. No page loads yet.
+    fn restore_last_session(&self) -> Option<zendia_browser_core::session_store::RestoredSession> {
         // Read the saved session off the UI thread (protected by `session_loaded` so an early quit never overwrites
         // `session.json` before restore finishes).
         let should_restore_session = self.restore_once || self.core.model().settings.continue_where_left_off;
         let saved_session = zendia_browser_core::session_store::session_profile_path()
             .and_then(|path| zendia_browser_core::session_store::load(&path));
+        // NB: Before the restore, which notes that the session is back; `session.restore` would bring it a second time.
+        self.core
+            .set_last_session(zendia_browser_core::session::rotate_session_on_startup());
         let restored = if should_restore_session {
             saved_session.map(|file| {
                 // NB: A restart after an update carries on where it was; opening the browser starts on the empty tab.
@@ -996,26 +1002,27 @@ impl BrowserRuntime {
                 }
             })
         } else {
-            if let Some(ref file) = saved_session {
-                self.core.restore_pinned_background_tabs_from_session(file);
+            if let Some(file) = saved_session {
+                self.core.restore_lasting_tabs_at_startup(&file);
             }
-            self.core.set_last_session_file(saved_session);
             None
         };
-        let prev_session = zendia_browser_core::session::rotate_session_on_startup();
-        self.core.set_last_session(prev_session);
         self.session_loaded.store(true, Ordering::Release);
-
-        let had_restored = restored.is_some();
         self.core.note_spaces_are_here();
+        restored
+    }
+
+    fn finish_open_initial_tabs(&self, restored: Option<zendia_browser_core::session_store::RestoredSession>) {
+        let had_restored = restored.is_some();
         self.hub_adapter.open_initial_tabs(restored);
+        // What is there at every start is not a tab to start on.
         if !had_restored
-            && self
+            && !self
                 .core
                 .model()
                 .tabs
                 .iter()
-                .all(|t| t.kind == zendia_browser_core::model::TabKind::Background)
+                .any(|t| t.kind == zendia_browser_core::model::TabKind::Normal && t.folder_id.is_none())
         {
             let _ = self.hub_adapter.open_url_tab(None, None, true);
         }

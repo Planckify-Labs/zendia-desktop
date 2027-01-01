@@ -112,70 +112,6 @@ impl StubBackend {
         self.bus.publish(windows_event);
     }
 
-    /// Restores ONLY explicitly pinned `TabKind::Background` tabs from `file` as sleeping (unloaded) pinned `User`
-    /// background tabs (used at startup when `continue_where_left_off` is disabled).
-    pub fn restore_pinned_background_tabs_from_session(&self, file: &crate::session_store::SessionFile) {
-        let (restored_tabs, restored_histories, owners, pinned, unloaded, discarded, windows_event) = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let max_existing = state
-                .model
-                .tabs
-                .iter()
-                .map(|t| t.id.0)
-                .max()
-                .unwrap_or(0)
-                .saturating_add(1);
-            let next_tab = state.next_tab_id.max(super::RESTORED_TAB_IDS).max(max_existing);
-            let base_index = state.model.tabs.len();
-            let (tabs, next_tab) =
-                crate::session_store::restore_pinned_background_tabs(&mut state.model, file, next_tab);
-            if tabs.is_empty() {
-                return;
-            }
-            state.next_tab_id = next_tab;
-            let indexed_tabs: Vec<(Tab, usize)> = tabs
-                .into_iter()
-                .enumerate()
-                .map(|(offset, tab)| (tab, base_index + offset))
-                .collect();
-            let histories: Vec<(TabId, crate::model::SessionHistoryBlob)> = indexed_tabs
-                .iter()
-                .filter_map(|(tab, _)| {
-                    state
-                        .model
-                        .tab_session_history
-                        .get(&tab.id)
-                        .cloned()
-                        .map(|blob| (tab.id, blob))
-                })
-                .collect();
-            (
-                indexed_tabs,
-                histories,
-                state.model.background_tabs.clone(),
-                state.model.pinned_background_tabs.clone(),
-                state.model.unloaded_tabs.clone(),
-                state.model.discarded_tabs.clone(),
-                state.model.windows_changed_event(),
-            )
-        };
-
-        if let Some(source) = self.current_tab_source() {
-            for (tab_id, blob) in restored_histories {
-                source.set_restored_session_history(tab_id, blob);
-            }
-        }
-        for (tab, index) in restored_tabs {
-            self.bus.publish(Event::TabOpened { tab, index });
-        }
-        self.bus.publish(Event::BackgroundTabsChanged { owners, pinned });
-        self.bus.publish(Event::TabUnloadedChanged {
-            unloaded_tabs: unloaded,
-            discarded_tabs: discarded,
-        });
-        self.bus.publish(windows_event);
-    }
-
     fn set_background_tab_pinned_locked(model: &mut BrowserModel, tab_id: TabId, pinned: bool, fallback_wid: WindowId) {
         if pinned {
             model.pinned_background_tabs.insert(tab_id);
@@ -1032,10 +968,10 @@ mod tests {
             .collect();
         assert_eq!(saved_bg, vec!["https://pinned-music.example"]);
 
-        // On next startup with `continue_where_left_off == false`, restoring only pinned background tabs brings
+        // On next startup with `continue_where_left_off == false`, restoring what outlasts a session brings
         // 952 back as a sleeping (unloaded), pinned, shared `User` background tab.
         let fresh = StubBackend::new_for_external_tabs();
-        fresh.restore_pinned_background_tabs_from_session(&session);
+        fresh.restore_lasting_tabs_at_startup(&session);
         let fresh_model = fresh.model();
         let restored_bg = fresh_model.background_tabs_ordered();
         assert_eq!(restored_bg.len(), 1);
@@ -1047,8 +983,6 @@ mod tests {
             fresh_model.background_tab_owner(restored_bg[0].id),
             Some(&BackgroundTabOwner::User)
         );
-        // Only the pinned background tab was restored (no normal tabs from the previous session).
-        assert_eq!(fresh_model.tabs.len(), 1);
     }
 
     #[test]
