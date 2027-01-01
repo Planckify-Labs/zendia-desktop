@@ -1370,7 +1370,7 @@ pub enum Command {
         since_unix: u64,
         until_unix: u64,
     },
-    /// Clears browsing history entries recorded on a single UTC day index.
+    /// Clears browsing history entries recorded on a single local day, counted in days since 1970-01-01.
     HistoryClearDay {
         day_index: i64,
     },
@@ -8888,7 +8888,7 @@ fn build_builtin_command_descriptors() -> Vec<CommandDescriptor> {
                 "day_index",
                 ArgumentType::Integer,
                 true,
-                "UTC day index since epoch",
+                "Local calendar day, in days since 1970-01-01",
             )],
         },
         CommandDescriptor {

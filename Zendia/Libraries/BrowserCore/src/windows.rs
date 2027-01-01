@@ -8,6 +8,7 @@
 
 use crate::model::WindowId;
 use crate::session_store::WindowRecord;
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 /// Default `browser.sessionstore.max_windows_undo` from old Zendia (`prefs/zen/session-store.yaml:14`).
@@ -105,7 +106,7 @@ pub struct ClosedWindowEntry {
 
 impl ClosedWindowEntry {
     /// Label matching Firefox 160's `recently-closed-window-panel-tooltip` (`recentlyClosed.ftl`).
-    pub fn menu_label(&self) -> String {
+    pub fn menu_label(&self, tz: &TimeZone) -> String {
         let base = if self.title.trim().is_empty() {
             "Window"
         } else {
@@ -116,7 +117,7 @@ impl ClosedWindowEntry {
         }
         let noun = if self.tab_count == 1 { "tab" } else { "tabs" };
         if self.closed_at_unix > 0 {
-            let time = format_closed_time(self.closed_at_unix);
+            let time = format_closed_time(self.closed_at_unix, tz);
             format!("{base} ({} {noun}, closed at {time})", self.tab_count)
         } else {
             format!("{base} ({} {noun})", self.tab_count)
@@ -124,12 +125,8 @@ impl ClosedWindowEntry {
     }
 }
 
-fn format_closed_time(unix_secs: u64) -> String {
-    // Simple UTC/local HH:MM fallback without pulling extra dependencies into BrowserCore.
-    let secs_of_day = unix_secs % 86_400;
-    let hours = secs_of_day / 3600;
-    let minutes = (secs_of_day % 3600) / 60;
-    format!("{hours:02}:{minutes:02}")
+fn format_closed_time(unix_secs: u64, tz: &TimeZone) -> String {
+    crate::history::local_time(unix_secs, tz).strftime("%H:%M").to_string()
 }
 
 /// Variant of the close-tabs / quit confirmation modal (exact Firefox 160 `tabbrowser.ftl` matrix).
@@ -358,7 +355,9 @@ mod tests {
             closed_at_unix: 3600 * 14 + 60 * 5,
             record: WindowRecord::default(),
         };
-        assert_eq!(entry.menu_label(), "Docs (3 tabs, closed at 14:05)");
+        assert_eq!(entry.menu_label(&TimeZone::UTC), "Docs (3 tabs, closed at 14:05)");
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        assert_eq!(entry.menu_label(&berlin), "Docs (3 tabs, closed at 15:05)");
 
         let single = ClosedWindowEntry {
             id: 2,
@@ -367,6 +366,6 @@ mod tests {
             closed_at_unix: 3600 * 9 + 60 * 30,
             record: WindowRecord::default(),
         };
-        assert_eq!(single.menu_label(), "Home (1 tab, closed at 09:30)");
+        assert_eq!(single.menu_label(&TimeZone::UTC), "Home (1 tab, closed at 09:30)");
     }
 }

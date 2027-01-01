@@ -353,10 +353,11 @@ impl Component for PasskeysSection {
                     .into_element(),
             );
         }
+        let tz = zendia_browser_core::downloads::scheduler::system_time_zone();
         for passkey in list.passkeys {
             let remove_core = core.clone();
             let id = passkey.id.clone();
-            let dates = passkey.dates();
+            let dates = passkey.dates(&tz);
             let name = if passkey.account.is_empty() {
                 passkey.site.clone()
             } else {

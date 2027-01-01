@@ -11,6 +11,7 @@
 
 use super::StubBackend;
 use crate::commands::{Command, CommandError, CommandResult};
+use crate::downloads::scheduler::system_time_zone;
 use crate::events::{Event, ViewRequest};
 use crate::model::{DownloadStatus, HistoryEntry};
 use crate::privacy::{
@@ -368,7 +369,7 @@ impl StubBackend {
             return;
         };
         let req_id = next_request_id();
-        let since_ms = time_span.since_unix_ms(now_unix_ms()).unwrap_or(0);
+        let since_ms = time_span.since_unix_ms(now_unix_ms(), &system_time_zone()).unwrap_or(0);
         {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.model.privacy.clear_dialog.estimating = true;
@@ -770,7 +771,7 @@ impl StubBackend {
                 self.bus.publish(Event::BrowserSettingsChanged { settings });
                 self.publish_privacy_state();
 
-                let since_ms = time_span.since_unix_ms(now_unix_ms());
+                let since_ms = time_span.since_unix_ms(now_unix_ms(), &system_time_zone());
                 let waiting_on_engine = self.execute_clear_now(selection, since_ms, false, &[], Some(req_id));
                 if waiting_on_engine.is_none() {
                     // All selected categories were local to BrowserCore (or no Hub attached): finish immediately.

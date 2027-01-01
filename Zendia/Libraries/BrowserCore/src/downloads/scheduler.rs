@@ -7,7 +7,7 @@
 //! that repeats in autumn runs at its first 02:30.
 
 use jiff::civil::{Date, Time};
-use jiff::tz::TimeZone;
+pub use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use serde::{Deserialize, Serialize};
 

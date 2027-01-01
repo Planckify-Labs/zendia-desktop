@@ -20,6 +20,7 @@ use crate::ui::theme::{ResolvedScheme, Rgba, ThemeRole, use_theme};
 use freya::prelude::*;
 use std::rc::Rc;
 use zendia_browser_core::commands::Command;
+use zendia_browser_core::downloads::scheduler::system_time_zone;
 use zendia_browser_core::history::{
     HistoryQuery, HistorySort, HistorySource, HistoryWhenFilter, build_history_row_context_menu, current_unix_secs,
     favicon_for_url, filter_and_group_history, format_display_url, format_visit_timestamp,
@@ -96,7 +97,7 @@ impl Component for HistorySection {
                 now_unix,
             };
             (
-                filter_and_group_history(source_entries, &history_query),
+                filter_and_group_history(source_entries, &history_query, &system_time_zone()),
                 !model.history.is_empty(),
             )
         };
@@ -454,7 +455,7 @@ impl Component for HistoryRow {
             self.entry.title.clone()
         };
         let subtitle = if is_hovered {
-            format_visit_timestamp(self.entry.visited_at_unix)
+            format_visit_timestamp(self.entry.visited_at_unix, &system_time_zone())
         } else {
             format_display_url(&self.entry.url)
         };
